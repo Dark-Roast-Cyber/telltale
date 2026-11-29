@@ -143,9 +143,11 @@ pub enum SessionRecordText {
     /// The record's whole text, redacted in pieces and never cut to a size:
     /// `max_record_bytes` does not apply, and a page always holds at least
     /// one record, so a record larger than `max_total_bytes` is returned
-    /// alone. Text is withheld only where no piece boundary is safe or past
-    /// the 256 KiB input bound, and the record is then
-    /// [`SessionRecord::truncated`].
+    /// alone. Text is withheld from the first place where no piece boundary
+    /// can be shown safe within the piece (the guards are conservative and
+    /// try a bounded number of boundaries), where a second check of two
+    /// adjacent pieces disagrees, or past the 256 KiB input bound; the record
+    /// is then [`SessionRecord::truncated`].
     Full,
 }
 

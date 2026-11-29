@@ -929,13 +929,22 @@ Text goes through the same evidence redaction, with line breaks kept and
 other whitespace runs in a line collapsed to one space, in pieces of one
 sanitizer call each, and is never cut to a size. A piece ends at a line
 break, or inside a line longer than one piece at a run of spaces, only where
-cutting changes nothing: never inside an assignment (an authorization value
-runs to the end of its line, a quoted value to its quote), after an open path
-separator, before an escape, or after a word a pattern continues across
-whitespace. Where no such boundary is in reach, as in an unbroken run longer
-than 4 KiB, the rest of the record is withheld, the text ends in
-`[truncated]`, and `truncated()` is true. Text past 256 KiB is withheld the
-same way.
+cutting can be shown to change nothing: never inside an assignment (an
+authorization value runs to the end of its line, a quoted value or key to
+its quote), after an open path separator, before an escape, or after a word
+a pattern continues across whitespace. These rules are conservative, and a
+bounded number of boundaries is tried per piece. Where no boundary can be
+shown safe within the piece, as in an unbroken run longer than 4 KiB, the
+rest of the record is withheld, the text ends in `[truncated]`, and
+`truncated()` is true. As a second check, every two adjacent pieces are
+redacted again together; where that differs from the pieces, the text is
+withheld from the first of them on. Text past 256 KiB is withheld the same
+way.
+
+Redaction time grows with the square of each unbroken run of word
+characters: ordinary text redacts in well under a second per 256 KiB, but a
+record of many runs of thousands of characters (encoded data, minified code)
+can take tens of seconds. Read such sources off any latency-sensitive path.
 
 `max_record_bytes` does not apply. A record larger than `max_total_bytes` is
 returned alone on its page, so a page can exceed the page budget by one
