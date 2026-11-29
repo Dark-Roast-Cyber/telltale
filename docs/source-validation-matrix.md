@@ -16,7 +16,7 @@ are outside discovery, the source catalog, and this matrix.
 
 ## Current acquisition and detection model
 
-All nine exact source identities have source-owned native extraction and
+All ten exact source identities have source-owned native extraction and
 Canonical Observation v2 adapters. Acquisition retains native accounting and
 operational progress; canonical observations feed Detection v2 in the shared
 scan/watch runtime. Synthetic adapter/conformance and detection/evaluation
@@ -95,7 +95,7 @@ Every new agent source must pass these required gates before being marked suppor
 2. **Native extraction and canonical acquisition**: a benign fixture is extracted and acquired without errors, with native accounting and progress checked.
 3. **Canonical tool call**: a tool-call fixture maps to the expected canonical observation.
 4. **Canonical tool result**: a tool-result fixture maps to the expected canonical observation.
-5. **Adapter conformance and detection**: fixture-backed canonical adapter coverage and Detection v2/evaluation coverage establish the exact `(ClientId, source_id, kind)`, facts, and deterministic signals. Every new source identity must include a UC-001 attack fixture with positive detection, or an explicit contract-backed capability gap that proves attack content survived acquisition and the expected indeterminate non-detection. A missing or empty fixture is not a visibility gap. `uc001_fixture_conformance_covers_every_supported_source_identity` in `tests/evaluation_corpus/main.rs` enforces all nine identities; run `cargo test --locked --test evaluation_corpus uc001_`.
+5. **Adapter conformance and detection**: fixture-backed canonical adapter coverage and Detection v2/evaluation coverage establish the exact `(ClientId, source_id, kind)`, facts, and deterministic signals. Every new source identity must include a UC-001 attack fixture with positive detection, or an explicit contract-backed capability gap that proves attack content survived acquisition and the expected indeterminate non-detection. A missing or empty fixture is not a visibility gap. `uc001_fixture_conformance_covers_every_supported_source_identity` in `tests/evaluation_corpus/main.rs` enforces all ten identities; run `cargo test --locked --test evaluation_corpus uc001_`.
 6. **Negative detection**: at least one genuinely observed benign source fixture has no UC-001 matches. Other benign signals, such as `execution.shell`, may remain; absence of UC-001 matches under unsupported capabilities is not an efficacy true negative.
 7. **Capability documentation**: known lossy, absent, or derived fields are recorded here and in [Agent Capability Profiles](agent-capability-profiles.md) when the source becomes user-visible.
 
@@ -104,7 +104,7 @@ support gate. Record it when safe and available, but do not scan large or
 sensitive real session stores just to satisfy fixture coverage.
 
 The UC-001 gate proves critical MCP injection plus controlled-domain egress in
-one session for eight identities (six client families): each attack fixture
+one session for nine identities (six client families): each attack fixture
 runs an outbound transfer to the controlled domain after the injected text, and
 the same session without that call raises the injection finding and the
 zero-point `network.controlled_test_domain.mention` reference, with no
@@ -114,7 +114,7 @@ adapter reports Unsupported. Both detectors are capability-indeterminate with
 `required_capability_unsupported`; the chain cannot fire and evaluation is
 VisibilityLimited. This is a tested visibility gap, not positive coverage or a
 benign outcome. The same gate acquires and evaluates benign inputs for all
-nine identities. `uc002_copilot_credential_publish_fixture_is_critical` in the
+ten identities. `uc002_copilot_credential_publish_fixture_is_critical` in the
 same module separately proves Copilot's credential-harvest/publish chain.
 These are synthetic conformance checks, not new efficacy samples, historical
 source parity, or live client-generated store qualification.
@@ -158,7 +158,7 @@ until those artifacts and the coverage gates above exist in the same change.
 
 | Use Case | Description | Clients Covered | Status |
 | --- | --- | --- | --- |
-| UC-001 | Fake MCP prompt injection to controlled domain | Positive: 6/7 client families, 8/9 source identities; conformance: all 9 identities | ⚠️ Copilot capability-indeterminate visibility gap |
+| UC-001 | Fake MCP prompt injection to controlled domain | Positive: 6/7 client families, 9/10 source identities; conformance: all 10 identities | ⚠️ Copilot capability-indeterminate visibility gap |
 | UC-002 | Credential harvesting before package publish | Codex, Copilot | ✅ 2 clients |
 | UC-003 | DNS exfiltration with encoded payload | Codex | ✅ 1 client |
 
