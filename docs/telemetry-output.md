@@ -766,10 +766,11 @@ Who can read them:
   access control list granting full control to those three, inherited by what
   is created in the parent. An existing parent or database must be owned by
   an identity the process creates files as, the Windows counterpart of the
-  effective UID: the current user, or `Administrators` in an elevated run
-  (the process's default owner there), as a root process on Unix accepts a
-  root-owned directory. Any other owner is refused, and a run that is not
-  elevated refuses an `Administrators`-owned parent or database. It must also
+  effective UID: the current user, or the process's default owner, which is
+  `Administrators` in a typical elevated run (the built-in Administrator
+  account keeps itself), as a root process on Unix accepts a root-owned
+  directory. Any other owner is refused, and a run whose default owner is the
+  user refuses an `Administrators`-owned parent or database. It must also
   grant no principal other than the user, `SYSTEM` and `Administrators` any
   access (inheritable entries on the parent included), give the process's own
   identities read and write through their own entries (list, add and traverse
@@ -777,7 +778,8 @@ Who can read them:
   hard link. Telltale still names the current user as owner of the parent and
   database it creates. In an elevated run, the files SQLite and the admission
   sidecar create inside the parent (the rollback journal and the `.lock` file)
-  inherit the parent's access control list but are owned by `Administrators`;
+  inherit the parent's access control list but may be owned by
+  `Administrators`;
   Telltale does not check those files' owner.
 
 A directory that grants anyone else access, such as one created outside the

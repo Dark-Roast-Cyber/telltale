@@ -135,7 +135,8 @@ fn created_directories_and_their_new_files_are_owner_only() {
 
 /// An object created the usual way inside an owner-only directory grants only
 /// the user, SYSTEM and Administrators. Its owner is the token's default
-/// owner (Administrators when elevated), which is accepted.
+/// owner (the user, or Administrators when elevated under Admin Approval
+/// Mode), which is accepted.
 fn assert_inherits_owner_only(path: &Path) {
     assert_eq!(owner_only(path).unwrap(), Ok(()), "{}", acl(path));
 }
@@ -259,7 +260,7 @@ fn only_the_user_system_and_administrators_may_be_granted() {
 }
 
 /// Like `mode & 0o700 == 0o700` on Unix: this process's own identities (the
-/// user, and Administrators when elevated) must be granted read and write,
+/// user, and the token's default owner) must be granted read and write,
 /// and list, add and traverse on a directory. A grant to SYSTEM does not
 /// stand in for them, and a deny entry for the user takes it away.
 #[test]
@@ -317,11 +318,13 @@ fn the_user_must_be_able_to_read_and_write() {
         set_dacl(&dir, &aces);
         assert_eq!(owner_only(&dir).unwrap(), expected, "{aces}: {}", acl(&dir));
     }
-    // Elevated, Administrators is an identity of this process: its entries
-    // count, as root's owner bits do for root. Not elevated, they do not.
+    // When the token's default owner is Administrators (elevated under
+    // Admin Approval Mode), it is an identity of this process and its entries
+    // count, as root's owner bits do for root. Otherwise they do not, even
+    // elevated (the built-in Administrator account owns what it creates).
     let read_only_user = format!("(A;OICI;FR;;;{user})(A;OICI;FA;;;BA)");
     set_dacl(&dir, &read_only_user);
-    let expected = if elevated() {
+    let expected = if default_owner_is_administrators() {
         Ok(())
     } else {
         Err(Untrusted::NotWritable)
@@ -440,15 +443,26 @@ fn owner_only_files_refuse_links_grants_and_owners() {
     }
 }
 
+/// Whether the token's default owner is Administrators: elevated under Admin
+/// Approval Mode. Elevated as the built-in Administrator account, or not
+/// elevated, it is the user.
+fn default_owner_is_administrators() -> bool {
+    Sid::current_default_owner().unwrap() == Sid::parse(ADMINISTRATORS).unwrap()
+}
+
 /// The owner identities follow the token, as `euid` does on Unix: the user,
-/// and its default owner, which is the user unless elevated and
-/// Administrators when elevated.
+/// and its default owner. Not elevated, the default owner is the user;
+/// elevated, it is Administrators or, for the built-in Administrator account,
+/// the user.
 #[test]
 fn the_default_owner_follows_elevation() {
     let user = Sid::current_user().unwrap();
     let default_owner = Sid::current_default_owner().unwrap();
     if elevated() {
-        assert_eq!(default_owner, Sid::parse(ADMINISTRATORS).unwrap());
+        assert!(
+            default_owner == user || default_owner_is_administrators(),
+            "default owner {default_owner}"
+        );
     } else {
         assert_eq!(default_owner, user);
     }
@@ -456,11 +470,11 @@ fn the_default_owner_follows_elevation() {
     assert_eq!(policy.owners, vec![user, default_owner]);
 }
 
-/// Elevated, a directory created the ordinary way is owned by Administrators
-/// and is accepted, as a root process accepts a root-owned directory; one
-/// owned by another principal is refused. Not elevated, an
-/// Administrators-owned object cannot be made here, and the owner rule is the
-/// policy's identities, checked above.
+/// Elevated, a directory created the ordinary way is owned by the token's
+/// default owner and is accepted, as a root process accepts a root-owned
+/// directory; one owned by another principal is refused. Not elevated, the
+/// owner cannot be changed here, and the owner rule is the policy's
+/// identities, checked above.
 #[test]
 fn owners_other_than_this_process_identities_are_refused() {
     let temp = tempfile::tempdir().unwrap();
@@ -473,7 +487,12 @@ fn owners_other_than_this_process_identities_are_refused() {
     }
     let ordinary = dir.join("ordinary");
     std::fs::create_dir(&ordinary).unwrap();
-    assert_eq!(dacl_owner(&ordinary), ADMINISTRATORS, "{}", acl(&ordinary));
+    assert_eq!(
+        dacl_owner(&ordinary),
+        Sid::current_default_owner().unwrap().to_string(),
+        "{}",
+        acl(&ordinary)
+    );
     assert_eq!(owner_only(&ordinary).unwrap(), Ok(()), "{}", acl(&ordinary));
     for other in ["S-1-5-18", "S-1-5-19"] {
         icacls(&ordinary, &["/setowner", &format!("*{other}")]);
@@ -632,7 +651,7 @@ fn write_grants_owner_and_links_decide() {
     std::fs::create_dir(&root).unwrap();
     let file = root.join("settings.yaml");
     std::fs::write(&file, b"version: 1\n").unwrap();
-    // Elevated, new objects are owned by Administrators instead.
+    // Elevated, new objects may be owned by Administrators instead.
     let owner = format!("*{user}");
     let grant = format!("*{user}:(OI)(CI)F");
     icacls(&root, &["/setowner", &owner]);

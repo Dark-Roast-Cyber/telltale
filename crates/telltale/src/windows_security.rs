@@ -9,7 +9,8 @@
 //!   granting full control to that user, `SYSTEM` and `Administrators`
 //!   (inherited by everything later created in a directory). They verify only
 //!   while the owner is an identity this process creates objects as (the
-//!   user, or `Administrators` when elevated, as a Unix check accepts the
+//!   user, or the token's default owner, which is `Administrators` when
+//!   elevated under Admin Approval Mode, as a Unix check accepts the
 //!   effective UID), that identity's own entries grant read and write (list,
 //!   add and traverse on a directory), no principal other than the user,
 //!   `SYSTEM` and `Administrators` is granted any access, directly or through
@@ -316,8 +317,9 @@ pub fn administrator_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
 /// The owner must be one this process creates objects as, as Unix requires
 /// the effective UID (a root process accepts a root-owned directory): the
 /// token's user, or its default owner, which is the user when not elevated
-/// and `Administrators` when elevated. Any other owner is refused, so a
-/// non-elevated process refuses an `Administrators`-owned object. The same
+/// and usually `Administrators` when elevated (the built-in Administrator
+/// account keeps itself). Any other owner is refused, so a process whose
+/// default owner is the user refuses an `Administrators`-owned object. The same
 /// identities' own entries decide read and write, as the owner bits of a
 /// root-owned `0700` directory do for root. Telltale still names the user as
 /// owner of everything it creates.
