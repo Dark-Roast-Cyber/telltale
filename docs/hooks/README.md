@@ -274,7 +274,8 @@ a build without the hooks feature.
 
 `TELLTALE_HOOKS_EVALUATOR=0` disables the evaluator for one process. The
 evaluator listens on a private Unix socket on Linux and macOS, and on Windows
-on a named pipe only the user can open, keyed by the user and the endpoint
+on a named pipe only the user can open (and only at the evaluator's
+integrity level or above to write), keyed by the user and the endpoint
 path (`hooks.evaluator.socket`, which on Windows creates no file). Whatever
 stops a hook from reaching it, the hook evaluates in-process (correct,
 slower).

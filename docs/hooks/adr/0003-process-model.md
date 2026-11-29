@@ -115,50 +115,80 @@ The Unix checks have these Windows counterparts:
 - **Name.** `\\.\pipe\telltale-hooks-<digest>`, a SHA-256 over the user's
   SID and the configured endpoint path (`<state_dir>\evaluator.sock` unless
   `hooks.evaluator.socket` names another). No file is created at that path.
-  The name is not secret; the checks below keep other users out.
+  Before hashing, the path is normalised as text only: made absolute, `.`
+  and `..` resolved, a `\\?\` or `\\?\UNC\` prefix removed, `/` read as `\`,
+  and case folded. Nothing is read from the file system, so an 8.3 short
+  name, a link or a junction still gives one directory a second pipe name
+  (and a second evaluator). The name is not secret; the checks below keep
+  other users out.
 - **Single instance.** The first instance is created with
   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so the evaluator never joins a pipe it did
   not create. A name held by this user's live evaluator is reported as
-  already running; held by anything else, binding fails. Every later
-  instance must verify as private too.
+  already running. A name whose every instance is busy, which is how a
+  retiring evaluator still finishing its requests looks, is retried for up
+  to the 5 s server read deadline; if it is still busy, binding fails and
+  the autostart backoff is withdrawn so the next hook can try again. A name
+  held by anything else fails binding at once, and the backoff stays. Every
+  later instance must verify as private too.
 - **Pipe ACL.** The user as owner and a protected DACL with one entry: read
   and write for the user. Unlike owner-only storage, no `SYSTEM` or
   `Administrators` entry: a pipe holds nothing a forwarder reads, and an
   entry would only let another identity send payloads the server refuses.
-  `PIPE_REJECT_REMOTE_CLIENTS` refuses network clients.
+  The pipe carries a no-write-up mandatory label at the evaluator's own
+  integrity level. `PIPE_REJECT_REMOTE_CLIENTS` refuses network clients.
+- **Integrity.** The owner and DACL cannot tell the user's own processes
+  from a sandboxed process of the same user (Low integrity, AppContainer,
+  restricted token), which can create a pipe in the global namespace with
+  the same owner and DACL. So every peer token must have the same user, an
+  integrity level no lower than that of the process checking it, and be
+  neither an AppContainer nor a restricted token. A pipe whose mandatory
+  label is below the checking process's level is refused; a pipe with no
+  label counts as Medium. A sandboxed squatter can therefore keep the
+  evaluator from starting (`serve` fails to bind), but never receives a
+  payload or decides a verdict: hooks evaluate in-process.
 - **Client identity** (the server's `peer_uid`). Per connection, the server
-  impersonates the client at identification level and compares the token's
-  user with its own. Windows allows that only after a read, so the server
-  reads the first request byte first and keeps it. It does not use the
-  client's process ID, which a client can set.
+  impersonates the client at identification level and compares the token
+  with its own as above. Windows allows that only after a read, so the
+  server reads the first request byte first and keeps it. It does not use
+  the client's process ID, which a client can set.
 - **Server identity** (the client's `trusted` and `peer_uid`). Before
-  sending anything, the client requires the pipe to be owned by the user and
-  to grant no one else, and the server process (`GetNamedPipeServerProcessId`)
-  to run as the user. It opens the pipe with `SECURITY_SQOS_PRESENT |
+  sending anything, the client requires the pipe to be owned by the user,
+  to grant no one else and to carry a label no lower than the client's
+  level, and the server process's token (`GetNamedPipeServerProcessId`) to
+  pass the same comparison. It opens the pipe with `SECURITY_SQOS_PRESENT |
   SECURITY_IDENTIFICATION`, so a server can identify the hook but not act as
   it.
 - **Deadlines.** Reads, writes and the wait for a client are overlapped
   I/O with a deadline; on expiry they are cancelled with `CancelIoEx` and
-  waited for before their buffers go. Connecting waits for a free instance
-  only up to the connect timeout.
+  waited for before their buffers go. An operation that completes while
+  being cancelled keeps the bytes it moved. Connecting waits for a free
+  instance only up to the connect timeout. (On Unix, a write waits for room
+  with `poll` and sends without blocking, because the kernel applies a send
+  timeout to each wait for buffer space rather than to the whole send.)
 - **Autostart.** `CreateProcessW` with no handle inheritance and no standard
-  handles, detached from the console, in a new process group, broken away
-  from the hook's job where the job allows it, and in the executable's
-  directory. It holds neither the harness's pipes nor the project
-  directory open.
+  handles, detached from the console, in a new process group, and broken
+  away from the hook's job where the job allows it. Like on Unix, it starts
+  in the hook's working directory, so relative configured paths are made
+  absolute against the same directory as in the hook. Once its configuration
+  is built it moves to the executable's directory, so it does not keep the
+  project directory open. It holds none of the harness's pipes.
 
 Differences that remain: nothing can remove or replace the pipe while the
 evaluator runs, so it is orphaned only when its state directory goes; a
-terminated evaluator leaves its pid file; and because it does not run in the
-hook's working directory, relative paths in settings resolve elsewhere and
-such hooks evaluate in-process. Where the hook and the evaluator differ in
-elevation, the hook may be unable to open the pipe or read the server's
-token; it then treats the evaluator as untrusted and evaluates in-process
-until that evaluator exits idle. The Windows executable identity in the
-fingerprint now includes the volume serial number and file index, so a
-replaced binary with the same size and modification time does not share an
-evaluator.
+terminated evaluator leaves its pid file. Where the hook and the evaluator
+differ in elevation, an elevated hook refuses an evaluator at a lower
+integrity level, and a hook may be unable to open the pipe or read the
+server's token. It then treats the evaluator as untrusted and evaluates
+in-process until that evaluator exits idle. The Windows executable identity
+in the fingerprint now includes the volume serial number and file index, so
+a replaced binary with the same size and modification time does not share
+an evaluator.
 
-Evidence: Windows CI unit tests against real pipes and binary tests through
-`telltale hooks serve` and autostart. There are no Windows latency figures
-and no real harness run on Windows yet.
+Evidence: Windows CI unit tests against real pipes, including a pipe made
+by a thread impersonating this process's token lowered to Low integrity, and
+binary tests through `telltale hooks serve`, autostart, and a real
+`telltale hooks serve` started at Low integrity with `CreateProcessAsUserW`,
+which a hook refuses before evaluating in-process. No AppContainer or
+restricted-token process is started by a test; those two token checks are
+covered by unit tests of the comparison only. There are no Windows latency
+figures and no real harness run on Windows yet.
