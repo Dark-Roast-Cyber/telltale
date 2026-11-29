@@ -1,22 +1,35 @@
 //! Long-lived local evaluator (ADR 0003).
 //!
-//! On Unix the evaluator is a daemon behind a user-private socket (`unix`).
-//! Other platforms have no evaluator yet (a Windows named-pipe transport is a
-//! recorded residual risk, docs/threat-model.md): the client reports
-//! `evaluator_unsupported_platform` without connecting anywhere, nothing is
-//! autostarted, and the hook evaluates in-process. Correctness never depends
-//! on the evaluator, so this never fails open.
+//! The evaluator is a daemon that keeps one built `Runtime` and answers hook
+//! payloads over a local transport only this user can reach: a user-private
+//! Unix socket (`unix`), or on Windows a named pipe whose ACL admits only this
+//! user (`windows`). Both speak the same protocol (`protocol`) and serve
+//! through the same code (`daemon`). Other platforms have no evaluator: the
+//! client reports `evaluator_unsupported_platform` without connecting
+//! anywhere, nothing is autostarted, and the hook evaluates in-process.
+//! Correctness never depends on the evaluator, so none of this fails open.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 
+#[cfg(any(unix, windows))]
+mod daemon;
+#[cfg(any(unix, windows))]
+mod protocol;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(any(unix, windows))]
+pub use protocol::PROTOCOL_VERSION;
 #[cfg(unix)]
-pub use unix::{PROTOCOL_VERSION, peer_uid, request, serve, spawn_detached, trusted};
-#[cfg(not(unix))]
+pub use unix::{peer_uid, request, serve, spawn_detached, trusted};
+#[cfg(not(any(unix, windows)))]
 pub use unsupported::{UNSUPPORTED_PLATFORM, request, serve, spawn_detached};
+#[cfg(windows)]
+pub use windows::{pipe_name, request, serve, spawn_detached};
 
 /// Test-only fault injection: with debug assertions, a hook or evaluator
 /// process whose environment names `site` in this variable (comma-separated)
@@ -48,7 +61,13 @@ pub fn probe(config: &crate::hooks::config::Config) -> Probe {
             .resolved_socket_path()
             .map_or(Probe::Unreachable, |path| unix::probe(&path))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        config
+            .resolved_socket_path()
+            .map_or(Probe::Unreachable, |path| windows::probe(&path))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Probe::UnsupportedPlatform
     }
@@ -98,7 +117,10 @@ impl std::fmt::Display for ServeError {
             Self::AlreadyRunning(path) => {
                 write!(f, "an evaluator already answers on {}", path.display())
             }
-            Self::Bind(error) => write!(f, "cannot bind evaluator socket: {error}"),
+            Self::Bind(error) => {
+                let endpoint = if cfg!(windows) { "pipe" } else { "socket" };
+                write!(f, "cannot bind evaluator {endpoint}: {error}")
+            }
             Self::UnstableRules => f.write_str("rule files kept changing during startup"),
             Self::UnsupportedPlatform => f.write_str(
                 "the long-lived evaluator is not supported on this platform; hooks evaluate in-process",
@@ -111,7 +133,7 @@ impl std::error::Error for ServeError {}
 
 /// No evaluator transport on this platform: every request is "not
 /// delivered", so the hook evaluates in-process and records why.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod unsupported {
     use std::path::Path;
     use std::time::Duration;
