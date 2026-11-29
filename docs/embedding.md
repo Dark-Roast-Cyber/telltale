@@ -812,7 +812,7 @@ then set fields.
 | `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
-| `session_id` | none | raw or terminal form; required for `opencode.sqlite` |
+| `session_id` | none | raw or terminal form; required for `opencode.sqlite` and `openclaw.sqlite` |
 | `root` | none | the approved discovery root of the source |
 
 Out-of-range options fail as `InvalidOptions` before any source I/O.
@@ -822,17 +822,19 @@ after the cursor. When it is true, continue with `after_ordinal =
 next_after_ordinal()` and `after_record_key = next_after_record_key()`.
 Ordinals increase in store order, are not dense, and stay the same while the
 store only grows at its end. For a JSONL or log source an ordinal is the
-record's index among the source's readable records; for `opencode.sqlite` it
-is built from the row's `seq`. With `after_record_key`, the read fails as
+record's index among the source's readable records; for `opencode.sqlite` and
+`openclaw.sqlite` it is built from the row's `seq`, so a row left unread
+(counted in `quarantined_units()`) moves no other record's ordinal. With
+`after_record_key`, the read fails as
 `session_record_cursor_changed` unless the record at that ordinal still has
 that key, which reports a store that was truncated, replaced, or rewritten at
 the cursor. The key covers that one record. A change before the cursor that
-leaves an equal record at the cursor's ordinal, and an `opencode.sqlite` row
-added with a lower `seq`, are not detected, and continuing does not return
-what they added. Without a key nothing is checked. A caller that reads a store
-something else may rewrite starts again from the beginning. One page of
-`opencode.sqlite` is read in windows, each in its own read transaction, so a
-page is not one snapshot of a store that changes during the read.
+leaves an equal record at the cursor's ordinal, and a store row added with a
+lower `seq`, are not detected, and continuing does not return what they added.
+Without a key nothing is checked. A caller that reads a store something else
+may rewrite starts again from the beginning. One page of a store read per
+session is read in windows, each in its own read transaction, so a page is not
+one snapshot of a store that changes during the read.
 
 A read stops when it has used `max_source_bytes`, or after 4,096 windows of a
 windowed store. If it found no matching record by then, it returns an empty
@@ -847,22 +849,25 @@ JSONL or log source larger than it, fails as `source_limit_exceeded`.
 and `copilot.process_log` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
-reads the source again. `openclaw.sqlite` has no bounded read and fails as
-`unsupported_source_identity`. With the `opencode-sqlite` feature, `opencode.sqlite`
-is read one session at a time, oldest first by the store's per-session `seq`,
-in windows of 256 rows or 32 MiB. Without `session_id` it fails as
-`transcript_session_required`; if the session's rows lack a distinct
-non-negative integer `seq`, or the store has the legacy schema, it fails as
-`transcript_order_unavailable`. Hook journals are not transcripts
+reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
+and `openclaw.sqlite` are read one session at a time, oldest first by the
+store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
+`session_id` they fail as `transcript_session_required`; if the session's rows
+lack a distinct non-negative integer `seq`, or an OpenCode store has the
+legacy schema, the read fails as `transcript_order_unavailable`. An
+`openclaw.sqlite` row stored zstd-compressed, or larger than 8 MiB, is not
+read and counts in `quarantined_units()`. Hook journals are not transcripts
 (`unsupported_source_identity`).
 
 **Opening.** With `root`, the source is opened under the root's trust anchors
 as bounded discovery does, and a link fails as `non_regular_source`. For
-`opencode.sqlite`, the store and its `-wal`, `-shm`, and `-journal` files are
-checked that way, then SQLite opens the store by name without following a
-link at the final component. A file that is not a link and replaces one of
-them between the check and the open is not refused, and a FIFO put there can
-block the read. SQLite reads a store in WAL mode through its `-wal` and `-shm`
+`opencode.sqlite` and `openclaw.sqlite`, the store and its `-wal`, `-shm`, and
+`-journal` files are checked that way. SQLite then opens the store by name
+without following a link in any component: the root is resolved, so aliases
+at or above it (such as macOS `/var`) are accepted, and the part below it is
+kept as given, so a link that appears there after the check is refused. A file that is
+not a link and replaces one of them between the check and the open is not
+refused, and a FIFO put there can block the read. SQLite reads a store in WAL mode through its `-wal` and `-shm`
 files and may create or refresh them in the store's directory, as a scan of
 the store does. A source outside `root` is opened without following a link
 anywhere in its path. Without `root`, the path is resolved once and then

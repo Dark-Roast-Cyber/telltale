@@ -30,6 +30,14 @@
   agent store (`agents/<agentId>/agent/openclaw-agent.sqlite`, v2026.8.1 and
   later) read-only with the `opencode-sqlite` feature. Rows stored
   zstd-compressed are quarantined as `compressed_native_cell`, not read.
+- Session records and `telltale investigate transcript` read `openclaw.sqlite`
+  (with the `opencode-sqlite` feature), bounded and as full transcripts: one
+  session at a time in `seq` order, with the same cursors, windows and errors
+  as `opencode.sqlite`. Compressed rows count in `quarantined_units` and move
+  no ordinal.
+- Session records with a `root` reached through a linked directory (such as
+  macOS `/var`) now read `opencode.sqlite` instead of failing as
+  `source_read`; a link below the root is still refused.
 - Codex: an empty `CODEX_HOME` is treated as unset.
 
 - `telltale hooks status [--json]` reports installation, configuration,
