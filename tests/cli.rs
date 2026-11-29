@@ -847,9 +847,12 @@ mod hooks_common;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_copilot_cli_contract.rs"]
 mod hooks_copilot_cli_contract;
-#[cfg(all(feature = "hooks", unix))]
+#[cfg(all(feature = "hooks", any(unix, windows)))]
 #[path = "cli/hooks_evaluator.rs"]
 mod hooks_evaluator;
+#[cfg(all(feature = "hooks", windows))]
+#[path = "cli/hooks_evaluator_low_integrity.rs"]
+mod hooks_evaluator_low_integrity;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_generated_rule_paths.rs"]
 mod hooks_generated_rule_paths;
