@@ -176,13 +176,19 @@ fn a_store_without_the_transcript_columns_is_an_unsupported_schema() {
     );
 }
 
+/// A rootless transcript read, given the resolved path its one caller
+/// passes (a temporary directory may sit behind a link, such as macOS `/var`).
 fn transcript_read(
     source: &telltale_schema::source::Source,
     from_position: Option<u64>,
     max_source_bytes: usize,
 ) -> Result<crate::acquisition::TranscriptBatch, AcquisitionError> {
+    let resolved = telltale_schema::source::Source {
+        path: source.path.canonicalize().unwrap(),
+        ..source.clone()
+    };
     crate::acquisition::acquire_transcript(
-        source,
+        &resolved,
         options(),
         crate::acquisition::TranscriptReadOptions {
             root: None,
