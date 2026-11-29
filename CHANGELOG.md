@@ -6,6 +6,23 @@
 
 ## Unreleased
 
+- Hooks: the long-lived evaluator runs on Windows over a named pipe, with
+  the same protocol, limits, deadlines and in-process fallback as the Unix
+  socket, replacing `evaluator_unsupported_platform` there. The pipe is
+  created as its first instance, refuses remote clients and admits only the
+  user. The server checks each client's token, and before it sends anything
+  the client checks the pipe's owner, ACL and mandatory label and the
+  server's token: the same user, an integrity level no lower than its own,
+  and neither an AppContainer nor a restricted token, so a sandboxed process
+  of the same user that takes the pipe name gets no payload and decides no
+  verdict. Autostart inherits no handles. The Windows executable identity in
+  the evaluator fingerprint now includes the file index. Tested on Windows CI
+  with real pipes, the binary and a Low-integrity evaluator process; no
+  Windows latency figures or harness runs.
+- Hooks: on Unix, an evaluator write now ends at its deadline even when the
+  peer drains the socket a little at a time, and a write to a peer that
+  closed fails with `EPIPE` instead of raising `SIGPIPE` in the host.
+
 - `scripts/telltale-launch-agent` installs, removes and reports a macOS user
   LaunchAgent that runs the same 5-minute scan as the Linux timer, using
   `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`

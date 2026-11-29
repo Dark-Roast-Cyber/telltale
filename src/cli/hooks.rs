@@ -18,7 +18,7 @@ compile_error!(
     "telltale hooks needs panic = \"unwind\": it answers a panic with the strict failure policy"
 );
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -26,10 +26,10 @@ use std::time::Instant;
 
 use telltale_core::hooks::config::{AskRoute, Config, GrantCover, OnError, RuleContent};
 use telltale_core::hooks::engine::Engine;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use telltale_core::hooks::engine::Limits;
 use telltale_core::hooks::evaluator;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use telltale_core::hooks::evaluator::ClientOutcome;
 use telltale_core::hooks::gate::{Answer, DETECT_ONLY_DEADLINE, Gate};
 use telltale_core::hooks::harness::{Harness, NamelessBlock, Parsed, names_event};
@@ -1605,24 +1605,24 @@ fn answer_from_runtime(
     // The runtime's waits are cut to what is left of the hook's deadline, and
     // so is the wait for the evaluator.
     let runtime = |config: Config| Runtime::new(config).started_at(started);
-    // No evaluator transport off Unix: skip the socket path and the
-    // fingerprint (which hashes rule files) and record why.
-    #[cfg(not(unix))]
+    // No evaluator transport here: skip the endpoint and the fingerprint
+    // (which hashes rule files) and record why.
+    #[cfg(not(any(unix, windows)))]
     let fallback = config
         .evaluator
         .enabled
         .then_some(evaluator::UNSUPPORTED_PLATFORM);
     // Only the evaluator transport sends the raw payload and starts an
     // evaluator with these config roots.
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let _ = (bytes, config_dirs);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let mut fallback = None;
     // A session start is recorded in-process, with the sources this
     // invocation's pins replaced (`Config::pinned_over`). It builds no
     // pipeline, so the evaluator would save nothing; the next evaluated
     // event starts the evaluator when none is running.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if config.evaluator.enabled
         && !matches!(event, Event::SessionStart { .. })
         && let Ok(socket) = config.resolved_socket_path()
@@ -1661,7 +1661,7 @@ fn answer_from_runtime(
 
 /// `hooks serve` arguments for an evaluator that reads the configuration this
 /// hook read.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn serve_args(config_dirs: &[PathBuf]) -> Vec<OsString> {
     let mut args = vec![OsString::from("hooks"), OsString::from("serve")];
     for dir in config_dirs {

@@ -333,7 +333,8 @@ pub struct EvaluatorSettings {
     pub idle_timeout_secs: u64,
     /// How long a hook waits for the evaluator before falling back.
     pub request_timeout_ms: u64,
-    /// Socket path. Defaults to `<state_dir>/evaluator.sock`.
+    /// Socket path. Defaults to `<state_dir>/evaluator.sock`. On Windows it
+    /// only keys the evaluator's pipe name.
     pub socket: Option<PathBuf>,
 }
 
@@ -500,7 +501,8 @@ impl Config {
             }
             paths.push(telemetry);
         }
-        // Only Unix has an evaluator socket.
+        // Only Unix has an evaluator socket file; on Windows the path only
+        // names a pipe outside the file system.
         #[cfg(unix)]
         paths.extend(self.resolved_socket_path().ok());
         paths.extend(self.sources.iter().cloned());
@@ -514,8 +516,10 @@ impl Config {
     /// `<state_dir>/evaluator.sock`, unless that exceeds the Unix socket path
     /// limit (108 bytes on Linux, 104 on macOS): then a short per-user path
     /// under `$XDG_RUNTIME_DIR` or `/tmp`, keyed by the state dir. Verified in
-    /// a real run where a long state dir made every bind fail. Windows has no
-    /// evaluator socket, so no limit and no per-user fallback.
+    /// a real run where a long state dir made every bind fail. On Windows no
+    /// file is created at this path: with the user's SID it keys the name of
+    /// the evaluator's named pipe (`evaluator::pipe_name`), which has a fixed
+    /// length, so there is no limit and no per-user fallback.
     pub fn resolved_socket_path(&self) -> Result<PathBuf, ConfigError> {
         if let Some(path) = &self.evaluator.socket {
             return Ok(path.clone());
