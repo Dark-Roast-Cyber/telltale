@@ -1,5 +1,6 @@
 use super::*;
 use crate::hooks::evaluator::protocol::{read_frame_by, write_frame_by};
+use std::io::Write;
 
 fn write_frame(stream: &mut UnixStream, bytes: &[u8]) -> std::io::Result<()> {
     write_frame_by(stream, bytes, Instant::now() + Duration::from_secs(5))
@@ -14,6 +15,37 @@ fn frames_have_a_total_read_deadline() {
     let result = read_frame_by(&mut server, Instant::now() + Duration::from_millis(300));
     assert!(result.is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// A peer that drains a little at a time lets each write make progress; the
+/// write still ends at its one deadline instead of once per write.
+#[test]
+fn a_slowly_drained_write_ends_at_its_deadline() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let drain = {
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            reader
+                .set_read_timeout(Some(Duration::from_millis(50)))
+                .unwrap();
+            while !done.load(Ordering::SeqCst) {
+                let _ = reader.read(&mut chunk);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
+    let bytes = vec![0_u8; 16 * 1024 * 1024];
+    let started = Instant::now();
+    let result = writer.write_all_by(&bytes, Instant::now() + Duration::from_millis(500));
+    let elapsed = started.elapsed();
+    done.store(true, Ordering::SeqCst);
+    drain.join().unwrap();
+    assert!(result.is_err(), "16 MiB drained in {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
 /// The macOS failure mode: the peer wrote its whole reply and closed

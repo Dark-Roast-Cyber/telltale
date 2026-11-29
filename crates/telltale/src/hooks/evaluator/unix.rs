@@ -9,7 +9,7 @@
 //! Transport hardening: connect has a timeout, both ends check the peer's
 //! UID, and the socket is removed only by the process that created it.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,10 +46,51 @@ impl Channel for UnixStream {
         self.read(buf)
     }
 
-    fn write_all_by(&mut self, bytes: &[u8], deadline: Instant) -> std::io::Result<()> {
-        self.set_write_timeout(Some(remaining(deadline)?))?;
-        self.write_all(bytes)?;
-        self.flush()
+    /// Waits for room with `poll` until `deadline`, then sends only what fits
+    /// without blocking. A send timeout would not do: the kernel applies it
+    /// to each wait for buffer space, so a peer that drains a little at a
+    /// time keeps one large send going past any deadline.
+    fn write_all_by(&mut self, mut bytes: &[u8], deadline: Instant) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        use std::os::fd::AsRawFd;
+        let fd = self.as_raw_fd();
+        while !bytes.is_empty() {
+            let left = remaining(deadline)?;
+            let mut poll = libc::pollfd {
+                fd,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            // SAFETY: one valid pollfd for a descriptor this stream owns.
+            let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+            if ready < 0 {
+                let error = Error::last_os_error();
+                if error.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if ready == 0 {
+                // The deadline passed: `remaining` reports it.
+                continue;
+            }
+            // SAFETY: `bytes` is readable for its length; MSG_DONTWAIT makes
+            // this one send non-blocking without changing the socket.
+            let sent =
+                unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) };
+            match sent {
+                0 => return Err(ErrorKind::WriteZero.into()),
+                n if n > 0 => bytes = &bytes[n as usize..],
+                _ => {
+                    let error = Error::last_os_error();
+                    if !matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
