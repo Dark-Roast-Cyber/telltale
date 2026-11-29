@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+#
+# Telltale macOS scheduled scan: one current-user LaunchAgent.
+#
+# Installs, removes or reports a user LaunchAgent that runs the same one-shot
+# scan as the Linux telltale-scan.timer: every 5 minutes, with the user path
+# profile, the current user's home as the scan root, and explicit telemetry and
+# state paths. It schedules an existing telltale binary; it does not download or
+# replace one. Compatible with the macOS system bash (3.2).
+#
+# Usage:
+#   ./scripts/telltale-launch-agent install [--binary PATH] [--label LABEL]
+#   ./scripts/telltale-launch-agent uninstall [--label LABEL]
+#   ./scripts/telltale-launch-agent status [--label LABEL]
+#   ./scripts/telltale-launch-agent plist [--binary PATH] [--label LABEL]
+
+set -euo pipefail
+umask 077
+# Bash 5.2+ would otherwise expand '&' in ${var//pattern/replacement}.
+shopt -u patsub_replacement 2>/dev/null || true
+
+DEFAULT_LABEL="ai.agentarchaeology.telltale"
+SCAN_INTERVAL_SECONDS=300
+
+info()  { printf '==> %s\n' "$*"; }
+error() { printf '==> %s\n' "$*" >&2; }
+die()   { error "$*"; exit 1; }
+
+print_help() {
+    cat <<'EOF'
+Telltale macOS LaunchAgent — current-user scheduled scan.
+
+Usage:
+  ./scripts/telltale-launch-agent install [--binary PATH] [--label LABEL]
+  ./scripts/telltale-launch-agent uninstall [--label LABEL]
+  ./scripts/telltale-launch-agent status [--label LABEL]
+  ./scripts/telltale-launch-agent plist [--binary PATH] [--label LABEL]
+
+Commands:
+  install    Write ~/Library/LaunchAgents/<label>.plist and bootstrap it into
+             the gui/<uid> launchd domain. Replaces only a plist with the same
+             Label; restores the previous plist if bootstrap fails.
+  uninstall  Boot the job out of launchd and remove its plist.
+  status     Report whether the plist exists and the job is loaded.
+             Exit 0 when loaded, 3 when not installed or not loaded.
+  plist      Print the plist that install would write; changes nothing.
+
+Options:
+  --binary PATH  Absolute path of the installed telltale binary
+                 (default: the telltale found on PATH).
+  --label LABEL  ai.agentarchaeology.telltale, optionally followed by one
+                 .suffix of lowercase letters, digits or '-' (for tests).
+  --help, -h     Print this help.
+EOF
+}
+
+[[ $# -ge 1 ]] || { print_help >&2; exit 2; }
+COMMAND="$1"
+shift
+case "$COMMAND" in
+    install|uninstall|status|plist) ;;
+    --help|-h) print_help; exit 0 ;;
+    *) die "unknown command: ${COMMAND}" ;;
+esac
+
+BINARY=""
+LABEL="$DEFAULT_LABEL"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --binary)
+            [[ $# -ge 2 ]] || die "--binary requires a path"
+            [[ "$COMMAND" == install || "$COMMAND" == plist ]] \
+                || die "--binary applies only to install and plist"
+            BINARY="$2"
+            shift 2
+            ;;
+        --label)
+            [[ $# -ge 2 ]] || die "--label requires a label"
+            LABEL="$2"
+            shift 2
+            ;;
+        --help|-h) print_help; exit 0 ;;
+        *) die "unknown option: $1" ;;
+    esac
+done
+
+[[ "$LABEL" =~ ^ai\.agentarchaeology\.telltale(\.[a-z0-9-]{1,40})?$ ]] \
+    || die "--label must be ${DEFAULT_LABEL} or ${DEFAULT_LABEL}.<suffix>"
+
+[[ "$(uname -s)" == "Darwin" ]] || die "this script manages macOS LaunchAgents only"
+CURRENT_UID="$(id -u)"
+[[ "$CURRENT_UID" != 0 ]] || die "refusing root; run as the user whose sessions are scanned"
+[[ -n "${HOME:-}" && "$HOME" == /* && -d "$HOME" && ! -L "$HOME" ]] \
+    || die "HOME must be an absolute, existing, non-symlink directory"
+
+file_uid()  { stat -f '%u' -- "$1"; }
+file_mode() { stat -f '%Lp' -- "$1"; }
+
+# Group- or world-writable files and directories could be replaced by another
+# user between validation and use, and launchd rejects such agent plists.
+not_shared_writable() {
+    local mode
+    mode="$(file_mode "$1")" || return 1
+    [[ "$mode" =~ ^[0-7]+$ ]] || return 1
+    (( (8#$mode & 0022) == 0 ))
+}
+
+reject_unrepresentable() {
+    case "$2" in
+        *[[:cntrl:]]*) die "$1 contains a control character" ;;
+    esac
+}
+
+home_real="$(cd -- "$HOME" && pwd -P)" || die "could not resolve HOME"
+[[ "$(file_uid "$home_real")" == "$CURRENT_UID" ]] || die "HOME is not owned by the current user"
+reject_unrepresentable HOME "$home_real"
+
+agents_dir="$home_real/Library/LaunchAgents"
+plist_path="$agents_dir/${LABEL}.plist"
+log_path="$home_real/Library/Logs/Telltale/telltale-events.jsonl"
+state_path="$home_real/Library/Application Support/Telltale/telltale-state.json"
+domain="gui/${CURRENT_UID}"
+service="${domain}/${LABEL}"
+
+resolve_binary() {
+    local candidate="$BINARY" parent
+    if [[ -z "$candidate" ]]; then
+        candidate="$(command -v telltale 2>/dev/null)" \
+            || die "telltale is not on PATH; pass --binary with its absolute path"
+    fi
+    [[ "$candidate" == /* ]] || die "--binary must be an absolute path"
+    reject_unrepresentable "--binary" "$candidate"
+    [[ -f "$candidate" && ! -L "$candidate" && -x "$candidate" ]] \
+        || die "binary is not an executable regular file: ${candidate}"
+    parent="$(cd -- "$(dirname -- "$candidate")" && pwd -P)" \
+        || die "could not resolve the binary directory"
+    candidate="$parent/$(basename -- "$candidate")"
+    for path in "$candidate" "$parent"; do
+        case "$(file_uid "$path")" in
+            "$CURRENT_UID"|0) ;;
+            *) die "binary path is owned by another user: ${path}" ;;
+        esac
+        not_shared_writable "$path" || die "binary path is group- or world-writable: ${path}"
+    done
+    BINARY="$candidate"
+}
+
+xml_escape() {
+    local value="$1"
+    value="${value//&/&amp;}"
+    value="${value//</&lt;}"
+    value="${value//>/&gt;}"
+    printf '%s' "$value"
+}
+
+render_plist() {
+    local binary home log state
+    binary="$(xml_escape "$BINARY")"
+    home="$(xml_escape "$home_real")"
+    log="$(xml_escape "$log_path")"
+    state="$(xml_escape "$state_path")"
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${LABEL}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${binary}</string>
+		<string>scan</string>
+		<string>--once</string>
+		<string>--emit-activity</string>
+		<string>--root</string>
+		<string>${home}</string>
+		<string>--path-profile</string>
+		<string>user</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TELLTALE_LOG_PATH</key>
+		<string>${log}</string>
+		<key>TELLTALE_STATE_PATH</key>
+		<string>${state}</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>${home}</string>
+	<key>StartInterval</key>
+	<integer>${SCAN_INTERVAL_SECONDS}</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>
+EOF
+}
+
+job_loaded() {
+    launchctl print "$service" >/dev/null 2>&1
+}
+
+wait_until_unloaded() {
+    local attempts=0
+    while job_loaded; do
+        attempts=$((attempts + 1))
+        [[ "$attempts" -le 10 ]] || return 1
+        sleep 0.5
+    done
+}
+
+bootout_job() {
+    if job_loaded; then
+        launchctl bootout "$service" >/dev/null 2>&1 || true
+        wait_until_unloaded || die "could not boot ${LABEL} out of ${domain}"
+    fi
+}
+
+# The plist file name is this script's; its content is only replaced or
+# removed when it is a regular file owned by the user that declares our Label.
+existing_plist_is_ours() {
+    [[ -e "$plist_path" || -L "$plist_path" ]] || return 1
+    [[ -f "$plist_path" && ! -L "$plist_path" ]] \
+        || die "refusing non-regular or symlink plist: ${plist_path}"
+    [[ "$(file_uid "$plist_path")" == "$CURRENT_UID" ]] \
+        || die "refusing plist owned by another user: ${plist_path}"
+    local existing_label
+    existing_label="$(plutil -extract Label raw -o - "$plist_path" 2>/dev/null)" \
+        || die "refusing unreadable or malformed plist: ${plist_path}"
+    [[ "$existing_label" == "$LABEL" ]] \
+        || die "refusing plist whose Label is not ${LABEL}: ${plist_path}"
+    return 0
+}
+
+ensure_agents_dir() {
+    local cursor
+    for cursor in "$home_real/Library" "$agents_dir"; do
+        if [[ -e "$cursor" || -L "$cursor" ]]; then
+            [[ -d "$cursor" && ! -L "$cursor" ]] || die "refusing non-directory or symlink: ${cursor}"
+        else
+            mkdir -m 0755 -- "$cursor"
+        fi
+        [[ "$(file_uid "$cursor")" == "$CURRENT_UID" ]] || die "directory is not owned by the current user: ${cursor}"
+        not_shared_writable "$cursor" || die "directory is group- or world-writable: ${cursor}"
+    done
+}
+
+smoke_binary() {
+    local version
+    version="$("$BINARY" --version 2>/dev/null)" || die "binary failed --version: ${BINARY}"
+    [[ "$version" == "telltale "* ]] || die "binary does not identify as telltale: ${BINARY}"
+    "$BINARY" rules validate --no-local-config >/dev/null 2>&1 \
+        || die "bundled rule validation failed for ${BINARY}"
+    printf '%s\n' "$version"
+}
+
+command_plist() {
+    resolve_binary
+    render_plist
+}
+
+candidate=""
+backup=""
+remove_install_temporaries() {
+    [[ -z "$candidate" ]] || rm -f -- "$candidate"
+    [[ -z "$backup" ]] || rm -f -- "$backup"
+}
+
+command_install() {
+    local version was_loaded=0
+    resolve_binary
+    version="$(smoke_binary)"
+    ensure_agents_dir
+    trap remove_install_temporaries EXIT
+    if existing_plist_is_ours; then
+        backup="$(mktemp "${agents_dir}/.${LABEL}.previous.XXXXXX")"
+        cp -p -- "$plist_path" "$backup"
+    fi
+    candidate="$(mktemp "${agents_dir}/.${LABEL}.new.XXXXXX")"
+    render_plist > "$candidate"
+    chmod 0644 "$candidate"
+    plutil -lint -s "$candidate" >/dev/null || die "generated plist failed plutil -lint"
+
+    job_loaded && was_loaded=1
+    bootout_job
+    mv -f -- "$candidate" "$plist_path"
+    # A persisted `launchctl disable` override would make bootstrap fail.
+    launchctl enable "$service" >/dev/null 2>&1 || true
+    if ! launchctl bootstrap "$domain" "$plist_path" || ! job_loaded; then
+        error "could not bootstrap ${LABEL} into ${domain} (is this user logged in to the GUI?)"
+        bootout_job
+        if [[ -n "$backup" ]]; then
+            mv -f -- "$backup" "$plist_path"
+            if [[ "$was_loaded" -eq 1 ]]; then
+                launchctl bootstrap "$domain" "$plist_path" >/dev/null 2>&1 \
+                    || error "previous plist was restored but could not be reloaded"
+            fi
+            error "restored the previous plist"
+        else
+            rm -f -- "$plist_path"
+        fi
+        exit 1
+    fi
+    info "installed LaunchAgent ${LABEL} for ${version}"
+    info "  plist: ${plist_path}"
+    info "  binary: ${BINARY}"
+    info "  every ${SCAN_INTERVAL_SECONDS}s and at load; telemetry: ${log_path}"
+    info "  check with: $0 status --label ${LABEL}"
+}
+
+command_uninstall() {
+    local present=0
+    existing_plist_is_ours && present=1
+    bootout_job
+    if [[ "$present" -eq 1 ]]; then
+        rm -f -- "$plist_path"
+        info "removed LaunchAgent ${LABEL} (${plist_path})"
+    else
+        info "LaunchAgent ${LABEL} was not installed"
+    fi
+}
+
+command_status() {
+    local present=no loaded=no details
+    if [[ -e "$plist_path" || -L "$plist_path" ]]; then
+        present=yes
+    fi
+    if details="$(launchctl print "$service" 2>/dev/null)"; then
+        loaded=yes
+    fi
+    printf 'label: %s\nplist: %s (%s)\nloaded: %s\n' "$LABEL" "$plist_path" \
+        "$([[ "$present" == yes ]] && printf present || printf absent)" "$loaded"
+    if [[ "$loaded" == yes ]]; then
+        printf '%s\n' "$details" | awk '
+            $1 == "state" || $1 == "program" || $1 == "runs" ||
+            ($1 == "last" && $2 == "exit") || ($1 == "run" && $2 == "interval") {
+                sub(/^[ \t]+/, ""); print
+            }'
+    fi
+    [[ "$present" == yes && "$loaded" == yes ]] || exit 3
+}
+
+case "$COMMAND" in
+    install) command_install ;;
+    uninstall) command_uninstall ;;
+    status) command_status ;;
+    plist) command_plist ;;
+esac
