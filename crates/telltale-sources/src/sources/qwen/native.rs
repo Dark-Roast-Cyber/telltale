@@ -21,11 +21,15 @@ pub(crate) enum QwenContentBlock {
     },
     ToolResult {
         tool_call_id: Option<String>,
+        name: Option<String>,
         result: Option<Value>,
         result_present: bool,
         is_error: Option<bool>,
         is_error_present: bool,
     },
+    /// A Gemini `thought` part or an inline/file media part: it carries no
+    /// text or tool fact, so projection drops it instead of rejecting the record.
+    Ignored,
     Unknown,
 }
 
@@ -88,8 +92,11 @@ pub(crate) fn extract_qwen_native_records_with_limits(
         let discriminator = qwen_discriminator(&value).map(ToOwned::to_owned);
         let ownership = canonical_session_id(&value);
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let blocks =
-            content_blocks(&value).map(|blocks| blocks.iter().map(qwen_content_block).collect());
+        let blocks = content_blocks(&value)
+            .map(|blocks| blocks.iter().map(qwen_content_block).collect())
+            .or_else(|| {
+                gemini_parts(&value).map(|parts| parts.iter().map(gemini_part_block).collect())
+            });
         let tool_calls = qwen_tool_calls(&value);
         let tool = qwen_tool_fields(&value);
         let role = qwen_role(&value);
@@ -175,6 +182,11 @@ fn qwen_accounting_kind(
     tool_calls: &[QwenToolFields],
     tool: &QwenToolFields,
 ) -> RecordKind {
+    // A `system` ChatRecord is an append-only session event (compression
+    // checkpoint, telemetry, slash command, ...), not a turn.
+    if discriminator == Some("system") {
+        return RecordKind::Other;
+    }
     let has_tool_use = blocks.as_ref().is_some_and(|blocks| {
         blocks
             .iter()
@@ -294,6 +306,7 @@ pub(crate) fn is_known_qwen_discriminator(kind: &str) -> bool {
             | "tool_result"
             | "tool"
             | "session_meta"
+            | "system"
     )
 }
 
@@ -379,6 +392,7 @@ fn qwen_content_block(value: &Value) -> QwenContentBlock {
                 .cloned();
             QwenContentBlock::ToolResult {
                 tool_call_id: qwen_result_call_id_object(object),
+                name: None,
                 result_present: result.is_some(),
                 result,
                 is_error: object.get("is_error").and_then(Value::as_bool),
@@ -387,6 +401,68 @@ fn qwen_content_block(value: &Value) -> QwenContentBlock {
         }
         _ => QwenContentBlock::Unknown,
     }
+}
+
+/// Gemini `Content.parts` of a current ChatRecord (`message: {role, parts}`).
+/// Read only when the record has no `content` array.
+fn gemini_parts(value: &Value) -> Option<&Vec<Value>> {
+    qwen_selected_envelope(value)?
+        .value
+        .get("message")
+        .filter(|message| message.is_object())?
+        .get("parts")?
+        .as_array()
+}
+
+/// One Gemini `Part`. A part has no `type`; its kind is the one data field it
+/// carries. A part with none of the known fields is `Unknown`, never guessed.
+fn gemini_part_block(value: &Value) -> QwenContentBlock {
+    let Some(object) = value.as_object() else {
+        return QwenContentBlock::Unknown;
+    };
+    let string = |object: &serde_json::Map<String, Value>, key: &str| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    };
+    if object.get("thought").and_then(Value::as_bool) == Some(true) {
+        return QwenContentBlock::Ignored;
+    }
+    if let Some(call) = object.get("functionCall") {
+        let Some(call) = call.as_object() else {
+            return QwenContentBlock::Unknown;
+        };
+        return QwenContentBlock::ToolUse {
+            call_id: string(call, "id"),
+            name: string(call, "name"),
+            input: call.get("args").cloned(),
+            input_present: call.contains_key("args"),
+        };
+    }
+    if let Some(response) = object.get("functionResponse") {
+        let Some(response) = response.as_object() else {
+            return QwenContentBlock::Unknown;
+        };
+        let result = response.get("response").cloned();
+        return QwenContentBlock::ToolResult {
+            tool_call_id: string(response, "id"),
+            name: string(response, "name"),
+            result_present: result.is_some(),
+            result,
+            is_error: None,
+            is_error_present: false,
+        };
+    }
+    if object.contains_key("text") {
+        return QwenContentBlock::Text {
+            text: string(object, "text"),
+        };
+    }
+    if object.contains_key("inlineData") || object.contains_key("fileData") {
+        return QwenContentBlock::Ignored;
+    }
+    QwenContentBlock::Unknown
 }
 
 fn qwen_tool_calls(value: &Value) -> Vec<QwenToolFields> {

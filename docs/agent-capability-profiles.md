@@ -72,8 +72,8 @@ Source: `qwen.projects` (JSONL).
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| User and assistant messages | Full | Role-based records are parsed. |
-| Tool calls and results | Full | Tool names, arguments, and result content are parsed. |
+| User and assistant messages | Full | Role-based records are parsed, including Gemini `parts[].text`. Thought and media parts are dropped. `system` session events are counted, not projected. |
+| Tool calls and results | Full | Tool names, arguments, and result content are parsed, including Gemini `functionCall` and `functionResponse` parts correlated on their `id`. |
 | Model, provider, agent | Full | Preserved when reported. |
 | Workspace | Absent | Not available. |
 | Timestamp | Partial | Present on some records. |

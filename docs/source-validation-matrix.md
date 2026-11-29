@@ -35,7 +35,7 @@ ToolExecution **Unknown**.
 | Codex | `codex.headless_sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Same as `codex.sessions` |
 | Claude Code | `claude.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Workspace, process ID and exit code absent; timestamps and call ID/error state/parts conditional |
 | OpenClaw | `openclaw.agents` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing JSONL fixtures only; default SQLite-store compatibility deferred beyond 0.7 | Current runtime transcripts not discovered; workspace, process ID and exit code absent; ToolExecution unknown |
-| Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing fixtures only; current-format compatibility deferred beyond 0.7 | Known v0.25.1 text/tool/system gaps; workspace, process ID and exit code absent; ToolExecution unknown |
+| Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed, including synthetic v0.25.1 ChatRecord cases; no live-store validation | Workspace, process ID and exit code absent; Gemini thought and media parts dropped; function responses carry no error flag; ToolExecution unknown |
 | OpenCode | `opencode.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation (legacy schema); bounded v2.0.28 shell-stage acquisition live-validated; v2 routine drain and full `--history all` pass live-validated after the request-side contribution fix, with oversized rows quarantined | Workspace conditional; process ID absent; exit code only for v2 shell commands and settled v2 `shell` tool calls; v2 tool-entry ToolExecution stays Unknown even when `executed: true` or a settled `shell` tool call emits an execution stage; v2 user shell commands report Supported; call ID/error state/parts conditional |
 | Copilot | `copilot.process_log` | ✅ project-local; ⚠️ CLI home | ✅ existing format | ✅ | ✅ | ⚠️ | ✅ | — | ✅ Existing-format fixtures + historical bounded project-local live validation; v1.0.96 default logs unqualified | Home/COPILOT_HOME discovery blocked on current default-level format evidence; events.jsonl and session-store.db not acquired; UC-001 capability-indeterminate: UserContext unsupported; content parts absent; tool results conditional; ToolExecution unknown |
 | Pi | `pi.sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed (session format v3, `@earendil-works/pi-coding-agent` 1.5.x); bounded live dry-run only | Workspace, agent and process ID absent; exit code only for user `!` commands; ToolExecution unknown; an `edit` whose nested `edits` text exceeds 4 KB is quarantined; [v2 action records only](../crates/telltale/src/action_record/tests.rs); `PI_CODING_AGENT_DIR`/`PI_CODING_AGENT_SESSION_DIR` relocation not discovered |
@@ -58,19 +58,20 @@ deferral neither retires the identity nor changes other sources' gates.
 
 ### Qwen Code compatibility boundary
 
-The Qwen row's fixture checks describe existing synthetic adapter/conformance
-coverage, not compatibility with current Qwen Code releases. At the pinned
-v0.25.1 revision, the [plain-turn case](../tests/upstream_formats/cases/qwen/text-turn.json)
-loses both messages' text; the [function-call/response case](../tests/upstream_formats/cases/qwen/function-call-parts.json)
-and [system-record case](../tests/upstream_formats/cases/qwen/system-record.json)
-reject acquisition. Those cases remain `known_gap`, not passing support claims.
+Qwen Code v0.25.1 ChatRecord lines carry a Gemini `Content` message
+(`role` and `parts`). The adapter reads `parts[].text` as message text,
+`functionCall` parts as tool requests and `functionResponse` parts as tool
+results, correlated on the part `id`. `thought` and inline or file media parts
+carry no text or tool fact and are dropped; any other part kind fails the
+source rather than being guessed. `type: system` records are session events:
+they are counted and not projected. The
+[plain-turn](../tests/upstream_formats/cases/qwen/text-turn.json),
+[function-call/response](../tests/upstream_formats/cases/qwen/function-call-parts.json)
+and [system-record](../tests/upstream_formats/cases/qwen/system-record.json)
+cases are `supported`.
 
-Current-format repair and live-store qualification are deferred beyond 0.7 under
-the 0.7 release scope decision.
-The adapter remains registered and its existing conformance checks remain
-required. Qwen live-store use is unqualified/experimental; no current-format
-compatibility claim is made. This deferral does not retire the identity or change
-other sources' coverage gates.
+These are synthetic cases built from the pinned upstream code. Qwen live-store
+use is not validated.
 
 ## Coverage Gates
 

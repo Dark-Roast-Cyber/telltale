@@ -6,6 +6,11 @@
 
 ## Unreleased
 
+- Qwen Code: current ChatRecord lines are read. Gemini `parts[].text`
+  reaches message content, `functionCall`/`functionResponse` parts become a
+  correlated tool request and result, and `type: system` records no longer
+  reject the session file.
+
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
   raw paths or record text. `telltale hooks check --json` returns the same

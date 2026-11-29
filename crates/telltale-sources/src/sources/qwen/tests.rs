@@ -754,3 +754,155 @@ fn qwen_unknown_canonical_inputs_fail_privately() {
     assert_eq!(error.code(), "unknown_content_block");
     assert!(!error.to_string().contains("synthetic payload"));
 }
+
+/// Qwen Code v0.25.1 ChatRecord lines (`chatRecordingService.ts` at
+/// c1a8218f): `message` is a Gemini `Content` with `role` and `parts`.
+fn write_chat_records(name: &str, records: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join(name);
+    fs::write(&path, records.join("\n")).unwrap();
+    (directory, path)
+}
+
+fn text_parts(observation: &telltale_schema::observation::CanonicalObservationV2) -> Vec<String> {
+    let ObservationBody::Message(message) = observation.body() else {
+        panic!("expected a message observation")
+    };
+    message
+        .content_parts()
+        .iter()
+        .filter(|part| part.kind() == ContentPartKind::Text)
+        .map(|part| match part.value() {
+            JsonValue::String(text) => text.clone(),
+            other => panic!("text part is not a string: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn qwen_gemini_text_parts_reach_message_content() {
+    let (_directory, path) = write_chat_records(
+        "text-parts.jsonl",
+        &[
+            r#"{"uuid":"u1","parentUuid":null,"sessionId":"s-parts","timestamp":"2026-10-13T00:00:01.000Z","type":"user","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"text":"List the synthetic workspace."}]}}"#,
+            r#"{"uuid":"a2","parentUuid":"u1","sessionId":"s-parts","timestamp":"2026-10-13T00:00:02.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","model":"synthetic-model","message":{"role":"model","parts":[{"text":"Thinking about it.","thought":true},{"text":"The workspace has a README."},{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}"#,
+        ],
+    );
+    let observations = project(path);
+    assert_eq!(observations.len(), 2);
+    let ObservationBody::Message(user) = observations[0].body() else {
+        panic!("expected user message")
+    };
+    assert_eq!(user.role(), Some(MessageRole::User));
+    assert_eq!(
+        text_parts(&observations[0]),
+        ["List the synthetic workspace."]
+    );
+    let ObservationBody::Message(assistant) = observations[1].body() else {
+        panic!("expected assistant message")
+    };
+    assert_eq!(assistant.role(), Some(MessageRole::Assistant));
+    // The thought part and the media part carry no text fact and are dropped.
+    assert_eq!(assistant.content_parts().len(), 1);
+    assert_eq!(
+        text_parts(&observations[1]),
+        ["The workspace has a README."]
+    );
+    assert_eq!(observations[1].session_id().unwrap().value(), "s-parts");
+}
+
+#[test]
+fn qwen_function_call_and_response_parts_correlate_on_call_id() {
+    let (_directory, path) = write_chat_records(
+        "function-parts.jsonl",
+        &[
+            r#"{"uuid":"a2","parentUuid":null,"sessionId":"s-tools","timestamp":"2026-10-13T00:00:02.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","model":"synthetic-model","message":{"role":"model","parts":[{"functionCall":{"id":"call-1","name":"run_shell_command","args":{"command":"ls /synthetic/work"}}}]}}"#,
+            r#"{"uuid":"t3","parentUuid":"a2","sessionId":"s-tools","timestamp":"2026-10-13T00:00:03.000Z","type":"tool_result","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"functionResponse":{"id":"call-1","name":"run_shell_command","response":{"output":"README.md"}}}]}}"#,
+        ],
+    );
+    let source = qwen_source(path.clone());
+    let native = super::native::extract_qwen_native_records(&source).unwrap();
+    assert_eq!(
+        native
+            .iter()
+            .map(|record| record.accounting_kind())
+            .collect::<Vec<_>>(),
+        [
+            telltale_schema::record::RecordKind::ToolCall,
+            telltale_schema::record::RecordKind::ToolResult
+        ]
+    );
+
+    let observations = project(path);
+    let tools = observations
+        .iter()
+        .filter(|observation| observation.kind() == ObservationFamily::Tool)
+        .collect::<Vec<_>>();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].stage(), ObservationStage::ToolRequested);
+    assert_eq!(tools[1].stage(), ObservationStage::ToolResultReturned);
+    for tool in &tools {
+        assert_eq!(tool.correlation().call_id().unwrap().value(), "call-1");
+        let ObservationBody::Tool(body) = tool.body() else {
+            panic!("expected tool body")
+        };
+        assert_eq!(body.name(), Some("run_shell_command"));
+    }
+    assert_eq!(
+        tools[0].facets()["command.text"].value(),
+        &JsonValue::string("ls /synthetic/work")
+    );
+    let ObservationBody::Tool(result) = tools[1].body() else {
+        panic!("expected tool result")
+    };
+    assert!(result.result().is_some());
+    // The tool_result record is a tool fact only, not a user message.
+    assert!(
+        observations
+            .iter()
+            .filter(|observation| observation.kind() == ObservationFamily::Message)
+            .all(|observation| observation.source().source_sequence() == Some(0))
+    );
+}
+
+#[test]
+fn qwen_system_records_are_accounted_without_rejecting_the_file() {
+    let (_directory, path) = write_chat_records(
+        "system-records.jsonl",
+        &[
+            r#"{"uuid":"u1","parentUuid":null,"sessionId":"s-system","timestamp":"2026-10-13T00:00:01.000Z","type":"user","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"text":"Hello."}]}}"#,
+            r#"{"uuid":"s2","parentUuid":"u1","sessionId":"s-system","timestamp":"2026-10-13T00:00:02.000Z","type":"system","subtype":"ui_telemetry","cwd":"/synthetic/work","version":"0.25.1","systemPayload":{"uiEvent":{"event.name":"synthetic"}}}"#,
+            r#"{"uuid":"s3","parentUuid":"u1","sessionId":"s-system","timestamp":"2026-10-13T00:00:03.000Z","type":"system","subtype":"chat_compression","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"futurePart":{}}]}}"#,
+        ],
+    );
+    let source = qwen_source(path.clone());
+    let native = super::native::extract_qwen_native_records(&source).unwrap();
+    assert_eq!(
+        native[1].accounting_kind(),
+        telltale_schema::record::RecordKind::Other
+    );
+    assert_eq!(
+        native[2].accounting_kind(),
+        telltale_schema::record::RecordKind::Other
+    );
+    let observations = project(path);
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].source().source_sequence(), Some(0));
+}
+
+#[test]
+fn qwen_unknown_gemini_part_fails_without_guessing() {
+    let (_directory, path) = write_chat_records(
+        "unknown-part.jsonl",
+        &[
+            r#"{"uuid":"a1","parentUuid":null,"sessionId":"s-unknown","timestamp":"2026-10-13T00:00:01.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"model","parts":[{"executableCode":{"code":"synthetic payload"}}]}}"#,
+        ],
+    );
+    let error = super::canonical::project_qwen_native_records(
+        &super::native::extract_qwen_native_records(&qwen_source(path)).unwrap(),
+        &super::canonical::QwenCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
+    )
+    .expect_err("an unknown Gemini part must fail canonical mapping");
+    assert_eq!(error.code(), "unknown_content_block");
+    assert!(!error.to_string().contains("synthetic payload"));
+}

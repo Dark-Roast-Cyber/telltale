@@ -4,7 +4,7 @@
   "upstream": [
     "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/services/chatRecordingService.ts#L355-L470"
   ],
-  "status": "known_gap",
+  "status": "supported",
   "acquire": {
     "source_id": "qwen.projects",
     "jsonl": [
@@ -13,8 +13,9 @@
     ]
   },
   "expect": {
-    "observations": 2,
-    "empty_messages": 2
-  },
-  "note": "Both turns are read, but the adapter drops the Gemini message.parts text, so both message observations carry no content and detection sees no prompt or reply text."
+    "min_observations": 2,
+    "min_families": {
+      "message": 2
+    }
+  }
 }

@@ -123,7 +123,11 @@ fn project_record(
         ));
     }
 
-    if record.discriminator.as_deref() == Some("session_meta") {
+    // Session metadata and `system` session events are accounted, never projected.
+    if matches!(
+        record.discriminator.as_deref(),
+        Some("session_meta" | "system")
+    ) {
         return Ok(());
     }
 
@@ -299,7 +303,10 @@ fn build_message_body(
             )?);
         }
     } else {
-        for block in blocks {
+        for block in blocks
+            .iter()
+            .filter(|block| !matches!(block, QwenContentBlock::Ignored))
+        {
             body = body.with_content_part(content_part(block)?);
         }
     }
@@ -395,6 +402,7 @@ fn content_part(block: &QwenContentBlock) -> Result<ContentPart, QwenCanonicalEr
             result_present,
             is_error,
             is_error_present,
+            ..
         } => {
             if *is_error_present && is_error.is_none() {
                 return Err(mapping(
@@ -420,7 +428,7 @@ fn content_part(block: &QwenContentBlock) -> Result<ContentPart, QwenCanonicalEr
                 JsonValue::object(fields)?,
             ))
         }
-        QwenContentBlock::Unknown => Err(mapping(
+        QwenContentBlock::Ignored | QwenContentBlock::Unknown => Err(mapping(
             "unknown_content_block",
             "Qwen content block type is not supported",
         )),
@@ -448,12 +456,14 @@ fn block_tool(
         ))),
         QwenContentBlock::ToolResult {
             tool_call_id,
+            name,
             result,
             result_present,
             is_error,
             is_error_present,
         } => Ok(Some((
             QwenToolFields {
+                name: name.clone(),
                 call_id: tool_call_id.clone(),
                 result: result.clone(),
                 result_present: *result_present,
@@ -463,7 +473,7 @@ fn block_tool(
             },
             ObservationStage::ToolResultReturned,
         ))),
-        QwenContentBlock::Text { .. } => Ok(None),
+        QwenContentBlock::Text { .. } | QwenContentBlock::Ignored => Ok(None),
         QwenContentBlock::Unknown => Err(mapping(
             "unknown_content_block",
             "Qwen content block type is not supported",

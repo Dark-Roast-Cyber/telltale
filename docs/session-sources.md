@@ -497,6 +497,10 @@ Qwen adapter notes:
 - `qwen.projects` uses source-owned modeled JSONL extraction with metadata
   context, tool-call/result classification, and terminal schema/unknown
   boundaries. It is not a generic JSONL fallback.
+- Current ChatRecord lines (v0.25.1) hold a Gemini `Content` message:
+  `parts[].text` is message text, `functionCall` and `functionResponse` parts
+  are a tool request and result correlated on their `id`, and `thought` and
+  media parts are dropped. `type: system` records are counted, not projected.
 
 Pi adapter notes:
 
