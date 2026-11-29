@@ -537,9 +537,12 @@ const GRAMMAR_KEYS: &[&str] = &[
     "\\'{K}access token\\'",
     "Authorization",
     "\"Authorization\"",
+    "\\x22{K}db password\\x22",
+    "\\\\\\\"{K}secret token\\\\\\\"",
 ];
 /// Whitespace the scanner skips between a key and its separator, and
-/// between the separator and the value; newlines and escapes included.
+/// between the separator and the value; newlines, Unicode whitespace and
+/// escapes included.
 const GRAMMAR_GAPS: &[&str] = &[
     "",
     " ",
@@ -550,17 +553,25 @@ const GRAMMAR_GAPS: &[&str] = &[
     "\\x20",
     "\n\\u0020",
     "\n\\x20\n",
+    "\u{a0}",
+    "\u{2028}",
+    " \u{3000}\n",
 ];
 /// Separators; none is an assignment only after a flag and whitespace.
 const GRAMMAR_SEPARATORS: &[&str] = &["=", ":", "\\x3d", "\\u003a", ""];
-/// Value forms; `{V}` is filler inside a value.
+/// Value forms, closed and unclosed; `{V}` is filler inside a value.
 const GRAMMAR_VALUES: &[&str] = &[
     "{M}",
     "\"{M}{V} {N}\"",
     "'{M}{V} {N}'",
     "\\\"{M}{V} {N}\\\"",
     "|\n    {M}{V}\n    {N}",
+    ">\n    {M}{V}\n    {N}",
     "Bearer {M}{V} {N}",
+    "\\x22{M}{V} {N}\\x22",
+    "\\\\\\\"{M}{V} {N}\\\\\\\"",
+    "\"{M}{V} {N}",
+    "\\\"{M}{V} {N}",
 ];
 
 /// A tiny deterministic generator for the grammar differential.
@@ -639,7 +650,8 @@ fn grammar_accepts(key: usize, before: usize, separator: usize, value: usize) ->
     // An authorization key's value is the rest of its line, `Bearer` and
     // all; no other key reads past `Bearer`, and it reads no block.
     let authorization = key.contains("Authorization");
-    if (authorization && value.starts_with('|')) || (!authorization && value.starts_with("Bearer"))
+    if (authorization && value.starts_with(['|', '>']))
+        || (!authorization && value.starts_with("Bearer"))
     {
         return false;
     }
@@ -670,6 +682,22 @@ fn grammar_generated_assignments_stay_hidden_across_cuts() {
                         }
                     }
                 }
+            }
+        }
+    }
+    // Every pair of gaps before and after the separator against every key,
+    // with an accepted separator and value drawn from the seed.
+    for before in 0..GRAMMAR_GAPS.len() {
+        for after in 0..GRAMMAR_GAPS.len() {
+            for key in 0..GRAMMAR_KEYS.len() {
+                let (separator, value) = loop {
+                    let separator = rng.below(GRAMMAR_SEPARATORS.len());
+                    let value = rng.below(GRAMMAR_VALUES.len());
+                    if grammar_accepts(key, before, separator, value) {
+                        break (separator, value);
+                    }
+                };
+                cases.push([key, before, separator, after, value]);
             }
         }
     }
