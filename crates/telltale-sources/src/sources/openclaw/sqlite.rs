@@ -61,10 +61,11 @@ struct Row {
 pub(crate) fn extract_openclaw_sqlite_records(
     source: &Source,
 ) -> Result<OpenClawSqliteRead, SourceReadError> {
-    let mut connection = Connection::open_with_flags(
-        &source.path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
+    // Opened like the OpenCode scan reader: discovery has already resolved
+    // the path without following links. SQLITE_OPEN_NOFOLLOW would also
+    // refuse a symlink anywhere in the path (such as macOS /var).
+    let mut connection =
+        Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source)?;
