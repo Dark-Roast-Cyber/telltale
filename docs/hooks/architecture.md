@@ -31,10 +31,11 @@ and not a sandbox. It is one enforcement point among several; see the
    │ 3. append the pending call as a native Claude Code `tool_use` line     │
    │    with a unique, strictly increasing source time                      │
    │ 4. engine.rs: write window -> Telltale scan_sources_detailed           │
-   │    -> ActionRecordV1 anchored at the pending call's source time        │
+   │    -> action records (v1, or v2 where v1 cannot name the client)       │
+   │       anchored at the pending call's source time                       │
    │ 5. policy.rs: action score + session ledger -> allow | ask | deny      │
    │ 6. journal the attempt, remember the decision, save state              │
-   │ 7. telemetry.rs: decision envelope {host fields + ActionRecordV1[]}    │
+   │ 7. telemetry.rs: decision envelope {host fields + action records[]}    │
    │ Post events: journal result, evaluate result, settle outcome           │
    └────────────────────────────────────────────────────────────────────────┘
 ```

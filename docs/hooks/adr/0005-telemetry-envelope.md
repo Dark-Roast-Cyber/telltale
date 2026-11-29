@@ -183,3 +183,23 @@ have been lost. The feed resumes at the oldest available position and may
 return records the caller has handled before.
 A fallback append that lands in a just-archived file can be missed by a feed
 that has already moved past that generation.
+
+## Addendum (2026-11-29): action record versions
+
+`telltale[].record` holds one of two versions: an `ActionRecordV1` for a
+client that v1 can name, and an `ActionRecordV2` (`telltale.action.v2`) for
+any other client. v1 is frozen with six clients, so a later client such as
+`pi` has only v2 records. Each client therefore has one version. The strict
+reader rejects a v2 record for a client v1 can name, a v1 record for a client
+it cannot name, and any other `schema`. A v2 record carries its own
+`destinations`, and these must equal the entry's `destinations`, so a
+consumer can read the facts from the entry for either version.
+
+The fields the envelope reads are the same in both versions and mean the
+same: `client`, `source_id`, `semantic_identity`, `stage`, `occurred_at`,
+`promotion_score`, `rule_ids`, `categories` and `canonical_findings`. The
+delivery key of an action is also the same in both. Before this change,
+Hooks scored and recorded only v1 records. A harness whose client v1 cannot
+name then got no records, and its calls were never scored. Records of the
+v1 clients are unchanged. A consumer that accepted only `telltale.action.v1`
+now rejects a Pi envelope; it reads the others as before.

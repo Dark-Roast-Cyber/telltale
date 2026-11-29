@@ -1,5 +1,6 @@
 //! Telltale integration through the supported embedding facade only
-//! (`Pipeline::scan_sources_detailed`, `SourceScan`, `ActionRecordV1`).
+//! (`Pipeline::scan_sources_detailed`, `SourceScan`, `ActionRecordV1` and
+//! `ActionRecordV2`).
 //!
 //! Telltale has no API for evaluating a single pending action, so the hook
 //! writes a bounded window of JSONL in Claude Code's record encoding (history
@@ -24,6 +25,7 @@ use crate::hooks::config::{Grants, HOST_RULE_CATEGORY, HOST_RULE_ID_PREFIX, Rule
 use crate::hooks::harness::{Harness, HostRules};
 use crate::hooks::journal::Line;
 use crate::hooks::telemetry::TelltaleAction;
+use telltale_schema::hooks_record::HooksActionRecord;
 
 /// The shared host-owned Rule v2 template (name, content): detections of an
 /// agent disabling hooks, for every harness. A template writes the pattern
@@ -268,7 +270,7 @@ impl Evaluation {
     pub fn action_score(&self) -> u64 {
         self.focus_records
             .iter()
-            .map(|action| action.record.promotion_score)
+            .map(|action| action.record.promotion_score())
             .max()
             .unwrap_or(0)
     }
@@ -277,7 +279,7 @@ impl Evaluation {
         let mut ids: Vec<String> = self
             .focus_records
             .iter()
-            .flat_map(|action| action.record.rule_ids.iter().cloned())
+            .flat_map(|action| action.record.rule_ids().iter().cloned())
             .collect();
         ids.sort();
         ids.dedup();
@@ -288,7 +290,7 @@ impl Evaluation {
         let mut categories: Vec<String> = self
             .focus_records
             .iter()
-            .flat_map(|action| action.record.categories.iter().cloned())
+            .flat_map(|action| action.record.categories().iter().cloned())
             .collect();
         categories.sort();
         categories.dedup();
@@ -856,19 +858,25 @@ fn evaluation_of(scan: &SourceScan, focus: &[Focus], scan_ms: u64) -> Evaluation
         .collect();
     let focus_quarantine = quarantined.first().map(|code| (*code).to_owned());
 
-    // One record per action finding, in the same order.
-    let actions = scan
-        .action_records()
+    // One record per action finding, in the same order: v1 where v1 names
+    // the client, v2 otherwise (`HooksActionRecord`).
+    let records: Vec<HooksActionRecord> = if HooksActionRecord::uses_v1(scan.source.client) {
+        let records = scan.action_records().into_iter();
+        records.map(HooksActionRecord::V1).collect()
+    } else {
+        let records = scan.action_records_v2().into_iter();
+        records.map(HooksActionRecord::V2).collect()
+    };
+    let actions = records
         .into_iter()
         .zip(&scan.action_findings)
         .map(|(record, finding)| TelltaleAction::new(record, finding.destination_facts().cloned()));
     let (focus_records, others): (Vec<_>, Vec<_>) = actions.partition(|action| {
         focus.iter().any(|f| {
-            action.record.stage == f.stage
+            action.record.stage() == f.stage
                 && action
                     .record
-                    .occurred_at
-                    .as_deref()
+                    .occurred_at()
                     .is_some_and(|at| same_instant(at, &f.occurred_at))
         })
     });

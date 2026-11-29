@@ -184,6 +184,7 @@ fn with_array(pointer: &str, items: Vec<Value>) -> Value {
     value
 }
 
+mod action_versions;
 mod array_bounds;
 mod envelope_consistency;
 mod redaction;

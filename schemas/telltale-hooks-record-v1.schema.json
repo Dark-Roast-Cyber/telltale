@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Dark-Roast-Cyber/telltale/schemas/telltale-hooks-record-v1.schema.json",
   "title": "Telltale Hooks record v1",
-  "description": "Host envelope written once per hook observation, at most 16 MiB including the line feed, with at most 1024 items in each array (16 in an upload's `destinations`). Detection content is carried as unmodified Telltale ActionRecordV1 values. Native labels are at most 256 UTF-8 bytes, readable and sanitizer-stable, or a tth-esc- stand-in. See docs/hooks/adr/0005-telemetry-envelope.md.",
+  "description": "Host envelope written once per hook observation, at most 16 MiB including the line feed, with at most 1024 items in each array (16 in an upload's `destinations`). Detection content is carried as unmodified Telltale action records: ActionRecordV1, or ActionRecordV2 for a client v1 cannot name. Native labels are at most 256 UTF-8 bytes, readable and sanitizer-stable, or a tth-esc- stand-in. See docs/hooks/adr/0005-telemetry-envelope.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "record_id", "recorded_at", "kind", "producer", "harness", "session", "telltale"],
@@ -241,14 +241,14 @@
     "telltale": {
       "type": "array",
       "maxItems": 1024,
-      "description": "Telltale ActionRecordV1 values anchored at this observation, unmodified. They describe the evaluation encoding, which for non-Claude harnesses is the normalized form of the call (ADR 0002 addendum), so their `tool_name` and facets may differ from `action` (for example `Read` for Copilot `view`, or `Write` with a path for a patch). Their `client` and `source_id` are those of the call's harness (`claude`/`claude.hooks`, `codex`/`codex.hooks`, `copilot`/`copilot.hooks`).",
+      "description": "Telltale action records anchored at this observation, unmodified: ActionRecordV1 (`telltale.action.v1`) for a client v1 can name and ActionRecordV2 (`telltale.action.v2`) for any other client (for example `pi`), so each client has one encoding; a v2 record's `destinations` equal the entry's. They describe the evaluation encoding, which for non-Claude harnesses is the normalized form of the call (ADR 0002 addendum), so their `tool_name` and facets may differ from `action` (for example `Read` for Copilot `view`, or `Write` with a path for a patch). Their `client` and `source_id` are those of the call's harness (`claude`/`claude.hooks`, `codex`/`codex.hooks`, `copilot`/`copilot.hooks`, `pi`/`pi.hooks`).",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["delivery_key", "record"],
         "properties": {
           "delivery_key": { "type": "string" },
-          "record": { "type": "object", "properties": { "schema": { "const": "telltale.action.v1" } }, "required": ["schema"] },
+          "record": { "type": "object", "properties": { "schema": { "enum": ["telltale.action.v1", "telltale.action.v2"] } }, "required": ["schema"] },
           "destinations": {
             "type": "object",
             "additionalProperties": false,
