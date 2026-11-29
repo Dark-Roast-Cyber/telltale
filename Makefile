@@ -27,6 +27,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: version-consistency-check
 .PHONY: session-investigation-check
 .PHONY: hooks-plugin-check
+.PHONY: hooks-progress-update hooks-load-bench
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
 
 ## Check read-only session investigation using only synthetic source fixtures
@@ -201,18 +202,16 @@ upstream-formats-check:
 	cargo test $(CARGO_LOCKED) --quiet --test upstream_formats --test catalog
 	cargo test $(CARGO_LOCKED) --quiet -p telltale-discover --lib inventory::tests::tool_location_catalog_matches_inventory -- --exact
 
-## Regenerate source, rule, and tool-location catalogs
+## Regenerate docs/catalog from the source registry, the Rule v2 reader, and the discover inventory
 catalog-update:
 	TELLTALE_UPDATE_CATALOG=1 cargo test $(CARGO_LOCKED) --quiet --test catalog
 	TELLTALE_UPDATE_CATALOG=1 cargo test $(CARGO_LOCKED) --quiet -p telltale-discover --lib inventory::tests::tool_location_catalog_matches_inventory -- --exact
 
 ## Regenerate docs/hooks/progress.html from docs/hooks/harness-tracker.md
-.PHONY: hooks-progress-update
 hooks-progress-update:
 	TELLTALE_UPDATE_HOOKS_PROGRESS=1 cargo test $(CARGO_LOCKED) --quiet --test hooks_progress
 
 ## Time hooks under parallel load in a temporary hooks home (docs/hooks/architecture.md "Load benchmark")
-.PHONY: hooks-load-bench
 hooks-load-bench:
 	cargo build $(CARGO_LOCKED) --release --bin telltale
 	python3 scripts/hooks/load-bench.py --binary target/release/telltale $(ARGS)
@@ -244,7 +243,7 @@ public-push-review:
 	@staged="$$(git diff --cached --name-only)"; \
 	if [ -n "$$staged" ]; then printf '%s\n' "$$staged" | sed 's/^/  /'; else echo "  none"; fi
 	@echo ""
-	@echo "Before pushing public history, run make release-preflight."
+	@echo "Before tagging a release, run make release-preflight."
 
 ## Verify release context: clean tree, correct branch/remote, upstream alignment, staged paths
 release-context-check:
