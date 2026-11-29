@@ -16,7 +16,10 @@
 //!   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so it never joins a pipe someone else
 //!   created; when the name is taken it reports an evaluator already running
 //!   (if this user's evaluator answers there), waits a few seconds for a
-//!   retiring one to let go, or fails to bind. Every later instance is
+//!   retiring one to let go, or fails to bind. It withdraws the autostart
+//!   backoff after a busy wait only when the owner-only state dir holds a
+//!   fresh retiring marker, so a squatter keeping its pipe busy does not
+//!   make every hook build a pipeline. Every later instance is
 //!   checked like a client checks the pipe, so one created after the name
 //!   was lost to another process is refused too.
 //! - **Pipe ACL.** A protected DACL granting read and write to the current
@@ -784,6 +787,20 @@ fn bind(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
     }
 }
 
+/// [`bind`], and when the name stayed busy, withdraw the autostart backoff
+/// if, and only if, an evaluator here is retiring: a busy pipe cannot be
+/// inspected, and a squatter that keeps its own instance connected looks
+/// the same from outside.
+fn bind_or_back_off(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
+    let bound = bind(socket, state_dir);
+    if let Err(ServeError::Bind(error)) = &bound
+        && error.kind() == io::ErrorKind::ResourceBusy
+    {
+        daemon::release_autostart_if_retiring(state_dir);
+    }
+    bound
+}
+
 /// The pipe goes with this process's last handle to it. Nothing else can
 /// remove or replace it, so it is never orphaned, and there is nothing to
 /// clean up on termination; a terminated evaluator leaves its pid file.
@@ -819,17 +836,7 @@ pub fn serve(config: Config) -> Result<(), ServeError> {
     {
         let _ = std::env::set_current_dir(dir);
     }
-    let mut listener = match bind(&prepared.socket, &prepared.state_dir) {
-        Ok(listener) => listener,
-        Err(error) => {
-            // A retiring evaluator outlasted the wait: let the next hook try
-            // again rather than wait out the autostart backoff.
-            if matches!(&error, ServeError::Bind(io) if io.kind() == io::ErrorKind::ResourceBusy) {
-                daemon::release_autostart(&prepared.state_dir);
-            }
-            return Err(error);
-        }
-    };
+    let mut listener = bind_or_back_off(&prepared.socket, &prepared.state_dir)?;
     let shared = daemon::start(prepared, Endpoint);
     while let Some(pipe) = listener.accept(|| shared.is_retiring()) {
         daemon::dispatch(&shared, pipe);

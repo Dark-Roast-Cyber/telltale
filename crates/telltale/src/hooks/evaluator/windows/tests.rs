@@ -340,6 +340,7 @@ fn a_fingerprint_mismatch_retires_the_evaluator_and_its_pipe() {
     );
     // The connection thread marks it after answering.
     wait_for(|| server.shared.is_retiring());
+    wait_for(|| server.shared.retiring_marker().is_file());
     wait_for(|| server.stopped());
     assert_eq!(probe(&endpoint(dir.path())), Probe::NotRunning);
     assert!(!dir.path().join("state").exists(), "nothing recorded");
@@ -591,10 +592,24 @@ fn pipe_names_ignore_how_the_endpoint_is_spelled() {
     assert_ne!(name(r"C:\state2\evaluator.sock"), canonical);
 }
 
-/// A bind that fails because the name is held stays a bind error and does
-/// not claim an evaluator is running.
+/// `bind_or_back_off` on a name whose every instance stays busy: a bind
+/// error after the wait, never an evaluator reported running.
+fn assert_stays_busy(dir: &Path) {
+    let start = Instant::now();
+    match bind_or_back_off(&endpoint(dir), dir) {
+        Err(ServeError::Bind(error)) => {
+            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "{error}");
+        }
+        other => panic!("{:?}", other.err()),
+    }
+    assert!(start.elapsed() >= BIND_WAIT, "waited for the holder");
+}
+
+/// A busy pipe cannot be inspected, so a name that stays busy withdraws the
+/// autostart backoff only while a fresh retiring marker says an evaluator
+/// here is on its way out. Without one, or with a stale one, it stays.
 #[test]
-fn a_busy_name_is_a_bind_error_after_the_wait() {
+fn a_busy_name_keeps_the_backoff_unless_an_evaluator_here_retires() {
     let dir = tempfile::tempdir().unwrap();
     // A trusted pipe whose only instance is taken: every probe sees busy.
     let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
@@ -602,14 +617,62 @@ fn a_busy_name_is_a_bind_error_after_the_wait() {
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let _client = connect(&name, Duration::from_secs(10)).unwrap();
     assert!(wait_for_client(&held, &|| false).unwrap());
-    let start = Instant::now();
-    match bind(&endpoint(dir.path()), dir.path()) {
-        Err(ServeError::Bind(error)) => {
-            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "{error}");
-        }
-        other => panic!("{:?}", other.err()),
-    }
-    assert!(start.elapsed() >= BIND_WAIT, "waited for the holder");
+    let spawned = dir.path().join("evaluator.spawned");
+    let marker = dir.path().join("evaluator.retiring");
+    std::fs::write(&spawned, b"").unwrap();
+    assert_stays_busy(dir.path());
+    assert!(spawned.exists(), "no marker: the backoff stays");
+    let stale = std::fs::File::create(&marker).unwrap();
+    stale
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(stale);
+    assert_stays_busy(dir.path());
+    assert!(spawned.exists(), "a stale marker: the backoff stays");
+    std::fs::remove_file(&marker).unwrap();
+    std::fs::write(&marker, b"").unwrap();
+    assert_stays_busy(dir.path());
+    assert!(
+        !spawned.exists(),
+        "an evaluator here retires: the backoff goes"
+    );
+}
+
+/// The real case: an evaluator retires on a configuration change while a
+/// request is still in flight, so its pipe stays busy after it stops
+/// listening. It marked itself retiring, so a new evaluator that cannot bind
+/// yet withdraws the backoff, and binds once the request is done.
+#[test]
+fn a_retiring_evaluator_lets_the_next_hook_start_one_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let held: Arc<Mutex<Vec<Pipe>>> = Arc::default();
+    let server = {
+        let held = Arc::clone(&held);
+        Server::with(dir.path(), "fp", move |shared, pipe| {
+            let mut held = held.lock().unwrap();
+            if held.is_empty() {
+                held.push(pipe);
+            } else {
+                dispatch(shared, pipe);
+            }
+        })
+    };
+    let name = pipe_name(&endpoint(dir.path())).unwrap();
+    let in_flight = connect(&name, Duration::from_secs(10)).unwrap();
+    wait_for(|| !held.lock().unwrap().is_empty());
+    assert_eq!(
+        ask(dir.path(), "other", &pre("ls")),
+        ClientOutcome::NotDelivered("evaluator_config_mismatch")
+    );
+    wait_for(|| server.stopped());
+    wait_for(|| server.shared.retiring_marker().is_file());
+    let spawned = dir.path().join("evaluator.spawned");
+    std::fs::write(&spawned, b"").unwrap();
+    assert_stays_busy(dir.path());
+    assert!(!spawned.exists(), "the backoff goes");
+    drop(in_flight);
+    held.lock().unwrap().clear();
+    assert!(bind(&endpoint(dir.path()), dir.path()).is_ok());
 }
 
 /// A retiring evaluator lets go of the name while a new one waits: the new

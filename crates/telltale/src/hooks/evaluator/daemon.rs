@@ -55,13 +55,33 @@ pub(super) fn claim_autostart(state_dir: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// Withdraw the attempt [`claim_autostart`] recorded, so the next hook may
-/// start an evaluator at once. For a start that failed only because a
-/// retiring evaluator still held the endpoint; anything else keeps the
-/// backoff, so a name that stays unusable is not retried by every hook.
+/// What a retiring evaluator keeps beside its pid file, in the owner-only
+/// state dir, until it exits. A starting evaluator that finds its endpoint
+/// busy cannot look inside a busy pipe, so this file, which a sandboxed
+/// process of the same user cannot write there, is its evidence that the
+/// holder is this user's evaluator on its way out and not a squatter.
 #[cfg(windows)]
-pub(super) fn release_autostart(state_dir: &Path) {
-    let _ = std::fs::remove_file(state_dir.join("evaluator.spawned"));
+const RETIRING_MARKER: &str = "evaluator.retiring";
+
+/// Withdraw the attempt [`claim_autostart`] recorded, so the next hook may
+/// start an evaluator at once, but only while an evaluator here is retiring
+/// ([`RETIRING_MARKER`] is a fresh regular file). Anything else keeps the
+/// backoff, so a name that stays unusable, a squatter's included, costs a
+/// pipeline build at most once per backoff period.
+#[cfg(windows)]
+pub(super) fn release_autostart_if_retiring(state_dir: &Path) -> bool {
+    let fresh = std::fs::symlink_metadata(state_dir.join(RETIRING_MARKER)).is_ok_and(|meta| {
+        meta.file_type().is_file()
+            && meta
+                .modified()
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age.as_secs() < SPAWN_BACKOFF_SECS)
+    });
+    if fresh {
+        let _ = std::fs::remove_file(state_dir.join("evaluator.spawned"));
+    }
+    fresh
 }
 
 /// What `serve` resolved and built before it binds its endpoint.
@@ -181,8 +201,26 @@ impl Shared {
 
     /// Stop accepting and let in-flight requests finish.
     pub(super) fn retire(&self) {
-        self.retiring.store(true, Ordering::SeqCst);
+        let first = !self.retiring.swap(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        if first {
+            // Replaces a stale one a terminated evaluator left.
+            let _ = crate::hooks::state::create_fresh(&self.retiring_marker());
+        }
+        #[cfg(not(windows))]
+        let _ = first;
         self.release();
+    }
+
+    /// Done retiring: about to exit.
+    fn retired(&self) {
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(self.retiring_marker());
+    }
+
+    #[cfg(windows)]
+    pub(super) fn retiring_marker(&self) -> PathBuf {
+        self.pid_file.with_file_name(RETIRING_MARKER)
     }
 
     pub(super) fn is_retiring(&self) -> bool {
@@ -234,6 +272,7 @@ fn watchdog(shared: &Shared, state_dir: &Path, idle: u64) {
         let active = shared.active.load(Ordering::SeqCst);
         if shared.is_retiring() {
             if active == 0 {
+                shared.retired();
                 std::process::exit(0);
             }
             continue;
