@@ -5,6 +5,8 @@
 | File | Generated from |
 | --- | --- |
 | [`sources.json`](sources.json) | [Supported-source registry](../../crates/telltale-sources/src/sources/registry.rs): identities, paths, patterns, relocation variables, and fixtures. |
+| [Tool locations](tool-locations.md) | [Discover inventory](../../crates/telltale-discover/src/inventory.rs): default metadata candidates, including locations outside acquisition support. |
+| [Tokscale attribution](tokscale-license.md) | Source, revision, and MIT license for the adopted tool-location metadata. |
 | [`rule-vocabulary.json`](rule-vocabulary.json) | [Rule v2 reader](../../crates/telltale-rules/src/rule_v2/): accepted fields, values, defaults, and limits. Event 3.0 levels are listed separately. |
 
 `cargo test --locked --test catalog` fails when a file is stale, and when the
