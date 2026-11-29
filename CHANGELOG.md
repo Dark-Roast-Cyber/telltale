@@ -80,6 +80,16 @@
   its budget still names where to continue. Imported history is included and
   flagged. Failures are closed codes. See
   [session records](docs/embedding.md#session-records).
+- Add full transcripts for embedders: `SessionRecordOptions::full_transcript()`
+  (`SessionRecordText::Full`) returns each record's whole redacted text,
+  never cut to a size, with the same cursors and keys as bounded reads. A
+  long line is redacted in pieces that end only where cutting changes
+  nothing; text is withheld, and the record marked `truncated`, only where no
+  such boundary exists or the source read left a value out. Telltale's own
+  outputs and CLI ship no full transcripts. Records also report `truncated`
+  for a tool value the source read replaced, and a message of only
+  whitespace is no longer a record. See
+  [full transcripts](docs/embedding.md#full-transcripts).
 
 ### Compatibility and operator impact
 
