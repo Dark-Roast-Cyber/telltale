@@ -231,8 +231,9 @@ upgrade procedure. Durable retry continues to send the originally accepted
 canonical bytes; a same-ID/different-payload collision remains an integrity
 error. Existing journal and queued bytes are not rewritten by a privacy fix.
 
-Persistent Telltale durable storage remains unsupported on Windows and fails
-closed before creating an outbox; see the
+The durable outbox is private to the user running Telltale: `0700`/`0600` on
+Unix, and an owner-only access control list on Windows. Storage that is not
+private fails closed before an outbox is created or opened; see the
 [durable storage boundary](telemetry-output.md#durable-storage-boundaries).
 
 Streaming export and typed Event 3 readback recognize historical rule

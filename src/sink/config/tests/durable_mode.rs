@@ -1,69 +1,6 @@
 use super::*;
 
 #[test]
-fn simulated_windows_durable_config_is_rejected_before_outbox_initialization() {
-    let temp = tempdir().expect("tempdir");
-    let log_path = temp.path().join("events.jsonl");
-    let outbox_path = temp.path().join("private").join("outbox.sqlite");
-    let path = write_outputs(
-        temp.path(),
-        "durable-windows.yaml",
-        &format!(
-            "version: 1\ndelivery:\n  policy: durable\n  outbox_path: {}\nsinks:\n  - name: canonical\n    type: jsonl\n",
-            outbox_path.display()
-        ),
-    );
-    let loaded = load_outputs_config_with_delivery(&[path]).expect("load durable config");
-
-    let error = match build_sink_set_with_presence_and_delivery_for_platform(
-        &loaded.sinks,
-        true,
-        &CliSinkOverrides {
-            log_path: &log_path,
-            rotation: RotationConfig::disabled(),
-            splunk_hec_endpoint: None,
-            splunk_hec_token: None,
-        },
-        &loaded.delivery,
-        false,
-        true,
-    ) {
-        Ok(_) => panic!("Windows durable config must be rejected"),
-        Err(error) => error,
-    };
-    let delivery = error
-        .downcast_ref::<DeliveryError>()
-        .expect("platform rejection must be structured");
-    assert_eq!(delivery.class, DeliveryErrorClass::DurableStorage);
-    assert!(
-        error
-            .to_string()
-            .contains(crate::sink::outbox::WINDOWS_DURABLE_STORAGE_UNSUPPORTED)
-    );
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
-    assert!(!log_path.exists());
-}
-
-#[test]
-fn simulated_windows_best_effort_configuration_remains_valid() {
-    let temp = tempdir().expect("tempdir");
-    let log_path = temp.path().join("best-effort.jsonl");
-    let sinks = build_sink_set_with_presence_and_delivery_for_platform(
-        &[],
-        false,
-        &cli_defaults(&log_path),
-        &DeliveryConfig::default(),
-        false,
-        true,
-    )
-    .expect("Windows best-effort configuration");
-    assert!(sinks.has_canonical_first_write());
-    assert!(!sinks.has_persistent_replay());
-}
-
-#[cfg(not(windows))]
-#[test]
 fn durable_mode_requires_canonical_jsonl_and_private_outbox() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("events.jsonl");
@@ -103,7 +40,6 @@ fn durable_mode_requires_canonical_jsonl_and_private_outbox() {
     );
 }
 
-#[cfg(not(windows))]
 #[test]
 fn durable_mode_without_jsonl_is_rejected_without_forcing_a_local_sink() {
     let temp = tempdir().expect("tempdir");
@@ -136,7 +72,6 @@ fn durable_mode_without_jsonl_is_rejected_without_forcing_a_local_sink() {
     assert!(error.to_string().contains("requires canonical JSONL"));
 }
 
-#[cfg(not(windows))]
 #[test]
 fn durable_mode_retains_existing_tls_validation() {
     let temp = tempdir().expect("tempdir");
@@ -171,7 +106,6 @@ fn durable_mode_retains_existing_tls_validation() {
     assert!(error.to_string().contains("ca_file"));
 }
 
-#[cfg(not(windows))]
 #[test]
 fn durable_capacity_defaults_and_yaml_overrides_are_loaded() {
     let temp = tempdir().expect("tempdir");

@@ -1,4 +1,4 @@
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod delivery;
 
 #[cfg(test)]

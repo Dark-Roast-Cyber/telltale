@@ -538,27 +538,6 @@ pub(crate) fn build_sink_set_with_presence_and_delivery_for_activation(
         delivery,
         emit_warnings,
         activate_persistent_replay,
-        crate::sink::outbox::current_platform_is_windows(),
-    )
-}
-
-#[cfg(test)]
-fn build_sink_set_with_presence_and_delivery_for_platform(
-    specs: &[SinkSpec],
-    outputs_config_present: bool,
-    cli: &CliSinkOverrides<'_>,
-    delivery: &DeliveryConfig,
-    emit_warnings: bool,
-    is_windows: bool,
-) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    build_sink_set_with_presence_and_delivery_with_activation(
-        specs,
-        outputs_config_present,
-        cli,
-        delivery,
-        emit_warnings,
-        true,
-        is_windows,
     )
 }
 
@@ -569,12 +548,7 @@ fn build_sink_set_with_presence_and_delivery_with_activation(
     delivery: &DeliveryConfig,
     emit_warnings: bool,
     activate_persistent_replay: bool,
-    is_windows: bool,
 ) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    if delivery.policy == ConfigDeliveryPolicy::Durable {
-        crate::sink::outbox::ensure_durable_storage_supported_for_platform(is_windows)?;
-    }
-
     let cli_hec = match (cli.splunk_hec_endpoint, cli.splunk_hec_token) {
         (None, None) => None,
         (Some(endpoint), Some(token)) => Some((endpoint, token)),

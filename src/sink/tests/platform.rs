@@ -1,9 +1,8 @@
 use tempfile::tempdir;
 
-use super::super::outbox::{CapacityLimits, WINDOWS_DURABLE_STORAGE_UNSUPPORTED};
+use super::super::outbox::CapacityLimits;
 use super::super::{
-    DeliveryError, DeliveryErrorClass, EventSink, LocalJsonlSink, RotationConfig, SinkSet,
-    durable_health_json_from_path_for_platform,
+    EventSink, LocalJsonlSink, RotationConfig, SinkSet, durable_health_json_from_path,
 };
 use crate::event::{HealthEventInput, health_event_with_metadata};
 
@@ -21,30 +20,34 @@ fn health_event() -> crate::event::Event {
     })
 }
 
-fn assert_windows_storage_error(error: Box<dyn std::error::Error>) {
-    let delivery = error
-        .downcast_ref::<DeliveryError>()
-        .expect("Windows durable policy must return a structured delivery error");
-    assert_eq!(delivery.class, DeliveryErrorClass::DurableStorage);
-    assert!(
-        error
-            .to_string()
-            .contains(WINDOWS_DURABLE_STORAGE_UNSUPPORTED)
-    );
+/// A directory another user could read, on every platform: `0755` on Unix,
+/// the temporary directory's inherited ACL on Windows.
+fn shared_directory(path: &std::path::Path) {
+    std::fs::create_dir(path).expect("shared directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("shared mode");
+    }
 }
 
 #[test]
-fn simulated_windows_durable_admission_rejects_before_jsonl_append_or_outbox_creation() {
+fn durable_admission_with_a_shared_outbox_parent_rejects_before_jsonl_append() {
     let temp = tempdir().expect("temporary directory");
     let log_path = temp.path().join("events.jsonl");
-    let outbox_path = temp.path().join("private").join("outbox.sqlite");
+    let parent = temp.path().join("shared");
+    shared_directory(&parent);
+    let outbox_path = parent.join("outbox.sqlite");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write(
+    sinks.add_canonical_first_write_path_with_rotation(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
+        log_path.clone(),
+        None,
     );
     sinks.add_best_effort("synthetic", Box::new(NoopSink));
     sinks.enable_persistent_replay_with_capacity(
@@ -54,40 +57,23 @@ fn simulated_windows_durable_admission_rejects_before_jsonl_append_or_outbox_cre
     );
 
     let error = sinks
-        .persist_for_durable_replay_with_failures_for_platform(&[health_event()], true)
-        .expect_err("Windows durable admission must be rejected");
-    assert_windows_storage_error(error);
+        .persist_for_durable_replay_with_failures(&[health_event()])
+        .expect_err("a shared outbox parent must be rejected");
+    // The admission lock refuses the parent before anything is written.
+    assert!(error.to_string().contains("outbox parent"), "{error}");
     assert!(!log_path.exists());
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
 }
 
 #[test]
-fn simulated_windows_durable_health_reports_rejection_without_opening_storage() {
+fn durable_health_of_a_missing_outbox_is_unavailable_without_creating_it() {
     let temp = tempdir().expect("temporary directory");
     let outbox_path = temp.path().join("private").join("outbox.sqlite");
 
-    let health = durable_health_json_from_path_for_platform(&outbox_path, &[], true);
+    let health = durable_health_json_from_path(&outbox_path, &[]);
     assert_eq!(health["mode"], "unavailable");
     assert_eq!(health["error"]["class"], "durable_storage");
-    assert_eq!(
-        health["error"]["message"],
-        super::super::outbox::WINDOWS_DURABLE_STORAGE_UNSUPPORTED
-    );
-    assert_eq!(
-        DeliveryError::new(
-            DeliveryErrorClass::DurableStorage,
-            0,
-            super::super::outbox::WINDOWS_DURABLE_STORAGE_UNSUPPORTED,
-        )
-        .to_string(),
-        format!(
-            "{} (after 0 attempts)",
-            super::super::outbox::WINDOWS_DURABLE_STORAGE_UNSUPPORTED
-        )
-    );
     assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
 }
 
 struct NoopSink;

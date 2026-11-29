@@ -199,7 +199,6 @@ fn hec_retries_share_one_bounded_attempt_budget() {
     }
 }
 
-#[cfg(not(windows))]
 #[test]
 fn hec_durable_response_states_survive_reopen() {
     use crate::sink::{
@@ -259,7 +258,6 @@ fn hec_durable_response_states_survive_reopen() {
     }
 }
 
-#[cfg(not(windows))]
 #[test]
 fn hec_durable_retry_is_scheduled_and_bounded() {
     use crate::sink::{

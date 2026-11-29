@@ -9,7 +9,7 @@ use telltale_sources::acquisition::{
 use super::discovery::ProjectConfigurationAccounting;
 use super::*;
 use crate::install_inventory::InstallInventorySnapshot;
-use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink, LocalJsonlSink, RotationConfig};
+use crate::sink::{EventSink, LocalJsonlSink, RotationConfig};
 
 fn opencode_test_source() -> Source {
     Source {

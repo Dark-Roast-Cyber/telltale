@@ -1,10 +1,7 @@
 use super::*;
 
-#[cfg(not(windows))]
 use rusqlite::{Connection, params};
-#[cfg(not(windows))]
 use std::path::PathBuf;
-#[cfg(not(windows))]
 use tempfile::TempDir;
 
 fn assert_http_header(request: &str, expected_name: &str, expected_value: &str) {
@@ -24,7 +21,6 @@ fn assert_http_header(request: &str, expected_name: &str, expected_value: &str) 
     );
 }
 
-#[cfg(not(windows))]
 fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("empty-root");
@@ -91,7 +87,6 @@ fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
     (temp, outbox_path, event_id)
 }
 
-#[cfg(not(windows))]
 #[test]
 fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
     let (temp, outbox_path, event_id) = blocked_outbox_fixture();
@@ -269,7 +264,6 @@ fn status_keeps_valid_outbox_health_when_journal_is_unavailable() {
     }
 }
 
-#[cfg(not(windows))]
 #[test]
 fn status_preserves_native_shape_and_unavailable_outbox_semantics() {
     let (temp, outbox_path, _) = blocked_outbox_fixture();
@@ -1933,7 +1927,6 @@ fn delivery_retry_blocked_requires_outbox_path_and_sink() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn delivery_retry_blocked_releases_rows_and_prints_only_the_count() {
     let (_temp, outbox_path, event_id) = blocked_outbox_fixture();
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
@@ -1979,7 +1972,6 @@ fn delivery_retry_blocked_releases_rows_and_prints_only_the_count() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn delivery_retry_blocked_wrong_sink_releases_nothing() {
     let (_temp, outbox_path, event_id) = blocked_outbox_fixture();
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
@@ -2005,7 +1997,6 @@ fn delivery_retry_blocked_wrong_sink_releases_nothing() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn delivery_retry_blocked_does_not_echo_a_hostile_sink_identity() {
     let temp = tempdir().expect("tempdir");
     let outbox_path = temp.path().join("private-outbox").join("outbox.sqlite");
@@ -2028,18 +2019,28 @@ fn delivery_retry_blocked_does_not_echo_a_hostile_sink_identity() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn delivery_retry_blocked_reports_corrupt_outbox_without_sink_details() {
     let temp = tempdir().expect("tempdir");
     let outbox_path = temp.path().join("private-outbox").join("outbox.sqlite");
-    fs::create_dir_all(outbox_path.parent().expect("outbox parent")).expect("outbox parent");
-    fs::write(&outbox_path, b"synthetic-not-a-sqlite-database").expect("corrupt outbox");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
+        fs::create_dir_all(outbox_path.parent().expect("outbox parent")).expect("outbox parent");
+        fs::write(&outbox_path, b"synthetic-not-a-sqlite-database").expect("corrupt outbox");
         fs::set_permissions(&outbox_path, fs::Permissions::from_mode(0o600))
             .expect("private corrupt outbox");
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        use telltale_core::windows_security::{create_owner_only_dir_all, create_owner_only_file};
+
+        create_owner_only_dir_all(outbox_path.parent().expect("outbox parent"))
+            .expect("outbox parent");
+        create_owner_only_file(&outbox_path)
+            .and_then(|mut file| file.write_all(b"synthetic-not-a-sqlite-database"))
+            .expect("corrupt outbox");
     }
 
     let hostile_sink = "https://sink-owner.example.invalid/private?token=synthetic-sink-secret";
@@ -2057,15 +2058,11 @@ fn delivery_retry_blocked_reports_corrupt_outbox_without_sink_details() {
     assert!(stderr.len() <= 400, "stderr was not bounded: {stderr}");
 }
 
-#[cfg(unix)]
 #[test]
 fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp = tempdir().expect("tempdir");
     let parent = temp.path().join("broad-outbox");
-    fs::create_dir(&parent).expect("outbox parent");
-    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).expect("broad permissions");
+    shared_directory(&parent);
     let outbox_path = parent.join("outbox.sqlite");
     let hostile_sink = "https://sink-owner.example.invalid/private?token=synthetic-sink-secret";
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
@@ -2082,9 +2079,31 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(!stderr.contains(hostile_sink));
 }
 
+/// A directory another user could read: `0755` on Unix, the temporary
+/// directory's inherited ACL on Windows.
+fn shared_directory(path: &std::path::Path) {
+    fs::create_dir(path).expect("shared directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("shared mode");
+    }
+}
+
+/// A missing outbox parent and database are created private to the user: on
+/// Windows an owner-only ACL, as `0700`/`0600` on Unix.
 #[cfg(windows)]
 #[test]
-fn windows_durable_scan_is_rejected_before_artifacts_or_fallback() {
+fn windows_durable_scan_creates_owner_only_storage() {
+    use telltale_core::windows_security::owner_only;
+    let (_temp, outbox_path, _) = blocked_outbox_fixture();
+    let parent = outbox_path.parent().expect("outbox parent");
+    assert_eq!(owner_only(parent).unwrap(), Ok(()));
+    assert_eq!(owner_only(&outbox_path).unwrap(), Ok(()));
+}
+
+#[test]
+fn durable_scan_with_a_shared_outbox_parent_is_rejected_before_artifacts_or_fallback() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("empty-root");
     fs::create_dir_all(&root).expect("empty root");
@@ -2093,13 +2112,15 @@ fn windows_durable_scan_is_rejected_before_artifacts_or_fallback() {
     fs::create_dir_all(&outputs_dir).expect("outputs directory");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
-    let outbox_path = temp.path().join("private-outbox").join("outbox.sqlite");
+    let parent = temp.path().join("shared-outbox");
+    shared_directory(&parent);
+    let outbox_path = parent.join("outbox.sqlite");
     fs::write(
         outputs_dir.join("outputs.yaml"),
         format!(
             "version: 1\ndelivery:\n  policy: durable\n  outbox_path: {}\nsinks:\n  - name: canonical\n    type: jsonl\n    path: {}\n",
-            outbox_path.display(),
-            log_path.display()
+            yaml_quote(&outbox_path),
+            yaml_quote(&log_path)
         ),
     )
     .expect("write durable outputs config");
@@ -2119,94 +2140,20 @@ fn windows_durable_scan_is_rejected_before_artifacts_or_fallback() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "persistent durable-delivery private storage is not supported on Windows yet"
-        ),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("outbox parent"), "stderr: {stderr}");
     assert!(!log_path.exists());
     assert!(!state_path.exists());
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
+    assert_eq!(fs::read_dir(&parent).expect("outbox parent").count(), 0);
 }
 
-#[cfg(windows)]
-#[test]
-fn windows_durable_health_is_unavailable_without_opening_storage() {
-    let temp = tempdir().expect("tempdir");
-    let log_path = temp.path().join("events.jsonl");
-    let state_path = temp.path().join("state.json");
-    let outbox_path = temp.path().join("private-outbox").join("outbox.sqlite");
-    let event = native_test_event(
-        "health",
-        "telltale-123e4567-e89b-42d3-a456-426614174000",
-        "2026-01-01T00:00:00Z",
-        "informational",
-        "codex",
-        "synthetic-status-session",
-        &[],
-    );
-    fs::write(
-        &log_path,
-        format!("{}\n", serde_json::to_string(&event).expect("health JSON")),
-    )
-    .expect("write synthetic health");
-
-    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args(["status", "--log-path"])
-        .arg(&log_path)
-        .args(["--state-path"])
-        .arg(&state_path)
-        .args(["--outbox-path"])
-        .arg(&outbox_path)
-        .output()
-        .expect("run status");
-
-    assert!(output.status.success(), "stderr: {:?}", output.stderr);
-    let status: Value = serde_json::from_slice(&output.stdout).expect("status JSON");
-    assert_eq!(
-        status["durable_queue_health"]["error"]["message"],
-        "persistent durable-delivery private storage is not supported on Windows yet"
-    );
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_retry_blocked_rejects_before_outbox_creation() {
-    let temp = tempdir().expect("tempdir");
-    let outbox_path = temp.path().join("private-outbox").join("outbox.sqlite");
-    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args(["delivery", "retry-blocked", "--outbox-path"])
-        .arg(&outbox_path)
-        .args(["--sink", "synthetic-sink"])
-        .output()
-        .expect("run retry-blocked command");
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "persistent durable-delivery private storage is not supported on Windows yet"
-        )
-    );
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
-}
-
-#[cfg(not(windows))]
 fn unauthorized_response() -> String {
     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
 }
 
-#[cfg(not(windows))]
 fn accepted_hec_response() -> String {
     "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}".to_string()
 }
 
-#[cfg(not(windows))]
 struct SwitchableStatusServer {
     endpoint: String,
     response: std::sync::Arc<std::sync::Mutex<String>>,
@@ -2215,7 +2162,6 @@ struct SwitchableStatusServer {
     handle: thread::JoinHandle<()>,
 }
 
-#[cfg(not(windows))]
 fn start_switchable_status_server() -> SwitchableStatusServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind synthetic sink");
     listener
@@ -2258,7 +2204,6 @@ fn start_switchable_status_server() -> SwitchableStatusServer {
     }
 }
 
-#[cfg(not(windows))]
 fn yaml_quote(path: &std::path::Path) -> String {
     serde_yaml::to_string(&path.to_string_lossy().to_string())
         .expect("serialize YAML path")
@@ -2266,7 +2211,6 @@ fn yaml_quote(path: &std::path::Path) -> String {
         .to_string()
 }
 
-#[cfg(not(windows))]
 fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str) {
     let sessions = root.join("codex/sessions");
     fs::create_dir_all(&sessions).expect("synthetic sessions");
@@ -2279,7 +2223,6 @@ fn write_synthetic_session(root: &std::path::Path, name: &str, session_id: &str)
     .expect("synthetic session");
 }
 
-#[cfg(not(windows))]
 fn run_episode_scan(
     root: &std::path::Path,
     config_dir: &std::path::Path,
@@ -2305,13 +2248,11 @@ fn run_episode_scan(
         .expect("run synthetic scan")
 }
 
-#[cfg(not(windows))]
 fn summary_json(output: &std::process::Output) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str(stdout.lines().last().expect("summary line")).expect("summary json")
 }
 
-#[cfg(not(windows))]
 fn assert_authentication_failure_summary(output: &std::process::Output) {
     assert!(
         output.status.success(),
@@ -2333,7 +2274,6 @@ fn assert_authentication_failure_summary(output: &std::process::Output) {
     );
 }
 
-#[cfg(not(windows))]
 fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
     fs::read_to_string(log_path)
         .expect("jsonl")
@@ -2345,7 +2285,6 @@ fn sink_delivery_alert_count(log_path: &std::path::Path) -> usize {
         .count()
 }
 
-#[cfg(not(windows))]
 fn delivery_rows(outbox_path: &std::path::Path) -> Vec<(String, i64, Option<String>, Option<i64>)> {
     let connection = Connection::open(outbox_path).expect("open outbox");
     let mut statement = connection
@@ -2363,7 +2302,6 @@ fn delivery_rows(outbox_path: &std::path::Path) -> Vec<(String, i64, Option<Stri
         .expect("delivery rows")
 }
 
-#[cfg(not(windows))]
 fn episode_latched(state_path: &std::path::Path) -> bool {
     use sha2::{Digest, Sha256};
     let expected = format!(
@@ -2383,7 +2321,6 @@ fn episode_latched(state_path: &std::path::Path) -> bool {
         })
 }
 
-#[cfg(not(windows))]
 fn write_episode_outputs(
     config_dir: &std::path::Path,
     outbox_path: &std::path::Path,
@@ -2402,7 +2339,6 @@ fn write_episode_outputs(
     ).unwrap();
 }
 
-#[cfg(not(windows))]
 #[test]
 fn sink_failure_episode_capacity_denial_does_not_latch_an_unstored_alert() {
     let temp = tempdir().unwrap();
@@ -2449,7 +2385,6 @@ fn sink_failure_episode_capacity_denial_does_not_latch_an_unstored_alert() {
     server.handle.join().unwrap();
 }
 
-#[cfg(not(windows))]
 #[test]
 fn sink_failure_episode_status_round_trip_alerts_without_retrying_blocked_rows() {
     let temp = tempdir().unwrap();
@@ -2485,10 +2420,8 @@ fn sink_failure_episode_status_round_trip_alerts_without_retrying_blocked_rows()
     server.handle.join().unwrap();
 }
 
-#[cfg(not(windows))]
 struct EpisodeWatchChild(std::process::Child);
 
-#[cfg(not(windows))]
 impl Drop for EpisodeWatchChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -2496,7 +2429,6 @@ impl Drop for EpisodeWatchChild {
     }
 }
 
-#[cfg(not(windows))]
 fn release_synthetic_remote(outbox_path: &std::path::Path) {
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args(["delivery", "retry-blocked", "--outbox-path"])
@@ -2516,7 +2448,6 @@ fn release_synthetic_remote(outbox_path: &std::path::Path) {
     );
 }
 
-#[cfg(not(windows))]
 #[test]
 fn sink_failure_episode_alerts_once_until_release_or_ack() {
     let temp = tempdir().expect("tempdir");

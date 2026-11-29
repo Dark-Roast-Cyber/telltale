@@ -6,6 +6,14 @@
 
 ## Unreleased
 
+- Durable delivery works on Windows. The outbox parent and database are
+  created owner-only (the current user as owner and a protected access
+  control list granting only that user) and refused unless they verify,
+  replacing the previous fail-closed rejection. Hooks state, telemetry and
+  scratch directories get the same owner-only ACL on Windows, so a call with
+  no state directory is evaluated there as on Unix. See the
+  [durable storage boundary](docs/telemetry-output.md#durable-storage-boundaries).
+
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
   raw paths or record text. `telltale hooks check --json` returns the same

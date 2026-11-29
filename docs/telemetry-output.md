@@ -748,16 +748,25 @@ still reject admission if the bounded drain does not free enough capacity.
 Total network time scales with configured sink count and timeouts, not backlog
 length. Reconciliation and storage costs remain separate limitations below.
 
-Persistent durable delivery currently has one explicit platform boundary:
-Windows durable private storage is rejected fail-closed before outbox or
-sidecar creation/opening/inspection/mutation, before a prospective canonical
-JSONL append, and before scanner-state progress. The bounded diagnostic is
-`persistent durable-delivery private storage is not supported on Windows yet`.
-This does not make Telltale or existing Windows best-effort operation
-unsupported, and a requested durable policy is never silently downgraded to
-best-effort. Cross-platform API/cfg compilation and deterministic policy tests
-do not establish native Windows durable-runtime support. Network filesystems
-are unsupported for durable storage.
+The outbox parent and database must be private to the user running Telltale.
+On Unix, a missing parent is created `0700` and the database `0600`; an
+existing parent or database must be owned by the effective user and grant
+nothing to group or others, and the database must have one hard link. On
+Windows, a missing parent and the database are created with the current user
+as owner and a protected access control list that grants only that user
+(SQLite's journal and the admission sidecar inherit it); an existing parent
+or database must be owned by that user, grant no other principal any access
+(inheritable entries on the parent included), not be a link or junction, and
+the database must have one hard link. A directory created the usual way on
+Windows inherits its parent's ACL and is refused, so name a parent that does
+not exist yet and let Telltale create it. Anything that cannot be verified is
+refused before outbox or sidecar creation, before a
+prospective canonical JSONL append, and before scanner-state progress; a
+requested durable policy is never downgraded to best-effort. Like file modes,
+these checks do not stop the same user or an administrator. Windows has no
+parent-directory flush: the canonical JSONL relies on flushed file handles and
+write-through renames there. Network filesystems are unsupported for durable
+storage.
 
 The durable guarantee assumes private local storage controlled by a cooperating
 Telltale process/user boundary. Hostile same-OS-principal actors and
