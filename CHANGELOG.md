@@ -6,12 +6,14 @@
 
 ## Unreleased
 
-- Durable delivery works on Windows. The outbox parent and database are
-  created owner-only (the current user as owner and a protected access
-  control list granting only that user) and refused unless they verify,
-  replacing the previous fail-closed rejection. Hooks state, telemetry and
-  scratch directories get the same owner-only ACL on Windows, so a call with
-  no state directory is evaluated there as on Unix. See the
+- Durable delivery is enabled on Windows, replacing the previous fail-closed
+  rejection. The outbox parent and database are owned by the current user,
+  with a protected access control list granting only that user, `SYSTEM` and
+  `Administrators` (the Windows counterpart of `0700`/`0600`, which root can
+  read), and are refused unless they verify. Hooks state, telemetry and
+  scratch directories get the same access control list on Windows, so a call
+  with no state directory is evaluated there as on Unix. Tested with
+  synthetic unit and CLI tests; no native Windows end-to-end run. See the
   [durable storage boundary](docs/telemetry-output.md#durable-storage-boundaries).
 
 - `telltale hooks status [--json]` reports installation, configuration,

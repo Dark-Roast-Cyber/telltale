@@ -749,18 +749,34 @@ Total network time scales with configured sink count and timeouts, not backlog
 length. Reconciliation and storage costs remain separate limitations below.
 
 The outbox parent and database must be private to the user running Telltale.
-On Unix, a missing parent is created `0700` and the database `0600`; an
-existing parent or database must be owned by the effective user and grant
-nothing to group or others, and the database must have one hard link. On
-Windows, a missing parent and the database are created with the current user
-as owner and a protected access control list that grants only that user
-(SQLite's journal and the admission sidecar inherit it); an existing parent
-or database must be owned by that user, grant no other principal any access
-(inheritable entries on the parent included), not be a link or junction, and
-the database must have one hard link. A directory created the usual way on
-Windows inherits its parent's ACL and is refused, so name a parent that does
-not exist yet and let Telltale create it. Anything that cannot be verified is
-refused before outbox or sidecar creation, before a
+Who can read them:
+
+- **Unix:** the owning user, and root. A missing parent is created `0700` and
+  the database `0600`. An existing parent must be owned by the effective user,
+  grant nothing to group or others, and give the owner `rwx`; an existing
+  database must be owned by the effective user, grant nothing to group or
+  others, and have one hard link.
+- **Windows:** the owning user, `SYSTEM` and `Administrators`, as root can
+  read on Unix (a service running as `SYSTEM`, such as a log forwarder, can
+  read them; an administrator could take ownership anyway). A missing parent
+  and the database are created with the current user as owner and a protected
+  access control list granting full control to those three, inherited by what
+  is created in the parent. An existing parent or database must be owned by
+  the current user, grant no other principal any access (inheritable entries
+  on the parent included), give the user read and write through its own
+  entries (list, add and traverse on the parent), not be a link or junction,
+  and the database must have one hard link. The owner must be the user even in
+  an elevated run, where Windows would otherwise make `Administrators` the
+  owner: Telltale sets the user as owner of what it creates, so another owner
+  means something else made the object. In an elevated run, the files SQLite
+  and the admission sidecar create inside the parent (the rollback journal and
+  the `.lock` file) inherit the parent's access control list but are owned by
+  `Administrators`; Telltale does not check those files' owner.
+
+A directory that grants anyone else access, such as one created outside the
+user profile, which typically inherits a `Users` entry, is refused: name a
+parent that does not exist yet and let Telltale create it. Anything that
+cannot be verified is refused before outbox or sidecar creation, before a
 prospective canonical JSONL append, and before scanner-state progress; a
 requested durable policy is never downgraded to best-effort. Like file modes,
 these checks do not stop the same user or an administrator. Windows has no
