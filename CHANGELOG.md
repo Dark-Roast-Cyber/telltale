@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- `scripts/telltale-launch-agent` installs, removes and reports a macOS user
+  LaunchAgent that runs the same 5-minute scan as the Linux timer, using
+  `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
+  shown in earlier install docs.
+- CI runs the feature slices of `make ci-linux-test` and Clippy without
+  default features on macOS and Windows, and the OpenCode Hooks plugin tests
+  on macOS.
 - Durable delivery is enabled on Windows, replacing the previous fail-closed
   rejection. The outbox parent and database are owned by the current user,
   with a protected access control list granting only that user, `SYSTEM` and

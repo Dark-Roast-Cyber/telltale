@@ -26,6 +26,9 @@ use std::path::{Component, Path, PathBuf};
 const MAX_ROOT_COMPONENTS: usize = 64;
 const MAX_CHECKS: u32 = 65_536;
 
+#[cfg(test)]
+mod tests;
+
 /// Absolute, caller-approved directory roots. Optional roots override only that
 /// root class; none are resolved from ambient process state. Explicit roots
 /// must exist and allow opening a directory handle, even in an empty inventory.
@@ -255,30 +258,31 @@ fn native_relative(relative: &str) -> PathBuf {
     path
 }
 
-fn discover_entry(
-    context: &InventoryContext,
-    roots: &[(RootKind, backend::Directory)],
-    entry: &CatalogEntry,
-    budget: &mut Budget,
-) -> InventoryRecord {
-    let enabled = platform_matches(entry.platform, context.platform);
-    let (base, mut relative) = base_and_prefix(context, entry.upstream_root);
-    append_relative(&mut relative, entry.upstream_relative_path);
-    let mut candidates = vec![CandidateRecord {
-        candidate: CandidateId::UpstreamPrimary,
-        artifact_kind: entry.artifact_kind,
-        outcome: if enabled {
-            backend::probe(
-                find_root(roots, base),
-                &relative,
-                entry.candidate_type,
-                budget,
-            )
-        } else {
-            CandidateOutcome::PlatformUnverified
-        },
-    }];
-    let extra = match entry.id {
+struct MetadataCandidate {
+    id: CandidateId,
+    root: CatalogRoot,
+    path: &'static str,
+    artifact: ArtifactKind,
+    kind: CandidateType,
+}
+
+impl MetadataCandidate {
+    fn location(&self, context: &InventoryContext) -> (RootKind, PathBuf) {
+        let (base, mut relative) = base_and_prefix(context, self.root);
+        append_relative(&mut relative, self.path);
+        (base, relative)
+    }
+}
+
+fn metadata_candidates(entry: &CatalogEntry) -> impl Iterator<Item = MetadataCandidate> {
+    let primary = MetadataCandidate {
+        id: CandidateId::UpstreamPrimary,
+        root: entry.upstream_root,
+        path: entry.upstream_relative_path,
+        artifact: entry.artifact_kind,
+        kind: entry.candidate_type,
+    };
+    let database = match entry.id {
         "opencode" => Some((
             CandidateId::OpenCodeDefaultDatabase,
             CatalogRoot::Data,
@@ -291,26 +295,34 @@ fn discover_entry(
         )),
         _ => None,
     };
-    if let Some((candidate, root, path)) = extra {
-        // Pinned scanner supplements the registry with these current database
-        // filenames. No DB bytes are read. Variants and relocations are unprobed.
-        let (base, mut relative) = base_and_prefix(context, root);
-        append_relative(&mut relative, path);
-        candidates.push(CandidateRecord {
-            candidate,
-            artifact_kind: ArtifactKind::NativeData,
+    std::iter::once(primary).chain(database.map(|(id, root, path)| MetadataCandidate {
+        id,
+        root,
+        path,
+        artifact: ArtifactKind::NativeData,
+        kind: CandidateType::File,
+    }))
+}
+
+fn discover_entry(
+    context: &InventoryContext,
+    roots: &[(RootKind, backend::Directory)],
+    entry: &CatalogEntry,
+    budget: &mut Budget,
+) -> InventoryRecord {
+    let enabled = platform_matches(entry.platform, context.platform);
+    let candidates = metadata_candidates(entry)
+        .map(|candidate| CandidateRecord {
+            candidate: candidate.id,
+            artifact_kind: candidate.artifact,
             outcome: if enabled {
-                backend::probe(
-                    find_root(roots, base),
-                    &relative,
-                    CandidateType::File,
-                    budget,
-                )
+                let (base, relative) = candidate.location(context);
+                backend::probe(find_root(roots, base), &relative, candidate.kind, budget)
             } else {
                 CandidateOutcome::PlatformUnverified
             },
-        });
-    }
+        })
+        .collect();
     InventoryRecord {
         id: entry.id,
         display_name: entry.display_name,

@@ -200,10 +200,12 @@ release-sbom:
 ## Check upstream harness format cases and the generated source and rule catalog
 upstream-formats-check:
 	cargo test $(CARGO_LOCKED) --quiet --test upstream_formats --test catalog
+	cargo test $(CARGO_LOCKED) --quiet -p telltale-discover --lib inventory::tests::tool_location_catalog_matches_inventory -- --exact
 
-## Regenerate docs/catalog from the source registry and the Rule v2 reader
+## Regenerate docs/catalog from the source registry, the Rule v2 reader, and the discover inventory
 catalog-update:
 	TELLTALE_UPDATE_CATALOG=1 cargo test $(CARGO_LOCKED) --quiet --test catalog
+	TELLTALE_UPDATE_CATALOG=1 cargo test $(CARGO_LOCKED) --quiet -p telltale-discover --lib inventory::tests::tool_location_catalog_matches_inventory -- --exact
 
 ## Regenerate docs/hooks/progress.html from docs/hooks/harness-tracker.md
 hooks-progress-update:

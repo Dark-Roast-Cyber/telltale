@@ -162,7 +162,8 @@ Download the release archive for your architecture and extract the binary:
 # Apple Silicon (aarch64)
 curl -fsSLO https://github.com/Dark-Roast-Cyber/telltale/releases/latest/download/telltale-$(curl -fsSL https://api.github.com/repos/Dark-Roast-Cyber/telltale/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"tag_name": *"//;s/"$//')-aarch64-apple-darwin.tar.gz
 tar xzf telltale-*-aarch64-apple-darwin.tar.gz
-sudo mv telltale /usr/local/bin/telltale
+mkdir -p ~/.local/bin
+install -m 0755 telltale ~/.local/bin/telltale
 ```
 
 Or build from source:
@@ -171,46 +172,55 @@ Or build from source:
 git clone https://github.com/Dark-Roast-Cyber/telltale.git
 cd telltale
 cargo build --release
-sudo cp target/release/telltale /usr/local/bin/telltale
+install -m 0755 target/release/telltale ~/.local/bin/telltale
 ```
+
+Verify the archive's checksum or attestation before installing it (see
+[Verify a release archive](#verify-a-release-archive)); macOS has no
+installer that downloads and verifies a release for you.
 
 The default `user` path profile writes telemetry to
 `~/Library/Logs/Telltale/telltale-events.jsonl` and state to
 `~/Library/Application Support/Telltale/telltale-state.json`. No sudo is needed
 for scans — run as your user.
 
-For periodic scans, create a user LaunchAgent at
-`~/Library/LaunchAgents/ai.agentarchaeology.telltale.plist`:
+#### Scheduled scans (LaunchAgent)
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>ai.agentarchaeology.telltale</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/local/bin/telltale</string>
-        <string>scan</string>
-        <string>--once</string>
-        <string>--emit-activity</string>
-        <string>--root</string>
-        <string>/Users/YOUR_USERNAME</string>
-    </array>
-    <key>StartInterval</key>
-    <integer>1800</integer>
-    <key>RunAtLoad</key>
-    <true/>
-</dict>
-</plist>
-```
-
-Load it with:
+`scripts/telltale-launch-agent` schedules an installed binary as a user
+LaunchAgent. It runs the same scan as the Linux `telltale-scan.timer`:
+`telltale scan --once --emit-activity --root "$HOME" --path-profile user`, with
+`TELLTALE_LOG_PATH` and `TELLTALE_STATE_PATH` set to the paths above, every 5
+minutes and once when the agent loads (at login or install).
 
 ```sh
-launchctl load ~/Library/LaunchAgents/ai.agentarchaeology.telltale.plist
+./scripts/telltale-launch-agent install --binary ~/.local/bin/telltale
+./scripts/telltale-launch-agent status
+./scripts/telltale-launch-agent uninstall
+./scripts/telltale-launch-agent plist --binary ~/.local/bin/telltale  # print only
 ```
+
+`install` checks that the binary reports `telltale <version>` and validates its
+bundled rules, writes `~/Library/LaunchAgents/ai.agentarchaeology.telltale.plist`
+(mode 0644) and loads it with `launchctl bootstrap gui/$(id -u)`. Without
+`--binary` it uses the `telltale` on `PATH`; the plist records the resolved
+absolute path. The binary and its directory must be owned by you or root and
+not group- or world-writable. Rerunning `install` boots the old job out and
+replaces the plist; if the new job does not load, the previous plist is
+restored. The script replaces or removes only a plist whose `Label` is
+`ai.agentarchaeology.telltale`; any other file at that path is refused.
+`uninstall` runs `launchctl bootout` and removes the plist. Both leave
+telemetry, state and configuration in place. `status` exits 0 when the job is
+loaded and 3 when it is not installed or not loaded.
+
+The job needs a GUI login session for your user: `bootstrap` fails from an SSH
+session of a user who is not logged in at the console. Unlike the Linux timer,
+there is no optional environment file (`launchd` has none), and the job's
+standard output and error are discarded; use `status` for the last exit code.
+`launchd` skips an interval that falls while the Mac sleeps or while the
+previous scan is still running; the next interval runs normally, and scans
+resume from saved state. The script does not install or update the binary;
+rerun `install` after moving it. A plist with the same label written from
+earlier versions of this guide is replaced by `install`.
 
 ### Windows
 
