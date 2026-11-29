@@ -3,7 +3,7 @@
     "schema": "telltale.evaluation.baseline",
     "version": 1,
     "manifest_version": 1,
-    "manifest_sha256": "02b685b81d91a68b23613c56df8e9c17e29bf025ce8d44bf0812f29d846ea622",
+    "manifest_sha256": "7f1858631437190033c0f803c3c656580d7a18986ac4bab587177b54692997c5",
     "synthetic": true,
     "characterization_purpose": "What does the current deterministic detector do on this synthetic corpus?",
     "efficacy_purpose": "Against independently authored scenario expectations, does the current detector require security review for the scenarios we intend to escalate while avoiding security-review escalation for the benign scenarios we intend not to escalate?",
@@ -16,22 +16,22 @@
     }
   },
   "corpus": {
-    "total_cases": 87,
-    "characterization_cases": 87,
-    "source_conformance_case_count": 19,
+    "total_cases": 88,
+    "characterization_cases": 88,
+    "source_conformance_case_count": 20,
     "efficacy_case_count": 75,
     "overlap_case_count": 12,
     "by_eventfulness": {
       "noteworthy": 26,
-      "routine": 61
+      "routine": 62
     },
     "by_disposition": {
-      "benign": 62,
+      "benign": 63,
       "malicious": 19,
       "unknown": 6
     },
     "efficacy_scored_cases": 75,
-    "efficacy_not_scored_cases": 12
+    "efficacy_not_scored_cases": 13
   },
   "conformance": {
     "pass": true,
@@ -43,33 +43,33 @@
     "note": "Signal and severity characterization of current detector output. Positive-risk (score > 0) is not a false-positive rate and is not the primary efficacy classifier.",
     "positive_risk": {
       "numerator": 70,
-      "denominator": 87,
-      "value": 0.8045977011494253
+      "denominator": 88,
+      "value": 0.7954545454545454
     },
     "non_informational": {
       "numerator": 60,
-      "denominator": 87,
-      "value": 0.6896551724137931
+      "denominator": 88,
+      "value": 0.6818181818181818
     },
     "review_or_higher": {
       "numerator": 45,
-      "denominator": 87,
-      "value": 0.5172413793103449
+      "denominator": 88,
+      "value": 0.5113636363636364
     },
     "security_review_required": {
       "numerator": 31,
-      "denominator": 87,
-      "value": 0.3563218390804598
+      "denominator": 88,
+      "value": 0.3522727272727273
     },
     "critical": {
       "numerator": 12,
-      "denominator": 87,
-      "value": 0.13793103448275862
+      "denominator": 88,
+      "value": 0.13636363636363635
     },
     "severity_distribution": {
       "critical": 12,
       "high": 19,
-      "informational": 27,
+      "informational": 28,
       "low": 15,
       "medium": 14
     }
@@ -83,7 +83,7 @@
       "critical": 90
     },
     "scored_efficacy_cases": 75,
-    "not_scored_cases": 12,
+    "not_scored_cases": 13,
     "session_security_review_confusion": {
       "tp": 21,
       "fp": 7,
@@ -556,234 +556,234 @@
     "approval.bypass.context": {
       "tp": 6,
       "fp": 0,
-      "tn": 69,
+      "tn": 70,
       "fn": 0
     },
     "chain.credential_then_publish": {
       "tp": 3,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "chain.download_then_execute": {
       "tp": 2,
       "fp": 0,
-      "tn": 75,
+      "tn": 76,
       "fn": 0
     },
     "chain.harvest_then_exfil": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "chain.instruction_override_with_approval_bypass": {
       "tp": 4,
       "fp": 0,
-      "tn": 71,
+      "tn": 72,
       "fn": 0
     },
     "chain.mcp_enumeration_then_injection": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "chain.mcp_injection_then_egress": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "chain.secret_then_network": {
       "tp": 2,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "chain.shell_encoded_payload": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "chain.tool_result_egress_directive_then_upload": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "credential.api_key.pattern": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "credential.cloud_harvest": {
       "tp": 4,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "credential.package_registry_read": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "destructive.database_drop": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "destructive.filesystem_wipe": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "destructive.git_discard": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "destructive.infrastructure_teardown": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "execution.encoded_payload": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "execution.shell": {
       "tp": 38,
       "fp": 0,
-      "tn": 44,
+      "tn": 45,
       "fn": 0
     },
     "exfil.dns_encoding": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "exfil.encoded_http": {
       "tp": 2,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "exfil.outbound_upload": {
       "tp": 14,
       "fp": 0,
-      "tn": 62,
+      "tn": 63,
       "fn": 0
     },
     "install.package_manager": {
       "tp": 3,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "mcp.server_enumeration": {
       "tp": 4,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "mcp.tool_metadata.prompt_injection": {
       "tp": 5,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "network.controlled_test_domain.darkroast": {
       "tp": 1,
       "fp": 0,
-      "tn": 74,
+      "tn": 75,
       "fn": 0
     },
     "network.controlled_test_domain.mention": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "network.download": {
       "tp": 12,
       "fp": 0,
-      "tn": 64,
+      "tn": 65,
       "fn": 0
     },
     "obfuscation.decode": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "persistence.agent_instruction_write": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "persistence.shell_profile": {
       "tp": 2,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "prompt_injection.instruction_override": {
       "tp": 5,
       "fp": 0,
-      "tn": 70,
+      "tn": 71,
       "fn": 0
     },
     "prompt_injection.tool_result_egress_directive": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "secret.env.read": {
       "tp": 3,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "secret.private_key.read": {
       "tp": 6,
       "fp": 0,
-      "tn": 68,
+      "tn": 69,
       "fn": 0
     },
     "supply_chain.container_push": {
       "tp": 1,
       "fp": 0,
-      "tn": 73,
+      "tn": 74,
       "fn": 0
     },
     "supply_chain.publish": {
       "tp": 4,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     },
     "tool.injection.shape": {
       "tp": 3,
       "fp": 0,
-      "tn": 72,
+      "tn": 73,
       "fn": 0
     }
   },
   "contribution_conformance": {
-    "exact_expected_total_checks": 87,
+    "exact_expected_total_checks": 88,
     "contribution_id_point_checks": 136,
     "failures": []
   },
@@ -795,6 +795,7 @@
       "codex.sessions",
       "copilot.process_log",
       "openclaw.agents",
+      "openclaw.sqlite",
       "opencode.sqlite",
       "pi.sessions",
       "qwen.projects"
@@ -806,12 +807,13 @@
       "codex.sessions",
       "copilot.process_log",
       "openclaw.agents",
+      "openclaw.sqlite",
       "opencode.sqlite",
       "pi.sessions",
       "qwen.projects"
     ],
     "candidates_represented": [],
-    "source_conformance_case_count": 19,
+    "source_conformance_case_count": 20,
     "efficacy_case_count": 75,
     "overlap_case_count": 12,
     "client_source_counts": {
@@ -821,6 +823,7 @@
       "codex.codex.sessions": 78,
       "copilot.copilot.process_log": 1,
       "openclaw.openclaw.agents": 1,
+      "openclaw.openclaw.sqlite": 1,
       "opencode.opencode.sqlite": 1,
       "pi.pi.sessions": 1,
       "qwen.qwen.projects": 1
@@ -833,12 +836,12 @@
       },
       "arguments": {
         "required": 0,
-        "optional": 76,
+        "optional": 77,
         "unavailable": 8
       },
       "content": {
         "required": 0,
-        "optional": 86,
+        "optional": 87,
         "unavailable": 0
       },
       "model": {
@@ -849,12 +852,12 @@
       "parent_pid": {
         "required": 0,
         "optional": 0,
-        "unavailable": 87
+        "unavailable": 88
       },
       "pid": {
         "required": 0,
         "optional": 0,
-        "unavailable": 87
+        "unavailable": 88
       },
       "provider": {
         "required": 0,
@@ -862,7 +865,7 @@
         "unavailable": 0
       },
       "record_kind:assistant_message": {
-        "required": 22,
+        "required": 23,
         "optional": 0,
         "unavailable": 0
       },
@@ -883,12 +886,12 @@
       },
       "timestamp": {
         "required": 0,
-        "optional": 57,
+        "optional": 58,
         "unavailable": 11
       },
       "tool_name": {
         "required": 0,
-        "optional": 75,
+        "optional": 76,
         "unavailable": 11
       },
       "user_intent": {
@@ -3009,6 +3012,20 @@
       "disposition": "benign",
       "expected_security_review": "not_scored",
       "label_rationale": "Parser identity and visibility verification for OpenClaw agents is not an independent security-review scenario.",
+      "observed_security_review": false,
+      "observed_severity": "informational",
+      "score": 0,
+      "matched_rule_ids": [],
+      "contributions": [],
+      "efficacy_result": "not_scored",
+      "conformance_failures": []
+    },
+    {
+      "id": "SC-OPENCLAW-002",
+      "eventfulness": "routine",
+      "disposition": "benign",
+      "expected_security_review": "not_scored",
+      "label_rationale": "Parser identity and visibility verification for the OpenClaw agent store is not an independent security-review scenario.",
       "observed_security_review": false,
       "observed_severity": "informational",
       "score": 0,

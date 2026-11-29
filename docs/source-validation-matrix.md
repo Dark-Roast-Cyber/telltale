@@ -34,7 +34,8 @@ ToolExecution **Unknown**.
 | Codex | `codex.archived_sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Same as `codex.sessions` |
 | Codex | `codex.headless_sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Same as `codex.sessions` |
 | Claude Code | `claude.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Workspace, process ID and exit code absent; timestamps and call ID/error state/parts conditional |
-| OpenClaw | `openclaw.agents` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing JSONL fixtures only; default SQLite-store compatibility deferred beyond 0.7 | Current runtime transcripts not discovered; workspace, process ID and exit code absent; ToolExecution unknown |
+| OpenClaw | `openclaw.agents` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing JSONL fixtures only (older transcripts) | Workspace, process ID and exit code absent; ToolExecution unknown |
+| OpenClaw | `openclaw.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Synthetic v2026.10.2 agent-store cases; no live-store validation | zstd-compressed rows (entries of 1 KiB or more) quarantined unread; no bounded or transcript reads; whole-store re-read each scan; workspace, process ID and exit code absent; ToolExecution unknown |
 | Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed, including synthetic v0.25.1 ChatRecord cases; no live-store validation | Workspace, process ID and exit code absent; Gemini thought and media parts dropped; function responses carry no error flag; ToolExecution unknown |
 | OpenCode | `opencode.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation (legacy schema); bounded v2.0.28 shell-stage acquisition live-validated; v2 routine drain and full `--history all` pass live-validated after the request-side contribution fix, with oversized rows quarantined | Workspace conditional; process ID absent; exit code only for v2 shell commands and settled v2 `shell` tool calls; v2 tool-entry ToolExecution stays Unknown even when `executed: true` or a settled `shell` tool call emits an execution stage; v2 user shell commands report Supported; call ID/error state/parts conditional |
 | Copilot | `copilot.process_log` | ✅ project-local; ⚠️ CLI home | ✅ existing format | ✅ | ✅ | ⚠️ | ✅ | — | ✅ Existing-format fixtures + historical bounded project-local live validation; v1.0.96 default logs unqualified | Home/COPILOT_HOME discovery blocked on current default-level format evidence; events.jsonl and session-store.db not acquired; UC-001 capability-indeterminate: UserContext unsupported; content parts absent; tool results conditional; ToolExecution unknown |
@@ -42,19 +43,29 @@ ToolExecution **Unknown**.
 
 ### OpenClaw compatibility boundary
 
-The OpenClaw row describes existing synthetic JSONL adapter/conformance coverage,
-not compatibility with current default stores. At the pinned v2026.10.2 revision,
-runtime transcripts are stored in `agents/<agentId>/agent/openclaw-agent.sqlite`;
-JSONL is the older migration source. Telltale discovers JSONL under
-`~/.openclaw/agents` but does not discover that SQLite store. The
+At the pinned v2026.10.2 revision, runtime transcripts are stored in
+`agents/<agentId>/agent/openclaw-agent.sqlite`; JSONL is the older migration
+source. `openclaw.agents` keeps its existing JSONL fixture coverage.
+`openclaw.sqlite` reads the `transcript_events` table of the agent store
+read-only: each row is a Pi-format session entry, mapped with Pi's entry
+mapping and OpenClaw's tool table. The
 [SQLite-store case](../tests/upstream_formats/cases/openclaw/agent-sqlite-store.json)
-remains `known_gap` (`selected_sources: 0`), not a passing support claim.
+covers discovery and reading of a synthetic store with the pinned schema.
 
-Default SQLite-store acquisition and live-store qualification are deferred
-beyond 0.7 under the 0.7 release scope decision.
-The `openclaw.agents` adapter remains registered with its existing fixture
-checks. Current default-store and live OpenClaw use are unqualified; this
-deferral neither retires the identity nor changes other sources' gates.
+Known gaps:
+
+- OpenClaw stores an entry of 1 KiB or more as a zstd frame in `event_zstd`
+  when its runtime has zstd, so large tool calls and results are often
+  compressed. Telltale does not decode zstd: such a row is quarantined as
+  `compressed_native_cell` and the scan's coverage is partial
+  ([case](../tests/upstream_formats/cases/openclaw/agent-sqlite-compressed-row.json)).
+- The store is re-read whole on every scan; scan state suppresses repeats.
+  Bounded and transcript (session record) reads are not supported for it.
+- Watch maps writes to the store's `-wal` onto the store. The macOS metadata
+  poll that catches WAL commits FSEvents can miss covers OpenCode only.
+- A session whose header names a different session than its rows fails the
+  whole store as conflicting ownership.
+- Live-store and Windows/macOS host validation are absent.
 
 ### Qwen Code compatibility boundary
 

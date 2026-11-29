@@ -107,6 +107,32 @@
       "source_id": "openclaw.agents"
     },
     {
+      "client": "openclaw",
+      "client_display_name": "OpenClaw",
+      "fixture_relative_path": "openclaw/agents",
+      "kind": "sqlite",
+      "pattern": {
+        "exact_file": "openclaw-agent.sqlite"
+      },
+      "project_relative_path": null,
+      "recursive": true,
+      "relative_path": ".openclaw/agents",
+      "relocations": [
+        {
+          "expands_home": true,
+          "relative_path": "agents",
+          "variable": "OPENCLAW_STATE_DIR"
+        },
+        {
+          "expands_home": true,
+          "relative_path": ".openclaw/agents",
+          "variable": "OPENCLAW_HOME"
+        }
+      ],
+      "root": "home",
+      "source_id": "openclaw.sqlite"
+    },
+    {
       "client": "qwen",
       "client_display_name": "Qwen CLI",
       "fixture_relative_path": "qwen/projects",

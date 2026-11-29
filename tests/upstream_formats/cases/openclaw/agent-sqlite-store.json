@@ -1,22 +1,134 @@
 {
-  "description": "From v2026.8.1 runtime sessions and transcripts live in agents/<agentId>/agent/openclaw-agent.sqlite; JSONL is only the legacy migration source.",
+  "description": "From v2026.8.1 runtime sessions and transcripts live in agents/<agentId>/agent/openclaw-agent.sqlite: one transcript_events row per Pi-format session entry (session header, user/assistant/toolResult messages, a leaf navigation entry), stored as event_json text.",
   "harness": "openclaw",
   "upstream": [
     "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/docs/concepts/session.md#L232-L261",
     "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/docs/reference/database-schemas/agent-schema-history.md#L11-L20",
-    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/state/openclaw-agent-schema.sql"
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/state/openclaw-agent-schema.sql",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-entry-codec.ts",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/transcript-payload.ts"
   ],
-  "status": "known_gap",
-  "note": "Discovery reads only *.jsonl* files under ~/.openclaw/agents. The file is a placeholder; build it from the pinned schema before promoting this case.",
+  "status": "supported",
+  "note": "The store is reduced to transcript_events with its pinned columns, STRICT and CHECK. Five rows are five parsed records; the leaf entry is session state, not a turn.",
   "discover": {
     "client": "openclaw",
     "files": {
       ".openclaw/agents/main/agent/openclaw-agent.sqlite": {
-        "text": "placeholder: not a SQLite database\n"
+        "sqlite": {
+          "schema": [
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq), CHECK ((event_json IS NULL) <> (event_zstd IS NULL))) STRICT"
+          ],
+          "rows": {
+            "transcript_events": [
+              {
+                "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
+                "seq": 0,
+                "event_json": {
+                  "type": "session",
+                  "version": 3,
+                  "id": "0b5d6c1e-0000-7000-8000-000000000001",
+                  "timestamp": "2026-11-29T10:00:00.000Z",
+                  "cwd": "/synthetic/project"
+                },
+                "created_at": 1795953600000,
+                "event_zstd": null
+              },
+              {
+                "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
+                "seq": 1,
+                "event_json": {
+                  "type": "message",
+                  "id": "e1",
+                  "parentId": null,
+                  "timestamp": "2026-11-29T10:00:01.000Z",
+                  "message": {
+                    "role": "user",
+                    "content": "List the synthetic workspace.",
+                    "timestamp": 1795953601000
+                  }
+                },
+                "created_at": 1795953600001,
+                "event_zstd": null
+              },
+              {
+                "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
+                "seq": 2,
+                "event_json": {
+                  "type": "message",
+                  "id": "e2",
+                  "parentId": "e1",
+                  "timestamp": "2026-11-29T10:00:02.000Z",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Listing."
+                      },
+                      {
+                        "type": "toolCall",
+                        "id": "call-1",
+                        "name": "exec",
+                        "arguments": {
+                          "command": "ls -la"
+                        }
+                      }
+                    ],
+                    "provider": "synthetic",
+                    "model": "synthetic-model",
+                    "stopReason": "toolUse",
+                    "timestamp": 1795953602000
+                  }
+                },
+                "created_at": 1795953600002,
+                "event_zstd": null
+              },
+              {
+                "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
+                "seq": 3,
+                "event_json": {
+                  "type": "message",
+                  "id": "e3",
+                  "parentId": "e2",
+                  "timestamp": "2026-11-29T10:00:03.000Z",
+                  "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-1",
+                    "toolName": "exec",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "total 0"
+                      }
+                    ],
+                    "isError": false,
+                    "timestamp": 1795953603000
+                  }
+                },
+                "created_at": 1795953600003,
+                "event_zstd": null
+              },
+              {
+                "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
+                "seq": 4,
+                "event_json": {
+                  "type": "leaf",
+                  "id": "e4",
+                  "parentId": "e3",
+                  "timestamp": "2026-11-29T10:00:04.000Z",
+                  "leafId": "e3"
+                },
+                "created_at": 1795953600004,
+                "event_zstd": null
+              }
+            ]
+          }
+        }
       }
     }
   },
   "expect": {
-    "selected_sources": 0
+    "selected_sources": 1,
+    "min_records": 5
   }
 }

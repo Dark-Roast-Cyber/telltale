@@ -59,6 +59,7 @@ fn acquisition_denominator_matches_builtin_sources() {
         .copied()
         .chain([
             (ClientId::OpenCode, "opencode.sqlite", SourceKind::Sqlite),
+            (ClientId::OpenClaw, "openclaw.sqlite", SourceKind::Sqlite),
             (
                 ClientId::Copilot,
                 "copilot.process_log",
@@ -75,7 +76,7 @@ fn acquisition_denominator_matches_builtin_sources() {
                 .map(move |source| (client.id, source.id, source.kind))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(expected.len(), 9);
+    assert_eq!(expected.len(), 10);
     assert_eq!(expected, registered);
     // Hook-journal identities are host-fed: no registered source is one.
     for client in ClientId::ALL {
@@ -94,7 +95,7 @@ fn acquisition_denominator_matches_builtin_sources() {
             kind,
             path: directory.path().to_owned(),
         };
-        let expected = if client == ClientId::OpenCode && !cfg!(feature = "opencode-sqlite") {
+        let expected = if kind == SourceKind::Sqlite && !cfg!(feature = "opencode-sqlite") {
             AcquisitionError::CapabilityNotCompiled
         } else {
             AcquisitionError::SourceRead

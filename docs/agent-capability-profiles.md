@@ -47,10 +47,13 @@ Source: `claude.projects` (JSONL).
 
 ### OpenClaw
 
-Source: `openclaw.agents` (existing JSONL fixtures, including archived/reset
-suffixes). This profile does not describe the current default SQLite store,
-which is not discovered or qualified; see the [OpenClaw compatibility
-boundary](source-validation-matrix.md#openclaw-compatibility-boundary).
+Sources: `openclaw.agents` (existing JSONL fixtures, including archived/reset
+suffixes) and `openclaw.sqlite` (the default agent store, synthetic cases only).
+The agent store's rows are Pi session entries, so `openclaw.sqlite` follows the
+[Pi](#pi) profile under the OpenClaw identity and tool table, without its
+compressed rows; see the [OpenClaw compatibility
+boundary](source-validation-matrix.md#openclaw-compatibility-boundary). The
+table describes `openclaw.agents`.
 
 | Capability | Status | Notes |
 | --- | --- | --- |

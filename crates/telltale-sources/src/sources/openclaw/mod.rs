@@ -1,8 +1,12 @@
 //! OpenClaw source adapter: its source definitions and install signals.
 //!
-//! Native parsing lives in `native` and Canonical Observation v2 mapping in
-//! `canonical`; both are crate-private and reached only through the
-//! acquisition router. Shared reading belongs in `source_read`, not here.
+//! `openclaw.agents` reads older JSONL transcripts: native parsing lives in
+//! `native` and Canonical Observation v2 mapping in `canonical`.
+//! `openclaw.sqlite` reads the default agent store (v2026.8.1 and later),
+//! whose rows are Pi session entries: `sqlite` reads them and Pi's mapping
+//! projects them under the OpenClaw identity. All are crate-private and
+//! reached only through the acquisition router. Shared reading belongs in
+//! `source_read`, not here.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::SourceKind;
@@ -10,21 +14,38 @@ use telltale_schema::clients::SourceKind;
 pub(crate) mod canonical;
 mod install;
 pub(crate) mod native;
+#[cfg(feature = "opencode-sqlite")]
+pub(crate) mod sqlite;
 pub(crate) mod tools;
 
 pub(crate) use install::INSTALL;
 
-pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
-    id: "openclaw.agents",
-    kind: SourceKind::Jsonl,
-    root: PathRoot::Home,
-    relative_path: ".openclaw/agents",
-    fixture_relative_path: "openclaw/agents",
-    pattern: SourcePattern::FileNameContains(".jsonl"),
-    recursive: true,
-    project_relative_path: None,
-    relocations: RELOCATIONS,
-}];
+pub(crate) const SOURCES: &[ClientSourceDef] = &[
+    ClientSourceDef {
+        id: "openclaw.agents",
+        kind: SourceKind::Jsonl,
+        root: PathRoot::Home,
+        relative_path: ".openclaw/agents",
+        fixture_relative_path: "openclaw/agents",
+        pattern: SourcePattern::FileNameContains(".jsonl"),
+        recursive: true,
+        project_relative_path: None,
+        relocations: RELOCATIONS,
+    },
+    // agents/<agentId>/agent/openclaw-agent.sqlite (docs/concepts/session.md
+    // and src/agents/agent-scope-config.ts#L585-L587 at b8952d47).
+    ClientSourceDef {
+        id: "openclaw.sqlite",
+        kind: SourceKind::Sqlite,
+        root: PathRoot::Home,
+        relative_path: ".openclaw/agents",
+        fixture_relative_path: "openclaw/agents",
+        pattern: SourcePattern::ExactFile("openclaw-agent.sqlite"),
+        recursive: true,
+        project_relative_path: None,
+        relocations: RELOCATIONS,
+    },
+];
 
 /// openclaw/openclaw v2026.10.2 (b8952d47): the state directory is
 /// OPENCLAW_STATE_DIR, else `<home>/.openclaw`, where OPENCLAW_HOME replaces the

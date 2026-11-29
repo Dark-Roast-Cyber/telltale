@@ -240,7 +240,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   bound_dimension}`, where `code` is `unbounded_value`,
   `invalid_native_contribution`, `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
-  `oversized_native_cell` or `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  `oversized_native_cell`, `compressed_native_cell` (an OpenClaw agent-store
+  row stored zstd-compressed, which Telltale does not decode) or
+  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and

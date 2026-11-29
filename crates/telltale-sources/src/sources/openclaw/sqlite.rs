@@ -1,0 +1,230 @@
+//! Crate-private reader for the OpenClaw agent store,
+//! `agents/<agentId>/agent/openclaw-agent.sqlite` (default from v2026.8.1).
+//!
+//! At v2026.10.2 (b8952d47) `transcript_events` holds one transcript entry
+//! per `(session_id, seq)` row (`src/state/openclaw-agent-schema.sql`). An
+//! entry is a Pi session entry (`src/config/sessions/session-entry-codec.ts`):
+//! a `session` header, `message` entries with `user`, `assistant`,
+//! `toolResult`, `bashExecution` or `custom` messages, and session-state
+//! entries, so the rows are read with Pi's entry extraction under the OpenClaw
+//! adapter identity and tool table. The `session_id` column is the
+//! source-reported owner of each row; a header naming another session is
+//! conflicting ownership.
+//!
+//! Rows of 1 KiB or more may be stored as a zstd frame in `event_zstd`
+//! (`src/config/sessions/transcript-payload.ts`). This reader does not decode
+//! zstd: such a row is quarantined by coordinates as `compressed_native_cell`
+//! and never read. A row whose `event_json` exceeds the production record
+//! bound is quarantined as `oversized_native_cell` without being loaded.
+//!
+//! The store is opened read-only and read in one snapshot. Every read is a
+//! full read: the shared scan state deduplicates repeated events.
+
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use telltale_schema::source::Source;
+
+use crate::acquisition::QuarantinedUnit;
+use crate::source_read::SourceReadError;
+use crate::source_read::{
+    PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
+};
+use crate::sources::pi::canonical::PiEntryAdapter;
+use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
+
+pub(crate) const SOURCE_ID: &str = "openclaw.sqlite";
+
+/// Entry types OpenClaw adds to Pi's session state
+/// (`session-entry-codec.ts`): a `reset` boundary and an opaque `leaf`
+/// navigation entry.
+pub(crate) const ADAPTER: PiEntryAdapter = PiEntryAdapter {
+    adapter_type: "openclaw",
+    source_id: SOURCE_ID,
+    tools: super::tools::TOOLS,
+    metadata_entry_types: &["reset", "leaf"],
+};
+
+pub(crate) struct OpenClawSqliteRead {
+    pub(crate) records: Vec<PiNativeRecord>,
+    /// Bytes of `event_json` read, which scale the source's bounds.
+    pub(crate) bytes: usize,
+    /// Rows that were not read, by coordinates.
+    pub(crate) quarantined: Vec<QuarantinedUnit>,
+}
+
+struct Row {
+    session_id: String,
+    event: Option<Value>,
+    code: Option<&'static str>,
+}
+
+pub(crate) fn extract_openclaw_sqlite_records(
+    source: &Source,
+) -> Result<OpenClawSqliteRead, SourceReadError> {
+    let mut connection = Connection::open_with_flags(
+        &source.path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    connection.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let snapshot = connection.transaction()?;
+    let rows = read_rows(&snapshot, source)?;
+    snapshot.commit()?;
+
+    let mut read = OpenClawSqliteRead {
+        records: Vec::new(),
+        bytes: 0,
+        quarantined: Vec::new(),
+    };
+    let mut sequence = 0u64;
+    let mut index = 0;
+    while index < rows.0.len() {
+        let session_id = rows.0[index].session_id.clone();
+        let end = rows.0[index..]
+            .iter()
+            .position(|row| row.session_id != session_id)
+            .map_or(rows.0.len(), |offset| index + offset);
+        let mut values = Vec::new();
+        let mut first = sequence;
+        for row in &rows.0[index..end] {
+            match (&row.event, row.code) {
+                (Some(event), None) => values.push(event.clone()),
+                (_, Some(code)) => {
+                    // A gap ends one run of entries: the entries around it keep
+                    // their own store-wide sequence numbers.
+                    read.records.extend(pi_native_records(
+                        source,
+                        std::mem::take(&mut values),
+                        Some(&session_id),
+                        first,
+                    )?);
+                    read.quarantined.push(QuarantinedUnit {
+                        session_id: Some(session_id.clone()),
+                        native_id: String::new(),
+                        source_sequence: sequence,
+                        code,
+                        bound: None,
+                    });
+                    first = sequence + 1;
+                }
+                (None, None) => unreachable!("a row is read or quarantined"),
+            }
+            sequence += 1;
+        }
+        read.records
+            .extend(pi_native_records(source, values, Some(&session_id), first)?);
+        index = end;
+    }
+    read.bytes = rows.1;
+    Ok(read)
+}
+
+fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize), SourceReadError> {
+    let columns = {
+        let mut statement =
+            snapshot.prepare("SELECT name FROM pragma_table_info('transcript_events')")?;
+        statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if !["session_id", "seq", "event_json", "event_zstd"]
+        .iter()
+        .all(|column| columns.iter().any(|name| name == column))
+    {
+        return Err(SourceReadError::UnsupportedSchema);
+    }
+
+    let record_bytes = i64::try_from(PRODUCTION_RECORD_BYTES).unwrap_or(i64::MAX);
+    let mut statement = snapshot.prepare(
+        "SELECT session_id, \
+                CASE WHEN length(CAST(event_json AS BLOB)) <= ?1 THEN event_json END, \
+                event_json IS NOT NULL, event_zstd IS NOT NULL \
+         FROM transcript_events ORDER BY session_id, seq",
+    )?;
+    let mut query = statement.query([record_bytes])?;
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = query.next()? {
+        let session_id: String = row.get(0)?;
+        let text: Option<String> = row.get(1)?;
+        let has_json: bool = row.get(2)?;
+        let has_zstd: bool = row.get(3)?;
+        let (event, code) = match (text, has_json, has_zstd) {
+            (Some(text), true, _) => {
+                bytes = bytes
+                    .checked_add(text.len())
+                    .filter(|total| *total <= PRODUCTION_SOURCE_BYTES)
+                    .ok_or_else(limit_error)?;
+                (Some(serde_json::from_str::<Value>(&text)?), None)
+            }
+            (None, true, _) => (None, Some("oversized_native_cell")),
+            (_, false, true) => (None, Some("compressed_native_cell")),
+            (_, false, false) => {
+                return Err(SourceReadError::SchemaDrift {
+                    client: source.client,
+                    source_id: source.source_id.clone(),
+                    detail: "transcript event row has neither event_json nor event_zstd",
+                });
+            }
+        };
+        let units = telltale_schema::observation::SourceScale::for_source_bytes(bytes)
+            .apply(PRODUCTION_NATIVE_UNITS);
+        if rows.len() >= units {
+            return Err(limit_error());
+        }
+        rows.push(Row {
+            session_id,
+            event,
+            code,
+        });
+    }
+    Ok((rows, bytes))
+}
+
+fn limit_error() -> SourceReadError {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "production SQLite admission limit exceeded",
+    )
+    .into()
+}
+
+/// A synthetic agent store with the pinned `transcript_events` columns and
+/// the given `(session_id, seq, event)` rows. A string event is stored as a
+/// zstd placeholder blob instead of `event_json`.
+#[cfg(test)]
+pub(crate) fn fixture(rows: &[(&str, i64, Value)]) -> (tempfile::TempDir, Source) {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("openclaw-agent.sqlite");
+    let connection = Connection::open(&path).expect("fixture store");
+    connection
+        .execute_batch(
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
+             event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
+             event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq)) STRICT;",
+        )
+        .expect("fixture schema");
+    for (session_id, seq, event) in rows {
+        let (json, zstd) = match event {
+            Value::String(placeholder) => (None, Some(placeholder.as_bytes().to_vec())),
+            event => (Some(event.to_string()), None),
+        };
+        connection
+            .execute(
+                "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd) \
+                 VALUES (?1, ?2, ?3, 0, ?4)",
+                rusqlite::params![session_id, seq, json, zstd],
+            )
+            .expect("fixture row");
+    }
+    drop(connection);
+    let source = Source {
+        client: telltale_schema::clients::ClientId::OpenClaw,
+        kind: telltale_schema::clients::SourceKind::Sqlite,
+        source_id: SOURCE_ID.to_owned(),
+        path,
+    };
+    (directory, source)
+}
+
+#[cfg(test)]
+mod tests;

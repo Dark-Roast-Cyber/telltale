@@ -19,6 +19,10 @@
   correlated tool request and result, and `type: system` records no longer
   reject the session file.
 
+- OpenClaw: new source `openclaw.sqlite` discovers and reads the default
+  agent store (`agents/<agentId>/agent/openclaw-agent.sqlite`, v2026.8.1 and
+  later) read-only with the `opencode-sqlite` feature. Rows stored
+  zstd-compressed are quarantined as `compressed_native_cell`, not read.
 - Codex: an empty `CODEX_HOME` is treated as unset.
 
 - `telltale hooks status [--json]` reports installation, configuration,
