@@ -46,6 +46,35 @@ fn a_slowly_drained_write_ends_at_its_deadline() {
     drain.join().unwrap();
     assert!(result.is_err(), "16 MiB drained in {elapsed:?}");
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(blocking(&writer), "blocking again after the failed write");
+}
+
+fn blocking(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: reads the status flags of a descriptor the stream owns.
+    let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+    flags >= 0 && flags & libc::O_NONBLOCK == 0
+}
+
+/// A write leaves the stream as blocking as it found it, so the read of the
+/// reply waits for it under its own timeout instead of failing at once.
+#[test]
+fn a_write_leaves_the_stream_blocking_for_the_reply() {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    write_frame(&mut client, b"request").unwrap();
+    assert!(blocking(&client));
+    assert_eq!(
+        read_frame_by(&mut server, Instant::now() + Duration::from_secs(5)).unwrap(),
+        b"request"
+    );
+    let reply = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        write_frame(&mut server, b"reply").unwrap();
+        server
+    });
+    let frame = read_frame_by(&mut client, Instant::now() + Duration::from_secs(5)).unwrap();
+    assert_eq!(frame, b"reply");
+    drop(reply.join().unwrap());
 }
 
 /// A write to an evaluator that already closed fails with an error instead

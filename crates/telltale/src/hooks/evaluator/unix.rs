@@ -91,48 +91,115 @@ impl Channel for UnixStream {
     /// without blocking. A send timeout would not do: the kernel applies it
     /// to each wait for buffer space, so a peer that drains a little at a
     /// time keeps one large send going past any deadline.
-    fn write_all_by(&mut self, mut bytes: &[u8], deadline: Instant) -> std::io::Result<()> {
-        use std::io::{Error, ErrorKind};
+    ///
+    /// The socket is non-blocking for the duration ([`NonBlocking`]): Darwin
+    /// does not honour `MSG_DONTWAIT` on a send, so a blocking socket keeps
+    /// sending a large buffer past `POLLOUT` until all of it is copied.
+    fn write_all_by(&mut self, bytes: &[u8], deadline: Instant) -> std::io::Result<()> {
         use std::os::fd::AsRawFd;
         let fd = self.as_raw_fd();
-        while !bytes.is_empty() {
-            let left = remaining(deadline)?;
-            let mut poll = libc::pollfd {
-                fd,
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
-            // SAFETY: one valid pollfd for a descriptor this stream owns.
-            let ready = unsafe { libc::poll(&mut poll, 1, ms) };
-            if ready < 0 {
-                let error = Error::last_os_error();
-                if error.kind() == ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(error);
-            }
-            if ready == 0 {
-                // The deadline passed: `remaining` reports it.
-                continue;
-            }
-            // SAFETY: `bytes` is readable for its length; MSG_DONTWAIT makes
-            // this one send non-blocking without changing the socket, and
-            // SEND_FLAGS keeps a closed peer from raising SIGPIPE.
-            let sent = unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), SEND_FLAGS) };
-            match sent {
-                0 => return Err(ErrorKind::WriteZero.into()),
-                n if n > 0 => bytes = &bytes[n as usize..],
-                _ => {
-                    let error = Error::last_os_error();
-                    if !matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
-                        return Err(error);
-                    }
-                }
-            }
+        let non_blocking = NonBlocking::enter(fd)?;
+        let written = write_all_non_blocking(fd, bytes, deadline);
+        let restored = non_blocking.leave();
+        written.and(restored)
+    }
+}
+
+/// `O_NONBLOCK` set on a descriptor until [`NonBlocking::leave`] or drop,
+/// which restore its earlier status flags, so reads and any other user of
+/// the stream see the mode they had. Each connection is used by one thread
+/// at a time, and no handle to it is cloned, so nothing else observes the
+/// change.
+struct NonBlocking {
+    fd: std::os::fd::RawFd,
+    flags: libc::c_int,
+    left: bool,
+}
+
+impl NonBlocking {
+    fn enter(fd: std::os::fd::RawFd) -> std::io::Result<Self> {
+        // SAFETY: reads the status flags of a descriptor the caller owns.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: as above; adds O_NONBLOCK.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self {
+            fd,
+            flags,
+            left: false,
+        })
+    }
+
+    /// Restore the earlier flags, and say if that failed.
+    fn leave(mut self) -> std::io::Result<()> {
+        self.left = true;
+        // SAFETY: restores the flags read in `enter` on the same descriptor.
+        if unsafe { libc::fcntl(self.fd, libc::F_SETFL, self.flags) } < 0 {
+            return Err(std::io::Error::last_os_error());
         }
         Ok(())
     }
+}
+
+impl Drop for NonBlocking {
+    fn drop(&mut self) {
+        if !self.left {
+            // SAFETY: as in `leave`; for an unwinding caller.
+            unsafe { libc::fcntl(self.fd, libc::F_SETFL, self.flags) };
+        }
+    }
+}
+
+/// The loop of [`Channel::write_all_by`] for a descriptor in non-blocking
+/// mode: wait for room with `poll`, send what fits, until `deadline`.
+fn write_all_non_blocking(
+    fd: std::os::fd::RawFd,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    while !bytes.is_empty() {
+        let left = remaining(deadline)?;
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        // SAFETY: one valid pollfd for a descriptor this stream owns.
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        if ready < 0 {
+            let error = Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if ready == 0 {
+            // The deadline passed: `remaining` reports it.
+            continue;
+        }
+        // SAFETY: `bytes` is readable for its length. The descriptor is
+        // non-blocking, so this sends what fits now (MSG_DONTWAIT says the
+        // same where it is honoured), and SEND_FLAGS keeps a closed peer
+        // from raising SIGPIPE.
+        let sent = unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), SEND_FLAGS) };
+        match sent {
+            0 => return Err(ErrorKind::WriteZero.into()),
+            n if n > 0 => bytes = &bytes[n as usize..],
+            _ => {
+                let error = Error::last_os_error();
+                if !matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// UID of the process on the other end of a connected Unix socket.
