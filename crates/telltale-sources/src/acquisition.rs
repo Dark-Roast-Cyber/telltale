@@ -595,7 +595,8 @@ fn acquire_source_impl(
             SourceKind::CopilotProcessLog
         }
         (ClientId::OpenClaw, "openclaw.sqlite") => {
-            // Bounded and transcript reads of the agent store are not supported.
+            // Bounded investigation reads of the agent store are not
+            // supported; transcript reads have their own path.
             if limits.is_some() || matches!(access, SourceAccess::Anchored(_)) {
                 return Err(AcquisitionError::UnsupportedSourceIdentity);
             }
