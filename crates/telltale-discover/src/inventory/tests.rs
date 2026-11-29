@@ -32,7 +32,8 @@ fn tool_location_catalog_matches_inventory() {
         "# Tool locations\n\n\
          This generated reference lists {candidate_count} metadata candidates for {} tools from the\n\
          [Telltale inventory](../../crates/telltale-discover/README.md), based on the\n\
-         [pinned Tokscale catalog](https://github.com/junhoyeo/tokscale/tree/{TOKSCALE_REVISION}).\n\
+         [pinned Tokscale catalog](https://github.com/junhoyeo/tokscale/tree/{TOKSCALE_REVISION}); \
+         see [attribution and license](tokscale-license.md).\n\
          Use these locations without running Telltale. `~` means the user's home directory;\n\
          Windows paths use `/`. “All” means Linux, macOS, and Windows. Check the\n\
          installed version and any configured relocations.\n\n\
@@ -95,20 +96,29 @@ fn tool_location_catalog_matches_inventory() {
         }
     }
 
-    writeln!(
-        generated,
-        "\n## Tokscale license\n\n```text\n{}\n```",
+    let attribution = format!(
+        "# Tokscale attribution\n\n\
+         Tool locations adopt metadata from [Tokscale](https://github.com/junhoyeo/tokscale) \
+         at revision `{TOKSCALE_REVISION}`, under the MIT license. Telltale transcribes the \
+         metadata in [tool locations](tool-locations.md) and adopts no upstream code, assets, \
+         or usage calculations. See the [provenance note](../../crates/telltale-discover/data/TOKSCALE-PROVENANCE.md).\n\n\
+         ## License\n\n```text\n{}\n```\n",
         include_str!("../../data/TOKSCALE-LICENSE-MIT").trim_end()
-    )
-    .unwrap();
+    );
 
-    let file = docs.join("tool-locations.md");
-    if std::env::var_os("TELLTALE_UPDATE_CATALOG").is_some() {
-        fs::write(&file, generated).expect("write tool locations");
-    } else {
-        let committed = fs::read_to_string(&file)
-            .unwrap_or_default()
-            .replace("\r\n", "\n");
-        assert_eq!(committed, generated, "regenerate with make catalog-update");
+    let update = std::env::var_os("TELLTALE_UPDATE_CATALOG").is_some();
+    for (name, text) in [
+        ("tool-locations.md", generated),
+        ("tokscale-license.md", attribution),
+    ] {
+        let file = docs.join(name);
+        if update {
+            fs::write(&file, text).expect("write catalog page");
+        } else {
+            let committed = fs::read_to_string(&file)
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            assert_eq!(committed, text, "regenerate with make catalog-update");
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 This generated reference lists 63 metadata candidates for 61 tools from the
 [Telltale inventory](../../crates/telltale-discover/README.md), based on the
-[pinned Tokscale catalog](https://github.com/junhoyeo/tokscale/tree/6ff87bdd4eb1e9e3d26a51b0b788d4ccaa154a5e).
+[pinned Tokscale catalog](https://github.com/junhoyeo/tokscale/tree/6ff87bdd4eb1e9e3d26a51b0b788d4ccaa154a5e); see [attribution and license](tokscale-license.md).
 Use these locations without running Telltale. `~` means the user's home directory;
 Windows paths use `/`. “All” means Linux, macOS, and Windows. Check the
 installed version and any configured relocations.
@@ -84,29 +84,3 @@ not prove installation, activity, or support for reading its records. See the
 | Xiaomi MiMo AI | `~/.local/share/mimocode` | Shared data directory | All |
 | ZCode | `~/.zcode/projects` | Native data directory | All |
 | Zed Agent | `~/.local/share/zed/threads/threads.db` | Native data file | All |
-
-## Tokscale license
-
-```text
-MIT License
-
-Copyright (c) 2025 Junho Yeo
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
