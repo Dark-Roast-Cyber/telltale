@@ -344,3 +344,148 @@ fn intraline_cut_guards_refuse_what_their_passes_read_across() {
         assert_eq!(cut.is_some(), safe, "case {case}");
     }
 }
+
+/// A quoted key with spaces whose closing quote lies far past the chunk:
+/// a cut inside the key must not separate the value from its key.
+#[test]
+fn long_quoted_keys_keep_their_values_hidden() {
+    let marker = synthetic_letters(16, 7);
+    let small = [
+        format!(
+            "\"start{} my password\": {marker} after words\n",
+            " w".repeat(40)
+        ),
+        format!(
+            "{{\\\"start{} my_password\\\": \\\"{marker}\\\"}} after\n",
+            " w".repeat(40)
+        ),
+    ];
+    for (case, input) in small.iter().enumerate() {
+        let single = single_call(input);
+        assert!(
+            !shows_marker_window(&single, &marker),
+            "case {case}: one call"
+        );
+        for chunk in SMALL_CHUNKS {
+            let (chunked, _) =
+                redact_multiline_full_with_limits(input, chunk, MAX_MULTILINE_INPUT_BYTES);
+            assert!(
+                !shows_marker_window(&chunked, &marker),
+                "case {case}/{chunk} field value: shown"
+            );
+        }
+    }
+    let production = [
+        format!(
+            "\"{}the admin password\": {marker} after words",
+            "lorem ".repeat(1500)
+        ),
+        format!(
+            "{{\\\"{}admin_password\\\": \\\"{marker}\\\"}} after",
+            "lorem ".repeat(1500)
+        ),
+    ];
+    for (case, input) in production.iter().enumerate() {
+        assert!(
+            !shows_marker_window(&single_call(input), &marker),
+            "case {case}: one call"
+        );
+        let (out, _) = redact_multiline_full(input);
+        assert!(
+            !shows_marker_window(&out, &marker),
+            "production case {case} field value: shown"
+        );
+    }
+}
+
+/// Constructs at production chunk size, shifted across the first chunk
+/// bound and followed by more text than one chunk, against one call over
+/// the whole text.
+#[test]
+fn production_chunks_never_show_what_one_call_hides() {
+    let long_key = "lorem ".repeat(700);
+    let cases = [
+        format!("\"{long_key}the admin password\": {{M}} after words"),
+        format!("{{\\\"{long_key}admin_password\\\": \\\"{{M}} {{N}}\\\"}} after"),
+        format!("'{long_key} secret token' = '{{M}} {{N}}' after"),
+        "config:\n  db_password: {M}\n  secret: |\n    {N} words\n    more\nnext: plain".to_owned(),
+        "{\"note\": \"plain words here\", \"api_key\": \"{M} {N}\", \"after\": 1}".to_owned(),
+        "copy C:\\Users\\Synthetic\\Private {M} {N} Notes.txt then more".to_owned(),
+        "open \"C:\\Data\\Plans {M} {N} final\" then more".to_owned(),
+        "curl -H Authorization: Bearer {M} {N} more words; after".to_owned(),
+        "send authorization = {M} {N} then the line goes on".to_owned(),
+    ];
+    let tail = "tail words go on ".repeat(300);
+    for (case_index, template) in cases.iter().enumerate() {
+        let markers = [
+            synthetic_letters(16, 900 + case_index as u64),
+            synthetic_letters(16, 950 + case_index as u64),
+        ];
+        let construct = template
+            .replace("{M}", &markers[0])
+            .replace("{N}", &markers[1]);
+        for shift in 0..48 {
+            // Starts from about 3,600 bytes in, so some cut falls inside.
+            let lead = "fill ".repeat(720 + shift * 4);
+            let input = format!("{lead}{construct} {tail}");
+            let (single, _) =
+                redact_multiline_full_with_limits(&input, input.len(), MAX_MULTILINE_INPUT_BYTES);
+            let (full, _) = redact_multiline_full(&input);
+            for (field, marker) in MARKER_FIELDS.iter().zip(&markers) {
+                if !template.contains(field) {
+                    continue;
+                }
+                assert!(
+                    !shows_marker_window(&single, marker),
+                    "case {case_index}/{shift} field {field}: one call shows it"
+                );
+                assert!(
+                    !shows_marker_window(&full, marker),
+                    "case {case_index}/{shift} field {field}: chunked output shows it"
+                );
+            }
+        }
+    }
+}
+
+/// The second check behind the cut guards: a cut whose two chunks redact
+/// differently together than apart withholds from the first of them.
+#[test]
+fn unequal_cuts_withhold_from_the_first_chunk_of_the_pair() {
+    use super::super::{Piece, first_unequal_cut, redact_multiline_chunk};
+
+    let pieces_for = |source: &str, cut: usize, resume: usize| {
+        let mut body = String::from("lead words\n");
+        let first = body.len();
+        body.push_str(&redact_multiline_chunk(&source[..cut]));
+        let first_end = body.len();
+        body.push(' ');
+        let second = body.len();
+        body.push_str(&redact_multiline_chunk(&source[resume..]));
+        let pieces = [
+            Piece {
+                source: 0..cut,
+                body: first..first_end,
+            },
+            Piece {
+                source: resume..source.len(),
+                body: second..body.len(),
+            },
+        ];
+        (body, pieces, first)
+    };
+    // A cut a guard should have refused: the token after `Bearer` shows.
+    let token = synthetic_letters(16, 61);
+    let source = format!("send Bearer {token} now");
+    let cut = "send Bearer".len();
+    let (body, pieces, first) = pieces_for(&source, cut, cut + 1);
+    assert!(
+        shows_marker_window(&body, &token),
+        "the bad cut shows the token"
+    );
+    assert_eq!(first_unequal_cut(&source, &body, &pieces), Some(first));
+    // A safe cut passes.
+    let source = "ordinary words here and more words".to_owned();
+    let (body, pieces, _) = pieces_for(&source, 14, 15);
+    assert_eq!(first_unequal_cut(&source, &body, &pieces), None);
+}

@@ -507,9 +507,12 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
 /// - Assignment values: an authorization value runs to the end of its line
 ///   or a `;`, a quoted value to its closing quote, and a quoted key may hold
 ///   spaces. The assignment scanner reads only the text after the offset it
-///   tries, so it is run once over the URL-passed text from the chunk start
-///   past the bound, and a cut is refused inside any assignment it finds.
-///   Without one spanning the cut, both sides scan as they do joined.
+///   tries, and no assignment crosses a newline except a block value, so it
+///   is run over the URL-passed text from the chunk start to the end of the
+///   line that holds the chunk bound (a quoted key or value closes on its
+///   own line or not at all), and a cut is refused inside any assignment it
+///   finds; a block value that reaches that line end counts as open. Without
+///   one spanning the cut, both sides scan as they do joined.
 /// - Paths: a Windows path's last component extends across spaces to a word
 ///   with an extension, and directories hold spaces. Every path starts with
 ///   `/` or `\`, and no component holds a path stop, so a cut is refused
@@ -522,8 +525,15 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
 /// URL passes are split-invariant at a space as at a newline: no URL or
 /// encoded-URL candidate holds whitespace, and their boundaries treat a
 /// space like the start of text. A cut whose URL-passed left side is not a
-/// prefix of the URL-passed chunk is refused. With no safe cut in the chunk
-/// bound, the text fails closed as [`redact_multiline_bounded`] does.
+/// prefix of the URL-passed chunk is refused. Only the latest 64 candidate
+/// cuts of each kind are tried, and the guards are conservative: where none
+/// can be shown safe within the chunk bound, the text fails closed as
+/// [`redact_multiline_bounded`] does.
+///
+/// As a second check, every two adjacent chunks are redacted again by one
+/// call over their source text; where that differs from their outputs
+/// joined, the text is withheld from the first of the two on. This covers
+/// a construct within two chunks, not a wider one.
 #[doc(hidden)]
 pub fn redact_multiline_full(text: &str) -> (String, bool) {
     redact_multiline_full_with_limits(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES)
@@ -560,13 +570,21 @@ fn redact_multiline_full_with_limits(
 /// Redacted chunks of `bounded` joined at verified cuts.
 struct Chunked {
     body: String,
-    /// Offsets in `body` of the newlines that join chunks.
+    /// Offsets in `body` of the newlines or spaces that join chunks.
     joins: Vec<usize>,
     truncated: bool,
 }
 
+/// One redacted chunk: its range in the pre-passed source and in `body`.
+struct Piece {
+    source: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+}
+
 /// Redact text longer than one chunk, chunk by chunk, stopping once `body`
-/// passes `max_body`. Within-line cuts only with `intraline`.
+/// passes `max_body`. With `intraline` (full transcripts), chunks may also
+/// end inside a line, and every cut is then checked again (see
+/// [`first_unequal_cut`]).
 fn redact_chunks(
     bounded: &str,
     chunk_limit: usize,
@@ -586,42 +604,69 @@ fn redact_chunks(
         joins: Vec::new(),
         truncated: false,
     };
+    let mut pieces = Vec::new();
+    let mut push = |chunked: &mut Chunked, range: std::ops::Range<usize>| {
+        let start = chunked.body.len();
+        chunked
+            .body
+            .push_str(&redact_multiline_chunk(&source[range.clone()]));
+        pieces.push(Piece {
+            source: range,
+            body: start..chunked.body.len(),
+        });
+    };
     let mut base = 0;
     let mut joiner = None;
     loop {
         if let Some(joiner) = joiner {
-            if joiner == '\n' {
-                chunked.joins.push(chunked.body.len());
-            }
+            chunked.joins.push(chunked.body.len());
             chunked.body.push(joiner);
         }
         match lines.next_chunk(base) {
             MultilineChunk::Rest => {
-                chunked
-                    .body
-                    .push_str(&redact_multiline_chunk(&source[base..]));
-                return chunked;
+                push(&mut chunked, base..source.len());
+                break;
             }
             MultilineChunk::Cut { end, resume, join } => {
-                chunked
-                    .body
-                    .push_str(&redact_multiline_chunk(&source[base..end]));
+                push(&mut chunked, base..end);
                 base = resume;
                 joiner = Some(join);
                 if max_body.is_some_and(|max| chunked.body.len() > max) {
                     chunked.truncated = true;
-                    return chunked;
+                    break;
                 }
             }
             MultilineChunk::FailClosed(window) => {
-                chunked
-                    .body
-                    .push_str(&redact_multiline_chunk(fail_closed_prefix(window)));
+                let start = window.as_ptr() as usize - source.as_ptr() as usize;
+                push(
+                    &mut chunked,
+                    start..start + fail_closed_prefix(window).len(),
+                );
                 chunked.truncated = true;
-                return chunked;
+                break;
             }
         }
     }
+    if intraline && let Some(from) = first_unequal_cut(&source, &chunked.body, &pieces) {
+        chunked.body.truncate(from);
+        chunked.truncated = true;
+    }
+    chunked
+}
+
+/// Defense in depth for the cut guards: two adjacent chunks redacted by one
+/// sanitizer call must give their two outputs joined. Where they do not, a
+/// cut was not as safe as its guards claim, and the text is withheld from
+/// the first chunk of that pair on, since a value split at the cut could
+/// show its first part in that chunk. Each check is one call over at most
+/// two chunks of input. A construct wider than two chunks is checked only
+/// in part.
+fn first_unequal_cut(source: &str, body: &str, pieces: &[Piece]) -> Option<usize> {
+    pieces.windows(2).find_map(|pair| {
+        let joined = redact_multiline_chunk(&source[pair[0].source.start..pair[1].source.end]);
+        let shown = &body[pair[0].body.start..pair[1].body.end];
+        (joined.trim() != shown.trim()).then_some(pair[0].body.start)
+    })
 }
 
 fn redact_multiline_with_limits(
@@ -891,6 +936,18 @@ struct MultilineSource<'a> {
     chunk_limit: usize,
     /// Whether a chunk may also end at a run of spaces inside a line.
     intraline: bool,
+    /// The assignment scan of the last cut inside a line, reused by the
+    /// chunks after it on the same line.
+    scan: Option<AssignmentScan>,
+}
+
+/// Assignment spans over the URL-passed text from `origin` to `end`, in
+/// offsets of that text; a span that may run past `end` reaches `MAX`.
+struct AssignmentScan {
+    origin: usize,
+    end: usize,
+    scanned: String,
+    spans: Vec<(usize, usize)>,
 }
 
 impl<'a> MultilineSource<'a> {
@@ -909,6 +966,7 @@ impl<'a> MultilineSource<'a> {
             url_passed,
             chunk_limit: chunk_limit.max(1),
             intraline: false,
+            scan: None,
         }
     }
 
@@ -1018,26 +1076,78 @@ impl<'a> MultilineSource<'a> {
         if runs.is_empty() {
             return None;
         }
-        // Assignment spans over the URL-passed text from the chunk start
-        // past the bound; a span that reaches the end of a scan that stops
-        // short of the text may run on, so it reaches everything after it.
-        let scan_end = floor_char_boundary(
-            self.text,
-            base.saturating_add(self.chunk_limit.saturating_mul(2)),
-        );
-        let scanned = self.passed_range(base, scan_end);
-        let open = scan_end < self.text.len();
-        let spans: Vec<(usize, usize)> = assignment_spans(&scanned)
-            .into_iter()
-            .map(|(start, end)| {
-                let reach = if open && end >= scanned.len() {
-                    usize::MAX
-                } else {
-                    end
-                };
-                (start, reach)
-            })
-            .collect();
+        // Assignment spans to the end of the line that holds the window's
+        // end. The scanner reads only forward from the offset it tries, and
+        // no assignment crosses a newline except a block value (a span that
+        // reaches a line end short of the text may run on, so it reaches
+        // everything after it). A quoted key or value closes on its own line
+        // or not at all, so this scan sees every assignment a cut in the
+        // window can split, however far its closing quote is.
+        let window_end = base + window;
+        let scan_end = self.text[window_end..]
+            .find('\n')
+            .map_or(self.text.len(), |offset| window_end + offset);
+        self.cache_assignment_scan(base, scan_end);
+        let scan = self.scan.take().expect("assignment scan is cached");
+        // Offset of `base` in the scanned text (split-invariance at a space).
+        let base_at = if scan.origin == base {
+            Some(0)
+        } else {
+            let before = self.passed_range(scan.origin, base);
+            scan.scanned
+                .starts_with(before.as_str())
+                .then_some(before.len())
+        };
+        let cut =
+            base_at.and_then(|base_at| self.probe_intraline_runs(base, &runs, &scan, base_at));
+        self.scan = Some(scan);
+        cut
+    }
+
+    /// The cached assignment scan if it covers a chunk at `base` up to
+    /// `end`, else a new scan from `base`. A scan from an earlier origin
+    /// serves a later chunk: every cut between them was refused where an
+    /// assignment crosses it, so the scanner reaches each such cut fresh and
+    /// finds after it what a scan from the cut finds.
+    fn cache_assignment_scan(&mut self, base: usize, end: usize) {
+        let reusable = self
+            .scan
+            .as_ref()
+            .is_some_and(|scan| scan.origin <= base && base < scan.end && end <= scan.end);
+        if !reusable {
+            let scanned = self.passed_range(base, end);
+            let open = end < self.text.len();
+            let spans = assignment_spans(&scanned)
+                .into_iter()
+                .map(|(start, stop)| {
+                    (
+                        start,
+                        if open && stop >= scanned.len() {
+                            usize::MAX
+                        } else {
+                            stop
+                        },
+                    )
+                })
+                .collect();
+            self.scan = Some(AssignmentScan {
+                origin: base,
+                end,
+                scanned,
+                spans,
+            });
+        }
+    }
+
+    /// The latest of `runs` (space runs after `base`) where a cut is safe.
+    fn probe_intraline_runs(
+        &self,
+        base: usize,
+        runs: &[(usize, usize)],
+        scan: &AssignmentScan,
+        base_at: usize,
+    ) -> Option<MultilineChunk<'a>> {
+        let scanned = &scan.scanned[base_at..];
         for &(start, resume) in runs.iter().rev().take(MAX_CUT_PROBES) {
             let left = self.passed_range(base, start);
             // Split-invariance at a space: the left side is a prefix of the
@@ -1048,9 +1158,9 @@ impl<'a> MultilineSource<'a> {
             let Some(first_next) = scanned[left.len()..].trim_start().chars().next() else {
                 continue;
             };
-            let at = left.len();
+            let at = base_at + left.len();
             if first_next != '\\'
-                && !spans.iter().any(|(from, to)| *from < at && at < *to)
+                && !scan.spans.iter().any(|(from, to)| *from < at && at < *to)
                 && !separator_before(&left)
                 && word_guards_allow_cut(&left)
             {
