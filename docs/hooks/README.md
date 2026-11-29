@@ -10,7 +10,8 @@ evaluates it with Telltale (together with the session's earlier calls, so
 multi-step behavior such as download-then-execute or harvest-then-exfiltrate
 is correlated) and applies host policy. Post-execution events settle what
 actually happened, and every step is written as JSONL telemetry that forwards
-Telltale's own `ActionRecordV1` records.
+Telltale's own action records (`ActionRecordV1`, or `ActionRecordV2` for a
+client v1 cannot name, such as `pi`).
 
 **Hooks are detect-only unless you switch enforcement on.** By default a hook
 records the verdict it reached (**no opinion**, **ask** or **deny**) and
@@ -49,7 +50,7 @@ version` prints the inputs and the digest.
 
 | | |
 | --- | --- |
-| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md) |
+| Harnesses | Claude Code (2.1.318), GitHub Copilot CLI (1.0.105), OpenAI Codex CLI (0.166.0; fails open by design, see below). OpenCode v2 (2.2.5) is a request-only pilot with a manual plugin install: [contract](harnesses/opencode.md). Pi (1.7.0, source only) has a request-only forwarding extension with a manual install; no capture or real run yet: [contract](harnesses/pi.md) |
 | Codex evidence | **Linux only, scripted model; real-model run pending.** Deny (main agent, subagent, `apply_patch`, autostarted evaluator) and ask-as-deny, on the real Codex binary. Also under the documented install: trusted through the real TUI, `codex exec` with no bypass flag. Hook failures fail open: [results](e2e/2026-11-04-codex-cli-0.166.0.md) |
 | Real enforcement verified | Claude Code: deny (default and `bypassPermissions` modes, subagents), ask (headless declines), self-protection, download-then-execute chain, fail-open/fail-closed behavior: [results](e2e/2026-11-04-claude-code-2.1.318.md). Copilot CLI (scripted model): deny (default, `--yolo`, autopilot, PascalCase, subagents), ask (prompts interactively, refused in `-p`), fail-closed: [results](e2e/2026-11-04-copilot-cli-1.0.105.md) |
 | Latency | PreToolUse p50 19 ms in a short window and 44 to about 190 ms in a full one, depending on what it holds, with the autostarted long-lived evaluator; ~690 ms in-process fallback ([ADR 0003](adr/0003-process-model.md)) |
@@ -59,7 +60,9 @@ standalone `telltale-hooks` binary. The
 [integrated qualification](e2e/2026-11-17-integrated-pilot.md) records new
 scripted-model controls/denials for the integrated executable. The
 [OpenCode v2 pilot](harnesses/opencode.md#install-the-pilot) has a separate,
-manual plugin install and deliberately leaves outcomes unknown.
+manual plugin install and deliberately leaves outcomes unknown. The
+[Pi extension](harnesses/pi.md#install-the-extension) works the same way and
+has no real-harness evidence yet.
 
 ## Quick start (Claude Code)
 
@@ -421,8 +424,8 @@ effective rule configuration. Invalid command syntax exits **64**.
   built. The two digests answer different questions. `error_code` is a
   fixed code; use plain `check` locally for the detailed diagnostic.
 - `harnesses` lists every adapter. `present` means a file contains the
-  installer-generated hook entries, or the documented OpenCode pilot
-  wrapper. `missing`, `altered`, and `unavailable` distinguish absent entries,
+  installer-generated hook entries, or the documented OpenCode pilot or Pi
+  extension wrapper. `missing`, `altered`, and `unavailable` distinguish absent entries,
   changed or malformed settings, and files that could not be read safely.
   `installed_scopes` lists the scopes with a `present` file. This is a local
   inventory of documented installation files; it does not establish harness
@@ -430,13 +433,14 @@ effective rule configuration. Invalid command syntax exits **64**.
   settings.
   The command hook files Telltale installs are JSON. Status checks Claude
   Code settings JSON, Codex `hooks.json`, Copilot's `telltale-hooks.json`
-  and inline JSON settings, and OpenCode's `telltale.js` pilot wrapper
-  in `plugin` or `plugins`. Inline hook tables in TOML settings are not
+  and inline JSON settings, OpenCode's `telltale.js` pilot wrapper
+  in `plugin` or `plugins`, and Pi's `telltale.js` or `telltale.ts`
+  extension wrapper in `extensions`. Inline hook tables in TOML settings are not
   inspected: an existing readable TOML file within the size limit is
   `not_inspected`, whether or not it contains hooks. It does not query
   remote policy, registry or MDM settings, arbitrary plugin wrappers, or
-  alternate hook-file names. The OpenCode check recognizes wrapper shape;
-  it does not validate JavaScript or load the wrapper.
+  alternate hook-file names. The OpenCode and Pi checks recognize wrapper
+  shape; they do not validate JavaScript or load the wrapper.
 - `evaluator` reports `not_configured`, `not_running`, `running`,
   `unreachable`, `config_invalid`, or `unsupported_platform`. On Unix,
   `running` means the configured private socket accepted a same-user
@@ -483,7 +487,8 @@ Synthetic example:
     ]},
     {"name": "copilot-cli", "installed_scopes": [], "settings": []},
     {"name": "codex-cli", "installed_scopes": [], "settings": []},
-    {"name": "opencode", "installed_scopes": [], "settings": []}
+    {"name": "opencode", "installed_scopes": [], "settings": []},
+    {"name": "pi", "installed_scopes": [], "settings": []}
   ],
   "evaluator": "not_running",
   "telemetry": {
@@ -522,8 +527,8 @@ prints them: no command writes harness files. `telltale hooks check` lists
 them per harness and does not read harness files to see what is installed.
 Two harness behaviors are not Telltale's to switch: Copilot CLI blocks a tool
 call whose hook command crashes, exits non-zero or cannot start, and the
-OpenCode pilot plugin denies when the hook is unavailable only if its own
-options say `mode: "enforce"`.
+OpenCode pilot plugin and the Pi extension deny when the hook is unavailable
+only if their own options say `mode: "enforce"`.
 
 **Without the lock** (the default) the self-protection rules are ordinary
 bundled rules. An override can turn one off or change its score, a policy can
@@ -653,8 +658,8 @@ the configuration is refused without them.
 
 Which harnesses take the line: Claude Code, Codex CLI and Copilot CLI (the
 main agent's prompt; a prompt written for a subagent is refused). The
-OpenCode pilot raises no event for the user's prompt, so no grant is offered
-there. `telltale hooks check` prints this (`grants:`).
+OpenCode pilot raises no event for the user's prompt, and the Pi extension
+forwards none, so no grant is offered there. `telltale hooks check` prints this (`grants:`).
 
 What is recorded:
 
@@ -722,7 +727,7 @@ telltale hooks allow <record> --user           # every directory
   `telltale hooks revoke <grant>` removes one. A file that cannot be read or
   is not a valid grant never grants, and `telltale hooks check` reports it.
 - **Every harness.** An always grant covers calls on the harness it names,
-  the OpenCode pilot included, which has no grant line. A running evaluator
+  the OpenCode pilot and Pi included, which have no grant line. A running evaluator
   is retired when a grant is made or revoked, so the next call reads the
   change.
 - **Order.** A call is covered by the first of: a once grant, a session
@@ -762,7 +767,7 @@ it for each test command:
 | --- | --- |
 | `test_signatures` off (the default) | No rule matches: an ordinary command |
 | `hooks.mode: observe` | The verdict is recorded with `returned: false`; the harness is told nothing |
-| `hooks.mode: enforce`, ask test | The harness's own approval prompt (Claude Code, Copilot CLI). Codex CLI and the OpenCode pilot have none: they are given a deny whose reason says that the call was not executed and tells the model to ask the user, and the record keeps `verdict: ask` with `returned_verdict: deny`. With `hooks.ask: model` every harness is given that deny |
+| `hooks.mode: enforce`, ask test | The harness's own approval prompt (Claude Code, Copilot CLI). Codex CLI, the OpenCode pilot and Pi have none: they are given a deny whose reason says that the call was not executed and tells the model to ask the user, and the record keeps `verdict: ask` with `returned_verdict: deny`. With `hooks.ask: model` every harness is given that deny |
 | `hooks.mode: enforce`, deny test | A deny with a reason the user and the model can act on |
 | An override, policy, threshold or replacement for a test rule | Applies as to any rule: `enabled: false` makes it an ordinary command again, a lower score or a higher threshold turns the deny into an ask or into no opinion |
 
@@ -801,7 +806,7 @@ route, and a deny is the same on both.
 
 | `hooks.ask` | What the harness is given | Who asks the user |
 | --- | --- | --- |
-| `human` (default) | The ask, where the harness has an approval prompt that a person answers (Claude Code, Copilot CLI). Codex CLI and the OpenCode pilot have none and get the `model` route | The harness, with its own prompt, which shows the call |
+| `human` (default) | The ask, where the harness has an approval prompt that a person answers (Claude Code, Copilot CLI). Codex CLI, the OpenCode pilot and Pi have none and get the `model` route | The harness, with its own prompt, which shows the call |
 | `model` | On every harness, a deny whose reason ends by telling the model to stop, tell the user what it was about to do and why it was stopped, and ask how to proceed | The model, in the conversation |
 
 On the `model` route:

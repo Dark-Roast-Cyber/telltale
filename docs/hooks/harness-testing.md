@@ -162,6 +162,10 @@ Additional scenarios: `failure-missing`, `failure-invalid`, `failure-hang`,
 processes for framing, limits, capacity, queueing, reaping and occurrence IDs, with a
 synthetic executable substituted at the external boundary. It is regression
 coverage, **not** live harness qualification.
+`node --test tests/hooks_pi_extension.test.mjs` does the same for the Pi
+forwarding extension, with Pi's extension API also substituted, and checks
+that Pi's `ToolCallEvent` reaches the hook unchanged. Pi has no capture driver
+or E2E script yet ([gates](harnesses/pi.md#remaining-gates)).
 
 Capture tooling, not adapters. It runs the real harness binaries against a
 scripted model, so it needs no credentials and spends no model tokens. Stub

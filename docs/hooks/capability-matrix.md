@@ -24,6 +24,18 @@ terminal settlement are **not qualified**. No outcome is inferred from an
 outer success or a returned decision. Process-only stress/reaping tests are
 regressions, not harness qualification.
 
+### Pi request-only extension
+
+The [manual extension install](harnesses/pi.md#install-the-extension)
+forwards only `tool_call`, nested calls included, and blocks with
+`{block: true, reason}`. Every claim is **Docs/Src** at source tag `v1.7.0`:
+the pre-execution event, blocking by result or throw, no handler timeout,
+fail-open when the extension does not load, and no hook-level ask.
+Records carry v2 action records for the `pi` client
+([addendum](adr/0005-telemetry-envelope.md#addendum-2026-11-29-action-record-versions)).
+No Pi binary has been run with the extension: capture, enforcement and
+macOS/Windows behavior are **not qualified**.
+
 ## Implementation status
 
 | Harness | Version pinned | Adapter | Real enforcement tests |
@@ -32,6 +44,7 @@ regressions, not harness qualification.
 | GitHub Copilot CLI | 1.0.105 | Implemented | Yes, scripted model ([results](e2e/2026-11-04-copilot-cli-1.0.105.md)); real-model run pending () |
 | OpenAI Codex CLI | 0.166.0 (rust-v0.166.0) | Implemented | Yes, scripted model; real-model run pending ([results](e2e/2026-11-04-codex-cli-0.166.0.md)) |
 | OpenCode v2 (request-only pilot) | 2.2.5 | Implemented | Standalone pilot; settlement and service qualification remain limited ([contract](harnesses/opencode.md)) |
+| Pi (request-only extension) | 1.7.0 (source only) | Implemented | None yet: no capture or real run; process tests of the extension and synthetic payloads only ([contract](harnesses/pi.md)) |
 | Cursor | unpinned | Not started | — |
 | Gemini CLI | 0.66.0 | Not started | — |
 | OpenClaw | 2026.10.10 | Not started | — |

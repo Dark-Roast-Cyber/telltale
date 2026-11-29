@@ -862,6 +862,9 @@ mod hooks_opencode_contract;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_operator_tuning.rs"]
 mod hooks_operator_tuning;
+#[cfg(feature = "hooks")]
+#[path = "cli/hooks_pi_contract.rs"]
+mod hooks_pi_contract;
 #[cfg(all(feature = "hooks", unix))]
 #[path = "cli/hooks_pinned_config_root.rs"]
 mod hooks_pinned_config_root;

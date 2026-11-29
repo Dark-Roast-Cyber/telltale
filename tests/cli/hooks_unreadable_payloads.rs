@@ -10,9 +10,9 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 const ENTRY_POINTS: [&str; 3] = ["claude-code", "codex-cli", "copilot-cli"];
-/// The command-hook entry points and the OpenCode plugin's, which answers
-/// through its exit status.
-const ALL_ENTRY_POINTS: [&str; 4] = ["claude-code", "codex-cli", "copilot-cli", "opencode"];
+/// The command-hook entry points and those of the OpenCode plugin and the Pi
+/// extension, which answer through their exit status.
+const ALL_ENTRY_POINTS: [&str; 5] = ["claude-code", "codex-cli", "copilot-cli", "opencode", "pi"];
 const ON_ERROR_DENY: &str = "  on_error: deny\n";
 const MAX_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 
@@ -335,7 +335,8 @@ fn assert_nameless_block(entry_point: &str, (code, stdout): (i32, &str), context
             assert!(!reason.trim().is_empty(), "{context}");
         }
         // Copilot blocks a preToolUse on exit 1, and other events continue.
-        // The OpenCode plugin denies the call on any non-zero exit.
+        // The OpenCode plugin and the Pi extension deny the call on any
+        // non-zero exit.
         _ => assert_eq!((code, stdout), (1, ""), "{context}"),
     }
 }
@@ -482,7 +483,7 @@ fn an_empty_tool_input_is_evaluated_not_refused() {
 const FORCE_PANIC: &str = "TELLTALE_HOOKS_TEST_PANIC";
 
 /// The decision on stdout in any harness's form: nested (Claude Code, Codex),
-/// flat (Copilot) or the OpenCode plugin's.
+/// flat (Copilot) or the OpenCode plugin's and Pi extension's.
 fn verdict(stdout: &str) -> String {
     let output: Value = serde_json::from_str(stdout.trim()).unwrap();
     [
@@ -506,6 +507,7 @@ fn panic_records(telemetry: &str) -> usize {
 }
 
 const OPENCODE_CALL: &[u8] = br#"{"protocol":"telltale.opencode-v2.v1","hook_event":"execute.before","occurrence":"occ-1","cwd":"/w","event":{"sessionID":"s","messageID":"m","agent":"build","id":"c","tool":"shell","input":{"command":"ls"}}}"#;
+const PI_CALL: &[u8] = br#"{"protocol":"telltale.pi.v1","hook_event":"tool_call","occurrence":"occ-1","cwd":"/w","session_id":"s","event":{"type":"tool_call","toolName":"bash","toolCallId":"c","input":{"command":"ls"}}}"#;
 const CALL: &[u8] = br#"{"session_id":"s","turn_id":"t","transcript_path":"/t","cwd":"/w","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_p","tool_input":{"command":"ls"}}"#;
 const CAMEL_CALL: &[u8] =
     br#"{"sessionId":"s","timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":{"command":"ls"}}"#;
@@ -515,12 +517,13 @@ const CAMEL_CALL: &[u8] =
 /// while recording that cannot take the answer back.
 #[test]
 fn a_panic_while_evaluating_gets_the_strict_policy_and_a_record() {
-    let calls: [(&str, &[u8], bool); 5] = [
+    let calls: [(&str, &[u8], bool); 6] = [
         ("claude-code", CALL, true),
         ("codex-cli", CALL, false),
         ("copilot-cli", CALL, true),
         ("copilot-cli", CAMEL_CALL, true),
         ("opencode", OPENCODE_CALL, false),
+        ("pi", PI_CALL, false),
     ];
     for (entry_point, payload, can_ask) in calls {
         let ask = if can_ask { "ask" } else { "deny" };
@@ -571,6 +574,7 @@ fn a_panic_in_detect_only_mode_blocks_nothing_and_is_recorded() {
         ("codex-cli", CALL),
         ("copilot-cli", CAMEL_CALL),
         ("opencode", OPENCODE_CALL),
+        ("pi", PI_CALL),
     ] {
         for sites in ["evaluate", "read", "evaluate,record"] {
             let (code, stdout, telemetry) =
@@ -594,6 +598,7 @@ fn a_panic_before_evaluation_gets_the_strict_answer() {
     for entry_point in ALL_ENTRY_POINTS {
         let payload = match entry_point {
             "opencode" => OPENCODE_CALL,
+            "pi" => PI_CALL,
             _ => CALL,
         };
         let context = |what: &str| format!("{entry_point}: {what}");

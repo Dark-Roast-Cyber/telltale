@@ -85,7 +85,7 @@ found, whatever the source.
 | Factory Droid | `droid` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Qwen Code | `qwen` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Cline | `cline` | M4 | Command hook (file hooks) | done | todo | todo | todo | todo | todo | — | Capture extension and CLI payloads |
-| Pi | `pi` | M5 | In-process extension | done | todo | todo | todo | todo | todo | — | Capture |
+| Pi | `pi` | M5 | In-process extension | done | done | todo | done | todo | wip | 1.7.0 (source; synthetic payloads) | Capture; control/deny run with the forwarding extension |
 | Goose | `goose` | — | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
 | Antigravity | `antigravity`, `antigravity-cli`, `antigravity-extension` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Capture |
 | Crush | `crush` | — | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | On demand |
@@ -323,17 +323,21 @@ Checked 2026-11-17.
 
 ### Pi
 
-Checked 2026-11-17.
+Checked 2026-11-29 at source tag
+[`v1.7.0`](https://github.com/earendil-works/pi/tree/v1.7.0) (commit
+`fb0fe823539f6d04850f6e34748c01f01f212e1f`). The
+[contract page](harnesses/pi.md) is the authority.
 
 - Links: [repository](https://github.com/earendil-works/pi),
-  [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md).
-- Paths: `~/.pi/agent/extensions/`; `<project>/.pi/extensions/` (after
-  trust); `settings.json`; `-e`.
-- Pre-execution events: `tool_call`, `user_bash`, `input`.
-- Decisions: `{block: true, reason}`.
-- Failure default: closed (a handler error blocks the tool); no timeout.
-- Payload: session id and session file through the extension context,
-  `cwd`, `toolCallId`.
+  [extensions](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/extensions.md),
+  [settings](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/settings.md).
+- Status: adapter `pi` and forwarding extension
+  `scripts/hooks/pi-extension.mjs`, request-only. **Docs/Src** only: no
+  capture, no real run; payload fixtures are synthetic.
+- **Docs/Src, 2026-11-29:** a thrown `tool_call` handler blocks the call; an
+  extension that fails to load is skipped and Pi starts without it
+  (fail-open); `--no-extensions` (`-ne`), `--agent-dir` and
+  `PI_CODING_AGENT_DIR` drop a user-level extension.
 
 ### Goose
 
@@ -641,3 +645,4 @@ harness's entry.
 - 2026-11-26: Hooks status reports existing TOML settings as `not_inspected` when readable and within the size limit. Synthetic CLI fixtures cover TOML with and without inline hooks.
 - 2026-11-27: tightened shared Hooks record recovery and admission: Recent startup snapshot checkpoints, torn-tail separation, nonblocking Unix opens and hard-link refusal. Synthetic Linux tests only; no harness stages changed.
 - 2026-11-27: Hooks record arrays are bounded at 1024 items in the schema and the strict reader; the writer replaces a record over the bound with `telemetry_record_too_large`. Synthetic tests only; no harness stages changed.
+- 2026-11-29: Pi gained a Hooks adapter (`pi`) and a forwarding extension, request-only, built from source tag v1.7.0 (Docs/Src) with synthetic payloads; Contract and Adapter stages done, Capture and E2E still to do. Hooks records now carry v2 action records for clients that v1 cannot name, so Pi's calls are scored. Synthetic and process tests on Linux only.

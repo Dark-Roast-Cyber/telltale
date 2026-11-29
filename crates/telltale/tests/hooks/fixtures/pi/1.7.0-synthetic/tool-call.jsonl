@@ -1,0 +1,7 @@
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "bash", "toolCallId": "synthetic_call_1", "input": {"command": "echo synthetic"}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "read", "toolCallId": "synthetic_call_2", "input": {"path": "/synthetic/work/README.md"}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "write", "toolCallId": "synthetic_call_3", "input": {"path": "/synthetic/work/out.txt", "content": "synthetic\n"}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "edit", "toolCallId": "synthetic_call_4", "input": {"path": "/synthetic/work/out.txt", "edits": [{"oldText": "synthetic", "newText": "edited"}]}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "grep", "toolCallId": "synthetic_call_5", "input": {"pattern": "synthetic", "path": "/synthetic/work"}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "codemode", "toolCallId": "synthetic_call_6", "input": {"code": "await tools.tthmock_echo({text: 'synthetic'})"}}}
+{"event": "tool_call", "synthetic": true, "payload": {"type": "tool_call", "toolName": "tthmock_echo", "toolCallId": "synthetic_call_6/1", "parentToolCallId": "synthetic_call_6", "input": {"text": "synthetic"}}}

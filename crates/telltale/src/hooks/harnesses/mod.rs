@@ -14,3 +14,4 @@ pub mod codex_cli;
 pub mod copilot_cli;
 pub mod opencode;
 pub mod payload;
+pub mod pi;

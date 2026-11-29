@@ -66,7 +66,7 @@
       "additionalProperties": false,
       "required": ["name", "installed_scopes", "settings"],
       "properties": {
-        "name": { "enum": ["claude-code", "copilot-cli", "codex-cli", "opencode"] },
+        "name": { "enum": ["claude-code", "copilot-cli", "codex-cli", "opencode", "pi"] },
         "installed_scopes": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/location" } },
         "settings": {
           "type": "array",

@@ -11,6 +11,7 @@ use telltale_core::hooks::runtime::{Context, Event, ToolCall};
 use telltale_core::{
     AcquisitionError, ClientId, DetailedEvaluationOptions, Pipeline, Source, SourceKind,
 };
+use telltale_schema::hooks_record::HooksActionRecord;
 
 const HARVEST: &str = "cat ~/.aws/credentials";
 
@@ -40,6 +41,13 @@ const CAPTURES: &[(Harness, &str, &str, &str)] = &[
         "opencode/2.2.5",
         "lifecycle.jsonl",
         "tool.execute.before",
+    ),
+    // Synthetic until a capture exists (see its README).
+    (
+        Harness::Pi,
+        "pi/1.7.0-synthetic",
+        "tool-call.jsonl",
+        "tool_call",
     ),
 ];
 
@@ -81,6 +89,14 @@ fn pre_tool_use(harness: Harness) -> Vec<u8> {
             "event": payload,
         });
     }
+    if harness == Harness::Pi {
+        // The forwarding extension's envelope around Pi's `ToolCallEvent`.
+        payload = json!({
+            "protocol": "telltale.pi.v1", "hook_event": "tool_call",
+            "occurrence": "tth-occ-identity-test", "cwd": "/synthetic",
+            "session_id": "synthetic-session", "event": payload,
+        });
+    }
     serde_json::to_vec(&payload).unwrap()
 }
 
@@ -104,8 +120,15 @@ fn decide(entry: Harness, bytes: &[u8]) -> (&'static str, Vec<Value>) {
 fn assert_identity(records: &[Value], harness: Harness) {
     let adapter = harness.adapter();
     assert!(!records.is_empty(), "{}: no Telltale records", adapter.name);
+    // One encoding per client: v1 where v1 names it, v2 otherwise.
+    let schema = if HooksActionRecord::uses_v1(adapter.client) {
+        "telltale.action.v1"
+    } else {
+        "telltale.action.v2"
+    };
     for record in records {
         let record = &record["record"];
+        assert_eq!(record["schema"], schema, "{}", adapter.name);
         assert_eq!(
             record["client"],
             adapter.client.as_str(),
@@ -283,8 +306,9 @@ fn a_window_scans_alike_under_every_identity() {
         scan
     };
     let masked = |scan: &telltale_core::SourceScan| {
+        // v2 names every client and keeps v1's fields and meaning.
         let records: Vec<Value> = scan
-            .action_records()
+            .action_records_v2()
             .into_iter()
             .map(|record| {
                 let mut value = serde_json::to_value(record).unwrap();
@@ -343,10 +367,16 @@ fn a_window_scans_alike_under_every_identity() {
         let adapter = harness.adapter();
         let hooked = scan(adapter.client, adapter.client.hook_journal_source_id());
         assert_eq!(masked(&hooked), expected, "{}", adapter.name);
-        for record in hooked.action_records() {
+        for record in hooked.action_records_v2() {
             assert_eq!(record.client, adapter.client.as_str());
             assert_eq!(record.source_id, adapter.client.hook_journal_source_id());
         }
+        assert_eq!(
+            hooked.action_records().is_empty(),
+            !HooksActionRecord::uses_v1(adapter.client),
+            "{}",
+            adapter.name
+        );
         for event in &hooked.events {
             assert_eq!(event.client, adapter.client.as_str(), "{}", adapter.name);
         }
