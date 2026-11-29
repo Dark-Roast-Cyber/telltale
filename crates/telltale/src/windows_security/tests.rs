@@ -126,17 +126,10 @@ fn created_directories_and_their_new_files_are_owner_only() {
 }
 
 /// An object created the usual way inside an owner-only directory grants only
-/// the user, SYSTEM and Administrators. Its owner is the token's default owner, which elevated is
-/// Administrators rather than the user.
+/// the user, SYSTEM and Administrators. Its owner is the token's default
+/// owner (Administrators when elevated), which is accepted.
 fn assert_inherits_owner_only(path: &Path) {
-    let mut policy = Policy::owner_only().unwrap();
-    policy.owners.push(Sid::parse(ADMINISTRATORS).unwrap());
-    assert_eq!(check(path, &policy).unwrap(), Ok(()), "{}", acl(path));
-    match owner_only(path).unwrap() {
-        Ok(()) => {}
-        Err(Untrusted::Owner) if elevated() => {}
-        other => panic!("{other:?}: {}", acl(path)),
-    }
+    assert_eq!(owner_only(path).unwrap(), Ok(()), "{}", acl(path));
 }
 
 /// Each DACL entry of `path` as (allow, flags, mask, SID).
@@ -257,10 +250,10 @@ fn only_the_user_system_and_administrators_may_be_granted() {
     );
 }
 
-/// Like `mode & 0o700 == 0o700` on Unix: the user's own entries must grant it
-/// read and write, and list, add and traverse on a directory. A grant to
-/// SYSTEM or Administrators does not stand in for it, and a deny entry for
-/// the user takes it away.
+/// Like `mode & 0o700 == 0o700` on Unix: this process's own identities (the
+/// user, and Administrators when elevated) must be granted read and write,
+/// and list, add and traverse on a directory. A grant to SYSTEM does not
+/// stand in for them, and a deny entry for the user takes it away.
 #[test]
 fn the_user_must_be_able_to_read_and_write() {
     let temp = tempfile::tempdir().unwrap();
@@ -269,7 +262,9 @@ fn the_user_must_be_able_to_read_and_write() {
     let file = dir.join("outbox.db");
     drop(create_owner_only_file(&file).unwrap());
     let user = Sid::current_user().unwrap();
-    let admins = "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    // SYSTEM may read and write, but is not one of this process's
+    // identities, so its grant never stands in for the user's.
+    let admins = "(A;OICI;FA;;;SY)";
     for (aces, expected) in [
         (
             format!("(A;OICI;FR;;;{user}){admins}"),
@@ -310,6 +305,22 @@ fn the_user_must_be_able_to_read_and_write() {
         set_dacl(&dir, &aces);
         assert_eq!(owner_only(&dir).unwrap(), expected, "{aces}: {}", acl(&dir));
     }
+    // Elevated, Administrators is an identity of this process: its entries
+    // count, as root's owner bits do for root. Not elevated, they do not.
+    let read_only_user = format!("(A;OICI;FR;;;{user})(A;OICI;FA;;;BA)");
+    set_dacl(&dir, &read_only_user);
+    let expected = if elevated() {
+        Ok(())
+    } else {
+        Err(Untrusted::NotWritable)
+    };
+    assert_eq!(owner_only(&dir).unwrap(), expected, "{}", acl(&dir));
+    // A deny entry for the user still takes write away from every identity.
+    set_dacl(
+        &dir,
+        &format!("(D;;0x2;;;{user})(A;OICI;FA;;;{user})(A;OICI;FA;;;BA)"),
+    );
+    assert_eq!(owner_only(&dir).unwrap(), Err(Untrusted::NotWritable));
     set_dacl(&dir, &format!("(A;OICI;FA;;;{user}){admins}"));
     for (aces, expected) in [
         (format!("(A;;FR;;;{user})"), Err(Untrusted::NotWritable)),
@@ -393,11 +404,72 @@ fn owner_only_files_refuse_links_grants_and_owners() {
     assert_eq!(owner_only(&path).unwrap(), Ok(()), "{}", acl(&path));
 
     if elevated() {
-        icacls(&path, &["/setowner", &format!("*{ADMINISTRATORS}")]);
+        // SYSTEM may read, but it is not an identity this process creates
+        // objects as.
+        icacls(&path, &["/setowner", &format!("*{SYSTEM}")]);
         assert_eq!(owner_only(&path).unwrap(), Err(Untrusted::Owner));
     } else {
         eprintln!("not elevated: owner change not checked");
     }
+}
+
+/// The owner identities follow the token, as `euid` does on Unix: the user,
+/// and its default owner, which is the user unless elevated and
+/// Administrators when elevated.
+#[test]
+fn the_default_owner_follows_elevation() {
+    let user = Sid::current_user().unwrap();
+    let default_owner = Sid::current_default_owner().unwrap();
+    if elevated() {
+        assert_eq!(default_owner, Sid::parse(ADMINISTRATORS).unwrap());
+    } else {
+        assert_eq!(default_owner, user);
+    }
+    let policy = Policy::owner_only().unwrap();
+    assert_eq!(policy.owners, vec![user, default_owner]);
+}
+
+/// Elevated, a directory created the ordinary way is owned by Administrators
+/// and is accepted, as a root process accepts a root-owned directory; one
+/// owned by another principal is refused. Not elevated, an
+/// Administrators-owned object cannot be made here, and the owner rule is the
+/// policy's identities, checked above.
+#[test]
+fn owners_other_than_this_process_identities_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("private");
+    create_owner_only_dir(&dir).unwrap();
+    assert_eq!(owner_only(&dir).unwrap(), Ok(()));
+    if !elevated() {
+        eprintln!("not elevated: owner changes not checked");
+        return;
+    }
+    let ordinary = dir.join("ordinary");
+    std::fs::create_dir(&ordinary).unwrap();
+    assert_eq!(dacl_owner(&ordinary), ADMINISTRATORS, "{}", acl(&ordinary));
+    assert_eq!(owner_only(&ordinary).unwrap(), Ok(()), "{}", acl(&ordinary));
+    for other in ["S-1-5-18", "S-1-5-19", "S-1-5-21-1-2-3-1001"] {
+        icacls(&ordinary, &["/setowner", &format!("*{other}")]);
+        assert_eq!(dacl_owner(&ordinary), other, "{}", acl(&ordinary));
+        assert_eq!(
+            owner_only(&ordinary).unwrap(),
+            Err(Untrusted::Owner),
+            "{other}"
+        );
+    }
+}
+
+/// The owner SID of `path`.
+fn dacl_owner(path: &Path) -> String {
+    let file = File::options()
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let descriptor = Descriptor::of(&file).unwrap();
+    assert!(!descriptor.owner.is_null());
+    // SAFETY: the owner points into the descriptor, alive here.
+    Sid(unsafe { sid_slice(descriptor.owner) }.to_vec()).to_string()
 }
 
 /// On a directory an inherit-only grant counts: what is created there later

@@ -762,16 +762,20 @@ Who can read them:
   and the database are created with the current user as owner and a protected
   access control list granting full control to those three, inherited by what
   is created in the parent. An existing parent or database must be owned by
-  the current user, grant no other principal any access (inheritable entries
-  on the parent included), give the user read and write through its own
-  entries (list, add and traverse on the parent), not be a link or junction,
-  and the database must have one hard link. The owner must be the user even in
-  an elevated run, where Windows would otherwise make `Administrators` the
-  owner: Telltale sets the user as owner of what it creates, so another owner
-  means something else made the object. In an elevated run, the files SQLite
-  and the admission sidecar create inside the parent (the rollback journal and
-  the `.lock` file) inherit the parent's access control list but are owned by
-  `Administrators`; Telltale does not check those files' owner.
+  an identity the process creates files as, the Windows counterpart of the
+  effective UID: the current user, or `Administrators` in an elevated run
+  (the process's default owner there), as a root process on Unix accepts a
+  root-owned directory. Any other owner is refused, and a run that is not
+  elevated refuses an `Administrators`-owned parent or database. It must also
+  grant no principal other than the user, `SYSTEM` and `Administrators` any
+  access (inheritable entries on the parent included), give the process's own
+  identities read and write through their own entries (list, add and traverse
+  on the parent), not be a link or junction, and the database must have one
+  hard link. Telltale still names the current user as owner of the parent and
+  database it creates. In an elevated run, the files SQLite and the admission
+  sidecar create inside the parent (the rollback journal and the `.lock` file)
+  inherit the parent's access control list but are owned by `Administrators`;
+  Telltale does not check those files' owner.
 
 A directory that grants anyone else access, such as one created outside the
 user profile, which typically inherits a `Users` entry, is refused: name a

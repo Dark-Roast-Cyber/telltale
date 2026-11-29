@@ -94,14 +94,20 @@ fn private_outbox_path(temp: &tempfile::TempDir) -> std::path::PathBuf {
     path
 }
 
+/// A private outbox parent made as Telltale makes one: `0700` on Unix, and on
+/// Windows through the owner-only creation path. A directory created the
+/// ordinary way on Windows inherits whatever its parent grants (the temporary
+/// directory's ACL), which the outbox rightly refuses.
 #[cfg(test)]
 fn create_private_parent(path: &std::path::Path) {
-    fs::create_dir_all(path).expect("private parent");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path).expect("private parent");
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("private parent mode");
     }
+    #[cfg(windows)]
+    telltale_core::windows_security::create_owner_only_dir_all(path).expect("private parent");
 }
 
 fn capacity_limits(max_pending_events: u64, max_pending_bytes: u64) -> CapacityLimits {
@@ -292,6 +298,8 @@ fn make_database_private(path: &std::path::Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("database mode");
 }
 
+/// On Windows a database the test writes inherits the private parent's ACL;
+/// its owner is the process's default owner, which the outbox accepts.
 #[cfg(not(unix))]
 fn make_database_private(_path: &std::path::Path) {}
 

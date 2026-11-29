@@ -8,10 +8,12 @@
 //!   Objects are created with the current user as owner and a protected DACL
 //!   granting full control to that user, `SYSTEM` and `Administrators`
 //!   (inherited by everything later created in a directory). They verify only
-//!   while the owner is the current user, the user's own entries grant it
-//!   read and write (list, add and traverse on a directory), no principal
-//!   other than those three is granted any access, directly or through an
-//!   inheritable entry, and a file has no other hard link. Used by the
+//!   while the owner is an identity this process creates objects as (the
+//!   user, or `Administrators` when elevated, as a Unix check accepts the
+//!   effective UID), that identity's own entries grant read and write (list,
+//!   add and traverse on a directory), no principal other than the user,
+//!   `SYSTEM` and `Administrators` is granted any access, directly or through
+//!   an inheritable entry, and a file has no other hard link. Used by the
 //!   durable outbox and Hooks state.
 //! - **Administrator-only**: owned by, and writable only by, Administrators,
 //!   SYSTEM or TrustedInstaller, as for the system config root.
@@ -45,7 +47,8 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid,
     GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
+    TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
@@ -105,15 +108,15 @@ impl Sid {
     /// owner-only, as the effective UID is on Unix. Elevation does not change
     /// it.
     pub fn current_user() -> io::Result<Self> {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: the current-process pseudo-handle and a writable output.
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let result = token_user(token);
-        // SAFETY: a token handle opened above, closed exactly once.
-        unsafe { CloseHandle(token) };
-        result
+        process_token_sid(TokenUser)
+    }
+
+    /// The default owner of what this process creates without naming an
+    /// owner: the user, or `Administrators` in an elevated process. With
+    /// [`Self::current_user`], the Windows counterpart of the effective UID a
+    /// Unix process creates files as.
+    pub fn current_default_owner() -> io::Result<Self> {
+        process_token_sid(TokenOwner)
     }
 
     /// Parse the `S-1-…` string form.
@@ -146,10 +149,23 @@ impl std::fmt::Display for Sid {
     }
 }
 
-fn token_user(token: HANDLE) -> io::Result<Sid> {
+/// The SID `class` (`TokenUser` or `TokenOwner`) names in this process's token.
+fn process_token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
+    let mut token: HANDLE = null_mut();
+    // SAFETY: the current-process pseudo-handle and a writable output.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = token_sid(token, class);
+    // SAFETY: a token handle opened above, closed exactly once.
+    unsafe { CloseHandle(token) };
+    result
+}
+
+fn token_sid(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
     let mut length = 0_u32;
     // SAFETY: a size query; the call fails with the needed length.
-    unsafe { GetTokenInformation(token, TokenUser, null_mut(), 0, &mut length) };
+    unsafe { GetTokenInformation(token, class, null_mut(), 0, &mut length) };
     if length == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -159,7 +175,7 @@ fn token_user(token: HANDLE) -> io::Result<Sid> {
     if unsafe {
         GetTokenInformation(
             token,
-            TokenUser,
+            class,
             buffer.as_mut_ptr().cast(),
             length,
             &mut length,
@@ -168,10 +184,17 @@ fn token_user(token: HANDLE) -> io::Result<Sid> {
     {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: on success the buffer starts with a TOKEN_USER whose SID points
-    // into the same buffer, which outlives the copy.
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    Ok(Sid(unsafe { sid_slice(user.User.Sid) }.to_vec()))
+    // SAFETY: on success the buffer starts with the class's structure, whose
+    // SID points into the same buffer, which outlives the copy.
+    let sid = unsafe {
+        if class == TokenOwner {
+            (*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner
+        } else {
+            (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid
+        }
+    };
+    // SAFETY: a valid SID inside `buffer`.
+    Ok(Sid(unsafe { sid_slice(sid) }.to_vec()))
 }
 
 /// Why an object is not trusted. Payload-free apart from a principal, which
@@ -228,7 +251,11 @@ struct Policy {
 impl Policy {
     fn owner_only() -> io::Result<Self> {
         let user = Sid::current_user()?;
+        let default_owner = Sid::current_default_owner()?;
         let owner_rights = Sid::parse(OWNER_RIGHTS)?;
+        // The identities this process creates objects as: the user, and when
+        // elevated `Administrators` (a duplicate of the user otherwise).
+        let identities = vec![user.clone(), default_owner];
         Ok(Self {
             grantees: vec![
                 user.clone(),
@@ -237,14 +264,17 @@ impl Policy {
                 Sid::parse(SYSTEM)?,
                 Sid::parse(ADMINISTRATORS)?,
             ],
-            deniable: vec![
-                user.clone(),
-                owner_rights.clone(),
-                Sid::parse(EVERYONE)?,
-                Sid::parse(AUTHENTICATED_USERS)?,
-            ],
-            writers: vec![user.clone(), owner_rights],
-            owners: vec![user],
+            deniable: identities
+                .iter()
+                .cloned()
+                .chain([
+                    owner_rights.clone(),
+                    Sid::parse(EVERYONE)?,
+                    Sid::parse(AUTHENTICATED_USERS)?,
+                ])
+                .collect(),
+            writers: identities.iter().cloned().chain([owner_rights]).collect(),
+            owners: identities,
             rights: u32::MAX,
             inherit_only_counts: true,
             single_link: true,
@@ -280,13 +310,17 @@ pub fn administrator_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
 /// `Ok(Err(_))` when `path` exists but is not private to the current user:
 /// another owner, any access for a principal other than the user, `SYSTEM`
 /// and `Administrators` (inheritable entries on a directory included), no
-/// read and write for the user, a link, or a file with another hard link.
+/// read and write for this process's identities, a link, or a file with
+/// another hard link.
 ///
-/// The owner must be the current user even when elevated, where a process's
-/// default owner is `Administrators`: everything Telltale verifies it creates
-/// with the user as owner, so an `Administrators` owner means the object was
-/// made by something else, which this check cannot tell apart from another
-/// administrator's object. Unix refuses a root-owned directory the same way.
+/// The owner must be one this process creates objects as, as Unix requires
+/// the effective UID (a root process accepts a root-owned directory): the
+/// token's user, or its default owner, which is the user when not elevated
+/// and `Administrators` when elevated. Any other owner is refused, so a
+/// non-elevated process refuses an `Administrators`-owned object. The same
+/// identities' own entries decide read and write, as the owner bits of a
+/// root-owned `0700` directory do for root. Telltale still names the user as
+/// owner of everything it creates.
 pub fn owner_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
     check(path, &Policy::owner_only()?)
 }
