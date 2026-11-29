@@ -1,10 +1,10 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.1` is prepared source only (not tagged or published); see the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.0-rc.1 — prepared source (not tagged or published)
 
 - Hooks: the long-lived evaluator runs on Windows over a named pipe, with
   the same protocol, limits, deadlines and in-process fallback as the Unix
@@ -613,9 +613,9 @@
   background beside one of them is still read on its own. The rule's
   behaviour fingerprint changes, so
   affected sessions can emit once after upgrade. Fixes #179.
-- **Rule v1 segments and native statements share one separator rule.** A
-  background `&` now ends a `detection.scope: segment` or `exclusion_segment`
-  segment, as it ends a native statement, and `|&` is one separator. The `&`
+- **Rule segments and native statements share one separator rule.** A
+  background `&` now ends a `segment` or `exclusion_segment` segment (Rule v2
+  scope modifiers), as it ends a native statement, and `|&` is one separator. The `&`
   of a redirection (`2>&1`, `&>`, `>&2`, `<&3`) ends neither, so the native
   reader no longer splits a statement there. A custom segment-scoped rule whose
   pattern spanned a background `&` matches each side on its own. The
@@ -684,7 +684,7 @@
   unavailable visibility the same way: `tool.arguments` and `tool.result`
   with a replacement, and a text or fact read from those values (argument
   and result text, command, path, URL, written path, argument keys) that is
-  absent while its field has a replacement, are not evaluated, in Rule v1
+  absent while its field has a replacement, are not evaluated, in rule
   content as in native conditions. A URL or written-path list read beside a
   replacement is partial (`SelectorResolution::is_partial`): a match on it
   counts as it did before, and a no-match or a negated condition is not
@@ -780,8 +780,9 @@
   to the header. A Rule v2 document that defines one YAML anchor name more
   than once and aliases it is rejected; anchor names must be unique within a
   document.
-- **Rule v1 has a `tool_kind` target, and `execution.shell` selects it.** The
-  target (`compat.v1.tool_kind`, the tenth compatibility view) is what a call
+- **Rules can select `tool_kind`, and `execution.shell` selects it.** The
+  target (the Rule v2 field `tool_kind`; `compat.v1.tool_kind`, the tenth
+  compatibility view) is what a call
   does: `shell`, `file_read`, `file_write`, `web`, `delegate` or `other`, from
   the declaration of the source's tool table, and for an undeclared call from
   the native file-write, file-read and shell tool names (any letter case); any
@@ -799,8 +800,8 @@
   keep their shapes. The evidence item of `execution.shell` for a kind match now
   reads `tool_kind` with the kind word (`shell`) in place of `tool_name` with the
   tool's name; the event's own `tool_name` field is unchanged. The native action
-  profile is now 7, which adds the target to the action view: semantic
-  identities change and replay identities do not.
+  profile changes to add the target to the action view (see the current profile
+  above): semantic identities change and replay identities do not.
 
 - **Hooks and scans read a declared call in its native shape, and declared tool
   rows say how some arguments are read.** `telltale hooks` no longer reshapes
@@ -875,7 +876,8 @@
   ways). `telltale-cli` has the same default feature, `hooks`; build with
   `--no-default-features` to leave the command and its dependencies out.
 - **New command: `telltale hooks`.** `telltale hooks {claude-code,codex-cli,copilot-cli}
-  {hook,settings}`, `telltale hooks codex-cli execpolicy`, `telltale hooks harnesses`,
+  {hook,settings}`, `telltale hooks opencode {hook,settings}` for the OpenCode
+  pilot, `telltale hooks codex-cli execpolicy`, `telltale hooks harnesses`,
   `telltale hooks serve`, `telltale hooks check` and `telltale hooks version` evaluate harness tool calls
   before they run and reach a verdict of allow, ask or deny. It does nothing until a harness
   is configured to call it, and the scanner and watch commands are unchanged.
@@ -1040,8 +1042,9 @@
   `powershell` `command` and `edit` `oldText`/`newText`, the Pi names; no
   earlier client sends them. An `edit` whose nested `edits` text exceeds the
   4 KB nested-value bound is quarantined alone. An unknown entry, role or
-  content block is quarantined alone. `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR`
-  relocations are not discovered. Install inventory gains a `pi` agent (the
+  content block is quarantined alone. `PI_CODING_AGENT_DIR` and
+  `PI_CODING_AGENT_SESSION_DIR` relocations are discovered (see the
+  relocation-variable entry above). Install inventory gains a `pi` agent (the
   `pi` launcher, the `@earendil-works/pi-coding-agent` package, and the managed
   launcher in `~/.pi/agent/bin`), which changes the inventory snapshot hash
   once. Events and alerts name the client `pi`. Action Record v1 is frozen and
@@ -1161,7 +1164,7 @@
   can open, is still not followed: discovery skips it and a read reports it
   as a non-regular source. The unconfined reader (MCP configuration, Copilot)
   still refuses every reparse point. (#219)
-- New rule scope `detection.scope: recorded_exclusion`. A rule with it selects from
+- New rule scope `recorded_exclusion` (a Rule v2 scope modifier). A rule with it selects from
   a tool call's command with its quotes removed, as field-scoped rules do, but
   judges its exclusion on the recorded command. Quoted commit, issue and
   pull-request text, quoted paths and quoted search patterns that contain a
