@@ -23,7 +23,8 @@ cargo run --locked --bin telltale -- scan --once --dry-run --no-local-config --r
 For an installed binary, see the [install guide](docs/install.md).
 On Linux, `./scripts/install-telltale --no-timer` installs the latest stable
 release. See [controlled deployment](docs/controlled-deployment.md) to test an
-exact development build.
+exact development build. [Platform support](docs/platform-support.md) lists
+what works on Linux, macOS and Windows and how each item is verified.
 
 ## What it does
 
