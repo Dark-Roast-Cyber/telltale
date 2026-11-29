@@ -1,0 +1,98 @@
+# Platform support
+
+What works on Linux, macOS and Windows on `main` (the 0.8 line), and how each
+item is verified. The owning documents linked in each row hold the contract;
+this page only summarizes them. Published 0.7.x releases differ where noted.
+
+## How to read the cells
+
+Each cell gives the support status (**supported**, **partial**, or **not
+supported**) and its evidence:
+
+- **CI:** tests run in a named GitHub Actions lane of
+  [ci.yml](../.github/workflows/ci.yml). The Linux lane is `Test`
+  (ubuntu-latest, `make ci-linux-test`). The macOS lane is
+  `macOS (aarch64-apple-darwin)`. The Windows lanes are `Windows tests`,
+  `Windows Hooks corpus` and `Windows release and lifecycle`, all on
+  `x86_64-pc-windows-msvc`. The macOS and Windows lanes do not run on draft
+  or documentation-only pull requests. CI uses synthetic fixtures on hosted
+  runners and is not real-host validation.
+- **Host:** validated on a real host, with the version and date the linked
+  record gives.
+- **Documented only:** the behavior is described, but no test or host run is
+  recorded.
+- **Not verified:** no tracked record establishes it.
+
+## Features
+
+| Feature | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Scan and [watch](install.md#optional-watch-mode) | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane, including a release-build fixture scan. Host: published v0.7.3 `aarch64` archive ran fixture scans, native watch, heartbeat and log rotation on macOS 27.2.1, 2026-11-20 ([record](release-verification-v0.7.3.md#independent-local-macos-evidence)) | Supported. CI: `Windows tests`. Host: published v0.7.3 ZIP passed the native verifier (bundled rules, positive fixture, Event 3.0, provenance) on Windows 11 Pro; the record gives no date ([record](release-verification-v0.7.3.md#independent-local-windows-evidence)). Watch on a real host: not verified |
+| Scheduled scanning | Supported: user systemd timer from `scripts/install-telltale --with-timer`; system timer from the [managed service examples](install.md#managed-service-setup-advanced). CI: `Test` (installer tests are Linux-only). Host: not verified | Supported: [user LaunchAgent](install.md#scheduled-scans-launchagent) from `scripts/telltale-launch-agent`; needs a GUI login session. CI: macOS lane, against the real `gui/<uid>` launchd domain. Host: not verified | Supported: [Scheduled Task](install.md#windows-scheduled-task-example) from `install-telltale.ps1 -WithScheduledTask`, every 30 minutes. CI: `Windows release and lifecycle`. Host: not verified |
+| [Session sources and default paths](session-sources.md#host-discovery-candidates) | Supported for all ten source identities (fixture-backed). CI: `Test`. Host: bounded live validation of the OpenCode default store ([record](source-validation-matrix.md#live-validation-status), no date) | Supported (fixture-backed); OpenCode also checks `~/Library/Application Support`. CI: macOS lane. Host: live stores not verified; the v0.7.3 macOS run used synthetic fixtures only | Partial: paths resolve through `USERPROFILE` and `LOCALAPPDATA` ([host root rules](session-sources.md#host-root-rules)). CI: `Windows tests`. Host: bounded live runs for `codex.sessions` and `claude.projects` (2026-10-14), a `pi.sessions` dry run (2026-11-18), and OpenCode Desktop v2.0.24 discovery (2026-10-05; full-store acquisition failed). Other sources: not verified |
+| [Relocation variables](session-sources.md#relocation-variables) | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane. Host: not verified | Supported; `TELLTALE_PROJECT_CONFIG` takes a Windows path list. CI: `Windows tests`. Host: not verified |
+| [Session records](embedding.md#session-records) and [full transcripts](embedding.md#full-transcripts) | Supported. CI: `Test`, including the `opencode-sqlite` slice. Host: not verified | Supported; a root reached through a linked directory such as `/var` is accepted. CI: macOS lane, including the `opencode-sqlite` slice. Host: not verified | Supported. CI: `Windows tests`, including the `opencode-sqlite` slice. Host: not verified |
+| [Sinks](telemetry-output.md#delivery-guarantees): JSONL, Splunk HEC, Elastic | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane. Host: v0.7.3 JSONL emission and rotation passed; JSONL and Elastic bulk export failed schema checks for credential rules, fixed in v0.7.4 ([record](release-verification-v0.7.3.md#remaining-export-issue)) | Supported. CI: `Windows tests`. Host: not verified. No parent-directory flush: JSONL relies on flushed handles and write-through renames |
+| [Durable outbox and private storage](telemetry-output.md#durable-storage-boundaries) | Supported: parent `0700`, database `0600`. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Partial: enabled on `main` with an access control list granting the user, `SYSTEM` and `Administrators`. Published 0.7.x refuses durable delivery on Windows. CI: `Windows tests`, synthetic unit and CLI tests only. Host: not verified |
+| [Hooks](hooks/README.md), per harness | See [Hooks by harness](#hooks-by-harness) | See [Hooks by harness](#hooks-by-harness) | See [Hooks by harness](#hooks-by-harness) |
+| [Long-lived Hooks evaluator](hooks/architecture.md#platforms) | Supported: Unix socket, autostarted. CI: `Test`. Host: Codex CLI 0.166.0 deny served by the autostarted evaluator, 2026-11-04 ([report](hooks/e2e/2026-11-04-codex-cli-0.166.0.md)) | Supported: Unix socket. CI: macOS lane. Host: not verified | Not supported: every hook evaluates in-process |
+| [Hooks state protection](security/hooks-threat-model.md) | Supported: state, journal and telemetry directories `0700`; runtime files opened as regular files only. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Partial: directories get an access control list granting the user, `SYSTEM` and `Administrators`; reparse points are not followed. CI: `Windows tests` against real access control lists in an elevated session; non-elevated paths are untested. Host: not verified |
+| System config root | Supported: `/etc/telltale`. Documented only | Supported: `/etc/telltale`. Documented only | Supported on `main`: [`%ProgramData%\telltale`](install.md#windows-system-config-root), read only when owned and writable only by Administrators, SYSTEM or TrustedInstaller. CI: tested against real access control lists in the Windows lanes. Host: not verified |
+| [MCP inventory](mcp-tool-inventory.md) | Supported: fixed paths under the scan root. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Reads the same root-relative paths. CI: `Windows tests`. Whether harnesses keep their MCP config there on Windows: not verified |
+| Install and uninstall | Partial: [`scripts/install-telltale`](install.md#quick-install-linux) installs a checksum-verified user binary; no uninstall script. CI: `Test` and `Package verification (POSIX sh)`. Host: not verified | Partial: [manual archive or source install](install.md#macos); no installer or uninstaller; `telltale-launch-agent uninstall` removes only the schedule. CI: macOS lane (LaunchAgent). Host: not verified | Supported: [`install-telltale.ps1`](install.md#windows) and [`uninstall-telltale.ps1`](install.md#windows-uninstall-and-explicit-purge) with rollback and explicit purge. CI: `Windows release and lifecycle` regression matrix. Host: not verified |
+| Release artifacts | Supported: `x86_64` and `aarch64` `linux-gnu` archives. CI: native release verification of v0.7.3 passed on both ([record](release-verification-v0.7.3.md#github-actions-evidence)). Host: not verified | Supported: `x86_64` and `aarch64` archives. CI: native release verification of v0.7.3 passed on both. Host: published v0.7.3 `aarch64` archive, 2026-11-20, 18 of 19 checks. `x86_64` on a real host: not verified | Supported: `x86_64-pc-windows-msvc` ZIP with the MSVC CRT linked statically. CI: native release verification of v0.7.3 passed. Host: v0.7.3 ZIP on Windows 11 Pro (no date); [v0.6.0-rc.3 clean-Windows acceptance](install.md#install-from-a-release-archive). Each candidate still needs [native verification and clean-host qualification](security/operations.md#windows-release-qualification) |
+
+## Hooks by harness
+
+Host runs are real harness binaries under the canary method
+([capability matrix](hooks/capability-matrix.md)), mostly with scripted
+models, on development builds.
+
+| Harness | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| [Claude Code](hooks/harnesses/claude-code.md) | Supported. CI: `Test`. Host: 2.1.318 with a live model, 2026-11-04 ([report](hooks/e2e/2026-11-04-claude-code-2.1.318.md)); 2.1.327, scripted model, 2026-11-17 ([report](hooks/e2e/2026-11-17-integrated-pilot.md)) | Adapter contract tests in the macOS lane. Harness: not verified | Adapter contract tests in `Windows tests`. Harness: not verified |
+| [Copilot CLI](hooks/harnesses/copilot-cli.md) | Supported. CI: `Test`. Host: 1.0.105, scripted model, 2026-11-04 and 2026-11-17 ([report](hooks/e2e/2026-11-04-copilot-cli-1.0.105.md)) | Adapter contract tests in the macOS lane. Harness: not verified | Adapter contract tests in `Windows tests`; the hook runs under PowerShell. Harness and Windows paths: not verified |
+| [Codex CLI](hooks/harnesses/codex-cli.md) | Supported. CI: `Test`. Host: 0.166.0, scripted model, 2026-11-04 and 2026-11-17 ([report](hooks/e2e/2026-11-04-codex-cli-0.166.0.md)) | Adapter contract tests in the macOS lane. Harness: not verified | Adapter contract tests in `Windows tests`; Windows tamper forms come from source only. Harness: not verified |
+| [OpenCode v2 request-only pilot](hooks/harnesses/opencode.md) | Partial (pilot; manual plugin install, service mode unqualified). CI: `Test`, including the plugin tests. Host: 2.2.5 standalone, scripted model, 2026-11-17; 2.3.2 reruns ([report](hooks/e2e/2026-11-17-integrated-pilot.md)) | Partial (pilot). CI: macOS lane, including the plugin tests. Harness: not verified | Partial (pilot). The plugin tests do not run in CI. Harness: not verified |
+
+## Known gaps
+
+- **Windows Hooks evaluator:** Windows has none. Every hook evaluates
+  in-process, paying the pipeline build (about 0.6 s) on each evaluated event.
+  Verdicts are unchanged and do not fail open
+  ([architecture](hooks/architecture.md#platforms)).
+- **OpenCode Hooks plugin on Windows:** the plugin starts its `telltale` child
+  detached only on Unix, and on timeout it kills only the direct child, not
+  its process tree. Windows subtree cleanup is not qualified
+  ([plugin](../scripts/hooks/opencode-v2.mjs),
+  [contract](hooks/harnesses/opencode.md#install-the-pilot)). Its tests use
+  POSIX process groups and do not run in the Windows lanes.
+- **No Hooks harness run on Windows or macOS.** All end-to-end harness runs so
+  far were on Linux x86-64. Windows and macOS have unit and contract tests
+  only.
+- **No macOS host validation of 0.8 changes.** The only macOS host record is
+  the v0.7.3 archive. Changes since then, including the LaunchAgent, are
+  CI-tested only.
+- **Windows durable outbox and Hooks access control lists:** synthetic tests
+  only, with no native Windows end-to-end run.
+- **Live session stores:** macOS has no live-store record. On Windows, only
+  Codex, Claude Code, Pi and OpenCode discovery have bounded live runs. The
+  OpenClaw stores have no Windows or macOS host validation
+  ([boundary](source-validation-matrix.md#openclaw-compatibility-boundary)).
+- **macOS watch:** FSEvents can miss commits to an open SQLite WAL. Watch
+  samples metadata for indexed `opencode.sqlite` stores instead; this passed
+  a native synthetic run, not a live host
+  ([host root rules](session-sources.md#host-root-rules)).
+- **macOS output paths:** output filenames that differ only in non-ASCII
+  characters are refused before writes.
+- **Desktop app inventory:** desktop app bundles are probed on Windows only.
+  Their macOS and Linux locations are not probed.
+- **Windows process diagnostics:** `windows_peak_working_set` readings await
+  native validation ([telemetry](telemetry-output.md)).
+- **Hooks record feed:** macOS and Windows qualification of the persisted
+  cursor and rotation recovery is pending
+  ([embedding](embedding.md)).
+- **Linux-only embedding feature:** `protected-assignment` fails closed on
+  other platforms.
+- **Network filesystems** are unsupported for durable storage on every
+  platform.

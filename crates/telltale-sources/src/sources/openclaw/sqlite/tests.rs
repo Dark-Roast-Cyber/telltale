@@ -176,6 +176,148 @@ fn a_store_without_the_transcript_columns_is_an_unsupported_schema() {
     );
 }
 
+/// A rootless transcript read, given the resolved path its one caller
+/// passes (a temporary directory may sit behind a link, such as macOS `/var`).
+fn transcript_read(
+    source: &telltale_schema::source::Source,
+    from_position: Option<u64>,
+    max_source_bytes: usize,
+) -> Result<crate::acquisition::TranscriptBatch, AcquisitionError> {
+    let resolved = telltale_schema::source::Source {
+        path: source.path.canonicalize().unwrap(),
+        ..source.clone()
+    };
+    crate::acquisition::acquire_transcript(
+        &resolved,
+        options(),
+        crate::acquisition::TranscriptReadOptions {
+            root: None,
+            max_source_bytes,
+            session_id: Some(SESSION),
+            from_position,
+        },
+    )
+}
+
+const ROW: u32 = 20;
+
+#[test]
+fn transcript_positions_follow_seq_across_unread_rows() {
+    let oversized = "x".repeat(crate::source_read::PRODUCTION_RECORD_BYTES + 1);
+    let (_directory, source) = fixture(&[
+        (SESSION, 0, header(SESSION)),
+        (
+            SESSION,
+            1,
+            entry(
+                "e1",
+                json!({"role":"assistant","content":[{"type":"text","text":"answer"},
+                {"type":"toolCall","id":"call-1","name":"exec","arguments":{"command":"ls"}}],
+                "timestamp":1}),
+            ),
+        ),
+        (
+            SESSION,
+            2,
+            Value::String("PRIVATE-COMPRESSED-PAYLOAD".into()),
+        ),
+        (
+            SESSION,
+            3,
+            entry(
+                "e3",
+                json!({"role":"user","content":oversized,"timestamp":3}),
+            ),
+        ),
+        (
+            SESSION,
+            4,
+            entry("e4", json!({"role":"user","content":"after","timestamp":4})),
+        ),
+    ]);
+    let batch =
+        transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
+    let positions = batch
+        .entries
+        .iter()
+        .map(|entry| (entry.position >> ROW, entry.position & ((1 << ROW) - 1)))
+        .collect::<Vec<_>>();
+    assert_eq!(positions, [(1, 0), (1, 1), (4, 0)]);
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        units,
+        [(2, "compressed_native_cell"), (3, "oversized_native_cell")]
+    );
+    assert!(batch.continue_from.is_none());
+    assert!(batch.bytes_read < 1024, "unread rows load nothing");
+    assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
+
+    // A read from a later position starts at its row.
+    let tail = transcript_read(&source, Some(4 << ROW), 1024).unwrap();
+    assert_eq!(tail.entries.len(), 1);
+    assert_eq!(tail.entries[0].position, 4 << ROW);
+}
+
+#[test]
+fn transcript_windows_continue_after_the_last_row_read() {
+    let mut store = vec![(SESSION, 0, header(SESSION))];
+    for seq in 1..=300 {
+        store.push((
+            SESSION,
+            seq,
+            entry(
+                &format!("e{seq}"),
+                json!({"role":"user","content":format!("prompt {seq}"),"timestamp":seq}),
+            ),
+        ));
+    }
+    let (_directory, source) = fixture(&store);
+    let first =
+        transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
+    assert_eq!(first.entries.len(), 255, "256 rows, one a header");
+    assert_eq!(first.continue_from, Some(256 << ROW));
+    let second = transcript_read(
+        &source,
+        first.continue_from,
+        crate::source_read::PRODUCTION_SOURCE_BYTES,
+    )
+    .unwrap();
+    assert_eq!(second.entries.len(), 45);
+    assert_eq!(second.entries[0].position, 256 << ROW);
+    assert!(second.continue_from.is_none());
+
+    assert_eq!(
+        transcript_read(&source, None, 16).map(|_| ()),
+        Err(AcquisitionError::BoundedSourceRead(
+            crate::source_read::BoundedReadError::LimitExceeded
+        ))
+    );
+}
+
+#[test]
+fn session_lookups_use_the_key_index_without_a_temporary_sort() {
+    let (_directory, source) = fixture(&[]);
+    let connection = rusqlite::Connection::open(&source.path).unwrap();
+    let exact: &[&dyn rusqlite::ToSql] = &[&SESSION];
+    let scan: &[&dyn rusqlite::ToSql] = &[&4_096, &100_000];
+    for (query, params) in [(super::SESSION_EXACT, exact), (super::SESSION_SCAN, scan)] {
+        let plan = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("; ");
+        assert!(plan.contains("COVERING INDEX"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+}
+
 #[test]
 fn the_store_is_read_without_writing_it() {
     let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
