@@ -113,13 +113,7 @@ impl std::error::Error for SourceFailure {}
 impl SourceFailure {
     /// Adapt typed operational failure to the frozen source-scanning Event3 contract.
     pub fn event(&self, source: &Source) -> Event {
-        let mut event = telltale_schema::event::scanner_error_event(source, &self.stage.code());
-        for evidence in &mut event.evidence {
-            if evidence.field == "source_path" {
-                evidence.redacted_value = "canonical source".into();
-            }
-        }
-        event
+        canonical_scanner_error(source, self.stage.code())
     }
 }
 
