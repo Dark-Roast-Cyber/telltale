@@ -489,3 +489,213 @@ fn unequal_cuts_withhold_from_the_first_chunk_of_the_pair() {
     let (body, pieces, _) = pieces_for(&source, 14, 15);
     assert_eq!(first_unequal_cut(&source, &body, &pieces), None);
 }
+
+/// The reviewer's case: a long quoted key whose separator and value follow
+/// on the next line, which the assignment scanner reads as one assignment.
+#[test]
+fn quoted_keys_with_the_separator_on_a_later_line_keep_their_values_hidden() {
+    let marker = synthetic_letters(16, 7);
+    let inputs = [
+        format!(
+            "\"start{} my password\"\n: {marker} after words\n",
+            " w".repeat(60)
+        ),
+        format!(
+            "\"start{} my password\":\n  {marker} after words\n",
+            " w".repeat(60)
+        ),
+        format!(
+            "{{\\\"start{} my_password\\\"\n: \\\"{marker}\\\"}} after\n",
+            " w".repeat(60)
+        ),
+    ];
+    for (case, input) in inputs.iter().enumerate() {
+        let (single, _) =
+            redact_multiline_full_with_limits(input, input.len(), MAX_MULTILINE_INPUT_BYTES);
+        assert!(
+            !shows_marker_window(&single, &marker),
+            "case {case}: one call"
+        );
+        for chunk in SMALL_CHUNKS {
+            let (chunked, _) =
+                redact_multiline_full_with_limits(input, chunk, MAX_MULTILINE_INPUT_BYTES);
+            assert!(
+                !shows_marker_window(&chunked, &marker),
+                "case {case}/{chunk}: chunked output shows it\n{chunked}"
+            );
+        }
+    }
+}
+
+/// Key forms the assignment scanner accepts; `{K}` is filler inside a key.
+const GRAMMAR_KEYS: &[&str] = &[
+    "db_password",
+    "--password",
+    "\"{K}my password\"",
+    "'{K}secret token'",
+    "\\\"{K}api_key\\\"",
+    "\\'{K}access token\\'",
+    "Authorization",
+    "\"Authorization\"",
+];
+/// Whitespace the scanner skips between a key and its separator, and
+/// between the separator and the value; newlines and escapes included.
+const GRAMMAR_GAPS: &[&str] = &[
+    "",
+    " ",
+    "\n",
+    " \n\t",
+    "\n\n",
+    "\r\n  ",
+    "\\x20",
+    "\n\\u0020",
+    "\n\\x20\n",
+];
+/// Separators; none is an assignment only after a flag and whitespace.
+const GRAMMAR_SEPARATORS: &[&str] = &["=", ":", "\\x3d", "\\u003a", ""];
+/// Value forms; `{V}` is filler inside a value.
+const GRAMMAR_VALUES: &[&str] = &[
+    "{M}",
+    "\"{M}{V} {N}\"",
+    "'{M}{V} {N}'",
+    "\\\"{M}{V} {N}\\\"",
+    "|\n    {M}{V}\n    {N}",
+    "Bearer {M}{V} {N}",
+];
+
+/// A tiny deterministic generator for the grammar differential.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+/// One planted assignment: `key gap separator gap value`, its key and value
+/// filled to span up to four pieces of `chunk`, after a lead that moves it
+/// across the chunk bounds, with a sentinel at the end of the text.
+fn grammar_input(
+    rng: &mut Xorshift,
+    chunk: usize,
+    parts: [usize; 5],
+    markers: &[String; 2],
+) -> String {
+    let [key, before, separator, after, value] = parts;
+    let filler = |rng: &mut Xorshift| " w".repeat(rng.below(chunk * 4 + 1) / 2);
+    let key = GRAMMAR_KEYS[key].replace("{K}", &format!("{} ", filler(rng)));
+    let value = GRAMMAR_VALUES[value]
+        .replace("{V}", &filler(rng))
+        .replace("{M}", &markers[0])
+        .replace("{N}", &markers[1]);
+    let lead = "fill ".repeat(rng.below(chunk * 2 + 1) / 5);
+    let line_start = if rng.below(2) == 0 { "" } else { "\n" };
+    format!(
+        "{lead}{line_start}{key}{}{}{}{value} after words\ntail words go on{}\nzzend",
+        GRAMMAR_GAPS[before],
+        GRAMMAR_SEPARATORS[separator],
+        GRAMMAR_GAPS[after],
+        " tail".repeat(chunk / 5 + 1),
+    )
+}
+
+/// Chunked output hides each marker one call over the whole text hides, and
+/// marks any text it withholds.
+fn assert_grammar_case(label: &str, input: &str, chunk: usize, markers: &[String; 2]) -> bool {
+    let (single, _) =
+        redact_multiline_full_with_limits(input, input.len(), MAX_MULTILINE_INPUT_BYTES);
+    let hidden: Vec<&String> = markers
+        .iter()
+        .filter(|marker| input.contains(marker.as_str()) && !shows_marker_window(&single, marker))
+        .collect();
+    if hidden.is_empty() {
+        return false;
+    }
+    let (chunked, truncated) =
+        redact_multiline_full_with_limits(input, chunk, MAX_MULTILINE_INPUT_BYTES);
+    for marker in hidden {
+        assert!(
+            !shows_marker_window(&chunked, marker),
+            "{label}/{chunk}: chunked output shows {marker}\n{input:?}\n{chunked:?}"
+        );
+    }
+    if !chunked.ends_with("zzend") {
+        assert!(
+            truncated && chunked.ends_with("[truncated]"),
+            "{label}/{chunk}: withheld text is not marked\n{chunked:?}"
+        );
+    }
+    true
+}
+
+/// Whether the scanner reads `key gap separator gap value` as one
+/// assignment whose value one call hides.
+fn grammar_accepts(key: usize, before: usize, separator: usize, value: usize) -> bool {
+    let key = GRAMMAR_KEYS[key];
+    let value = GRAMMAR_VALUES[value];
+    // An authorization key's value is the rest of its line, `Bearer` and
+    // all; no other key reads past `Bearer`, and it reads no block.
+    let authorization = key.contains("Authorization");
+    if (authorization && value.starts_with('|')) || (!authorization && value.starts_with("Bearer"))
+    {
+        return false;
+    }
+    // Without a separator only a flag followed by whitespace assigns.
+    !GRAMMAR_SEPARATORS[separator].is_empty()
+        || (key.starts_with("--") && !GRAMMAR_GAPS[before].is_empty())
+}
+
+/// A differential derived from the assignment scanner's grammar: every key
+/// form, gap, separator and value form, at small chunk sizes with key and
+/// value lengths up to four pieces and the construct moved across the
+/// chunk bounds, then a seeded sample at production size.
+#[test]
+fn grammar_generated_assignments_stay_hidden_across_cuts() {
+    let mut rng = Xorshift(0x5EED_C0DE);
+    let markers = [synthetic_letters(16, 801), synthetic_letters(16, 802)];
+    // Every gap in each place against every key, separator and value form,
+    // with the other gap drawn from the seed.
+    let mut cases = Vec::new();
+    for key in 0..GRAMMAR_KEYS.len() {
+        for separator in 0..GRAMMAR_SEPARATORS.len() {
+            for value in 0..GRAMMAR_VALUES.len() {
+                for gap in 0..GRAMMAR_GAPS.len() {
+                    let other = rng.below(GRAMMAR_GAPS.len());
+                    for [before, after] in [[gap, other], [other, gap]] {
+                        if grammar_accepts(key, before, separator, value) {
+                            cases.push([key, before, separator, after, value]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (mut checked, mut hidden) = (0, 0);
+    for parts in &cases {
+        let chunk = SMALL_CHUNKS[rng.below(SMALL_CHUNKS.len())];
+        let input = grammar_input(&mut rng, chunk, *parts, &markers);
+        checked += 1;
+        hidden += usize::from(assert_grammar_case(
+            &format!("{parts:?}"),
+            &input,
+            chunk,
+            &markers,
+        ));
+    }
+    for sample in 0..48 {
+        let parts = cases[rng.below(cases.len())];
+        let input = grammar_input(&mut rng, MAX_INPUT_BYTES, parts, &markers);
+        checked += 1;
+        hidden += usize::from(assert_grammar_case(
+            &format!("production {sample} {parts:?}"),
+            &input,
+            MAX_INPUT_BYTES,
+            &markers,
+        ));
+    }
+    // Every generated case is an assignment one call hides, not stray text.
+    assert_eq!(hidden, checked, "cases one call hides");
+}

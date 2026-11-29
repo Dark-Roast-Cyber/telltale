@@ -507,12 +507,15 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
 /// - Assignment values: an authorization value runs to the end of its line
 ///   or a `;`, a quoted value to its closing quote, and a quoted key may hold
 ///   spaces. The assignment scanner reads only the text after the offset it
-///   tries, and no assignment crosses a newline except a block value, so it
-///   is run over the URL-passed text from the chunk start to the end of the
-///   line that holds the chunk bound (a quoted key or value closes on its
-///   own line or not at all), and a cut is refused inside any assignment it
-///   finds; a block value that reaches that line end counts as open. Without
-///   one spanning the cut, both sides scan as they do joined.
+///   tries. A key and a value each end on the line they start on (a quoted
+///   one closes there or not at all), but the whitespace between a key, its
+///   separator and its value may hold newlines. So the scanner is run over
+///   the URL-passed text from the chunk start to the end of the line that
+///   holds the chunk bound, then over any blank lines to the end of the next
+///   line with text, and a cut is refused inside any assignment it finds; an
+///   assignment that reaches the end of that scan (a value on a later line
+///   still, or a block value) counts as open. Without one spanning the cut,
+///   both sides scan as they do joined.
 /// - Paths: a Windows path's last component extends across spaces to a word
 ///   with an extension, and directories hold spaces. Every path starts with
 ///   `/` or `\`, and no component holds a path stop, so a cut is refused
@@ -1076,17 +1079,11 @@ impl<'a> MultilineSource<'a> {
         if runs.is_empty() {
             return None;
         }
-        // Assignment spans to the end of the line that holds the window's
-        // end. The scanner reads only forward from the offset it tries, and
-        // no assignment crosses a newline except a block value (a span that
-        // reaches a line end short of the text may run on, so it reaches
-        // everything after it). A quoted key or value closes on its own line
-        // or not at all, so this scan sees every assignment a cut in the
-        // window can split, however far its closing quote is.
-        let window_end = base + window;
-        let scan_end = self.text[window_end..]
-            .find('\n')
-            .map_or(self.text.len(), |offset| window_end + offset);
+        // Assignment spans as far as an assignment that starts in the window
+        // can reach (see `assignment_reach`); a span that reaches the end of
+        // a scan short of the text may run on, so it reaches everything
+        // after it.
+        let scan_end = self.assignment_reach(base + window);
         self.cache_assignment_scan(base, scan_end);
         let scan = self.scan.take().expect("assignment scan is cached");
         // Offset of `base` in the scanned text (split-invariance at a space).
@@ -1102,6 +1099,39 @@ impl<'a> MultilineSource<'a> {
             base_at.and_then(|base_at| self.probe_intraline_runs(base, &runs, &scan, base_at));
         self.scan = Some(scan);
         cut
+    }
+
+    /// The end of the text an assignment the scanner starts before `from`
+    /// can read, short of a block value. The scanner reads a key, which
+    /// ends on its own line (a quoted key closes there or not at all), then
+    /// whitespace including newlines, before any separator. So the scan
+    /// runs past the end of the line that holds `from` over blank lines, as
+    /// the scanner reads them (URL-passed and escape-decoded), to the end of
+    /// the next line with anything on it. A value ends on the line it
+    /// starts on; one that starts on a later line still, after a separator,
+    /// leaves the assignment running to the end of the scan, so it counts
+    /// as open.
+    fn assignment_reach(&self, from: usize) -> usize {
+        let text = self.text;
+        let line_end = |at: usize| {
+            text[at..]
+                .find('\n')
+                .map_or(text.len(), |offset| at + offset)
+        };
+        let mut end = line_end(from);
+        while end < text.len() {
+            let start = end + 1;
+            end = line_end(start);
+            let passed = url_pass_line(&text[start..end]);
+            let decoded = decode_assignment_syntax(&passed);
+            let line = decoded
+                .as_ref()
+                .map_or(passed.as_str(), |decoded| decoded.text.as_str());
+            if !line.trim().is_empty() {
+                return end;
+            }
+        }
+        end
     }
 
     /// The cached assignment scan if it covers a chunk at `base` up to
