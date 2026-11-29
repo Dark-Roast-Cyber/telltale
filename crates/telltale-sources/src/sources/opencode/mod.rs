@@ -33,4 +33,5 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
     pattern: SourcePattern::ExactFile("opencode.db"),
     recursive: false,
     project_relative_path: None,
+    relocations: &[],
 }];

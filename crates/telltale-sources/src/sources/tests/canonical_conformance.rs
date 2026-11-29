@@ -394,6 +394,34 @@ fn declared_fixture(
             return (batch.observations, true, Some(directory));
         }
         #[cfg(feature = "opencode-sqlite")]
+        "openclaw.sqlite" => {
+            let (directory, source) = crate::sources::openclaw::sqlite::fixture(&[
+                (
+                    "declared-operations",
+                    0,
+                    serde_json::json!({"type":"session","version":3,"id":"declared-operations"}),
+                ),
+                (
+                    "declared-operations",
+                    1,
+                    serde_json::json!({"type":"message","id":"e1",
+                    "timestamp":"2026-09-02T12:00:00Z","message":{"role":"assistant","content":[
+                        {"type":"toolCall","id":"call-0","name":"write",
+                            "arguments":{"path":WRITTEN,"content":"synthetic"}},
+                        {"type":"toolCall","id":"call-1","name":"read","arguments":{"path":READ}},
+                        {"type":"toolCall","id":"call-2","name":"exec","arguments":{"command":COMMAND}}]}}),
+                ),
+            ]);
+            let batch = crate::acquisition::acquire_source(
+                &source,
+                crate::acquisition::AcquisitionOptions::new(
+                    ObservedAt::new(OBSERVED_AT).expect("observed time"),
+                ),
+            )
+            .expect("OpenClaw agent-store declared fixture");
+            return (batch.observations, true, Some(directory));
+        }
+        #[cfg(feature = "opencode-sqlite")]
         "opencode.sqlite" => {
             let part = |id: &str, order: i64, tool: &str, input: serde_json::Value| {
                 (

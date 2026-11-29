@@ -24,6 +24,7 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         pattern: SourcePattern::Extension("jsonl"),
         recursive: true,
         project_relative_path: None,
+        relocations: &[],
     },
     ClientSourceDef {
         id: "codex.archived_sessions",
@@ -34,6 +35,7 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         pattern: SourcePattern::Extension("jsonl"),
         recursive: true,
         project_relative_path: None,
+        relocations: &[],
     },
     ClientSourceDef {
         id: "codex.headless_sessions",
@@ -44,6 +46,7 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         pattern: SourcePattern::Extension("jsonl"),
         recursive: true,
         project_relative_path: None,
+        relocations: &[],
     },
 ];
 

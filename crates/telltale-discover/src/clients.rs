@@ -22,6 +22,20 @@ pub enum SourcePattern {
     FileNameContains(&'static str),
 }
 
+/// An environment variable the harness reads to move a source. Its value names
+/// a directory, and the source's files lie under `<value>/<relative_path>`.
+/// Only environment-resolved discovery (root `.`) reads it, in addition to the
+/// default location; an explicit root never does. A value that is still
+/// relative after home expansion is ignored: it resolves against the harness's
+/// working directory, which discovery cannot know.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Relocation {
+    pub variable: &'static str,
+    pub relative_path: &'static str,
+    /// The harness expands a leading `~`, `~/` or `~\` to the home directory.
+    pub expands_home: bool,
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct ClientSourceDef {
     pub id: &'static str,
@@ -32,6 +46,8 @@ pub struct ClientSourceDef {
     pub pattern: SourcePattern,
     pub recursive: bool,
     pub project_relative_path: Option<&'static str>,
+    /// Relocation variables, in the harness's order of precedence.
+    pub relocations: &'static [Relocation],
 }
 
 impl ClientSourceDef {

@@ -944,6 +944,12 @@ fn session_store_environment_ignored(
     (selected(ClientId::Codex) && set("CODEX_HOME").is_some())
         || (selected(ClientId::OpenCode)
             && set("OPENCODE_DB").is_some_and(|value| value != ":memory:"))
+        || telltale_sources::clients::supported_clients()
+            .iter()
+            .filter(|client| selected(client.id))
+            .flat_map(|client| client.sources)
+            .flat_map(|source| source.relocations)
+            .any(|relocation| set(relocation.variable).is_some())
 }
 
 /// Whether this scan should emit `scanner_error_threshold_exceeded`.

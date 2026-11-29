@@ -2,10 +2,11 @@
   "description": "QWEN_HOME replaces the ~/.qwen global directory that holds projects/<sanitized-cwd>/chats/<sessionId>.jsonl.",
   "harness": "qwen-code",
   "upstream": [
-    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L172-L203"
+    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L172-L203",
+    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L619-L623"
   ],
-  "status": "known_gap",
-  "note": "Telltale does not read QWEN_HOME or QWEN_RUNTIME_DIR. The file reuses a Telltale fixture so only the root differs.",
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $QWEN_HOME/projects to the default ~/.qwen/projects; an explicit --root ignores it. The file reuses a Telltale fixture so only the root differs.",
   "discover": {
     "client": "qwen",
     "env": {
@@ -18,6 +19,7 @@
     }
   },
   "expect": {
-    "selected_sources": 0
+    "selected_sources": 1,
+    "min_records": 1
   }
 }

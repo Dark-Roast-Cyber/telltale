@@ -47,10 +47,13 @@ Source: `claude.projects` (JSONL).
 
 ### OpenClaw
 
-Source: `openclaw.agents` (existing JSONL fixtures, including archived/reset
-suffixes). This profile does not describe the current default SQLite store,
-which is not discovered or qualified; see the [OpenClaw compatibility
-boundary](source-validation-matrix.md#openclaw-compatibility-boundary).
+Sources: `openclaw.agents` (existing JSONL fixtures, including archived/reset
+suffixes) and `openclaw.sqlite` (the default agent store, synthetic cases only).
+The agent store's rows are Pi session entries, so `openclaw.sqlite` follows the
+[Pi](#pi) profile under the OpenClaw identity and tool table, without its
+compressed rows; see the [OpenClaw compatibility
+boundary](source-validation-matrix.md#openclaw-compatibility-boundary). The
+table describes `openclaw.agents`.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
@@ -72,8 +75,8 @@ Source: `qwen.projects` (JSONL).
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| User and assistant messages | Full | Role-based records are parsed. |
-| Tool calls and results | Full | Tool names, arguments, and result content are parsed. |
+| User and assistant messages | Full | Role-based records are parsed, including Gemini `parts[].text`. Thought and media parts are dropped. `system` session events are counted, not projected. |
+| Tool calls and results | Full | Tool names, arguments, and result content are parsed, including Gemini `functionCall` and `functionResponse` parts correlated on their `id`. |
 | Model, provider, agent | Full | Preserved when reported. |
 | Workspace | Absent | Not available. |
 | Timestamp | Partial | Present on some records. |

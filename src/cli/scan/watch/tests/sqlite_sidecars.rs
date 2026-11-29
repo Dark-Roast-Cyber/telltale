@@ -17,6 +17,18 @@ fn normalize_watch_event_path_handles_sqlite_sidecars() {
         None
     );
 
+    let store = "/data/.openclaw/agents/main/agent/openclaw-agent.sqlite";
+    assert_eq!(
+        normalize_watch_event_path(Path::new(&format!("{store}-wal"))),
+        Some(PathBuf::from(store))
+    );
+    for suffix in ["-shm", "-journal"] {
+        assert_eq!(
+            normalize_watch_event_path(Path::new(&format!("{store}{suffix}"))),
+            None
+        );
+    }
+
     let jsonl = Path::new("/home/user/.codex/sessions/session-a.jsonl");
     assert_eq!(normalize_watch_event_path(jsonl), Some(jsonl.to_path_buf()));
 

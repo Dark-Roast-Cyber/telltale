@@ -23,4 +23,5 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
     pattern: SourcePattern::Extension("log"),
     recursive: false,
     project_relative_path: Some("logs/copilot"),
+    relocations: &[],
 }];

@@ -108,8 +108,10 @@ pub struct QuarantinedUnit {
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_native_contribution` (a request-input contribution bound) or
     /// `oversized_native_cell` (a stored payload over the read cell limit,
-    /// never loaded) or `evaluation_capacity_exceeded` (rows whose smallest
-    /// window still exceeded evaluation work or projection capacity).
+    /// never loaded), `compressed_native_cell` (a stored payload in a
+    /// compression this build does not decode, never read) or
+    /// `evaluation_capacity_exceeded` (rows whose smallest window still
+    /// exceeded evaluation work or projection capacity).
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -592,6 +594,13 @@ fn acquire_source_impl(
         (ClientId::Copilot, "copilot.process_log") if limits.is_none() => {
             SourceKind::CopilotProcessLog
         }
+        (ClientId::OpenClaw, "openclaw.sqlite") => {
+            // Bounded and transcript reads of the agent store are not supported.
+            if limits.is_some() || matches!(access, SourceAccess::Anchored(_)) {
+                return Err(AcquisitionError::UnsupportedSourceIdentity);
+            }
+            SourceKind::Sqlite
+        }
         (ClientId::OpenCode, "opencode.sqlite") => {
             // Bounded and transcript reads of the store have their own paths.
             if limits.is_some() || matches!(access, SourceAccess::Anchored(_)) {
@@ -848,7 +857,7 @@ fn acquire_source_impl(
                 })
                 .collect()
         }
-        ClientId::OpenClaw => {
+        ClientId::OpenClaw if source.kind != SourceKind::Sqlite => {
             let (records, bytes) = extract_openclaw_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
@@ -912,9 +921,15 @@ fn acquire_source_impl(
             }
             observations
         }
-        ClientId::Pi => {
-            let (records, bytes) = extract_pi_native_records_with_limits(source, access)
-                .map_err(|error| map_source_read(error, access))?;
+        // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
+        ClientId::Pi | ClientId::OpenClaw => {
+            let (records, bytes, canonical) = if reader == ClientId::Pi {
+                let (records, bytes) = extract_pi_native_records_with_limits(source, access)
+                    .map_err(|error| map_source_read(error, access))?;
+                (records, bytes, PiCanonicalOptions::new(options.observed_at))
+            } else {
+                openclaw_sqlite_records(source, &options, &mut quarantined)?
+            };
             source_scale = SourceScale::for_source_bytes(bytes);
             // Ownership and attestation are whole-source integrity: every
             // record is counted, and checked, before any is projected.
@@ -925,11 +940,9 @@ fn acquire_source_impl(
                     &[record.accounting_kind()],
                 )?;
             }
-            let projection = project_pi_native_records(
-                &records,
-                &PiCanonicalOptions::new(options.observed_at).with_scale(source_scale),
-            )
-            .map_err(map_pi_error)?;
+            let projection =
+                project_pi_native_records(&records, &canonical.with_scale(source_scale))
+                    .map_err(map_pi_error)?;
             let replaced = replaced_by_sequence(projection.bounded);
             let mut excluded = projection
                 .quarantined
@@ -1151,6 +1164,52 @@ fn acquire_source_impl(
         message_overlap_from: None,
         source_scale,
     })
+}
+
+/// The OpenClaw agent store's Pi entries, with the rows it did not read
+/// added to `quarantined`.
+#[cfg(feature = "opencode-sqlite")]
+fn openclaw_sqlite_records(
+    source: &Source,
+    options: &AcquisitionOptions,
+    quarantined: &mut Vec<QuarantinedUnit>,
+) -> Result<
+    (
+        Vec<crate::sources::pi::native::PiNativeRecord>,
+        usize,
+        PiCanonicalOptions,
+    ),
+    AcquisitionError,
+> {
+    let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(source).map_err(
+        |error| match error {
+            SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
+            _ => AcquisitionError::SourceRead,
+        },
+    )?;
+    quarantined.extend(read.quarantined);
+    Ok((
+        read.records,
+        read.bytes,
+        PiCanonicalOptions::new(options.observed_at.clone())
+            .with_adapter(crate::sources::openclaw::sqlite::ADAPTER),
+    ))
+}
+
+#[cfg(not(feature = "opencode-sqlite"))]
+fn openclaw_sqlite_records(
+    _: &Source,
+    _: &AcquisitionOptions,
+    _: &mut Vec<QuarantinedUnit>,
+) -> Result<
+    (
+        Vec<crate::sources::pi::native::PiNativeRecord>,
+        usize,
+        PiCanonicalOptions,
+    ),
+    AcquisitionError,
+> {
+    Err(AcquisitionError::CapabilityNotCompiled)
 }
 
 /// Replaced (field, bound) pairs of a per-record projection, by record.

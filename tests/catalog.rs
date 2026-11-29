@@ -92,6 +92,11 @@ fn sources_catalog() -> Value {
                     "recursive": source.recursive,
                     "project_relative_path": source.project_relative_path,
                     "fixture_relative_path": source.fixture_relative_path,
+                    "relocations": source.relocations.iter().map(|relocation| json!({
+                        "variable": relocation.variable,
+                        "relative_path": relocation.relative_path,
+                        "expands_home": relocation.expands_home,
+                    })).collect::<Vec<_>>(),
                 })
             })
         })
@@ -99,15 +104,15 @@ fn sources_catalog() -> Value {
     json!({
         "generated_by": "tests/catalog.rs",
         "source_of_truth": "crates/telltale-sources/src/sources/registry.rs",
-        "hand_maintained": "path_roots and source_specific_discovery are written by hand from crates/telltale-discover/src/discovery.rs, not generated; tests/upstream_formats discover cases check the behavior where a case exists.",
+        "hand_maintained": "path_roots, relocations and source_specific_discovery are written by hand from crates/telltale-discover/src/discovery.rs, not generated; tests/upstream_formats discover cases check the behavior where a case exists.",
         "path_roots": {
             "home": "Explicit --root, else $HOME, else %USERPROFILE%.",
             "codex_home": "Explicit --root joined with .codex, else $CODEX_HOME, else <home>/.codex.",
             "data_home": "Explicit --root joined with the platform data path; else Linux $XDG_DATA_HOME or <home>/.local/share, macOS <home>/Library/Application Support, Windows %LOCALAPPDATA% then %APPDATA% then <home>/AppData/Local.",
             "project_local": "Configured project roots, else <home>/github and <home>/projects when present; project_relative_path is searched below each project.",
         },
+        "relocations": "Environment-resolved discovery (--root .) also searches <value>/<relative_path> for each set relocation variable, after the default root and in the listed order; an explicit --root ignores them. With expands_home, a leading ~, ~/ or ~\\ expands to <home>. A value that is still relative is ignored, since it resolves against the harness's working directory. A link at or above a relocated root is not an approved anchor for bounded discovery.",
         "source_specific_discovery": {
-            "claude.projects": "Environment-resolved discovery (--root .) also searches $CLAUDE_CONFIG_DIR/projects; an explicit --root ignores it.",
             "copilot.process_log": "Project-local logs/copilot only. Upstream ~/.copilot/logs and $COPILOT_HOME/logs are not discovered: the current default-level process-log format is unqualified; see the Copilot upstream format known-gap cases.",
             "opencode.sqlite": "Environment-resolved host discovery (--root .) retains default databases and adds $XDG_DATA_HOME/opencode or <home>/.local/share/opencode on every platform. Direct-child opencode-<channel>.db names use a nonempty ASCII alphanumeric/dot/underscore/hyphen channel; environment-resolved default files and directory components reject symlinks. OPENCODE_DB adds one exact file, absolute or relative to that XDG directory, without parent enumeration or symlink components; empty and :memory: add no file. Non-dot roots and fixtures retain exact opencode.db matching; explicit roots also accept <root>/opencode/opencode.db, and Windows retains <home>/.local/share.",
         },

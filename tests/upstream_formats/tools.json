@@ -761,6 +761,10 @@
       }
     ]
   },
+  "pi": {
+    "evidence": "unrecorded",
+    "scope": "No list is recorded at this pin yet; the table rows in crates/telltale-sources/src/sources/pi/tools.rs come from the 1.5.2 package build and are kept as they are."
+  },
   "qwen-code": {
     "evidence": "source",
     "complete": true,

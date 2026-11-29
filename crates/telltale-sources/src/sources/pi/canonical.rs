@@ -25,13 +25,30 @@ use super::native::{
     PiToolResult,
 };
 
-const ADAPTER_TYPE: &str = "pi";
-const SOURCE_ID: &str = "pi.sessions";
+/// The adapter that writes Pi-format entries: its provenance identity, its
+/// tool table and the entry types it adds as session state. A harness that
+/// stores Pi session entries (OpenClaw) supplies its own.
+#[derive(Clone, Copy)]
+pub(crate) struct PiEntryAdapter {
+    pub(crate) adapter_type: &'static str,
+    pub(crate) source_id: &'static str,
+    pub(crate) tools: &'static [crate::tool_operation::ToolSpec],
+    /// Entry types counted as session state in addition to Pi's own.
+    pub(crate) metadata_entry_types: &'static [&'static str],
+}
+
+pub(crate) const PI_ADAPTER: PiEntryAdapter = PiEntryAdapter {
+    adapter_type: "pi",
+    source_id: "pi.sessions",
+    tools: super::tools::TOOLS,
+    metadata_entry_types: &[],
+};
 
 #[derive(Clone)]
 pub(crate) struct PiCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
     pub(crate) scale: telltale_schema::observation::SourceScale,
+    pub(crate) adapter: PiEntryAdapter,
 }
 
 impl PiCanonicalOptions {
@@ -39,12 +56,18 @@ impl PiCanonicalOptions {
         Self {
             observed_at,
             scale: telltale_schema::observation::SourceScale::FLOOR,
+            adapter: PI_ADAPTER,
         }
     }
 
     /// Scales the source-wide retention budget; each record keeps the floor.
     pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
         Self { scale, ..self }
+    }
+
+    #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+    pub(crate) fn with_adapter(self, adapter: PiEntryAdapter) -> Self {
+        Self { adapter, ..self }
     }
 }
 
@@ -171,7 +194,12 @@ fn project_record(
 ) -> Result<(), PiCanonicalError> {
     match record.discriminator.as_deref() {
         Some("message") => {}
-        Some(kind) if METADATA_ENTRY_TYPES.contains(&kind) => return Ok(()),
+        Some(kind)
+            if METADATA_ENTRY_TYPES.contains(&kind)
+                || options.adapter.metadata_entry_types.contains(&kind) =>
+        {
+            return Ok(());
+        }
         _ => {
             return Err(mapping(
                 "unknown_discriminator",
@@ -367,7 +395,8 @@ fn emit_tool_call(
             paths.push(("tool.name", FactProvenance::Reported));
         }
         if let Some(arguments) = call.arguments {
-            body = with_source_arguments(super::tools::TOOLS, call.name, body, arguments, bounds)?;
+            body =
+                with_source_arguments(options.adapter.tools, call.name, body, arguments, bounds)?;
             paths.push(("tool.arguments", FactProvenance::Reported));
         }
         if paths.is_empty() {
@@ -376,7 +405,7 @@ fn emit_tool_call(
                 "Pi tool call has no name or arguments",
             ));
         }
-        let body = declare_in(super::tools::TOOLS, body, call.namespace);
+        let body = declare_in(options.adapter.tools, body, call.namespace);
         // Facets are never built from an argument that was replaced.
         let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
         let (command_admitted, path_admitted) = (admitted("command"), admitted("path"));
@@ -584,8 +613,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, PiCanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        ADAPTER_TYPE,
-        SOURCE_ID,
+        options.adapter.adapter_type,
+        options.adapter.source_id,
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);

@@ -13,6 +13,24 @@
 - CI runs the feature slices of `make ci-linux-test` and Clippy without
   default features on macOS and Windows, and the OpenCode Hooks plugin tests
   on macOS.
+- Discovery honors harness relocation variables: `PI_CODING_AGENT_DIR`,
+  `PI_CODING_AGENT_SESSION_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`,
+  `OPENCLAW_STATE_DIR` and `OPENCLAW_HOME`, alongside the existing
+  `CLAUDE_CONFIG_DIR`. They are registry data, listed per source in
+  `docs/catalog/sources.json`, read only by environment-resolved discovery,
+  and added to the default roots. An explicit `--root` with one of them set
+  reports `session_store_environment_ignored`.
+
+- Qwen Code: current ChatRecord lines are read. Gemini `parts[].text`
+  reaches message content, `functionCall`/`functionResponse` parts become a
+  correlated tool request and result, and `type: system` records no longer
+  reject the session file.
+
+- OpenClaw: new source `openclaw.sqlite` discovers and reads the default
+  agent store (`agents/<agentId>/agent/openclaw-agent.sqlite`, v2026.8.1 and
+  later) read-only with the `opencode-sqlite` feature. Rows stored
+  zstd-compressed are quarantined as `compressed_native_cell`, not read.
+- Codex: an empty `CODEX_HOME` is treated as unset.
 
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
