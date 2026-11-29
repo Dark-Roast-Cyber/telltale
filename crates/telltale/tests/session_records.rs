@@ -385,6 +385,32 @@ fn hook_journals_are_not_transcripts() {
     }
 }
 
+/// Every registered source identity is read through session records: the
+/// file identities by [`cases`], the SQLite stores by the `opencode` and
+/// `openclaw` modules. A new identity needs transcript coverage here.
+#[test]
+fn every_registered_source_identity_has_session_record_coverage() {
+    use std::collections::BTreeSet;
+    let registered: BTreeSet<_> = telltale_sources::clients::supported_clients()
+        .iter()
+        .flat_map(|client| {
+            client
+                .sources
+                .iter()
+                .map(move |source| (client.id, source.id, source.kind))
+        })
+        .collect();
+    let covered: BTreeSet<_> = cases()
+        .iter()
+        .map(|case| (case.client, case.source_id, case.kind))
+        .chain([
+            (ClientId::OpenCode, "opencode.sqlite", SourceKind::Sqlite),
+            (ClientId::OpenClaw, "openclaw.sqlite", SourceKind::Sqlite),
+        ])
+        .collect();
+    assert_eq!(registered, covered);
+}
+
 #[test]
 fn default_options_return_no_content_class() {
     let case = &cases()[0];
