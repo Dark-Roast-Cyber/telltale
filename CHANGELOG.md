@@ -6,6 +6,14 @@
 
 ## Unreleased
 
+- `scripts/telltale-launch-agent` installs, removes and reports a macOS user
+  LaunchAgent that runs the same 5-minute scan as the Linux timer, using
+  `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
+  shown in earlier install docs.
+- CI runs the feature slices of `make ci-linux-test` and Clippy without
+  default features on macOS and Windows, and the OpenCode Hooks plugin tests
+  on macOS.
+
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
   raw paths or record text. `telltale hooks check --json` returns the same

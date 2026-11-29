@@ -211,11 +211,33 @@ jobs:
         run: cargo check --locked -p telltale-core --features protected-assignment --tests
       - name: Test protected assignment unsupported-platform boundary
         run: cargo test --locked -p telltale-core --features protected-assignment --lib assignment::tests::unsupported_platforms_fail_before_state_creation -- --exact
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy with and without the default hooks feature
+        shell: bash
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      # Unix-only test binaries compile to zero tests here: install_telltale
+      # (Linux systemd installer; windows-release runs windows_lifecycle.ps1),
+      # install_launch_agent (macOS), and ci_gates and package_verify, which
+      # drive the POSIX sh release and contract scripts.
       - name: Test workspace outside the corpus lane
         env:
           CARGO_PROFILE_DEV_OPT_LEVEL: '2'
         run: 'cargo test --locked -- --skip self_protection_corpus::'
+      # The feature slices that make ci-linux-test runs after the default
+      # suite; ci_gates is omitted because it is cfg(unix). bash -e stops on
+      # the first failure; pwsh would report only the last exit code.
+      - name: Test feature slices outside the default build
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: '2'
+        run: |
+          cargo test --locked -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
+          cargo test --locked --quiet --no-default-features --lib --test cli
+          cargo test --locked -p telltale-core --no-default-features --lib --quiet
+      # The OpenCode Hooks plugin test is not run here: its fixtures are
+      # shebang executables and its timeout cases signal POSIX process
+      # groups, neither of which exists on Windows.
 
   windows-corpus:
     name: Windows Hooks corpus (x86_64-pc-windows-msvc)
@@ -315,10 +337,30 @@ jobs:
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" scripts/validate-event-jsonl --help >/dev/null
           printf '%s\n' "${RUNNER_TEMP}/telltale-schema-venv/bin" >> "${GITHUB_PATH}"
-      - run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy with and without the default hooks feature
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+      # tests/install_telltale.rs is the Linux systemd installer (cfg linux);
+      # tests/install_launch_agent.rs covers this platform's LaunchAgent and
+      # must reach the real gui/<uid> launchd domain here.
       - env:
           CARGO_PROFILE_DEV_OPT_LEVEL: '2'
-        run: cargo test
+          TELLTALE_REQUIRE_LAUNCHD: '1'
+        run: cargo test --locked
+      # The feature slices that make ci-linux-test runs after the default suite.
+      - name: Test feature slices outside the default build
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: '2'
+        run: |
+          cargo test --locked -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
+          cargo test --locked --quiet --no-default-features --lib --test cli --test ci_gates
+          cargo test --locked -p telltale-core --no-default-features --lib --quiet
+      # The runner image's Python and Node; no harness or model is run.
+      - name: Test the hooks plugin and qualification rules
+        run: |
+          python3 tests/hooks_qualification_test.py
+          node --test tests/hooks_opencode_plugin.test.mjs
       - name: Test protected assignment unsupported-platform boundary
         run: cargo test --locked -p telltale-core --features protected-assignment --lib assignment::tests::unsupported_platforms_fail_before_state_creation -- --exact
       - name: Build staged native binaries
