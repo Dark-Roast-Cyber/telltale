@@ -487,7 +487,7 @@ fn hooks_status_evaluator_probe_is_read_only() {
         "version: 1\nhooks:\n  evaluator:\n    enabled: true\n    autostart: true\n",
     );
     let status = fixture.status();
-    let expected = if cfg!(unix) {
+    let expected = if cfg!(any(unix, windows)) {
         "not_running"
     } else {
         "unsupported_platform"
@@ -523,6 +523,48 @@ fn hooks_status_probes_a_listener_without_sending_a_hook_request() {
     drop(listener); // Leaves a stale socket node.
     assert_eq!(fixture.status()["evaluator"], "unreachable");
     assert!(!fixture.state.exists());
+}
+
+/// The Windows evaluator's pipe, probed by `status`: running while
+/// `hooks serve` listens, not running once it is gone. The probe sends no
+/// hook request, so nothing is recorded.
+#[cfg(windows)]
+#[test]
+fn hooks_status_probes_a_running_windows_evaluator() {
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new();
+    fixture.write(
+        &fixture.config.join("settings.d/10-hooks.yaml"),
+        "version: 1\nhooks:\n  evaluator:\n    enabled: true\n    autostart: false\n",
+    );
+    // The fixture clears the environment; process creation and randomness
+    // on Windows want the system root back.
+    let mut command = fixture.command();
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let mut serve = command
+        .args(["serve", "--config-dir"])
+        .arg(&fixture.config)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while fixture.status()["evaluator"] != "running" {
+        if let Some(exit) = serve.try_wait().unwrap() {
+            let mut stderr = String::new();
+            std::io::Read::read_to_string(&mut serve.stderr.take().unwrap(), &mut stderr).unwrap();
+            panic!("hooks serve exited ({exit}): {stderr}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "never running");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    assert_eq!(fixture.status()["evaluator"], "not_running");
+    assert!(!fixture.state.join("telemetry.jsonl").exists());
 }
 
 fn assert_codex_user_settings(report: &Value, toml_state: &str) {

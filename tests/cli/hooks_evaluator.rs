@@ -1,13 +1,15 @@
 //! Long-lived evaluator: decisions match the in-process path, and
 //! every failure mode falls back without changing or double-counting verdicts.
 //!
-//! The evaluator is a Unix-socket daemon; other platforms have none and
-//! evaluate in-process (tests/cli.rs covers that fallback).
-#![cfg(unix)]
+//! The evaluator is a daemon behind a Unix socket, or on Windows a named
+//! pipe; the same cases run on both, and the few that exercise one transport
+//! (a socket file, SIGTERM, a planted listener) are marked.
+#![cfg(any(unix, windows))]
 
 use crate::hooks_common as common;
 
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -64,6 +66,14 @@ impl Env {
             ..Default::default()
         };
         config.resolved_socket_path().unwrap()
+    }
+
+    /// Nothing listens for this state dir's evaluator any more.
+    fn endpoint_gone(&self) -> bool {
+        #[cfg(unix)]
+        return !self.socket().exists();
+        #[cfg(windows)]
+        return connect(&self.socket()).is_err();
     }
 
     /// `telltale hooks <args> --config-dir <config>`.
@@ -143,11 +153,18 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         // SIGTERM, like a service manager: the evaluator removes its socket.
         // SAFETY: signalling our own child process.
-        unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) };
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM)
+        };
+        // Windows has no such signal; the pipe goes with the process.
+        #[cfg(windows)]
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn sigterm_removes_the_socket_and_pid_file() {
     let env = Env::new("");
@@ -168,8 +185,9 @@ fn wait_for(mut condition: impl FnMut() -> bool) {
 
 /// Whether the evaluator replies to a frame. `{}` is not a request, so the
 /// evaluator records nothing and answers `bad_request`.
+#[cfg(unix)]
 fn answers(socket: &Path) -> bool {
-    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(socket) else {
+    let Ok(mut stream) = connect(socket) else {
         return false;
     };
     stream
@@ -179,10 +197,55 @@ fn answers(socket: &Path) -> bool {
     stream.write_all(&frame).is_ok() && stream.read_exact(&mut [0u8; 4]).is_ok()
 }
 
+/// As on Unix, over the pipe; the evaluator answers within its 5 s read
+/// deadline whatever it is sent, so the blocking read ends.
+#[cfg(windows)]
+fn answers(socket: &Path) -> bool {
+    let Ok(mut pipe) = connect(socket) else {
+        return false;
+    };
+    let frame = [&2u32.to_be_bytes()[..], b"{}"].concat();
+    pipe.write_all(&frame).is_ok() && pipe.read_exact(&mut [0u8; 4]).is_ok()
+}
+
+/// A raw connection to the evaluator for `socket`.
+#[cfg(unix)]
+fn connect(socket: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    std::os::unix::net::UnixStream::connect(socket)
+}
+
+#[cfg(windows)]
+fn connect(socket: &Path) -> std::io::Result<std::fs::File> {
+    let pipe = telltale_core::hooks::evaluator::pipe_name(socket)?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe)
+}
+
 /// Whether a process exists (`/proc` is Linux-only; signal 0 is portable).
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: a query-only handle, closed below.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: a live handle; a zero wait only polls.
+    let running = unsafe { WaitForSingleObject(process, 0) } == WAIT_TIMEOUT;
+    // SAFETY: closed once.
+    unsafe { CloseHandle(process) };
+    running
 }
 
 fn pre(id: &str, command: &str) -> Value {
@@ -418,6 +481,7 @@ fn making_or_revoking_a_grant_retires_the_evaluator() {
     wait_for(|| daemon.0.try_wait().unwrap().is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn unreachable_evaluator_is_autostarted_and_orphans_exit() {
     let env = Env::new("");
@@ -448,7 +512,58 @@ fn unreachable_evaluator_is_autostarted_and_orphans_exit() {
     assert!(!env.state.join("evaluator.pid").exists());
 }
 
+/// The Windows autostart: the hook that starts the evaluator still returns
+/// at once (the evaluator holds none of its handles, so the harness's pipes
+/// close), the evaluator reads the hook's config root even with a space in
+/// its path, the next hook is answered by it, and it exits once its state
+/// directory is gone.
+#[cfg(windows)]
+#[test]
+fn an_autostarted_evaluator_holds_no_hook_handle_and_orphans_exit() {
+    let env = Env::new("");
+    let root = env.dir.path().join("config root");
+    let settings = env
+        .settings()
+        .replace("autostart: false", "autostart: true")
+        .replace("idle_timeout_secs: 20", "idle_timeout_secs: 600");
+    env.write_settings(&root, &settings);
+    // A leaked handle to the hook's stdout keeps it open until the evaluator
+    // exits (idle for 10 minutes here): the wait below would see that.
+    let first = std::thread::scope(|scope| {
+        let (sent, received) = std::sync::mpsc::channel();
+        scope.spawn(|| {
+            let _ = sent.send(env.hook_with(&root, &pre("toolu_a", "ls")));
+        });
+        let first = received.recv_timeout(Duration::from_secs(120));
+        if first.is_err() {
+            // Orphan the evaluator so the stuck hook ends and the test fails.
+            let _ = std::fs::remove_dir_all(&env.state);
+        }
+        first
+    });
+    assert_eq!(first, Ok(None), "the first hook did not return");
+    wait_for(|| answers(&env.socket()));
+    assert_eq!(env.hook_with(&root, &pre("toolu_b", "ls")), None);
+    let decisions = env.decisions();
+    assert_eq!(decisions[0]["evaluation"]["evaluator"], "in_process");
+    assert_eq!(
+        decisions[0]["evaluation"]["evaluator_fallback"],
+        "evaluator_unreachable"
+    );
+    assert_eq!(decisions[1]["evaluation"]["evaluator"], "daemon");
+    let pid: u32 = std::fs::read_to_string(env.state.join("evaluator.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(pid));
+    wait_for(|| std::fs::remove_dir_all(&env.state).is_ok() || !env.state.exists());
+    wait_for(|| !alive(pid));
+    assert!(env.endpoint_gone());
+}
+
 /// A broken evaluator: accepts and reads the request, then hangs up.
+#[cfg(unix)]
 fn hang_up_after_reading(env: &Env) -> std::thread::JoinHandle<()> {
     std::fs::create_dir_all(&env.state).unwrap();
     let listener = UnixListener::bind(env.socket()).unwrap();
@@ -463,6 +578,7 @@ fn hang_up_after_reading(env: &Env) -> std::thread::JoinHandle<()> {
 
 /// Nothing was recorded, so the call is evaluated in-process and keeps its rule
 /// verdict: under a fail-open policy this exfil used to get the policy's allow.
+#[cfg(unix)]
 #[test]
 fn a_delivered_request_without_answer_is_evaluated_in_process() {
     let env = Env::new("  on_error: allow\n  on_unevaluable: allow\n");
@@ -500,7 +616,7 @@ fn an_evaluator_that_panics_exits_and_its_client_evaluates_in_process() {
     wait_for(|| daemon.0.try_wait().unwrap().is_some());
     // Well before the 20 s idle timeout, which would end it anyway.
     assert!(answered.elapsed() < Duration::from_secs(10));
-    assert!(!env.socket().exists(), "socket left behind");
+    assert!(env.endpoint_gone(), "socket left behind");
     assert!(!env.state.join("evaluator.pid").exists());
     assert_eq!(env.hook(&pre("toolu_y", "ls")), None);
     let records = env.decisions();
@@ -517,6 +633,7 @@ fn an_evaluator_that_panics_exits_and_its_client_evaluates_in_process() {
 }
 
 /// The call's own verdict: a benign call is not refused because the evaluator broke.
+#[cfg(unix)]
 #[test]
 fn a_benign_call_with_no_answer_is_not_refused() {
     let env = Env::new("  on_error: deny\n");
@@ -626,6 +743,7 @@ fn seed_slow_window(env: &Env, session: &str) {
 /// Found in a real Claude Code run: a long state dir exceeded the Unix
 /// socket path limit, so every bind failed and every hook spawned a doomed
 /// evaluator. Long state dirs now use a short private socket path.
+#[cfg(unix)]
 #[test]
 fn long_state_dirs_still_reach_the_evaluator() {
     let env = Env::with_state("", &format!("{}/state", "deep".repeat(30)));
@@ -635,6 +753,7 @@ fn long_state_dirs_still_reach_the_evaluator() {
     assert_eq!(env.decisions()[0]["evaluation"]["evaluator"], "daemon");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_socket_in_a_shared_directory_is_not_trusted() {
     let dir = tempfile::tempdir().unwrap();
@@ -663,7 +782,7 @@ fn a_socket_in_a_shared_directory_is_not_trusted() {
 fn a_trickling_client_cannot_stall_other_hooks() {
     let env = Env::new("");
     let _daemon = env.serve();
-    let mut staller = std::os::unix::net::UnixStream::connect(env.socket()).unwrap();
+    let mut staller = connect(&env.socket()).unwrap();
     staller.write_all(&[0]).unwrap(); // a frame that never completes
     let started = Instant::now();
     let output = env.hook(&pre("toolu_s", EXFIL)).expect("deny");
