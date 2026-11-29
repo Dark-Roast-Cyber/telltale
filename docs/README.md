@@ -30,9 +30,8 @@ this repository owns versioned product contracts.
 | Release integrity and reporting? | [Security operations](security/operations.md), [SECURITY.md](../SECURITY.md) |
 | Version, license, and packaging policy? | [Versioning](versioning.md), [license and packaging](license-and-packaging.md) |
 
-[GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) own
-published artifact identity, and the [CHANGELOG](../CHANGELOG.md) records release
-history. [Historical schemas](../schemas/historical/README.md) retain the frozen
-Event 3.0 wire contract; Event 1.0/2.0 schemas are no longer packaged. The experimental
-[inference crate](../crates/telltale-inference/README.md) documents its own
-supported subsets.
+[Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) identify
+published artifacts; the [changelog](../CHANGELOG.md) records changes.
+[Historical schemas](../schemas/historical/README.md) retain Event 3.0; Event
+1.0/2.0 are no longer packaged. See the [inference crate](../crates/telltale-inference/README.md)
+for its experimental profiles.

@@ -5,10 +5,9 @@
 //! facts say where the command sends, so the host can decide; they never
 //! change rule matching, scores or semantic identities.
 //!
-//! Each upload stage is read once, by the reading the upload rule itself uses
-//! ([`super::actions::upload`]), so the rule and its facts cannot disagree about
-//! what is a URL, an option value or a reroute. This module only formats what
-//! that reading names and applies the field-level gates.
+//! Upload classification and destination projection both use
+//! [`super::actions::upload`] to interpret URLs, option values, and reroutes.
+//! This module formats the named targets and applies field-level gates.
 //!
 //! An entry is built from parsed URL parts in the closed alphabet
 //! `[a-z0-9._~-/:[]]` and kept only when the evidence sanitizer leaves it

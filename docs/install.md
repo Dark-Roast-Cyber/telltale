@@ -821,6 +821,10 @@ selected supported clients:
 cargo run --bin telltale -- watch --client codex --client opencode --root "$HOME"
 ```
 
+Keep scanner state, JSONL, and the durable outbox outside watched session-store
+roots, including watched project roots. Other directories under `--root` are
+valid. [Watch startup](../src/cli/scan/watch.rs) checks this before monitoring.
+
 Watch starts idle: by default it scans a source only after that source changes.
 With the opt-in [liveness heartbeat](telemetry-output.md#liveness-heartbeat), a
 due heartbeat triggers a full scan, even without changes, or widens a pending
