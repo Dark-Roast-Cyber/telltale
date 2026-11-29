@@ -22,7 +22,11 @@
 //!   owner and a protected DACL that grants read and write to that user and
 //!   no one else, not `SYSTEM` or `Administrators` either. A pipe holds no
 //!   data a forwarder needs; whoever can open it can hand the evaluator a hook
-//!   payload, and the server refuses every other identity anyway.
+//!   payload, and the server refuses every other identity anyway. The owner
+//!   and DACL cannot tell the user's own processes from a sandboxed process of
+//!   the same user (Low integrity, AppContainer, restricted token), so pipe
+//!   peers are also compared by [`TokenIdentity`] and the pipe's mandatory
+//!   label by [`object_integrity`].
 //!
 //! Every check opens the object itself, never a link's target, and refuses a
 //! symbolic link or junction. Deny entries never make an object trusted: they
@@ -52,9 +56,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid,
-    GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
-    TokenUser,
+    GetTokenInformation, INHERIT_ONLY_ACE, IsTokenRestricted, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenOwner, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
@@ -128,43 +133,13 @@ impl Sid {
         process_token_sid(TokenOwner)
     }
 
-    /// The user the process `pid` runs as, read from its token. Fails when
-    /// the process is gone or its token cannot be queried (for example an
-    /// elevated process seen from one that is not).
-    pub fn of_process(pid: u32) -> io::Result<Self> {
-        // SAFETY: no inheritance; the handle is closed below.
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let mut token: HANDLE = null_mut();
-        // SAFETY: a live process handle and a writable output.
-        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } != 0;
-        let result = if opened {
-            let sid = token_sid(token, TokenUser);
-            // SAFETY: a token handle opened above, closed exactly once.
-            unsafe { CloseHandle(token) };
-            sid
-        } else {
-            Err(io::Error::last_os_error())
-        };
-        // SAFETY: a process handle opened above, closed exactly once.
-        unsafe { CloseHandle(process) };
-        result
-    }
-
-    /// The user of the token this thread is impersonating, opened as the
-    /// process itself so an identification-level token can be read.
-    pub fn of_impersonation() -> io::Result<Self> {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: the current-thread pseudo-handle and a writable output.
-        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let result = token_sid(token, TokenUser);
-        // SAFETY: a token handle opened above, closed exactly once.
-        unsafe { CloseHandle(token) };
-        result
+    /// The last sub-authority, the relative ID (0 when there is none).
+    fn last_rid(&self) -> u32 {
+        let count = usize::from(self.0.get(1).copied().unwrap_or(0));
+        self.0
+            .get(8..8 + 4 * count)
+            .and_then(|subs| subs.as_chunks::<4>().0.last().copied())
+            .map_or(0, u32::from_le_bytes)
     }
 
     /// Parse the `S-1-…` string form.
@@ -210,14 +185,172 @@ fn process_token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
     result
 }
 
-fn token_sid(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
+/// `S-1-16-4096`, the Low mandatory level.
+pub const LOW_INTEGRITY: u32 = 0x1000;
+/// `S-1-16-8192`, the Medium mandatory level: a standard user's processes,
+/// and the level of an object that carries no label.
+pub const MEDIUM_INTEGRITY: u32 = 0x2000;
+/// `S-1-16-12288`, the High mandatory level of an elevated process.
+pub const HIGH_INTEGRITY: u32 = 0x3000;
+
+const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
+
+/// What a process's token says about who it can act as: the user, the
+/// mandatory integrity level, and whether it is an AppContainer or a
+/// restricted token. A sandboxed process of the same user shares the user,
+/// so the user alone cannot tell it from the user's own processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenIdentity {
+    pub user: Sid,
+    /// The relative ID of the integrity level SID (`S-1-16-<level>`).
+    pub integrity: u32,
+    pub app_container: bool,
+    pub restricted: bool,
+}
+
+impl TokenIdentity {
+    /// This process's token.
+    pub fn current() -> io::Result<Self> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the current-process pseudo-handle and a writable output.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        close_after(token, Self::of_token)
+    }
+
+    /// The token of the process `pid`. Fails when the process is gone or its
+    /// token cannot be queried (for example an elevated process seen from
+    /// one that is not).
+    pub fn of_process(pid: u32) -> io::Result<Self> {
+        // SAFETY: no inheritance; the handle is closed below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        close_after(process, |process| {
+            let mut token: HANDLE = null_mut();
+            // SAFETY: a live process handle and a writable output.
+            if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            close_after(token, Self::of_token)
+        })
+    }
+
+    /// The token this thread is impersonating, opened as the process itself
+    /// so an identification-level token can be read.
+    pub fn of_impersonation() -> io::Result<Self> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the current-thread pseudo-handle and a writable output.
+        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        close_after(token, Self::of_token)
+    }
+
+    fn of_token(token: HANDLE) -> io::Result<Self> {
+        let label = token_information(token, TokenIntegrityLevel)?;
+        // SAFETY: the buffer starts with a TOKEN_MANDATORY_LABEL whose SID
+        // points into the same buffer.
+        let level =
+            unsafe { sid_slice((*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid) };
+        let app_container = token_information(token, TokenIsAppContainer)?;
+        Ok(Self {
+            user: token_sid(token, TokenUser)?,
+            integrity: Sid(level.to_vec()).last_rid(),
+            // SAFETY: TokenIsAppContainer writes one DWORD.
+            app_container: unsafe { *app_container.as_ptr().cast::<u32>() } != 0,
+            // SAFETY: a live token handle with TOKEN_QUERY.
+            restricted: unsafe { IsTokenRestricted(token) } != 0,
+        })
+    }
+
+    /// Whether a peer with this token may stand in for `me`, the process
+    /// checking it: the same user, an integrity level no lower than `me`'s,
+    /// and neither an AppContainer nor a restricted token. A sandboxed
+    /// process of the same user fails it.
+    pub fn trusted_by(&self, me: &Self) -> bool {
+        self.user == me.user
+            && self.integrity >= me.integrity
+            && !self.app_container
+            && !self.restricted
+    }
+}
+
+/// `use_handle(handle)`, then close `handle` whatever it returned.
+fn close_after<T>(handle: HANDLE, use_handle: impl FnOnce(HANDLE) -> T) -> T {
+    let result = use_handle(handle);
+    // SAFETY: a handle the caller opened and passes on, closed exactly once.
+    unsafe { CloseHandle(handle) };
+    result
+}
+
+/// The integrity level of the object behind `handle`, from its mandatory
+/// label; an object without one is at Medium. The handle needs `READ_CONTROL`.
+pub fn object_integrity(handle: BorrowedHandle<'_>) -> io::Result<u32> {
+    let mut sacl = MaybeUninit::<*mut ACL>::uninit();
+    let mut descriptor = MaybeUninit::<PSECURITY_DESCRIPTOR>::uninit();
+    // SAFETY: a live handle with READ_CONTROL and writable outputs.
+    let result = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            sacl.as_mut_ptr(),
+            descriptor.as_mut_ptr(),
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    // SAFETY: written on success; the descriptor holds the SACL and is freed below.
+    let (sacl, descriptor) = unsafe { (sacl.assume_init(), descriptor.assume_init()) };
+    let level = (|| {
+        if sacl.is_null() {
+            return Ok(MEDIUM_INTEGRITY);
+        }
+        // SAFETY: a non-null SACL inside `descriptor`.
+        let count = unsafe { (*sacl).AceCount };
+        for index in 0..u32::from(count) {
+            let mut ace = MaybeUninit::uninit();
+            // SAFETY: index is below the ACL's own count.
+            if unsafe { GetAce(sacl, index, ace.as_mut_ptr()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: GetAce wrote the address of an entry, which starts with a header.
+            let ace = unsafe { ace.assume_init() };
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            if header.AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE
+                || u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0
+            {
+                continue;
+            }
+            // SAFETY: a mandatory label entry: header, mask, SID.
+            let entry = unsafe { &*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>() };
+            // SAFETY: SidStart begins the entry's SID, inside the descriptor.
+            let sid = unsafe { sid_slice((&raw const entry.SidStart).cast_mut().cast()) };
+            return Ok(Sid(sid.to_vec()).last_rid());
+        }
+        Ok(MEDIUM_INTEGRITY)
+    })();
+    // SAFETY: allocated by GetSecurityInfo with LocalAlloc, freed once.
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    level
+}
+
+/// The `class` information of `token`, in a buffer aligned for its structure.
+fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
     let mut length = 0_u32;
     // SAFETY: a size query; the call fails with the needed length.
     unsafe { GetTokenInformation(token, class, null_mut(), 0, &mut length) };
     if length == 0 {
         return Err(io::Error::last_os_error());
     }
-    // u64 elements keep TOKEN_USER's pointer field aligned.
+    // u64 elements keep the structures' pointer fields aligned.
     let mut buffer = vec![0_u64; (length as usize).div_ceil(8)];
     // SAFETY: a writable buffer of at least `length` bytes.
     if unsafe {
@@ -232,8 +365,13 @@ fn token_sid(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
     {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: on success the buffer starts with the class's structure, whose
-    // SID points into the same buffer, which outlives the copy.
+    Ok(buffer)
+}
+
+fn token_sid(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Sid> {
+    let buffer = token_information(token, class)?;
+    // SAFETY: the buffer starts with the class's structure, whose SID points
+    // into the same buffer, which outlives the copy.
     let sid = unsafe {
         if class == TokenOwner {
             (*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner
@@ -504,9 +642,17 @@ impl SecurityDescriptor {
     /// that user. No `SYSTEM` or `Administrators` entry: nothing needs to
     /// read a pipe, and an entry would only let another identity hand the
     /// evaluator a payload it then refuses.
+    ///
+    /// Its mandatory label is this process's own integrity level, no write
+    /// up: a lower-integrity process of the same user cannot open it to
+    /// write, and a client can tell it from a pipe such a process created.
     pub fn user_only_pipe() -> io::Result<Self> {
-        let user = Sid::current_user()?;
-        Self::from_sddl(&format!("O:{user}D:P(A;;{PIPE_READ_WRITE:#010x};;;{user})"))
+        let me = TokenIdentity::current()?;
+        let user = &me.user;
+        let level = me.integrity;
+        Self::from_sddl(&format!(
+            "O:{user}D:P(A;;{PIPE_READ_WRITE:#010x};;;{user})S:(ML;;NW;;;S-1-16-{level})"
+        ))
     }
 
     fn from_sddl(sddl: &str) -> io::Result<Self> {

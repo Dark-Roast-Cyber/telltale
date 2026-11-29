@@ -219,6 +219,49 @@ fn the_pipe_is_owned_by_and_open_to_this_user_only() {
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let client = connect(&name, Duration::from_secs(10)).unwrap();
     assert_eq!(user_only_object(client.handle.as_handle()).unwrap(), Ok(()));
+    let me = TokenIdentity::current().unwrap();
+    assert_eq!(
+        object_integrity(client.handle.as_handle()).unwrap(),
+        me.integrity,
+        "labelled at the evaluator's own level"
+    );
+    assert!(client.private(&me));
+}
+
+/// A read whose deadline lands as its data arrives may complete while being
+/// cancelled; its bytes still count. Run many times to land in that window:
+/// every byte arrives once and in order, and an open pipe never reads as
+/// ended.
+#[test]
+fn a_read_completing_while_cancelled_keeps_its_bytes() {
+    const BYTES: u8 = 200;
+    let dir = tempfile::tempdir().unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let mut server_end = listener.listening.unwrap();
+    let name = pipe_name(&endpoint(dir.path())).unwrap();
+    let mut client = connect(&name, Duration::from_secs(10)).unwrap();
+    assert!(wait_for_client(&server_end, &|| false).unwrap());
+    let writer = std::thread::spawn(move || {
+        for byte in 0..BYTES {
+            std::thread::sleep(Duration::from_millis(1));
+            server_end.write_all_by(&[byte], soon()).unwrap();
+        }
+        server_end
+    });
+    let start = Instant::now();
+    let mut received = Vec::new();
+    while received.len() < usize::from(BYTES) {
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out");
+        let mut buf = [0_u8; 1];
+        match client.read_by(&mut buf, Instant::now() + Duration::from_millis(1)) {
+            Ok(1) => received.push(buf[0]),
+            Ok(n) => panic!("read {n} bytes from an open pipe"),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+            Err(error) => panic!("{error}"),
+        }
+    }
+    assert_eq!(received, (0..BYTES).collect::<Vec<_>>());
+    drop(writer.join().unwrap());
 }
 
 #[test]
@@ -295,7 +338,8 @@ fn a_fingerprint_mismatch_retires_the_evaluator_and_its_pipe() {
         ask(dir.path(), "other", &pre("ls")),
         ClientOutcome::NotDelivered("evaluator_config_mismatch")
     );
-    assert!(server.shared.is_retiring());
+    // The connection thread marks it after answering.
+    wait_for(|| server.shared.is_retiring());
     wait_for(|| server.stopped());
     assert_eq!(probe(&endpoint(dir.path())), Probe::NotRunning);
     assert!(!dir.path().join("state").exists(), "nothing recorded");
@@ -410,6 +454,7 @@ fn a_client_refuses_a_pipe_another_principal_owns() {
     let user = Sid::current_user().unwrap();
     let administrators = Sid::parse("S-1-5-32-544").unwrap();
     if Sid::current_default_owner().unwrap() != administrators {
+        eprintln!("skipped: setting another owner needs an elevated test run");
         return;
     }
     let _foreign = foreign_pipe(dir.path(), &format!("O:BAD:P(A;;GRGW;;;{user})"));
@@ -419,19 +464,21 @@ fn a_client_refuses_a_pipe_another_principal_owns() {
     );
 }
 
-/// The server process's user is what the client compares; this process is a
-/// server of the same user. A server running as another user cannot be
-/// started on CI, so the comparison itself is what is shown to refuse.
+/// The client compares the server process's token, read through the pipe,
+/// with its own: here the same process, so the same token. The comparison's
+/// refusals are covered by the `TokenIdentity` tests and, for a real
+/// Low-integrity server, by the `integrity` tests.
 #[test]
-fn the_server_identity_is_the_server_process_user() {
+fn the_server_identity_is_the_server_process_token() {
     let dir = tempfile::tempdir().unwrap();
     let _server = Server::start(dir.path(), "fp");
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let mut client = connect(&name, Duration::from_secs(10)).unwrap();
-    assert_eq!(client.server_user().unwrap(), Sid::current_user().unwrap());
+    assert_eq!(
+        client.server_identity().unwrap(),
+        TokenIdentity::current().unwrap()
+    );
     assert!(client.peer_is_this_user(soon()));
-    let system = Sid::parse("S-1-5-18").unwrap();
-    assert_ne!(client.server_user().unwrap(), system);
 }
 
 /// The server sees the client's user through identification-level
@@ -515,6 +562,74 @@ fn pipe_names_are_per_user_and_per_endpoint() {
     assert_eq!(pipe_name(a).unwrap(), PathBuf::from(name));
 }
 
+/// Spellings of one path share a pipe; the key is normalised as text only.
+#[test]
+fn pipe_names_ignore_how_the_endpoint_is_spelled() {
+    let user = Sid::current_user().unwrap();
+    let name = |path: &str| name_for(&user, Path::new(path));
+    let canonical = name(r"C:\state\evaluator.sock");
+    for spelling in [
+        r"c:\STATE\Evaluator.sock",
+        "C:/state/evaluator.sock",
+        r"\\?\C:\state\evaluator.sock",
+        r"C:\state\.\cache\..\evaluator.sock",
+        r"C:\state\\evaluator.sock",
+    ] {
+        assert_eq!(name(spelling), canonical, "{spelling}");
+    }
+    assert_eq!(
+        name(r"\\?\UNC\server\share\evaluator.sock"),
+        name(r"\\server\share\evaluator.sock")
+    );
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        name_for(&user, Path::new("evaluator.sock")),
+        name_for(&user, &cwd.join("evaluator.sock")),
+        "relative to the working directory"
+    );
+    assert_ne!(name(r"C:\state\other.sock"), canonical);
+    assert_ne!(name(r"C:\state2\evaluator.sock"), canonical);
+}
+
+/// A bind that fails because the name is held stays a bind error and does
+/// not claim an evaluator is running.
+#[test]
+fn a_busy_name_is_a_bind_error_after_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    // A trusted pipe whose only instance is taken: every probe sees busy.
+    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let held = listener.listening.unwrap();
+    let name = pipe_name(&endpoint(dir.path())).unwrap();
+    let _client = connect(&name, Duration::from_secs(10)).unwrap();
+    assert!(wait_for_client(&held, &|| false).unwrap());
+    let start = Instant::now();
+    match bind(&endpoint(dir.path()), dir.path()) {
+        Err(ServeError::Bind(error)) => {
+            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "{error}");
+        }
+        other => panic!("{:?}", other.err()),
+    }
+    assert!(start.elapsed() >= BIND_WAIT, "waited for the holder");
+}
+
+/// A retiring evaluator lets go of the name while a new one waits: the new
+/// one binds.
+#[test]
+fn a_bind_waits_for_a_busy_name_to_be_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let held = listener.listening.unwrap();
+    let name = pipe_name(&endpoint(dir.path())).unwrap();
+    let client = connect(&name, Duration::from_secs(10)).unwrap();
+    assert!(wait_for_client(&held, &|| false).unwrap());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop((held, client));
+    });
+    assert!(bind(&endpoint(dir.path()), dir.path()).is_ok());
+    release.join().unwrap();
+}
+
 #[test]
 fn command_lines_quote_as_the_c_runtime_reads_them() {
     let line = |args: &[&str]| {
@@ -534,3 +649,5 @@ fn command_lines_quote_as_the_c_runtime_reads_them() {
     assert_eq!(line(&[r"C:\plain\path"]), r"C:\plain\path");
     assert_eq!(line(&[""]), r#""""#);
 }
+
+mod integrity;

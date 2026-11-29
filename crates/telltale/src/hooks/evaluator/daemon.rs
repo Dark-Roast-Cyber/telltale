@@ -55,6 +55,15 @@ pub(super) fn claim_autostart(state_dir: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Withdraw the attempt [`claim_autostart`] recorded, so the next hook may
+/// start an evaluator at once. For a start that failed only because a
+/// retiring evaluator still held the endpoint; anything else keeps the
+/// backoff, so a name that stays unusable is not retried by every hook.
+#[cfg(windows)]
+pub(super) fn release_autostart(state_dir: &Path) {
+    let _ = std::fs::remove_file(state_dir.join("evaluator.spawned"));
+}
+
 /// What `serve` resolved and built before it binds its endpoint.
 pub(super) struct Prepared {
     pub config: Config,
