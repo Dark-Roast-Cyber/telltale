@@ -23,12 +23,15 @@ fleet wire/IPC and version migration, host identity, promotion thresholds,
 incident grouping, storage, rendering, inference, catalog publication, and pin
 refresh. Returning a finding is not durable delivery.
 
-### 0.7 surface classification
+### Surface classification
+
+This table classifies the surface on Git `main`, the 0.8 line. Published
+v0.7.5 has a smaller surface; see [What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [migration guide](migrations/0.7.0.md). |
-| Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept for 0.7; new integrations use detailed scans and `collect_mcp_inventory`. |
+| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides. |
+| Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
 | Unstable | `investigation`, `assignment` (`protected-assignment`), `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares) | Usable, but may change or be removed with notice. |
 | Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 | Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
@@ -70,14 +73,38 @@ Empty separator lines advance the cursor without a rejection. Records files
 must be regular files with at most one hard link; both writer and feed refuse
 multiply linked files.
 
-### Qualification status
+### What published 0.7.5 has
 
-Published `v0.7.0-rc.2` implements the pre-v2 facade, not this whole contract.
-OpenCode v2 resume, cut-window tokens, and quarantine described here are
-later than RC2. Neither published RC1 nor RC2 qualifies this tree. RC2 is not a
-stable API freeze or a fully qualified release (clean-host gates are pending).
-A passing host test of a Git pin is integration evidence, not release
-qualification.
+Published v0.7.5, the current stable release, has the 0.7 facade: detailed
+scans and resume tokens, `SourceScan` without `bounded_units()` or
+`action_records_v2()`, `ActionFinding` without `destination_facts()`,
+`ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
+compatibility and unstable entries above except `rule_resolution`. Its Rust
+API names a rule compile error `RuleV1CompileError`.
+
+New on `main` for 0.8, and not in any published release:
+
+- `SourceScan::bounded_units()`, `SourceScan::action_records_v2()`,
+  `ActionRecordV2`, and `ActionFinding::destination_facts()` with
+  `DestinationFacts`.
+- Session records: `Pipeline::read_session_records` and the
+  `session_records` module, including full transcripts.
+- Rule catalog v2 (`RuleCatalogV2`, which replaces `RuleCatalogV1`),
+  `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`,
+  `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, and
+  `PipelineBuilder::skip_unknown_override_rules` with
+  `Pipeline::skipped_overrides`.
+- The default `hooks` feature (`telltale_core::hooks`), Hooks record readback
+  (`HooksRecordV1`) and the unstable `HooksRecordFeed`, and the unstable
+  `rule_resolution` module.
+- The `telltale-discover` crate.
+
+The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes.
+Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
+their records are historical (see the [changelog](../CHANGELOG.md) and the
+[v0.7.3 native verification record](release-verification-v0.7.3.md)). This
+contract is not a stable API freeze. A passing host test of a Git pin is
+integration evidence, not release qualification.
 
 ## Getting the crate
 

@@ -11,7 +11,8 @@ format.
   See the [migration guide](migrations/0.7.0.md) before upgrading from 0.6.x, and
   the 0.7.1, 0.7.2, 0.7.3, 0.7.4 and 0.7.5 changelog entries before upgrading from 0.7.0. The 0.8 line
   replaces Rule v1 with Rule v2; see the [0.8.0 migration guide](migrations/0.8.0.md).
-- The final prerelease is `v0.7.0-rc.4`. Each release's source SHA, artifacts
+- The 0.8 line on `main` is unreleased.
+- The final 0.7.0 prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
   [GitHub Release](https://github.com/Dark-Roast-Cyber/telltale/releases)
   and the release qualification issue. Candidate evidence does not replace
@@ -55,7 +56,7 @@ The embedding crates (`telltale-schema`, `telltale-rules`, `telltale-discover`,
 `rust-version = "1.89"`. The floor was 1.88 so their
 dependency graph could use patched `time` releases (`>=0.3.47`); 1.89 is the
 release that carries the default `hooks` feature of `telltale-core` (see the
-[changelog](../CHANGELOG.md)). Every CI run checks
+[changelog](../CHANGELOG.md)). Every full CI run (the `Embedding MSRV` job) checks
 the independently locked external consumer, in all ten feature combinations
 (hooks off with `default-features = false`, and on),
 on exactly Rust 1.89.0 on Linux, macOS and Windows (`make embedding-msrv-check`).
@@ -129,7 +130,7 @@ dependencies), and member lock entries, and tests the gate's own failure cases.
   for post-publication metadata checks without requiring Git history or an
   absent tag.
 - An RC tag requires the **full matching RC package version** (for example
-  `v0.7.0-rc.4` with package `0.7.0-rc.4`).
+  `v0.8.0-rc.1` with package `0.8.0-rc.1`).
 
 Fetched immutable stable Git tags are the published-version floor; no
 latest-release constant or live GitHub lookup is used. CI uses a full-history
@@ -152,8 +153,8 @@ them.
    version together. For stable promotion from an accepted RC, prepare that
    reviewed reversible stable-version commit before final preflight; it is not
    itself tagging or publication.
-3. For an RC, prepare matching `0.7.0-rc.N` package metadata, then use the exact
-   matching `v0.7.0-rc.N` tag only after authorization. The tag, Release
+3. For an RC, prepare matching `<minor>.0-rc.N` package metadata, then use the
+   exact matching `v<minor>.0-rc.N` tag only after authorization. The tag, Release
    metadata, archive names, checksums, attestations, and installer selection
    are immutable evidence; a validation-relevant change requires the next
    reviewed RC.
@@ -180,17 +181,22 @@ authoritative graph-derived order with
 `python3 scripts/version-consistency-check --publication-order`. It currently is:
 
 1. `telltale-schema`
-2. `telltale-rules`
-3. `telltale-sources`
-4. `telltale-detect`
-5. `telltale-core`
-6. `telltale-cli`
+2. `telltale-discover`
+3. `telltale-rules`
+4. `telltale-sources`
+5. `telltale-detect`
+6. `telltale-core`
+7. `telltale-cli`
+
+`telltale-sources` depends on `telltale-discover`, so `telltale-discover` must be
+published before it. `make package-manifest` checks its own package order
+against the same dependency graph. `telltale-inference` is not published.
 
 A first crates.io version must equal the current workspace version, and a
 published version cannot be republished. Recheck registry ownership and name
 availability immediately before publication, then publish in the gate's order,
 waiting after each until it resolves from the index without a local patch.
-After all six are available, remove every local `patch.crates-io` override and
+After all seven are available, remove every local `patch.crates-io` override and
 confirm the clean consumers and CLI installation using only pinned
 `=0.7.5` registry dependencies while that remains the workspace package
 version. Advance that pin with each reviewed lockstep package version. Do not

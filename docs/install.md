@@ -239,7 +239,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\scripts\install-telltale.ps1 -AddToPath
 .\scripts\install-telltale.ps1 -WithScheduledTask
 # Approved published prerelease; no fallback to stable or main:
-.\scripts\install-telltale.ps1 -ReleaseTag v0.7.0-rc.2
+.\scripts\install-telltale.ps1 -ReleaseTag v0.7.0-rc.4
 ```
 
 The current-user executable and `install-receipt.json` live under
