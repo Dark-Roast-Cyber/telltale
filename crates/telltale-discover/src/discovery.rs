@@ -1245,7 +1245,10 @@ fn environment_root_context(platform: HostPlatform, fallback_root: &Path) -> Roo
 
     RootResolutionContext {
         home: home.clone(),
-        codex_home: env::var_os("CODEX_HOME").map(PathBuf::from),
+        // Codex treats an empty CODEX_HOME as unset.
+        codex_home: env::var_os("CODEX_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
         data_home: env_data_home(platform, &home),
     }
 }
