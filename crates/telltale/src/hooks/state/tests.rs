@@ -209,3 +209,77 @@ fn session_key_hides_raw_ids() {
     assert_eq!(key.len(), 32);
     assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
 }
+
+/// Session directories and every missing parent are created owner-only; an
+/// existing directory keeps its permissions.
+#[cfg(unix)]
+#[test]
+fn private_dirs_are_owner_only_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let session = SessionHandle::open(temp.path(), "claude-code", "s1").unwrap();
+    session.save().unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(temp.path()), 0o755);
+    assert_eq!(mode(&temp.path().join("sessions")), 0o700);
+    assert_eq!(mode(&session.dir), 0o700);
+}
+
+/// The scratch directory for a call with no state directory is owner-only,
+/// fresh, and removed with its contents when dropped.
+#[cfg(unix)]
+#[test]
+fn the_scratch_dir_is_owner_only_and_removed_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = ScratchDir::create().unwrap();
+    let path = scratch.path().to_path_buf();
+    assert!(path.starts_with(std::env::temp_dir()));
+    let metadata = std::fs::symlink_metadata(&path).unwrap();
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+    std::fs::write(path.join("journal.jsonl"), b"{}\n").unwrap();
+    drop(scratch);
+    assert!(!path.exists());
+}
+
+/// On Windows the same directories get an owner-only ACL, and what the session
+/// writes in them inherits it; an existing directory keeps its ACL.
+#[cfg(windows)]
+#[test]
+fn private_dirs_are_owner_only_on_windows() {
+    use crate::windows_security::{Untrusted, owner_only};
+    let temp = tempfile::tempdir().unwrap();
+    let before = owner_only(temp.path()).unwrap();
+    assert!(before.is_err(), "the test's parent inherits a shared ACL");
+    let state = temp.path().join("hooks");
+    let session = SessionHandle::open(&state, "claude-code", "s1").unwrap();
+    session.save().unwrap();
+    assert_eq!(owner_only(temp.path()).unwrap(), before);
+    for dir in [state.clone(), state.join("sessions"), session.dir.clone()] {
+        assert_eq!(owner_only(&dir).unwrap(), Ok(()), "{dir:?}");
+    }
+    // Files are created by the session, so their owner is the token's default
+    // owner (Administrators when elevated); their ACL is the directory's.
+    for file in ["lock", "state.json"] {
+        match owner_only(&session.dir.join(file)).unwrap() {
+            Ok(()) | Err(Untrusted::Owner) => {}
+            other => panic!("{file}: {other:?}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_scratch_dir_is_owner_only_and_removed_on_windows() {
+    let scratch = ScratchDir::create().unwrap();
+    let path = scratch.path().to_path_buf();
+    assert_eq!(
+        crate::windows_security::owner_only(&path).unwrap(),
+        Ok(()),
+        "{path:?}"
+    );
+    std::fs::write(path.join("journal.jsonl"), b"{}\n").unwrap();
+    drop(scratch);
+    assert!(!path.exists());
+}

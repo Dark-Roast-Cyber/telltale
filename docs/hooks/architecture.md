@@ -325,19 +325,22 @@ The crate builds and its tests run on Linux, macOS and Windows (CI matrix).
 | Config roots (`settings.d` `hooks:` section, rule folders) | `/etc/telltale`, then `$XDG_CONFIG_HOME/telltale` or `~/.config/telltale`; `--config-dir` replaces them | `%ProgramData%\telltale` (the `ProgramData` known folder, on any system drive), then `$XDG_CONFIG_HOME\telltale` or `$HOME\.config\telltale`; `--config-dir` replaces them |
 | System config root trust | `/etc` is writable only by root | The system root, its folders and every file read from it must be owned by, and writable only by, Administrators, SYSTEM or TrustedInstaller, and not be links; otherwise the load fails, also when the root is named with `--config-dir`. The `\etc\telltale` root of earlier releases is refused ([install.md](../install.md#windows-system-config-root)) |
 | State default | `$XDG_STATE_HOME/telltale/hooks`, else `~/.local/state/telltale/hooks` | `%LOCALAPPDATA%\telltale\hooks` |
-| State directory permissions | `0700` | Inherited ACL (no explicit hardening) |
+| State directory permissions | `0700` | Owner-only: the user as owner and a protected ACL granting only that user, inherited by the files created in it |
 | Long-lived evaluator | Unix socket, autostarted | None: the client reports `evaluator_unsupported_platform`, nothing is autostarted, and every hook evaluates in-process |
 | Executable identity in the fingerprint | device, inode, size, mtime (Linux: of `/proc/self/exe`); unique to the process if unreadable | path, size, mtime; unique to the process if unreadable |
 
-Residual risks, both deferred until the **first verified Windows harness
-E2E** (see the [threat model](../security/hooks-threat-model.md)):
+Residual risk, deferred until the **first verified Windows harness E2E**
+(see the [threat model](../security/hooks-threat-model.md)):
 
 - **No Windows evaluator.** A named-pipe transport with the same trust
   checks (owner-only pipe ACL, client and server identity, deadlines) is not
   built. Windows hooks pay the in-process pipeline build (about 0.6 s) on
   every evaluated event; decisions are unchanged and never fail open.
-- **No Windows ACL hardening.** State, journal and telemetry directories
-  inherit their parent's ACL instead of getting an explicit owner-only one.
+
+State, journal and telemetry directories that Hooks creates get an explicit
+owner-only ACL on Windows, as they get `0700` on Unix. On both, a directory
+that already exists keeps its permissions, and the same OS user (the agent's)
+can still change these files.
 
 Prerequisite for any Windows evaluator transport: the Windows
 `executable_identity` (path, size, mtime) must also include the file index
