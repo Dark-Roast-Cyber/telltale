@@ -6,9 +6,9 @@ redaction, and scoring types. This crate owns data contracts only; it does not d
 session stores or evaluate detection rules.
 
 Native serialized events use Event 3.0, package-only `telltale_version`,
-`telltale-<UUIDv4>` event IDs, and top-level `timeline_anchors`. Legacy Event
-1.0/2.0 fields are historical compatibility data and are read by the CLI's
-strict historical dispatcher rather than emitted by native builders.
+`telltale-<UUIDv4>` event IDs, and top-level `timeline_anchors`. The current
+CLI rejects Event 1.0 and 2.0 journals. See the
+[migration contract](../../docs/migration-contract.md) for older data.
 
 The crate also owns a non-production Event4 4.0 foundation under
 `telltale_schema::event4`: all eight closed body families, the packaged

@@ -1,18 +1,11 @@
 # Source Validation Matrix
 
-This matrix is the canonical public record for source-support claims. It tracks
-the eight registered source identities across discovery, native extraction,
-canonical acquisition, detection coverage, live validation, and capability gaps.
-README and installation guidance link here rather than assigning
-subjective confidence labels. A source is only considered supported when the
-required coverage gates below have fixture-backed proof; live validation is an
-additional, bounded signal rather than broad source-store coverage.
+The [source registry](../crates/telltale-sources/src/sources/registry.rs) defines
+the identities below. Support requires fixture-backed coverage. Live checks add
+evidence for the specific stores and versions tested.
 
-The static registry and exact-identity acquisition router support these eight
-identities. There are no hidden candidate or compatibility registrations. The
-hook-journal identities of `telltale hooks` (`<client name>.hooks` for every
-client, for example `claude.hooks`) are a separate, host-fed kind: behind the `hook-journal`
-feature, never discovered, listed or catalogued, and outside this denominator.
+Hooks journals (`<client>.hooks`) are host-fed, feature-gated sources. They
+are outside discovery, the source catalog, and this matrix.
 
 ## Legend
 
@@ -45,7 +38,7 @@ ToolExecution **Unknown**.
 | Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing fixtures only; current-format compatibility deferred beyond 0.7 | Known v0.25.1 text/tool/system gaps; workspace, process ID and exit code absent; ToolExecution unknown |
 | OpenCode | `opencode.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation (legacy schema); bounded v2.0.28 shell-stage acquisition live-validated; v2 routine drain and full `--history all` pass live-validated after the request-side contribution fix, with oversized rows quarantined | Workspace conditional; process ID absent; exit code only for v2 shell commands and settled v2 `shell` tool calls; v2 tool-entry ToolExecution stays Unknown even when `executed: true` or a settled `shell` tool call emits an execution stage; v2 user shell commands report Supported; call ID/error state/parts conditional |
 | Copilot | `copilot.process_log` | ✅ project-local; ⚠️ CLI home | ✅ existing format | ✅ | ✅ | ⚠️ | ✅ | — | ✅ Existing-format fixtures + historical bounded project-local live validation; v1.0.96 default logs unqualified | Home/COPILOT_HOME discovery blocked on current default-level format evidence; events.jsonl and session-store.db not acquired; UC-001 capability-indeterminate: UserContext unsupported; content parts absent; tool results conditional; ToolExecution unknown |
-| Pi | `pi.sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed (session format v3, `@earendil-works/pi-coding-agent` 1.5.x); bounded live dry-run only | Workspace, agent and process ID absent; exit code only for user `!` commands; ToolExecution unknown; an `edit` whose nested `edits` text exceeds 4 KB is quarantined; no action records (v1 frozen); `PI_CODING_AGENT_DIR`/`PI_CODING_AGENT_SESSION_DIR` relocation not discovered |
+| Pi | `pi.sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed (session format v3, `@earendil-works/pi-coding-agent` 1.5.x); bounded live dry-run only | Workspace, agent and process ID absent; exit code only for user `!` commands; ToolExecution unknown; an `edit` whose nested `edits` text exceeds 4 KB is quarantined; [v2 action records only](../crates/telltale/src/action_record/tests.rs); `PI_CODING_AGENT_DIR`/`PI_CODING_AGENT_SESSION_DIR` relocation not discovered |
 
 ### OpenClaw compatibility boundary
 

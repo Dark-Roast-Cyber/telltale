@@ -2,8 +2,8 @@
 //! discover → acquire → detect pipeline to a host Rust application (an EDR
 //! agent, a security tool, an inference proxy).
 //!
-//! Results come back as values; the host decides where they go. Nothing here
-//! writes JSONL, talks to a SIEM, or exits the process.
+//! Pipeline results come back as values. The host owns their delivery and
+//! decides when to exit the process.
 //!
 //! [`Pipeline::scan_sources_detailed`] and [`Pipeline::scan_root_detailed`] are
 //! the action API: canonical [`ActionFinding`]s, typed per-source outcomes
@@ -16,10 +16,11 @@
 //! plugin ABI.
 //!
 //! The default `hooks` feature adds [`hooks`], the pre-execution enforcement
-//! runtime behind `telltale hooks`. It is the one part of this crate that
-//! writes files (per-session journals and a telemetry JSONL) and runs a
-//! long-lived local evaluator; a host that only reads sessions builds with
-//! `default-features = false` and gets none of it.
+//! runtime behind `telltale hooks`. It writes per-session journals and
+//! telemetry JSONL and can run a long-lived local evaluator. A host that only
+//! reads sessions can omit it with `default-features = false`.
+//! The separate, default-off `protected-assignment` feature provides a local
+//! assignment store that writes its own state when used.
 //!
 //! ```no_run
 //! use telltale_core::{Pipeline, PipelineError};

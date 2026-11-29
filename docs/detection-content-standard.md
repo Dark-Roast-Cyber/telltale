@@ -1,6 +1,7 @@
 # Detection Content Standard
 
-This document defines the quality bar for Telltale detection rules, fixtures, and related documentation. Every bundled core rule must meet this standard before it ships. Embedded community rules follow the community gate in [Community Rules](#community-rules). Custom rules and packages are encouraged but not required to follow it.
+This standard applies to bundled core rules. [Community rules](#community-rules)
+have a separate gate. Custom rule authors can use this as guidance.
 
 ## Required Rule Metadata
 
@@ -30,61 +31,20 @@ defaults in this table apply, and most bundled rules omit them.
 | `telltale.signal_type` | Shape of the signal. Defaults to `atomic`; chains default to `chain`. | `atomic` |
 | `telltale.analytic_intent` | How analysts should use the event. Defaults to `alert`. | `hunt` |
 
-Optional keys:
-
-| Key | Purpose |
-| --- | --- |
-| `description`, `references`, `author`, `date`, `modified` | Catalog metadata; `date` and `modified` record the change history. They do not change the behaviour fingerprint. |
-| `telltale.enabled` | Defaults to `true`. Set `false` to disable without removing. |
-| Filters | At most one filter per selection, on the same field, used as `<selection> and not <filter>`. |
-| Scope modifiers | `segment`, `exclusion_segment` or `recorded_exclusion` on `tool.command`, `tool.arguments` and `tool.url`; see [detection-model.md](detection-model.md#configurable-rules-and-policies). |
-
-Rule v2 loading, including `rules validate`, rejects a `level` outside the five
-detection severities in the table above. The [generated
-vocabulary](catalog/rule-vocabulary.json) distinguishes these supported rule
-values from the broader Event 3.0 vocabulary: `warning` remains valid for
-operational events, but is not a rule level or an alias for a detection
-severity. Shared validation and canonical detection compilation accept the same
-detection severity values.
-
-`status` is Sigma's maturity vocabulary: `experimental`, `test` and `stable`
-rules load enabled, while `deprecated` and `unsupported` rules load disabled
-and stay in the catalog. `telltale.enabled`, overrides and policy control
-enablement otherwise. `telltale.category` remains an open behavior label for
-custom rules and packages; the bundled core category convention above is a
-content standard, not a validator restriction.
+Use the [rule format](rule-format.md) for filters, scope modifiers, and
+enablement. The [generated vocabulary](catalog/rule-vocabulary.json) lists
+accepted values. Event 3.0 `warning` is an operational severity, not a rule
+level. The core category convention does not restrict custom rule categories.
 
 ### Rule Purpose Metadata
 
-All rule purposes use the same Rule v2 format and engine. Do not create a separate syntax for ad-hoc alerts, hunting detections, production alerts, or policy violations.
+Use one rule format for all purposes. The [`telltale` block](rule-format.md#the-telltale-block)
+defines purpose metadata. For example, `approval_bypass` describes behavior,
+`policy_violation` is a detection class, and `alert` is an analytic intent.
 
-Allowed `telltale.detection_class` values:
-
-- `security_detection`
-- `policy_violation`
-- `threat_hunting`
-- `compliance_observation`
-- `operational_health`
-- `baseline_deviation`
-
-Allowed `telltale.signal_type` values:
-
-- `atomic`
-- `chain`
-- `correlation`
-- `baseline_deviation`
-
-Allowed `telltale.analytic_intent` values:
-
-- `alert`
-- `hunt`
-- `enrich`
-- `baseline`
-- `audit`
-
-Use `telltale.category` only for the observed behavior. Use the metadata fields above for rule purpose and analyst workflow. For example, `approval_bypass` is a behavior category; `policy_violation` is a detection class; `alert` is an analytic intent.
-
-ATLAS mappings live in rule `atlas.*` tags and in the [ATLAS coverage map](https://github.com/Dark-Roast-Cyber/telltale-detections/blob/main/docs/atlas-coverage.md). ATLAS must remain offline documentation context and must not be fetched during scans, tests, or validation.
+Add `atlas.*` tags only for specific mappings and update the
+[ATLAS coverage map](https://github.com/Dark-Roast-Cyber/telltale-detections/blob/main/docs/atlas-coverage.md).
+Scans, tests, and validation do not fetch ATLAS data.
 
 ### Name and ID Convention
 
@@ -150,10 +110,8 @@ installing a newer release.
 
 ## Process-Chain Rules
 
-Process-chain rules use a different schema and a different pack
-(`crates/telltale-rules/data/process-chain.yaml`). They reuse the score bands in
-the table above — the compiler rejects a rule whose `score` falls outside its
-declared `severity` — and they add two obligations the regex pack does not have:
+The [process-chain compiler](../crates/telltale-rules/src/process_chain.rs)
+enforces the score bands above. Process-chain rules have two extra requirements:
 
 - **Every match emits.** A rule may score `0`; it still produces an event,
   marked `informational`. Never delete a rule to silence it; score it `0`.
@@ -162,51 +120,20 @@ declared `severity` — and they add two obligations the regex pack does not hav
   activity, write two rules gated on `child_command_line_any` /
   `child_command_line_none` rather than one rule with an averaged score.
 
-The pack is generated. Edit `scripts/dev/generate-process-chain-rules.py` and
-re-run it; do not hand-edit the YAML. Full authoring guidance, including the
-scoring derivation and deduplication contract, is in
-[process-chain-detections.md](process-chain-detections.md).
+Edit the [generator](../scripts/dev/generate-process-chain-rules.py), which writes
+the [pack](../crates/telltale-rules/data/process-chain.yaml). See
+[process-chain detections](process-chain-detections.md) for scoring and deduplication.
 
 ## Chains
 
-Chains (Rule v2 documents with `correlation.type: telltale_chain`; see
-[rule format](rule-format.md#chains)) must include:
-
-| Key | Purpose |
-| --- | --- |
-| `title`, `id`, `name` | As for rules; `name` uses the `chain.` prefix. |
-| `telltale.score` | Additional risk score when the chain fires. |
-| `telltale.explanation` | Why this combination is riskier than either signal alone. |
-| Trigger | Exactly one of `correlation.categories` or `correlation.rules`. |
-| `correlation.within_calls` | Optional. How close the steps must be; see below. |
-
-Chains should not duplicate base rule logic. They exist to escalate multi-signal sessions.
+Use a chain to raise the score for related signals. Explain why the combination
+matters; leave individual predicates in their base rules.
 
 ### Linking steps
 
-```yaml
-title: Credential harvest followed by exfiltration
-id: 2c1d7a9e-5b3f-4e6a-9d8c-7f6e5d4c3b2a
-name: chain.harvest_then_exfil
-taxonomy: telltale
-correlation:
-    type: telltale_chain
-    categories: [credential_harvesting, exfiltration]
-    within_calls: 3
-telltale:
-    score: 35
-    explanation: Harvested credentials followed by an upload suggest exfiltration.
-```
-
-- `within_calls` (0 to 10): how many tool calls apart the steps may be; 0
-  means one call and 1 the next call. A call and its result count once, and
-  messages and other records add no distance.
-- `order`: `ordered` (the default) needs the steps in the order the trigger
-  lists them; `any` accepts any order. One observation that matches every step
-  always links. `order` needs `within_calls`.
-
-Session scoring and action findings apply the same link. Without
-`within_calls`, a chain fires when its steps match anywhere in the session.
+See the [chain format](rule-format.md#chains) for `within_calls` and `order`,
+and the [modifier link tests](../crates/telltale-detect/src/v2/modifier_link/tests.rs)
+for same-observation and session behavior.
 
 ## Fixture Expectations
 
@@ -270,22 +197,11 @@ When a rule must be retired:
 
 ## Adding a New Rule
 
-Follow this checklist:
-
-1. Read [threat-taxonomy.md](threat-taxonomy.md) and assign exactly one ADR category.
-2. Choose a stable `name` following the naming convention, and generate a new UUIDv4 `id`.
-3. Set `title`, `logsource`, `detection`, `level`, and `telltale.score`.
-4. Set `telltale.detection_class`, `telltale.signal_type`, and `telltale.analytic_intent` when overriding their documented defaults; otherwise they may be omitted.
-5. Add `atlas.*` tags only when the mapping is specific and update the ATLAS coverage map.
-6. Write a clear `telltale.explanation` answering: what happened, why it matters, what evidence is safe.
-7. Add one or more `telltale.tags` for filtering and documentation.
-8. Create a positive fixture under `tests/fixtures/`.
-9. Create a negative fixture if the rule could false-positive on common activity.
-10. Add a detection test beside what it exercises: the tests of that module (for example `crates/telltale-detect/src/v2/session/tests.rs`), a topic file under `crates/telltale-detect/src/v2/tests/`, or a topic file under `v2/tests/action/` for native action selection.
-11. Run `telltale rules validate --rules <path>` to check the rule and its patterns, and review any `notices`.
-12. Run `telltale rules test --rules <path> <fixture>` to preview matches.
-13. Run `cargo test` to verify no regressions.
-14. Record the rule in the relevant detection documentation.
+Start with the [bundled rules](../config/rules/tool-call-regex.yaml).
+Add coverage beside the behavior in [Detection v2](../crates/telltale-detect/src/v2/tests/)
+or the [CLI rule tests](../tests/cli/rules_config.rs). Follow the
+[validation commands](rule-format.md#validating-rules), review notices, and
+use the checklist below.
 
 ## Quality Checklist
 

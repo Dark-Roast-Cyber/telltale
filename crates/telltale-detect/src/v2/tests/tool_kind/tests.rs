@@ -1,14 +1,4 @@
 use super::*;
-use telltale_schema::clients::ClientId;
-
-const CLIENTS_WITH_A_SHELL_ROW: [ClientId; 6] = [
-    ClientId::Claude,
-    ClientId::Codex,
-    ClientId::Copilot,
-    ClientId::OpenCode,
-    ClientId::Qwen,
-    ClientId::OpenClaw,
-];
 
 /// A source's table never declares a kind other than shell for a name the
 /// shell-execution rule once selected: a declaration cannot lose a match the
@@ -42,23 +32,16 @@ fn fires(
         })
 }
 
-/// Credit for shell execution follows the kind a source declares: every
-/// client with a shell row gets it for each of those rows, whatever the
-/// call's text, and not for its tools of another kind.
+/// Each supported client currently declares shell and non-shell tools.
+/// Credit follows the declared kind, whatever the call's text.
 #[test]
 fn shell_execution_fires_by_declared_kind_for_each_client_and_not_for_its_other_tools() {
     let plan = plan();
     let rows = telltale_sources::declared_tools();
-    for client in CLIENTS_WITH_A_SHELL_ROW {
-        let own: Vec<_> = rows.iter().filter(|row| row.client == client).collect();
-        let shell: Vec<_> = own
-            .iter()
-            .filter(|row| row.kind == ToolKind::Shell)
-            .collect();
-        let other: Vec<_> = own
-            .iter()
-            .filter(|row| row.kind != ToolKind::Shell)
-            .collect();
+    for definition in telltale_sources::clients::supported_clients() {
+        let client = definition.id;
+        let own = rows.iter().filter(|row| row.client == client);
+        let (shell, other): (Vec<_>, Vec<_>) = own.partition(|row| row.kind == ToolKind::Shell);
         assert!(!shell.is_empty() && !other.is_empty(), "{client:?}");
         for row in shell {
             let observation = declared_tool(

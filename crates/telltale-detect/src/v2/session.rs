@@ -58,6 +58,7 @@ impl SourceBounds {
 
 /// A source-scoped work counter shared by authoritative evaluation, optional
 /// policy comparison, and projection. Reusing it never refunds charged work.
+/// Independently bounded supplementary readings do not charge this counter.
 /// The default holds every bound at its floor.
 #[derive(Default)]
 pub struct EvaluationWorkBudget {

@@ -2,9 +2,8 @@
 
 Telltale can run inside another Rust application, such as an EDR agent, an
 endpoint security tool, or an inference proxy, as an ordinary Cargo dependency.
-The embedded pipeline returns findings and events as values; the host decides
-where they go. Nothing in the library crates writes JSONL, talks to a SIEM, or
-exits the process.
+The embedded pipeline returns findings and events as values. The host decides
+where they go, how to deliver them, and when to exit.
 
 The versioned state file, sidecar locking, and platform-qualified local JSONL
 durability belong to the standalone CLI. This version does not migrate scanner
@@ -109,11 +108,10 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
 Default features:
 
 - `hooks`: `telltale_core::hooks`, the pre-execution runtime behind
-  `telltale hooks` (see [Telltale Hooks](hooks/README.md)). It is the one part of
-  this crate that writes files (per-session journals and telemetry JSONL) and can
-  start a long-lived local evaluator, and it adds `regex` and `serde_json` to the
-  dependency graph. It takes its configuration as typed values; the CLI reads
-  the `hooks:` settings section. It also enables the `hook-journal` feature of
+  `telltale hooks` (see [Telltale Hooks](hooks/README.md)). It writes per-session
+  journals and telemetry JSONL and can start a long-lived local evaluator.
+  It takes typed configuration values; the CLI reads the `hooks:` settings
+  section. It also enables the `hook-journal` feature of
   `telltale-sources` and `telltale-detect`, which compiles the host-fed
   hook-journal identity of every client (`<client name>.hooks`, for example
   `claude.hooks`); they are never discovered or listed, and without them acquisition reports
@@ -124,7 +122,8 @@ Default-off features:
 
 - `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
   The default normal dependency graph has no `rusqlite`.
-- `protected-assignment`: the Linux-only assignment store; see
+- `protected-assignment`: the Linux-only store that persists observation
+  identity assignments when used; see
   [protected assignment store](#protected-assignment-store). It also links
   `rusqlite` but does not enable OpenCode acquisition.
 

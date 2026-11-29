@@ -27,6 +27,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: version-consistency-check
 .PHONY: session-investigation-check
 .PHONY: hooks-plugin-check
+.PHONY: hooks-progress-update hooks-load-bench
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
 
 ## Check read-only session investigation using only synthetic source fixtures
@@ -200,17 +201,15 @@ release-sbom:
 upstream-formats-check:
 	cargo test $(CARGO_LOCKED) --quiet --test upstream_formats --test catalog
 
-## Regenerate docs/catalog from the source registry and the Rule v1 validator
+## Regenerate docs/catalog from the source registry and the Rule v2 reader
 catalog-update:
 	TELLTALE_UPDATE_CATALOG=1 cargo test $(CARGO_LOCKED) --quiet --test catalog
 
 ## Regenerate docs/hooks/progress.html from docs/hooks/harness-tracker.md
-.PHONY: hooks-progress-update
 hooks-progress-update:
 	TELLTALE_UPDATE_HOOKS_PROGRESS=1 cargo test $(CARGO_LOCKED) --quiet --test hooks_progress
 
 ## Time hooks under parallel load in a temporary hooks home (docs/hooks/architecture.md "Load benchmark")
-.PHONY: hooks-load-bench
 hooks-load-bench:
 	cargo build $(CARGO_LOCKED) --release --bin telltale
 	python3 scripts/hooks/load-bench.py --binary target/release/telltale $(ARGS)
