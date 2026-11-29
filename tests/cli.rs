@@ -851,8 +851,8 @@ mod hooks_copilot_cli_contract;
 #[path = "cli/hooks_evaluator.rs"]
 mod hooks_evaluator;
 #[cfg(all(feature = "hooks", windows))]
-#[path = "cli/hooks_evaluator_low_integrity.rs"]
-mod hooks_evaluator_low_integrity;
+#[path = "cli/hooks_evaluator_sandboxed.rs"]
+mod hooks_evaluator_sandboxed;
 #[cfg(feature = "hooks")]
 #[path = "cli/hooks_generated_rule_paths.rs"]
 mod hooks_generated_rule_paths;
