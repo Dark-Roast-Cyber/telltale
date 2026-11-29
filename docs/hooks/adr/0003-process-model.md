@@ -117,19 +117,34 @@ The Unix checks have these Windows counterparts:
   `hooks.evaluator.socket` names another). No file is created at that path.
   Before hashing, the path is normalised as text only: made absolute, `.`
   and `..` resolved, a `\\?\` or `\\?\UNC\` prefix removed, `/` read as `\`,
-  and case folded. Nothing is read from the file system, so an 8.3 short
-  name, a link or a junction still gives one directory a second pipe name
-  (and a second evaluator). The name is not secret; the checks below keep
-  other users out.
+  and case folded. Making it absolute uses `GetFullPathNameW` (through
+  `std::path::absolute`), which also trims trailing dots and spaces from the
+  last component and maps a device name such as `NUL` to `\\.\NUL`; case is
+  folded with Rust's Unicode lowercasing, which differs from the file
+  system's upcase table for a few characters. Nothing is read from the file
+  system, so an 8.3 short name, a link or a junction still gives one
+  directory a second pipe name (and a second evaluator). Hook and evaluator
+  compute the key the same way, so none of this lets them disagree; at worst
+  two endpoints the file system tells apart share a pipe name. The name is not
+  secret; the checks below keep other users out.
 - **Single instance.** The first instance is created with
   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so the evaluator never joins a pipe it did
   not create. A name held by this user's live evaluator is reported as
   already running. A name whose every instance is busy, which is how a
   retiring evaluator still finishing its requests looks, is retried for up
-  to the 5 s server read deadline; if it is still busy, binding fails and
-  the autostart backoff is withdrawn so the next hook can try again. A name
-  held by anything else fails binding at once, and the backoff stays. Every
-  later instance must verify as private too.
+  to the 5 s server read deadline; if it is still busy, binding fails. A
+  busy pipe cannot be inspected, and a squatter that keeps its only instance
+  connected to itself looks the same, so the autostart backoff is withdrawn
+  then only on evidence that this user's evaluator is retiring: a retiring
+  evaluator writes `evaluator.retiring` beside its pid file in the
+  owner-only state directory, which a Low-integrity or AppContainer process
+  cannot write, and removes it as it exits. The marker must be a regular
+  file (not a link) younger than the 30 s backoff. Without it the backoff
+  stays, so a squatter costs at most one pipeline build per backoff period,
+  and a configuration change that meets a slow retirement costs up to 30 s
+  of in-process evaluation. A name held by anything else fails binding at
+  once, and the backoff stays. Every later instance must verify as private
+  too.
 - **Pipe ACL.** The user as owner and a protected DACL with one entry: read
   and write for the user. Unlike owner-only storage, no `SYSTEM` or
   `Administrators` entry: a pipe holds nothing a forwarder reads, and an
@@ -146,6 +161,17 @@ The Unix checks have these Windows counterparts:
   label counts as Medium. A sandboxed squatter can therefore keep the
   evaluator from starting (`serve` fails to bind), but never receives a
   payload or decides a verdict: hooks evaluate in-process.
+  Residual risk: a restricted token at the hook's own integrity level (no
+  lower) creates pipes with no label or one at that level, so it passes the
+  label check, and only the server token check refuses it. That check reads
+  the server's process ID from `GetNamedPipeServerProcessId`, which the
+  pipe's server end reports itself; a squatter that could make it name
+  another, unrestricted process of the user would be trusted with payloads
+  and answers. Such a token may also be able to write the state directory
+  (if its restricting SIDs include the user), and so the retiring marker.
+  Low-integrity and AppContainer squatters do not depend on the process ID:
+  the label check refuses them first. Sandboxes in common use run
+  restricted tokens at Low or Untrusted integrity.
 - **Client identity** (the server's `peer_uid`). Per connection, the server
   impersonates the client at identification level and compares the token
   with its own as above. Windows allows that only after a read, so the
@@ -164,7 +190,10 @@ The Unix checks have these Windows counterparts:
   being cancelled keeps the bytes it moved. Connecting waits for a free
   instance only up to the connect timeout. (On Unix, a write waits for room
   with `poll` and sends without blocking, because the kernel applies a send
-  timeout to each wait for buffer space rather than to the whole send.)
+  timeout to each wait for buffer space rather than to the whole send. A
+  peer that closed gets `EPIPE`, never `SIGPIPE`: `MSG_NOSIGNAL` on each
+  send, or `SO_NOSIGPIPE` on each stream on Apple platforms, because the
+  client is public API and its host may not ignore the signal.)
 - **Autostart.** `CreateProcessW` with no handle inheritance and no standard
   handles, detached from the console, in a new process group, and broken
   away from the hook's job where the job allows it. Like on Unix, it starts
@@ -187,8 +216,11 @@ an evaluator.
 Evidence: Windows CI unit tests against real pipes, including a pipe made
 by a thread impersonating this process's token lowered to Low integrity, and
 binary tests through `telltale hooks serve`, autostart, and a real
-`telltale hooks serve` started at Low integrity with `CreateProcessAsUserW`,
-which a hook refuses before evaluating in-process. No AppContainer or
-restricted-token process is started by a test; those two token checks are
-covered by unit tests of the comparison only. There are no Windows latency
+`telltale hooks serve` started with `CreateProcessAsUserW` at Low integrity
+and, separately, with a restricted token at the test's own level; a hook
+refuses each before evaluating in-process. A busy, self-connected
+Low-integrity squatter makes `serve` fail and leaves the backoff, and a real
+retiring evaluator with a request in flight releases it. No AppContainer
+process is started by a test; that check is covered by a unit test of the
+comparison only. There are no Windows latency
 figures and no real harness run on Windows yet.

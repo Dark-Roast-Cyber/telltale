@@ -20,7 +20,8 @@
   with real pipes, the binary and a Low-integrity evaluator process; no
   Windows latency figures or harness runs.
 - Hooks: on Unix, an evaluator write now ends at its deadline even when the
-  peer drains the socket a little at a time.
+  peer drains the socket a little at a time, and a write to a peer that
+  closed fails with `EPIPE` instead of raising `SIGPIPE` in the host.
 
 - `scripts/telltale-launch-agent` installs, removes and reports a macOS user
   LaunchAgent that runs the same 5-minute scan as the Linux timer, using
