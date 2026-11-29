@@ -188,5 +188,4 @@ fn action_json_matches_export_format() {
     );
 }
 
-#[cfg(not(windows))]
 mod durable;

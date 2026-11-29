@@ -159,7 +159,6 @@ fn sink_failure_episode_success_reference_survives_idle_dispatch_and_state_reloa
     );
 }
 
-#[cfg(not(windows))]
 #[test]
 fn sink_failure_episode_unordered_success_fails_open_only_for_its_sink() {
     let temp = tempfile::tempdir().unwrap();

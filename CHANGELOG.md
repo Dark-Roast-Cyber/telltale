@@ -31,6 +31,15 @@
   later) read-only with the `opencode-sqlite` feature. Rows stored
   zstd-compressed are quarantined as `compressed_native_cell`, not read.
 - Codex: an empty `CODEX_HOME` is treated as unset.
+- Durable delivery is enabled on Windows, replacing the previous fail-closed
+  rejection. The outbox parent and database are owned by the current user,
+  with a protected access control list granting only that user, `SYSTEM` and
+  `Administrators` (the Windows counterpart of `0700`/`0600`, which root can
+  read), and are refused unless they verify. Hooks state, telemetry and
+  scratch directories get the same access control list on Windows, so a call
+  with no state directory is evaluated there as on Unix. Tested with
+  synthetic unit and CLI tests; no native Windows end-to-end run. See the
+  [durable storage boundary](docs/telemetry-output.md#durable-storage-boundaries).
 
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing

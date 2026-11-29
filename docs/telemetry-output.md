@@ -751,16 +751,47 @@ still reject admission if the bounded drain does not free enough capacity.
 Total network time scales with configured sink count and timeouts, not backlog
 length. Reconciliation and storage costs remain separate limitations below.
 
-Persistent durable delivery currently has one explicit platform boundary:
-Windows durable private storage is rejected fail-closed before outbox or
-sidecar creation/opening/inspection/mutation, before a prospective canonical
-JSONL append, and before scanner-state progress. The bounded diagnostic is
-`persistent durable-delivery private storage is not supported on Windows yet`.
-This does not make Telltale or existing Windows best-effort operation
-unsupported, and a requested durable policy is never silently downgraded to
-best-effort. Cross-platform API/cfg compilation and deterministic policy tests
-do not establish native Windows durable-runtime support. Network filesystems
-are unsupported for durable storage.
+The outbox parent and database must be private to the user running Telltale.
+Who can read them:
+
+- **Unix:** the owning user, and root. A missing parent is created `0700` and
+  the database `0600`. An existing parent must be owned by the effective user,
+  grant nothing to group or others, and give the owner `rwx`; an existing
+  database must be owned by the effective user, grant nothing to group or
+  others, and have one hard link.
+- **Windows:** the owning user, `SYSTEM` and `Administrators`, as root can
+  read on Unix (a service running as `SYSTEM`, such as a log forwarder, can
+  read them; an administrator could take ownership anyway). A missing parent
+  and the database are created with the current user as owner and a protected
+  access control list granting full control to those three, inherited by what
+  is created in the parent. An existing parent or database must be owned by
+  an identity the process creates files as, the Windows counterpart of the
+  effective UID: the current user, or the process's default owner, which is
+  `Administrators` in a typical elevated run (the built-in Administrator
+  account keeps itself), as a root process on Unix accepts a root-owned
+  directory. Any other owner is refused, and a run whose default owner is the
+  user refuses an `Administrators`-owned parent or database. It must also
+  grant no principal other than the user, `SYSTEM` and `Administrators` any
+  access (inheritable entries on the parent included), give the process's own
+  identities read and write through their own entries (list, add and traverse
+  on the parent), not be a link or junction, and the database must have one
+  hard link. Telltale still names the current user as owner of the parent and
+  database it creates. In an elevated run, the files SQLite and the admission
+  sidecar create inside the parent (the rollback journal and the `.lock` file)
+  inherit the parent's access control list but may be owned by
+  `Administrators`;
+  Telltale does not check those files' owner.
+
+A directory that grants anyone else access, such as one created outside the
+user profile, which typically inherits a `Users` entry, is refused: name a
+parent that does not exist yet and let Telltale create it. Anything that
+cannot be verified is refused before outbox or sidecar creation, before a
+prospective canonical JSONL append, and before scanner-state progress; a
+requested durable policy is never downgraded to best-effort. Like file modes,
+these checks do not stop the same user or an administrator. Windows has no
+parent-directory flush: the canonical JSONL relies on flushed file handles and
+write-through renames there. Network filesystems are unsupported for durable
+storage.
 
 The durable guarantee assumes private local storage controlled by a cooperating
 Telltale process/user boundary. Hostile same-OS-principal actors and

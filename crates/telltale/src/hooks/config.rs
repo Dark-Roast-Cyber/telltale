@@ -514,25 +514,18 @@ impl Config {
     /// `<state_dir>/evaluator.sock`, unless that exceeds the Unix socket path
     /// limit (108 bytes on Linux, 104 on macOS): then a short per-user path
     /// under `$XDG_RUNTIME_DIR` or `/tmp`, keyed by the state dir. Verified in
-    /// a real run where a long state dir made every bind fail.
+    /// a real run where a long state dir made every bind fail. Windows has no
+    /// evaluator socket, so no limit and no per-user fallback.
     pub fn resolved_socket_path(&self) -> Result<PathBuf, ConfigError> {
-        use sha2::{Digest, Sha256};
         if let Some(path) = &self.evaluator.socket {
             return Ok(path.clone());
         }
         let state = self.resolved_state_dir()?;
         let default = state.join("evaluator.sock");
-        if default.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
-            return Ok(default);
-        }
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let digest = hex::encode(Sha256::digest(state.as_os_str().as_encoded_bytes()));
-        Ok(base
-            .join(format!("telltale-hooks-{}", current_uid()))
-            .join(format!("{}.sock", &digest[..16])))
+        #[cfg(not(unix))]
+        return Ok(default);
+        #[cfg(unix)]
+        Ok(short_socket_path(&state, default))
     }
 
     /// Identity of everything that changes evaluation results: the effective
@@ -628,15 +621,29 @@ fn absolute(path: &mut PathBuf) {
 /// Conservative bound under every platform's `sun_path` size.
 pub const MAX_SOCKET_PATH_BYTES: usize = 100;
 
+/// `default`, or past [`MAX_SOCKET_PATH_BYTES`] a per-user path keyed by the
+/// state directory.
+#[cfg(unix)]
+fn short_socket_path(state: &Path, default: PathBuf) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    if default.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
+        return default;
+    }
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let digest = hex::encode(Sha256::digest(state.as_os_str().as_encoded_bytes()));
+    base.join(format!("telltale-hooks-{}", current_uid()))
+        .join(format!("{}.sock", &digest[..16]))
+}
+
+/// The real user ID, which keys the evaluator's socket and its peer checks.
+/// Unix only: Windows identifies a user by SID ([`crate::windows_security`]).
 #[cfg(unix)]
 pub fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
-}
-
-#[cfg(not(unix))]
-pub fn current_uid() -> u32 {
-    0
 }
 
 /// A harness configuration home named by this process's environment.

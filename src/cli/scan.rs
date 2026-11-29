@@ -166,21 +166,9 @@ enum StateSavePolicy {
     OnChange,
 }
 
-fn ensure_durable_scan_platform(
-    sinks: &SinkSet,
-    is_windows: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if sinks.has_persistent_replay() {
-        crate::sink::outbox::ensure_durable_storage_supported_for_platform(is_windows)?;
-    }
-    Ok(())
-}
-
 fn validate_scan_execution_paths(
     execution: ScanExecutionConfig<'_>,
-    is_windows: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_durable_scan_platform(execution.sinks, is_windows)?;
     validate_runtime_paths(
         execution.state_path,
         &execution.sinks.local_persistence_paths(),
@@ -198,10 +186,7 @@ fn validate_scan_execution_paths(
 pub(super) fn validate_scan_execution(
     execution: ScanExecutionConfig<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    validate_scan_execution_paths(
-        execution,
-        crate::sink::outbox::current_platform_is_windows(),
-    )?;
+    validate_scan_execution_paths(execution)?;
     let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
         execution.rule_pack_paths,
         execution.rule_paths,
@@ -264,11 +249,10 @@ fn run_recorded_scan(
     first_scan: bool,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut recorder = ScanRecorder::new(config.diagnostics, first_scan);
-    let result = run_scan_for_platform(
+    let result = run_scan_with_recorder(
         config,
         ScanTargets::Full,
         StateSavePolicy::Always,
-        crate::sink::outbox::current_platform_is_windows(),
         &mut recorder,
     );
     recorder.finish(&config, result.is_ok());
@@ -296,23 +280,16 @@ fn run_scan(
     targets: ScanTargets,
     save_policy: StateSavePolicy,
 ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
-    run_scan_for_platform(
-        config,
-        targets,
-        save_policy,
-        crate::sink::outbox::current_platform_is_windows(),
-        &mut ScanRecorder::disabled(),
-    )
+    run_scan_with_recorder(config, targets, save_policy, &mut ScanRecorder::disabled())
 }
 
-fn run_scan_for_platform(
+fn run_scan_with_recorder(
     config: ScanConfig<'_>,
     targets: ScanTargets,
     save_policy: StateSavePolicy,
-    is_windows: bool,
     recorder: &mut ScanRecorder<'_>,
 ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
-    validate_scan_execution_paths(config.execution, is_windows)?;
+    validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
     let (mut sources, targeted, source_discovery, workspace_roots) = match targets {

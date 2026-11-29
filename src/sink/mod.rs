@@ -265,7 +265,6 @@ impl SinkSet {
             return Ok(());
         }
         self.validate_persistent_replay_paths()?;
-        outbox::ensure_durable_storage_supported()?;
         let outbox_path = self
             .durable_outbox_path
             .as_ref()
@@ -275,7 +274,7 @@ impl SinkSet {
         Ok(())
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn set_durable_capacity_scan_limit(&mut self, limit: u64) {
         self.durable_capacity_scan_limit = Some(limit);
     }
@@ -541,9 +540,8 @@ impl SinkSet {
     /// Deliver a batch to every sink. Persistent replay commits the canonical
     /// first write before downstream delivery; otherwise this preserves the
     /// existing best-effort ordering. The scan runs these steps itself, with
-    /// its state install between them, so this sequence serves the tests,
-    /// which do not build on Windows.
-    #[cfg(all(test, not(windows)))]
+    /// its state install between them, so this sequence serves the tests.
+    #[cfg(test)]
     pub(crate) fn deliver(
         &self,
         events: &[Event],
@@ -576,21 +574,9 @@ impl SinkSet {
         &self,
         events: &[Event],
     ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        self.persist_for_durable_replay_with_failures_for_platform(
-            events,
-            outbox::current_platform_is_windows(),
-        )
-    }
-
-    fn persist_for_durable_replay_with_failures_for_platform(
-        &self,
-        events: &[Event],
-        is_windows: bool,
-    ) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
         if !self.has_persistent_replay() {
             return Ok(Vec::new());
         }
-        outbox::ensure_durable_storage_supported_for_platform(is_windows)?;
         let batch = outbox::event3_durable_batch(events)?;
         let paths = self.local_persistence_paths();
         if paths.len() != 1 {
@@ -747,9 +733,6 @@ impl SinkSet {
     /// retry scheduling; this method never sleeps and each selected row gets
     /// at most one transport attempt before its state is committed.
     pub(crate) fn deliver_durable(&self) -> Result<Vec<SinkFailure>, Box<dyn std::error::Error>> {
-        if self.has_persistent_replay() {
-            outbox::ensure_durable_storage_supported()?;
-        }
         let clock = outbox::SystemDeliveryClock;
         self.deliver_durable_with_clock(&clock)
     }
@@ -1028,20 +1011,7 @@ pub(crate) fn durable_health_json_from_path(
     outbox_path: &std::path::Path,
     sink_ids: &[&str],
 ) -> serde_json::Value {
-    durable_health_json_from_path_for_platform(
-        outbox_path,
-        sink_ids,
-        outbox::current_platform_is_windows(),
-    )
-}
-
-fn durable_health_json_from_path_for_platform(
-    outbox_path: &std::path::Path,
-    sink_ids: &[&str],
-    is_windows: bool,
-) -> serde_json::Value {
-    let health = match outbox::ensure_durable_storage_supported_for_platform(is_windows)
-        .and_then(|()| outbox::Outbox::open_read_only(outbox_path))
+    let health = match outbox::Outbox::open_read_only(outbox_path)
         .and_then(|outbox| outbox.health(sink_ids, outbox::unix_seconds()))
     {
         Ok(health) => health,

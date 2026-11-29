@@ -492,11 +492,11 @@ const POLICIES: [(&str, &str, Option<&str>); 2] = [
 ];
 
 /// With no state directory the call is still evaluated, alone, in a fresh
-/// owner-only directory under the temporary directory, which is removed
+/// owner-only directory under the temporary directory (an owner-only ACL on
+/// Windows), which is removed
 /// afterwards. A rule's deny stays a deny under every policy, and a clean call
 /// gets the stricter of `on_error` and `on_unevaluable`: it was evaluated without
 /// its session's history. Before, both were allowed with no record.
-#[cfg(unix)]
 #[test]
 fn with_no_state_directory_a_rule_deny_stays_a_deny() {
     for (policy, hooks, clean) in POLICIES {
@@ -549,7 +549,6 @@ fn with_no_state_directory_a_rule_deny_stays_a_deny() {
 
 /// With no state directory and no telemetry path, the decision cannot be
 /// recorded anywhere: one line on stderr says so, and what was decided.
-#[cfg(unix)]
 #[test]
 fn with_no_state_directory_and_no_record_location_stderr_says_so() {
     let dir = tempfile::tempdir().unwrap();
@@ -567,7 +566,7 @@ fn with_no_state_directory_and_no_record_location_stderr_says_so() {
 }
 
 /// Where no fresh temporary directory can be made (here: the temporary directory
-/// does not exist; on Windows always, see `ScratchDir`), the call is not
+/// does not exist), the call is not
 /// evaluated and gets the stricter of `on_error` and `on_unevaluable`, a rule's
 /// deny included. Never a silent allow by default, and never unrecorded: an
 /// `error` record, or a line on stderr when there is nowhere to write one.

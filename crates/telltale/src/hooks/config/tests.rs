@@ -102,18 +102,25 @@ fn long_state_dirs_get_a_short_socket_path() {
         config.resolved_socket_path().unwrap(),
         PathBuf::from("/s/evaluator.sock")
     );
-    config.state_dir = Some(PathBuf::from(format!("/{}", "d".repeat(120))));
+    let long = PathBuf::from(format!("/{}", "d".repeat(120)));
+    config.state_dir = Some(long.clone());
     let socket = config.resolved_socket_path().unwrap();
-    let length = socket.as_os_str().len();
-    assert!(
-        length <= MAX_SOCKET_PATH_BYTES,
-        "socket path of {length} bytes"
-    );
-    assert!(
-        socket
-            .to_string_lossy()
-            .contains(&format!("telltale-hooks-{}", current_uid()))
-    );
+    #[cfg(unix)]
+    {
+        let length = socket.as_os_str().len();
+        assert!(
+            length <= MAX_SOCKET_PATH_BYTES,
+            "socket path of {length} bytes"
+        );
+        assert!(
+            socket
+                .to_string_lossy()
+                .contains(&format!("telltale-hooks-{}", current_uid()))
+        );
+    }
+    // No Unix socket, so no length limit and no user key to borrow.
+    #[cfg(not(unix))]
+    assert_eq!(socket, long.join("evaluator.sock"));
 }
 
 #[test]

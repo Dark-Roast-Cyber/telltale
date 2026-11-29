@@ -10418,7 +10418,6 @@ fn scan_heartbeat_is_recorded_only_after_its_required_jsonl_write() {
     assert_single_heartbeat(&repaired, "after the failed write");
 }
 
-#[cfg(not(windows))]
 #[test]
 fn scan_heartbeat_is_recorded_only_after_its_required_outbox_write() {
     let store = HeartbeatStore::new(true);
