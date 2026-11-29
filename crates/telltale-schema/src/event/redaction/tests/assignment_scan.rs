@@ -230,3 +230,341 @@ fn seeded_long_run_inputs_redact_exactly_as_before() {
         "945b51e3c09004f5c9fe3d2c268b2b8a76c1267651c224e8d3eee4f69a7c15b5"
     );
 }
+
+/// The scanner as it was before runs were analysed once: every offset
+/// rescans the rest of its key-character run. Kept verbatim as the oracle
+/// for the differential below.
+mod reference {
+    use super::super::super::{
+        SECRET_KEY_WORDS, SecretAssignment, find_quote, redact_assignment_value,
+        skip_assignment_whitespace,
+    };
+
+    pub(super) fn reserve_assignment_scan<E>(
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if text.starts_with(['"', '\'']) {
+            let quote = text.as_bytes()[0];
+            for (index, byte) in text.bytes().enumerate().skip(1) {
+                charge(1)?;
+                // Match find_quote's existing lexical rules exactly, including its
+                // immediate preceding-backslash check and newline termination.
+                if matches!(byte, b'\n' | b'\r') {
+                    return charge(index.saturating_mul(16));
+                }
+                if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
+                    charge(index.saturating_mul(16))?;
+                    if is_secret_key(&text[1..index]) {
+                        charge(text.len().saturating_mul(16))?;
+                    }
+                    return Ok(());
+                }
+            }
+            // A missing closing delimiter still visits the complete suffix.
+            return charge(text.len().saturating_mul(16));
+        }
+        let mut end: usize = 0;
+        for byte in text.bytes() {
+            charge(1)?;
+            if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')) {
+                break;
+            }
+            end += 1;
+        }
+        // Covers rescanning the key, component classification/normalization and
+        // temporary key material. Malicious long tokens still incur quadratic work
+        // over successive suffix attempts and exhaust the same source budget.
+        charge(end.saturating_mul(16))?;
+        if end != 0 && is_secret_key(&text[..end]) {
+            charge(text.len().saturating_mul(16))?;
+        }
+        Ok(())
+    }
+    pub(super) fn scan_secret_assignment(
+        text: &str,
+        allow_flags: bool,
+    ) -> Option<SecretAssignment> {
+        let bytes = text.as_bytes();
+        if bytes.is_empty() {
+            return None;
+        }
+
+        let mut cursor = 0;
+        let (key_start, key_end, flag) =
+            if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
+                let key_start = 1;
+                let key_end = find_quote(text, key_start, quote)?;
+                cursor = key_end + 1;
+                (key_start, key_end, false)
+            } else {
+                let flag = text.starts_with("--");
+                if flag {
+                    cursor += 2;
+                }
+                let key_start = cursor;
+                while bytes.get(cursor).is_some_and(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'.' | b'-')
+                }) {
+                    cursor += 1;
+                }
+                (key_start, cursor, flag)
+            };
+        let key = &text[key_start..key_end];
+        if key.is_empty() || !is_secret_key(key) {
+            return None;
+        }
+
+        let whitespace_start = cursor;
+        skip_assignment_whitespace(text, &mut cursor);
+        let authorization = is_authorization_key(key);
+        let has_separator = matches!(bytes.get(cursor), Some(b'=' | b':'));
+        if has_separator {
+            cursor += 1;
+            skip_assignment_whitespace(text, &mut cursor);
+        } else if !flag || !allow_flags || cursor == whitespace_start {
+            return None;
+        }
+
+        let prefix_end = cursor;
+        let (end, _) = redact_assignment_value(text, prefix_end, authorization);
+        Some(SecretAssignment {
+            end,
+            value_start: prefix_end,
+            authorization,
+        })
+    }
+    pub(super) fn is_secret_key(key: &str) -> bool {
+        let parts = secret_key_parts(key);
+        let compact = parts.join("");
+        SECRET_KEY_WORDS.contains(&compact.as_str())
+            || parts
+                .last()
+                .is_some_and(|part| SECRET_KEY_WORDS.contains(&part.as_str()))
+    }
+    fn secret_key_parts(key: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut current = String::new();
+        let mut previous_was_lowercase = false;
+
+        for character in key.chars() {
+            if !character.is_ascii_alphanumeric() {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+                previous_was_lowercase = false;
+                continue;
+            }
+            if character.is_ascii_uppercase() && previous_was_lowercase && !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+            current.push(character.to_ascii_lowercase());
+            previous_was_lowercase = character.is_ascii_lowercase();
+        }
+        if !current.is_empty() {
+            parts.push(current);
+        }
+        parts
+    }
+    pub(super) fn is_authorization_key(key: &str) -> bool {
+        let normalized = key
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        matches!(normalized.as_str(), "authorization" | "auth" | "bearer")
+    }
+}
+
+/// Scanner inputs: key-character runs with secret words in every
+/// spelling, flags, quotes and escapes, separators and gaps.
+fn scanner_input(rng: &mut Xorshift, case: u64) -> String {
+    let bound = if rng.below(8) == 0 { 2_000 } else { 160 };
+    let target = 1 + rng.below(bound);
+    seeded_input(rng, target, 600, case)
+}
+
+/// Every offset the redaction loops may try, in order: the new scanner
+/// gives each the same assignment, and reserves the same work, as the
+/// original scanner over the rest of the text.
+#[test]
+fn assignment_scanner_matches_the_original_at_every_offset() {
+    use super::super::AssignmentScanner;
+
+    let mut rng = Xorshift(0x0FF5_E7A5);
+    let mut assignments = 0;
+    for case in 0..1_500 {
+        let text = scanner_input(&mut rng, case);
+        for allow_flags in [true, false] {
+            let mut scanner = AssignmentScanner::new(&text);
+            // Jump past an assignment as the loops do in some passes, and
+            // try every offset in others.
+            let jump = rng.below(2) == 0;
+            let mut offset = 0;
+            while offset < text.len() {
+                let (mut old_visits, mut old_calls, mut new_visits, mut new_calls) = (0, 0, 0, 0);
+                reference::reserve_assignment_scan(&text[offset..], &mut |bytes| {
+                    old_visits += bytes;
+                    old_calls += bytes.max(1);
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+                scanner
+                    .reserve(offset, &mut |bytes| {
+                        new_visits += bytes;
+                        new_calls += bytes.max(1);
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+                assert_eq!(
+                    (old_visits, old_calls),
+                    (new_visits, new_calls),
+                    "case {case} offset {offset}: reserved work"
+                );
+                let old = reference::scan_secret_assignment(&text[offset..], allow_flags)
+                    .map(|found| (found.end, found.value_start, found.authorization));
+                let new = scanner
+                    .scan(offset, allow_flags)
+                    .map(|found| (found.end, found.value_start, found.authorization));
+                assert_eq!(old, new, "case {case} offset {offset} flags {allow_flags}");
+                if let Some((end, _, _)) = new {
+                    assignments += 1;
+                    if jump {
+                        offset += end;
+                        continue;
+                    }
+                }
+                offset += text[offset..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    // The inputs reach the scanner's accepting paths, not only rejections.
+    assert!(assignments > 2_000, "assignments found: {assignments}");
+}
+
+/// Key classification of arbitrary text, as a quoted key is classified:
+/// mixed case, digits, separators and non-ASCII characters.
+#[test]
+fn key_classification_matches_the_original_split() {
+    use super::super::{is_authorization_key, is_secret_key};
+
+    const PIECES: &[&str] = &[
+        "token",
+        "Token",
+        "TOKEN",
+        "key",
+        "Key",
+        "api",
+        "Api",
+        "API",
+        "access",
+        "Access",
+        "auth",
+        "Auth",
+        "orization",
+        "bearer",
+        "secret",
+        "Secret",
+        "passwd",
+        "client",
+        "private",
+        "x",
+        "X",
+        "1",
+        "_",
+        "-",
+        ".",
+        " ",
+        "é",
+        "π",
+        "ſ",
+        "\u{212a}",
+        "\u{a0}",
+        "aB",
+        "Ab",
+        "aBC",
+        "s",
+        "S",
+        "credential",
+        "credentials",
+        "word",
+    ];
+    let mut rng = Xorshift(0xC1A5_51F7);
+    for case in 0..20_000 {
+        let mut key = String::new();
+        for _ in 0..rng.below(9) {
+            key.push_str(PIECES[rng.below(PIECES.len())]);
+        }
+        assert_eq!(
+            reference::is_secret_key(&key),
+            is_secret_key(&key),
+            "case {case}: secret"
+        );
+        assert_eq!(
+            reference::is_authorization_key(&key),
+            is_authorization_key(&key),
+            "case {case}: authorization"
+        );
+    }
+}
+
+/// Records of `piece` repeated to the multi-line input bound.
+fn record_of(piece: impl Fn(u64) -> String) -> String {
+    let mut text = String::new();
+    let mut index = 0;
+    while text.len() < MAX_MULTILINE_INPUT_BYTES - 8 * 1024 {
+        text.push_str(&piece(index));
+        index += 1;
+    }
+    text
+}
+
+/// Crafted worst cases for the assignment scanner at the multi-line input
+/// bound: long unbroken key-character runs, runs ending in a secret word
+/// before long whitespace, and escape-decoded assignments. When every offset
+/// rescanned the rest of its run, the worst of these took about 44 s in a
+/// release build. Each now takes tens of milliseconds there and well under
+/// a second unoptimized, so the bound holds in every build profile while a
+/// quadratic scan still exceeds it.
+#[test]
+fn crafted_assignment_scanner_worst_cases_redact_in_bounded_time() {
+    use std::time::{Duration, Instant};
+
+    let cases = [
+        (
+            "4 KiB runs between spaces",
+            record_of(|index| format!("{} ", synthetic_letters(4_000, index + 1))),
+        ),
+        (
+            "4 KiB runs between newlines",
+            record_of(|index| format!("{}\n", synthetic_letters(4_000, index + 1))),
+        ),
+        (
+            "1 KiB runs between spaces",
+            record_of(|index| format!("{} ", synthetic_letters(1_000, index + 1))),
+        ),
+        (
+            "secret-ending runs before whitespace",
+            record_of(|_| format!("{}_token{}", "a".repeat(2_000), " ".repeat(2_000))),
+        ),
+        (
+            "escape-decoded assignments",
+            record_of(|_| "{\\\"token\\\":\\\"x\\\"} ".to_owned()),
+        ),
+    ];
+    for (name, text) in &cases {
+        let started = Instant::now();
+        redact_multiline_full(text);
+        redact_multiline_bounded(text, MAX_INPUT_BYTES);
+        for field in 0..16 {
+            let start = field * MAX_INPUT_BYTES;
+            redact_sensitive_text(&text[start..start + MAX_INPUT_BYTES]);
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "{name}: {elapsed:?} for {} bytes",
+            text.len()
+        );
+    }
+}

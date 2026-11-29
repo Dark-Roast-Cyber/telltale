@@ -2208,9 +2208,10 @@ pub(crate) fn contains_credential_material(text: &str) -> bool {
 }
 
 fn contains_secret_assignment(text: &str) -> bool {
+    let mut scanner = AssignmentScanner::new(text);
     let mut offset = 0;
     while offset < text.len() {
-        if scan_secret_assignment(&text[offset..], true).is_some() {
+        if scanner.scan(offset, true).is_some() {
             return true;
         }
         let character = text[offset..]
@@ -2283,9 +2284,10 @@ fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
                     .as_ref()
                     .map_or(offset, |classified| classified.source_offset(offset))
         };
+        let mut scanner = AssignmentScanner::new(scanned);
         let mut offset = 0;
         while offset < scanned.len() {
-            if let Some(assignment) = scan_secret_assignment(&scanned[offset..], true) {
+            if let Some(assignment) = scanner.scan(offset, true) {
                 spans.push((source(offset), source(offset + assignment.end)));
                 offset += assignment.end;
             } else {
@@ -2347,14 +2349,13 @@ fn redact_assignments_outside_urls<E>(
         return redact_literal_assignments(text, allow_flags, charge);
     };
     let mut redacted = String::with_capacity(text.len());
+    let mut scanner = AssignmentScanner::new(&classified.text);
     let mut classified_offset = 0;
     let mut source_offset = 0;
 
     while classified_offset < classified.text.len() {
-        reserve_assignment_scan(&classified.text[classified_offset..], charge)?;
-        if let Some(assignment) =
-            scan_secret_assignment(&classified.text[classified_offset..], allow_flags)
-        {
+        scanner.reserve(classified_offset, charge)?;
+        if let Some(assignment) = scanner.scan(classified_offset, allow_flags) {
             let assignment_start = classified.source_offset(classified_offset);
             let assignment_end = classified.source_offset(classified_offset + assignment.end);
             redacted.push_str(&text[source_offset..assignment_start]);
@@ -2384,12 +2385,13 @@ fn redact_literal_assignments<E>(
     allow_flags: bool,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
+    let mut scanner = AssignmentScanner::new(text);
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;
 
     while offset < text.len() {
-        reserve_assignment_scan(&text[offset..], charge)?;
-        if let Some(assignment) = scan_secret_assignment(&text[offset..], allow_flags) {
+        scanner.reserve(offset, charge)?;
+        if let Some(assignment) = scanner.scan(offset, allow_flags) {
             let (_, replacement) = redact_assignment_value(
                 &text[offset..],
                 assignment.value_start,
@@ -2408,48 +2410,6 @@ fn redact_literal_assignments<E>(
     }
 
     Ok(redacted)
-}
-
-fn reserve_assignment_scan<E>(
-    text: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<(), E> {
-    if text.starts_with(['"', '\'']) {
-        let quote = text.as_bytes()[0];
-        for (index, byte) in text.bytes().enumerate().skip(1) {
-            charge(1)?;
-            // Match find_quote's existing lexical rules exactly, including its
-            // immediate preceding-backslash check and newline termination.
-            if matches!(byte, b'\n' | b'\r') {
-                return charge(index.saturating_mul(16));
-            }
-            if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
-                charge(index.saturating_mul(16))?;
-                if is_secret_key(&text[1..index]) {
-                    charge(text.len().saturating_mul(16))?;
-                }
-                return Ok(());
-            }
-        }
-        // A missing closing delimiter still visits the complete suffix.
-        return charge(text.len().saturating_mul(16));
-    }
-    let mut end: usize = 0;
-    for byte in text.bytes() {
-        charge(1)?;
-        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')) {
-            break;
-        }
-        end += 1;
-    }
-    // Covers rescanning the key, component classification/normalization and
-    // temporary key material. Malicious long tokens still incur quadratic work
-    // over successive suffix attempts and exhaust the same source budget.
-    charge(end.saturating_mul(16))?;
-    if end != 0 && is_secret_key(&text[..end]) {
-        charge(text.len().saturating_mul(16))?;
-    }
-    Ok(())
 }
 
 fn redact_classified_assignment(
@@ -2557,12 +2517,12 @@ impl DecodedAssignmentSyntax {
     }
 
     fn source_offset(&self, decoded_offset: usize) -> usize {
-        self.source_boundaries
-            .iter()
-            .find_map(|(offset, source_offset)| {
-                (*offset == decoded_offset).then_some(*source_offset)
-            })
-            .expect("decoded offset remains on a source character boundary")
+        // Boundaries are pushed in increasing decoded order.
+        let index = self
+            .source_boundaries
+            .binary_search_by_key(&decoded_offset, |(offset, _)| *offset)
+            .expect("decoded offset remains on a source character boundary");
+        self.source_boundaries[index].1
     }
 }
 
@@ -2621,45 +2581,169 @@ struct SecretAssignment {
     authorization: bool,
 }
 
-fn scan_secret_assignment(text: &str, allow_flags: bool) -> Option<SecretAssignment> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
-        return None;
+/// The assignment scanner over one text, tried at successive offsets. An
+/// unquoted key runs from the offset (after a `--` flag) to the end of the
+/// key-character run, so every offset in one run reads a key with the same
+/// end and the same text after it. The run is analysed once ([`KeySuffixes`])
+/// and the whitespace after it skipped once, which keeps a scan of every
+/// offset linear in the text instead of quadratic in each run's length.
+struct AssignmentScanner<'a> {
+    text: &'a str,
+    run: Option<KeyRun>,
+}
+
+/// The cached unquoted key-character run `origin..end`.
+struct KeyRun {
+    keys: KeySuffixes,
+    /// The end of the whitespace after the run, once a key needed it.
+    gap_end: Option<usize>,
+}
+
+impl<'a> AssignmentScanner<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, run: None }
     }
 
-    let mut cursor = 0;
-    let (key_start, key_end, flag) = if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
-        let key_start = 1;
-        let key_end = find_quote(text, key_start, quote)?;
-        cursor = key_end + 1;
-        (key_start, key_end, false)
-    } else {
+    /// The assignment that starts at `offset`, in offsets of `text[offset..]`.
+    fn scan(&mut self, offset: usize, allow_flags: bool) -> Option<SecretAssignment> {
+        let text = &self.text[offset..];
+        let bytes = text.as_bytes();
+        if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
+            let key_end = find_quote(text, 1, quote)?;
+            let key = &text[1..key_end];
+            if key.is_empty() || !is_secret_key(key) {
+                return None;
+            }
+            let mut cursor = key_end + 1;
+            skip_assignment_whitespace(text, &mut cursor);
+            return finish_assignment(
+                text,
+                key_end + 1,
+                cursor,
+                false,
+                allow_flags,
+                is_authorization_key(key),
+            );
+        }
         let flag = text.starts_with("--");
-        if flag {
-            cursor += 2;
+        let key_start = offset + if flag { 2 } else { 0 };
+        let whole = self.text;
+        let run = self.run_at(key_start)?;
+        if !run.keys.is_secret_from(key_start) {
+            return None;
         }
-        let key_start = cursor;
-        while bytes
-            .get(cursor)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'.' | b'-'))
-        {
-            cursor += 1;
-        }
-        (key_start, cursor, flag)
-    };
-    let key = &text[key_start..key_end];
-    if key.is_empty() || !is_secret_key(key) {
-        return None;
+        let authorization = run.keys.is_authorization_from(key_start);
+        let key_end = run.keys.end;
+        let gap_end = *run.gap_end.get_or_insert_with(|| {
+            let mut cursor = key_end;
+            skip_assignment_whitespace(whole, &mut cursor);
+            cursor
+        });
+        finish_assignment(
+            text,
+            key_end - offset,
+            gap_end - offset,
+            flag,
+            allow_flags,
+            authorization,
+        )
     }
 
-    let whitespace_start = cursor;
-    skip_assignment_whitespace(text, &mut cursor);
-    let authorization = is_authorization_key(key);
-    let has_separator = matches!(bytes.get(cursor), Some(b'=' | b':'));
+    /// Reserve the work a scan at `offset` is charged for: one visit per byte
+    /// of the key it reads (and the byte that stops it), sixteen per key byte
+    /// for classification, and sixteen per remaining byte once the key is
+    /// secret. Charges are a conservative model, the same for a run analysed
+    /// once as for one rescanned at every offset.
+    fn reserve<E>(
+        &mut self,
+        offset: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let text = &self.text[offset..];
+        if text.starts_with(['"', '\'']) {
+            let quote = text.as_bytes()[0];
+            for (index, byte) in text.bytes().enumerate().skip(1) {
+                charge(1)?;
+                // Match find_quote's existing lexical rules exactly, including its
+                // immediate preceding-backslash check and newline termination.
+                if matches!(byte, b'\n' | b'\r') {
+                    return charge(index.saturating_mul(16));
+                }
+                if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
+                    charge(index.saturating_mul(16))?;
+                    if is_secret_key(&text[1..index]) {
+                        charge(text.len().saturating_mul(16))?;
+                    }
+                    return Ok(());
+                }
+            }
+            // A missing closing delimiter still visits the complete suffix.
+            return charge(text.len().saturating_mul(16));
+        }
+        let (end, secret) = self.run_at(offset).map_or((0, false), |run| {
+            (run.keys.end - offset, run.keys.is_secret_from(offset))
+        });
+        let visited = if end < text.len() { end + 1 } else { end };
+        if visited != 0 {
+            charge(visited)?;
+        }
+        // Covers rescanning the key, component classification/normalization and
+        // temporary key material, as if every suffix attempt reread its run:
+        // malicious long tokens are still charged quadratically and exhaust
+        // the same source budget, though the scanner reads each run once.
+        charge(end.saturating_mul(16))?;
+        if secret {
+            charge(text.len().saturating_mul(16))?;
+        }
+        Ok(())
+    }
+
+    /// The key-character run from `start`, analysed from the earliest offset
+    /// of it asked for; `None` when no key character is at `start`.
+    fn run_at(&mut self, start: usize) -> Option<&mut KeyRun> {
+        let cached = self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.keys.origin <= start && start < run.keys.end);
+        if !cached {
+            let bytes = self.text.as_bytes();
+            let end = start
+                + bytes[start..]
+                    .iter()
+                    .take_while(|byte| is_key_byte(**byte))
+                    .count();
+            if end == start {
+                return None;
+            }
+            self.run = Some(KeyRun {
+                keys: KeySuffixes::new(self.text, start, end),
+                gap_end: None,
+            });
+        }
+        self.run.as_mut()
+    }
+}
+
+fn is_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
+}
+
+/// The scan after a secret key: `key_end` is where the key (and its closing
+/// quote) ends and `cursor` where the whitespace after it ends, both in
+/// offsets of `text`.
+fn finish_assignment(
+    text: &str,
+    key_end: usize,
+    mut cursor: usize,
+    flag: bool,
+    allow_flags: bool,
+    authorization: bool,
+) -> Option<SecretAssignment> {
+    let has_separator = matches!(text.as_bytes().get(cursor), Some(b'=' | b':'));
     if has_separator {
         cursor += 1;
         skip_assignment_whitespace(text, &mut cursor);
-    } else if !flag || !allow_flags || cursor == whitespace_start {
+    } else if !flag || !allow_flags || cursor == key_end {
         return None;
     }
 
@@ -2699,47 +2783,154 @@ const SECRET_KEY_WORDS: [&str; 15] = [
     "key",
 ];
 
+const AUTHORIZATION_KEY_WORDS: [&str; 3] = ["authorization", "auth", "bearer"];
+
+/// The longest word a key's parts are compared with.
+const MAX_SECRET_KEY_WORD_BYTES: usize = {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < SECRET_KEY_WORDS.len() {
+        if SECRET_KEY_WORDS[index].len() > longest {
+            longest = SECRET_KEY_WORDS[index].len();
+        }
+        index += 1;
+    }
+    longest
+};
+
+/// A key is secret when its letters and digits, lowercased, form a secret
+/// word, or its last part does. Parts are the runs of ASCII letters and
+/// digits, split again where an uppercase letter follows a lowercase one.
 fn is_secret_key(key: &str) -> bool {
-    let parts = secret_key_parts(key);
-    let compact = parts.join("");
-    SECRET_KEY_WORDS.contains(&compact.as_str())
-        || parts
-            .last()
-            .is_some_and(|part| SECRET_KEY_WORDS.contains(&part.as_str()))
+    KeySuffixes::new(key, 0, key.len()).is_secret_from(0)
 }
 
-fn secret_key_parts(key: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut previous_was_lowercase = false;
-
-    for character in key.chars() {
-        if !character.is_ascii_alphanumeric() {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-            previous_was_lowercase = false;
-            continue;
-        }
-        if character.is_ascii_uppercase() && previous_was_lowercase && !current.is_empty() {
-            parts.push(std::mem::take(&mut current));
-        }
-        current.push(character.to_ascii_lowercase());
-        previous_was_lowercase = character.is_ascii_lowercase();
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
-}
-
+/// Whether a key's letters and digits, lowercased, name an authorization
+/// header, whose value runs to the end of its line.
 fn is_authorization_key(key: &str) -> bool {
-    let normalized = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    matches!(normalized.as_str(), "authorization" | "auth" | "bearer")
+    KeySuffixes::new(key, 0, key.len()).is_authorization_from(0)
+}
+
+/// The key classification of every suffix `text[from..end]` with
+/// `origin <= from <= end`, from one pass over `text[origin..end]`.
+///
+/// A part boundary inside a suffix depends only on the byte before it (a
+/// separator, or a lowercase letter before an uppercase one), never on where
+/// the suffix starts, so a suffix's parts are the whole text's parts after
+/// `from`, the first one cut at `from`. Its last part is therefore the
+/// whole text's last part when `from` is at or before that part's start, and
+/// the rest of that part otherwise. Its letters and digits are the whole
+/// text's after `from`, and only a suffix with at most
+/// [`MAX_SECRET_KEY_WORD_BYTES`] of them can spell a word, so the last few
+/// are enough. Bytes outside ASCII act as separators, as their characters do.
+struct KeySuffixes {
+    origin: usize,
+    end: usize,
+    /// Where the last part of `text[origin..end]` starts and ends.
+    last_part: Option<(usize, usize)>,
+    /// The last letters and digits of `text[origin..end]`, lowercased, with
+    /// their offsets, latest last: one more than a word holds, which tells
+    /// a longer suffix apart. The last part's end lies among them.
+    tail: [(usize, u8); MAX_SECRET_KEY_WORD_BYTES + 1],
+    tail_len: usize,
+}
+
+impl KeySuffixes {
+    fn new(text: &str, origin: usize, end: usize) -> Self {
+        let bytes = text.as_bytes();
+        let mut part_start = None;
+        let mut last_part = None;
+        let mut previous_was_lowercase = false;
+        for (index, byte) in bytes.iter().enumerate().take(end).skip(origin) {
+            if !byte.is_ascii_alphanumeric() {
+                if let Some(start) = part_start.take() {
+                    last_part = Some((start, index));
+                }
+                previous_was_lowercase = false;
+                continue;
+            }
+            if byte.is_ascii_uppercase()
+                && previous_was_lowercase
+                && let Some(start) = part_start.replace(index)
+            {
+                last_part = Some((start, index));
+            }
+            part_start.get_or_insert(index);
+            previous_was_lowercase = byte.is_ascii_lowercase();
+        }
+        if let Some(start) = part_start {
+            last_part = Some((start, end));
+        }
+
+        let mut tail = [(0, 0); MAX_SECRET_KEY_WORD_BYTES + 1];
+        let mut tail_len = 0;
+        for index in (origin..end).rev() {
+            if tail_len == tail.len() {
+                break;
+            }
+            if bytes[index].is_ascii_alphanumeric() {
+                tail_len += 1;
+                tail[tail.len() - tail_len] = (index, bytes[index].to_ascii_lowercase());
+            }
+        }
+        let unused = tail.len() - tail_len;
+        tail.rotate_left(unused);
+        Self {
+            origin,
+            end,
+            last_part,
+            tail,
+            tail_len,
+        }
+    }
+
+    fn is_secret_from(&self, from: usize) -> bool {
+        self.letters_and_digits_spell(from, &SECRET_KEY_WORDS)
+            || self.last_part_spells(from, &SECRET_KEY_WORDS)
+    }
+
+    fn is_authorization_from(&self, from: usize) -> bool {
+        self.letters_and_digits_spell(from, &AUTHORIZATION_KEY_WORDS)
+    }
+
+    /// Whether the lowercased letters and digits of `text[from..end]` are
+    /// one of `words`.
+    fn letters_and_digits_spell(&self, from: usize, words: &[&str]) -> bool {
+        debug_assert!(self.origin <= from && from <= self.end);
+        let tail = &self.tail[..self.tail_len];
+        let suffix = &tail[tail.partition_point(|(offset, _)| *offset < from)..];
+        suffix.len() <= MAX_SECRET_KEY_WORD_BYTES
+            && words.iter().any(|word| {
+                word.len() == suffix.len()
+                    && word
+                        .bytes()
+                        .zip(suffix)
+                        .all(|(letter, (_, byte))| letter == *byte)
+            })
+    }
+
+    /// Whether the lowercased last part of `text[from..end]` is one of
+    /// `words`. Every byte of a part is a letter or digit, so a part short
+    /// enough to be a word lies within `tail`.
+    fn last_part_spells(&self, from: usize, words: &[&str]) -> bool {
+        let Some((start, end)) = self.last_part else {
+            return false;
+        };
+        let start = from.max(start);
+        if start >= end || end - start > MAX_SECRET_KEY_WORD_BYTES {
+            return false;
+        }
+        let tail = &self.tail[..self.tail_len];
+        let part = &tail[tail.len() - (end - start)..];
+        debug_assert_eq!(part.first().map(|(offset, _)| *offset), Some(start));
+        words.iter().any(|word| {
+            word.len() == part.len()
+                && word
+                    .bytes()
+                    .zip(part)
+                    .all(|(letter, (_, byte))| letter == *byte)
+        })
+    }
 }
 
 fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) -> (usize, String) {
