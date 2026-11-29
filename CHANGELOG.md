@@ -19,6 +19,8 @@
   correlated tool request and result, and `type: system` records no longer
   reject the session file.
 
+- Codex: an empty `CODEX_HOME` is treated as unset.
+
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
   raw paths or record text. `telltale hooks check --json` returns the same
