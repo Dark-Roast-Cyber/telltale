@@ -3,8 +3,8 @@
 use std::fs;
 
 use telltale_core::{
-    ClientId, Pipeline, SessionRecordContent, SessionRecordKind, SessionRecordOptions, Source,
-    SourceKind,
+    ClientId, Pipeline, SessionRecordContent, SessionRecordKind, SessionRecordOptions,
+    SessionRecordText, Source, SourceKind,
 };
 
 #[test]
@@ -64,4 +64,37 @@ fn external_consumer_reads_redacted_records_with_cursor_resume() {
     );
     assert!(!page2.records()[0].text().contains("HIDDEN_BY_DEFAULT"));
     assert!(!page2.has_more());
+}
+
+#[test]
+fn external_consumer_reads_a_full_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join(".claude/projects/synthetic");
+    fs::create_dir_all(&projects).unwrap();
+    let path = projects.join("session.jsonl");
+    let prompt = format!(
+        "{} then token ghp_Zq3Wt9LmP2kR7vX4nB8cY1dF6hJ0sA5uE3iO and the end",
+        "a long synthetic prompt line\n".repeat(400)
+    );
+    let line = serde_json::json!({"type":"user","sessionId":"embed-sess","uuid":"u1","timestamp":"2026-11-20T10:00:00Z","message":{"role":"user","content":prompt}});
+    fs::write(&path, format!("{line}\n")).unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".to_owned(),
+        kind: SourceKind::Jsonl,
+        path,
+    };
+
+    let mut options = SessionRecordOptions::full_transcript();
+    options.root = Some(dir.path().to_path_buf());
+    assert_eq!(options.text, SessionRecordText::Full);
+    let page = Pipeline::builder()
+        .build()
+        .unwrap()
+        .read_session_records(&source, &options)
+        .unwrap();
+    let record = &page.records()[0];
+    assert!(!record.truncated());
+    assert!(record.text().len() > 8 * 1024);
+    assert!(record.text().ends_with("[redacted-secret] and the end"));
 }
