@@ -27,7 +27,8 @@ exact development build.
 
 ## What it does
 
-- **Scan and watch.** Analyze supported session stores once or continuously.
+- **Scan and [watch](docs/install.md#optional-watch-mode).** Analyze supported
+  session stores once or continuously.
   The [source validation matrix](docs/source-validation-matrix.md) shows
   fixture coverage, live validation, and known gaps for each store.
 - **Inspect and forward.** Review [Event 3.0](schemas/event.schema.json) JSONL
