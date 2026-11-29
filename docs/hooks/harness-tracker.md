@@ -160,6 +160,7 @@ Work that serves several harnesses.
 | Bounded Hooks telemetry lines | done | [Strict readback](adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback); writer and reader share the 16 MiB limit |
 | Hooks record rotation and feed | done | [Incremental readback](adr/0005-telemetry-envelope.md#addendum-2026-11-26-size-rotation-and-incremental-readback); synthetic Linux coverage includes torn-tail recovery, Recent checkpoints, FIFO and hard-link refusal |
 | Hooks operator status | done | [Status commands and schema](README.md#hooks-status); read-only inventory, explicit `not_inspected` for TOML, and bounded telemetry summary |
+| Windows evaluator transport | wip | [Named-pipe transport](adr/0003-process-model.md#addendum-2026-11-29-windows-named-pipe-transport); Windows CI with real pipes and the real binary; no Windows latency figures or harness runs |
 | Real-model runs for Copilot CLI and Codex CLI | todo | Scripted-model evidence exists |
 | OpenCode v2 forwarding plugin | done | [Request-only pilot](harnesses/opencode.md#v2-pilot-design); no settlement, service qualification or Kilo compatibility claim |
 | Shared reader for Claude-shaped payloads | wip | `harnesses/payload.rs` holds what adapters share today |
@@ -643,3 +644,4 @@ harness's entry.
 - 2026-11-27: Hooks record arrays are bounded at 1024 items in the schema and the strict reader; the writer replaces a record over the bound with `telemetry_record_too_large`. Synthetic tests only; no harness stages changed.
 - 2026-11-29: on Windows, Hooks state, journal and telemetry directories it creates, and the scratch directory used when no state directory resolves, get an owner-only ACL (previously inherited; the scratch directory was refused). Windows unit tests use real ACLs; no harness run on Windows and no harness stages changed.
 - 2026-11-29: the Windows Hooks directory ACL also grants `SYSTEM` and `Administrators`, as root can read `0700` on Unix, so a forwarder running as `SYSTEM` can read telemetry. Synthetic Windows unit tests; no harness stages changed.
+- 2026-11-29: the long-lived evaluator runs on Windows over a named pipe with the Unix socket's protocol, limits and fallback; user-only pipe ACL, first-instance creation, client and server identity per connection. Windows CI unit and binary tests only; no Windows latency figures, no harness run on Windows and no harness stages changed.

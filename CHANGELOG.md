@@ -6,6 +6,16 @@
 
 ## Unreleased
 
+- Hooks: the long-lived evaluator runs on Windows over a named pipe, with
+  the same protocol, limits, deadlines and in-process fallback as the Unix
+  socket, replacing `evaluator_unsupported_platform` there. The pipe is
+  created as its first instance, refuses remote clients and admits only the
+  user; the server checks each client's user, and the client checks the
+  pipe's owner and ACL and the server's user before it sends anything.
+  Autostart inherits no handles. The Windows executable identity in the
+  evaluator fingerprint now includes the file index. Tested on Windows CI
+  with real pipes and the binary; no Windows latency figures or harness runs.
+
 - `scripts/telltale-launch-agent` installs, removes and reports a macOS user
   LaunchAgent that runs the same 5-minute scan as the Linux timer, using
   `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`

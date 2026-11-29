@@ -99,3 +99,66 @@ what the harness was told. Where the client wait is below an evaluation's real
 cost, calls fall back to in-process evaluation. That costs time, and under load the
 time can reach the hook's `timeout`, where a killed hook leaves no record and the
 call runs.
+
+## Addendum 2026-11-29: Windows named-pipe transport
+
+Windows had no evaluator: every evaluated hook built the pipeline in-process.
+It now has the same evaluator over a named pipe. Protocol v2, the limits
+(frame bound, 5 s server read deadline, 32 connections then `busy`, 500 ms
+connect, 100 ms probe), the deadlines, the fingerprint retirement, the panic
+retirement and the in-process fallback are shared code
+(`evaluator/protocol.rs`, `evaluator/daemon.rs`); `evaluator/unix.rs` and
+`evaluator/windows.rs` keep only the transport.
+
+The Unix checks have these Windows counterparts:
+
+- **Name.** `\\.\pipe\telltale-hooks-<digest>`, a SHA-256 over the user's
+  SID and the configured endpoint path (`<state_dir>\evaluator.sock` unless
+  `hooks.evaluator.socket` names another). No file is created at that path.
+  The name is not secret; the checks below keep other users out.
+- **Single instance.** The first instance is created with
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, so the evaluator never joins a pipe it did
+  not create. A name held by this user's live evaluator is reported as
+  already running; held by anything else, binding fails. Every later
+  instance must verify as private too.
+- **Pipe ACL.** The user as owner and a protected DACL with one entry: read
+  and write for the user. Unlike owner-only storage, no `SYSTEM` or
+  `Administrators` entry: a pipe holds nothing a forwarder reads, and an
+  entry would only let another identity send payloads the server refuses.
+  `PIPE_REJECT_REMOTE_CLIENTS` refuses network clients.
+- **Client identity** (the server's `peer_uid`). Per connection, the server
+  impersonates the client at identification level and compares the token's
+  user with its own. Windows allows that only after a read, so the server
+  reads the first request byte first and keeps it. It does not use the
+  client's process ID, which a client can set.
+- **Server identity** (the client's `trusted` and `peer_uid`). Before
+  sending anything, the client requires the pipe to be owned by the user and
+  to grant no one else, and the server process (`GetNamedPipeServerProcessId`)
+  to run as the user. It opens the pipe with `SECURITY_SQOS_PRESENT |
+  SECURITY_IDENTIFICATION`, so a server can identify the hook but not act as
+  it.
+- **Deadlines.** Reads, writes and the wait for a client are overlapped
+  I/O with a deadline; on expiry they are cancelled with `CancelIoEx` and
+  waited for before their buffers go. Connecting waits for a free instance
+  only up to the connect timeout.
+- **Autostart.** `CreateProcessW` with no handle inheritance and no standard
+  handles, detached from the console, in a new process group, broken away
+  from the hook's job where the job allows it, and in the executable's
+  directory. It holds neither the harness's pipes nor the project
+  directory open.
+
+Differences that remain: nothing can remove or replace the pipe while the
+evaluator runs, so it is orphaned only when its state directory goes; a
+terminated evaluator leaves its pid file; and because it does not run in the
+hook's working directory, relative paths in settings resolve elsewhere and
+such hooks evaluate in-process. Where the hook and the evaluator differ in
+elevation, the hook may be unable to open the pipe or read the server's
+token; it then treats the evaluator as untrusted and evaluates in-process
+until that evaluator exits idle. The Windows executable identity in the
+fingerprint now includes the volume serial number and file index, so a
+replaced binary with the same size and modification time does not share an
+evaluator.
+
+Evidence: Windows CI unit tests against real pipes and binary tests through
+`telltale hooks serve` and autostart. There are no Windows latency figures
+and no real harness run on Windows yet.
