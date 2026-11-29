@@ -35,7 +35,7 @@ supported**) and its evidence:
 | [Sinks](telemetry-output.md#delivery-guarantees): JSONL, Splunk HEC, Elastic | Supported. CI: `Test`. Host: not verified | Supported. CI: macOS lane. Host: v0.7.3 JSONL emission and rotation passed; JSONL and Elastic bulk export failed schema checks for credential rules, fixed in v0.7.4 ([record](release-verification-v0.7.3.md#remaining-export-issue)) | Supported. CI: `Windows tests`. Host: not verified. No parent-directory flush: JSONL relies on flushed handles and write-through renames |
 | [Durable outbox and private storage](telemetry-output.md#durable-storage-boundaries) | Supported: parent `0700`, database `0600`. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Partial: enabled on `main` with an access control list granting the user, `SYSTEM` and `Administrators`. Published 0.7.x refuses durable delivery on Windows. CI: `Windows tests`, synthetic unit and CLI tests only. Host: not verified |
 | [Hooks](hooks/README.md), per harness | See [Hooks by harness](#hooks-by-harness) | See [Hooks by harness](#hooks-by-harness) | See [Hooks by harness](#hooks-by-harness) |
-| [Long-lived Hooks evaluator](hooks/architecture.md#platforms) | Supported: Unix socket, autostarted. CI: `Test`. Host: Codex CLI 0.166.0 deny served by the autostarted evaluator, 2026-11-04 ([report](hooks/e2e/2026-11-04-codex-cli-0.166.0.md)) | Supported: Unix socket. CI: macOS lane. Host: not verified | Not supported: every hook evaluates in-process |
+| [Long-lived Hooks evaluator](hooks/architecture.md#platforms) | Supported: Unix socket, autostarted. CI: `Test`. Host: Codex CLI 0.166.0 deny served by the autostarted evaluator, 2026-11-04 ([report](hooks/e2e/2026-11-04-codex-cli-0.166.0.md)) | Supported: Unix socket. CI: macOS lane. Host: not verified | Supported: named pipe, autostarted, open only to the same user at no lower integrity. CI: `Windows tests` (real-pipe unit tests and binary tests, including Low-integrity and restricted-token evaluators that hooks refuse). Host: not verified |
 | [Hooks state protection](security/hooks-threat-model.md) | Supported: state, journal and telemetry directories `0700`; runtime files opened as regular files only. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Partial: directories get an access control list granting the user, `SYSTEM` and `Administrators`; reparse points are not followed. CI: `Windows tests` against real access control lists in an elevated session; non-elevated paths are untested. Host: not verified |
 | System config root | Supported: `/etc/telltale`. Documented only | Supported: `/etc/telltale`. Documented only | Supported on `main`: [`%ProgramData%\telltale`](install.md#windows-system-config-root), read only when owned and writable only by Administrators, SYSTEM or TrustedInstaller. CI: tested against real access control lists in the Windows lanes. Host: not verified |
 | [MCP inventory](mcp-tool-inventory.md) | Supported: fixed paths under the scan root. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Reads the same root-relative paths. CI: `Windows tests`. Whether harnesses keep their MCP config there on Windows: not verified |
@@ -57,10 +57,12 @@ models, on development builds.
 
 ## Known gaps
 
-- **Windows Hooks evaluator:** Windows has none. Every hook evaluates
-  in-process, paying the pipeline build (about 0.6 s) on each evaluated event.
-  Verdicts are unchanged and do not fail open
-  ([architecture](hooks/architecture.md#platforms)).
+- **Windows Hooks evaluator:** the named-pipe transport is CI-tested only:
+  no latency figures or harness runs on a Windows host. A same-user
+  restricted process at the same integrity level is refused only by the
+  server-process check
+  ([threat model](security/hooks-threat-model.md)). Any failure still
+  evaluates in-process ([architecture](hooks/architecture.md#platforms)).
 - **OpenCode Hooks plugin on Windows:** the plugin starts its `telltale` child
   detached only on Unix, and on timeout it kills only the direct child, not
   its process tree. Windows subtree cleanup is not qualified
