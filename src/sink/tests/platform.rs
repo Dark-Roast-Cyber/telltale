@@ -21,7 +21,7 @@ fn health_event() -> crate::event::Event {
 }
 
 /// A directory another user could read, on every platform: `0755` on Unix,
-/// the temporary directory's inherited ACL on Windows.
+/// a `Users` read grant on Windows.
 fn shared_directory(path: &std::path::Path) {
     std::fs::create_dir(path).expect("shared directory");
     #[cfg(unix)]
@@ -29,6 +29,18 @@ fn shared_directory(path: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
             .expect("shared mode");
+    }
+    #[cfg(windows)]
+    {
+        // A folder in the user profile inherits only the user, SYSTEM and
+        // Administrators, which owner-only accepts; grant Users as a folder
+        // elsewhere typically inherits.
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .expect("run icacls");
+        assert!(output.status.success(), "{output:?}");
     }
 }
 

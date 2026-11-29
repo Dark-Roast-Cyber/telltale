@@ -49,26 +49,49 @@ mod windows {
         validate_outbox_path_without_activation(&path).expect("validate");
     }
 
-    /// A parent made the usual way inherits a shared ACL (and, elevated, an
-    /// Administrators owner): every entry point refuses it and nothing is
-    /// created in it.
+    /// A parent that grants another principal access (here `Users`, which a
+    /// folder outside the user profile typically inherits) is refused by every
+    /// entry point and nothing is created in it.
     #[test]
-    fn an_inheriting_outbox_parent_is_refused_before_any_artifact() {
+    fn a_shared_outbox_parent_is_refused_before_any_artifact() {
         let temp = tempdir().unwrap();
         let parent = temp.path().join("shared-outbox");
         fs::create_dir(&parent).unwrap();
+        icacls(&parent, &["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]);
         let path = parent.join("outbox.sqlite");
 
         let error = Outbox::open(&path).expect_err("shared parent");
         let message = storage_message(error.as_ref());
         assert!(
-            message.contains("outbox parent permissions are too broad")
+            message.contains("outbox parent permissions are too broad or not writable")
                 || message.contains("outbox parent is not owned by the effective user"),
             "{message}"
         );
         assert!(acquire_admission_lock(&path).is_err());
         assert!(validate_outbox_path_without_activation(&path).is_err());
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    }
+
+    /// A private parent the user cannot add files to is "not writable", with
+    /// the Unix message, before SQLite is reached.
+    #[test]
+    fn an_unwritable_outbox_parent_is_refused_with_the_unix_message() {
+        let temp = tempdir().unwrap();
+        let parent = temp.path().join("private-outbox");
+        create_owner_only_dir_all(&parent).unwrap();
+        let user = telltale_core::windows_security::Sid::current_user().unwrap();
+        icacls(&parent, &["/deny", &format!("*{user}:(AD,WD)")]);
+        let path = parent.join("outbox.sqlite");
+
+        let error = Outbox::open(&path).expect_err("unwritable parent");
+        let message = storage_message(error.as_ref());
+        assert!(
+            message.contains("outbox parent permissions are too broad or not writable"),
+            "{message}"
+        );
+        assert!(validate_outbox_path_without_activation(&path).is_err());
+        icacls(&parent, &["/remove:d", &format!("*{user}")]);
+        drop(Outbox::open(&path).expect("writable again"));
     }
 
     /// A database that is a second name of another file, readable by others,

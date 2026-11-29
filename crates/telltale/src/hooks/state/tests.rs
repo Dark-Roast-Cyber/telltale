@@ -250,8 +250,18 @@ fn the_scratch_dir_is_owner_only_and_removed_on_unix() {
 fn private_dirs_are_owner_only_on_windows() {
     use crate::windows_security::{Untrusted, owner_only};
     let temp = tempfile::tempdir().unwrap();
+    // An existing parent that grants Users read access stays as it is.
+    let granted = std::process::Command::new("icacls")
+        .arg(temp.path())
+        .args(["/grant", "*S-1-5-32-545:(RX)"])
+        .output()
+        .unwrap();
+    assert!(granted.status.success(), "{granted:?}");
     let before = owner_only(temp.path()).unwrap();
-    assert!(before.is_err(), "the test's parent inherits a shared ACL");
+    assert!(
+        matches!(&before, Err(Untrusted::Granted(_) | Untrusted::Owner)),
+        "{before:?}"
+    );
     let state = temp.path().join("hooks");
     let session = SessionHandle::open(&state, "claude-code", "s1").unwrap();
     session.save().unwrap();

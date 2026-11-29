@@ -443,9 +443,11 @@ fn path_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Create a missing outbox parent owner-only (`0700` on Unix; on Windows an
-/// owner-only ACL that SQLite's journal and the admission sidecar inherit),
-/// then verify it whether or not it was just created.
+/// Create a missing outbox parent private to the user (`0700` on Unix; on
+/// Windows owned by the user with a protected ACL granting full control to
+/// the user, `SYSTEM` and `Administrators`, which SQLite's journal and the
+/// admission sidecar inherit), then verify it whether or not it was just
+/// created.
 fn ensure_private_parent(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let existed = match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -578,16 +580,27 @@ fn create_private_database(_path: &Path) -> Result<(), Box<dyn std::error::Error
 const UNSUPPORTED_PLATFORM: &str = "outbox private storage is not supported on this platform";
 
 /// The Windows form of the Unix owner, mode and link checks above, with the
-/// same messages. A principal's SID is never put in the message.
+/// same messages: a parent the user cannot list, add to and traverse is "not
+/// writable", as a parent without `0700` is on Unix. A database the user
+/// cannot read and write is refused too (Unix leaves that to SQLite). A
+/// principal's SID is never put in the message.
 #[cfg(windows)]
 fn validate_windows_owner_only(path: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
     use telltale_core::windows_security::{Untrusted, owner_only};
+    let parent = name == "outbox parent";
     let reason = match owner_only(path)? {
         Ok(()) => return Ok(()),
-        Err(Untrusted::Link) if name == "outbox parent" => "is not a private directory",
+        Err(Untrusted::Link) if parent => "is not a private directory",
         Err(Untrusted::Link) => "is not a regular file",
         Err(Untrusted::Owner) => "is not owned by the effective user",
         Err(Untrusted::HardLinked) => "hard links are not allowed",
+        Err(
+            Untrusted::Granted(_)
+            | Untrusted::NullDacl
+            | Untrusted::UnknownAce(_)
+            | Untrusted::NotWritable,
+        ) if parent => "permissions are too broad or not writable",
+        Err(Untrusted::NotWritable) => "is not writable by the effective user",
         Err(Untrusted::Granted(_) | Untrusted::NullDacl | Untrusted::UnknownAce(_)) => {
             "permissions are too broad"
         }

@@ -4,18 +4,22 @@
 //! Two policies share one reader of owners and access control lists:
 //!
 //! - **Owner-only** private storage, the Windows form of a `0700` directory
-//!   or `0600` file. Objects are created with the current user as owner and a
-//!   protected DACL that grants only that user (inherited by everything later
-//!   created in a directory), and they verify only while the owner is the
-//!   current user, no other principal is granted any access, directly or
-//!   through an inheritable entry, and a file has no other hard link. Used by
-//!   the durable outbox and Hooks state.
+//!   or `0600` file as experienced on Unix, where root can always read.
+//!   Objects are created with the current user as owner and a protected DACL
+//!   granting full control to that user, `SYSTEM` and `Administrators`
+//!   (inherited by everything later created in a directory). They verify only
+//!   while the owner is the current user, the user's own entries grant it
+//!   read and write (list, add and traverse on a directory), no principal
+//!   other than those three is granted any access, directly or through an
+//!   inheritable entry, and a file has no other hard link. Used by the
+//!   durable outbox and Hooks state.
 //! - **Administrator-only**: owned by, and writable only by, Administrators,
 //!   SYSTEM or TrustedInstaller, as for the system config root.
 //!
 //! Every check opens the object itself, never a link's target, and refuses a
-//! symbolic link or junction. Deny entries are ignored, so a check never
-//! trusts more than the allow entries grant. An object whose protection cannot
+//! symbolic link or junction. Deny entries never make an object trusted: they
+//! are ignored when looking for other principals, and only count against the
+//! current user's own read and write rights. An object whose protection cannot
 //! be read is an error, never a pass. Messages name SIDs, never account names.
 //!
 //! Like Unix modes, these checks do not stop the same user, or an
@@ -50,9 +54,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+/// `BUILTIN\Administrators`. Owner-only storage grants it, as root can read
+/// a `0700` directory on Unix; an administrator can take ownership anyway.
 const ADMINISTRATORS: &str = "S-1-5-32-544";
+/// `NT AUTHORITY\SYSTEM`, granted by owner-only storage so a service such as
+/// a log forwarder running as `SYSTEM` can read it.
 const SYSTEM: &str = "S-1-5-18";
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+/// Groups every authenticated token holds, the current user's included.
+const EVERYONE: &str = "S-1-1-0";
+const AUTHENTICATED_USERS: &str = "S-1-5-11";
 /// Stands for the object's owner, which every policy verifies first.
 const OWNER_RIGHTS: &str = "S-1-3-4";
 /// On an entry that applies to the object it matches no one; inherited, it
@@ -71,6 +82,12 @@ const WRITE_RIGHTS: u32 = 0x0000_0002 // FILE_WRITE_DATA, FILE_ADD_FILE
     | 0x0008_0000 // WRITE_OWNER
     | 0x1000_0000 // GENERIC_ALL
     | 0x4000_0000; // GENERIC_WRITE
+
+/// What the current user's own entries must grant on a directory (as `rwx`):
+/// list, add files, add subdirectories and traverse.
+const OWNER_DIRECTORY_RIGHTS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0020;
+/// ...and on a file (as `rw`): read, write and append data.
+const OWNER_FILE_RIGHTS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
 
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 const ACCESS_DENIED_ACE_TYPE: u8 = 1;
@@ -170,6 +187,8 @@ pub enum Untrusted {
     UnknownAce(u8),
     /// A file with more than one name.
     HardLinked,
+    /// The current user's own entries do not grant it read and write.
+    NotWritable,
 }
 
 impl std::fmt::Display for Untrusted {
@@ -181,6 +200,7 @@ impl std::fmt::Display for Untrusted {
             Self::Granted(sid) => write!(f, "grants access to {sid}"),
             Self::UnknownAce(kind) => write!(f, "has an access entry of unsupported type {kind}"),
             Self::HardLinked => f.write_str("has more than one hard link"),
+            Self::NotWritable => f.write_str("is not readable and writable by its owner"),
         }
     }
 }
@@ -197,17 +217,33 @@ struct Policy {
     inherit_only_counts: bool,
     /// Whether a file must have exactly one name.
     single_link: bool,
+    /// Principals whose own entries must grant read and write; empty when
+    /// the policy does not ask.
+    writers: Vec<Sid>,
+    /// Principals whose deny entries take those rights away: the writers and
+    /// the groups every authenticated token holds.
+    deniable: Vec<Sid>,
 }
 
 impl Policy {
     fn owner_only() -> io::Result<Self> {
         let user = Sid::current_user()?;
+        let owner_rights = Sid::parse(OWNER_RIGHTS)?;
         Ok(Self {
             grantees: vec![
                 user.clone(),
-                Sid::parse(OWNER_RIGHTS)?,
+                owner_rights.clone(),
                 Sid::parse(CREATOR_OWNER)?,
+                Sid::parse(SYSTEM)?,
+                Sid::parse(ADMINISTRATORS)?,
             ],
+            deniable: vec![
+                user.clone(),
+                owner_rights.clone(),
+                Sid::parse(EVERYONE)?,
+                Sid::parse(AUTHENTICATED_USERS)?,
+            ],
+            writers: vec![user.clone(), owner_rights],
             owners: vec![user],
             rights: u32::MAX,
             inherit_only_counts: true,
@@ -229,6 +265,8 @@ impl Policy {
             rights: WRITE_RIGHTS,
             inherit_only_counts: false,
             single_link: false,
+            writers: Vec::new(),
+            deniable: Vec::new(),
         })
     }
 }
@@ -240,8 +278,15 @@ pub fn administrator_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
 }
 
 /// `Ok(Err(_))` when `path` exists but is not private to the current user:
-/// another owner, any access for another principal (inheritable entries on a
-/// directory included), a link, or a file with another hard link.
+/// another owner, any access for a principal other than the user, `SYSTEM`
+/// and `Administrators` (inheritable entries on a directory included), no
+/// read and write for the user, a link, or a file with another hard link.
+///
+/// The owner must be the current user even when elevated, where a process's
+/// default owner is `Administrators`: everything Telltale verifies it creates
+/// with the user as owner, so an `Administrators` owner means the object was
+/// made by something else, which this check cannot tell apart from another
+/// administrator's object. Unix refuses a root-owned directory the same way.
 pub fn owner_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
     check(path, &Policy::owner_only()?)
 }
@@ -311,15 +356,17 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
 }
 
 /// A self-relative descriptor: the current user as owner and a protected DACL
-/// granting only that user full control, inherited by a directory's
-/// children when `directory`.
+/// granting full control to that user, `SYSTEM` and `Administrators`,
+/// inherited by a directory's children when `directory`.
 struct OwnerOnlyDescriptor(PSECURITY_DESCRIPTOR);
 
 impl OwnerOnlyDescriptor {
     fn new(directory: bool) -> io::Result<Self> {
         let user = Sid::current_user()?;
         let inherit = if directory { "OICI" } else { "" };
-        let sddl = wide(OsStr::new(&format!("O:{user}D:P(A;{inherit};FA;;;{user})")));
+        let sddl = wide(OsStr::new(&format!(
+            "O:{user}D:P(A;{inherit};FA;;;{user})(A;{inherit};FA;;;{SYSTEM})(A;{inherit};FA;;;{ADMINISTRATORS})"
+        )));
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: NUL-terminated SDDL and a writable output; freed in Drop.
         if unsafe {
@@ -412,6 +459,7 @@ fn check(path: &Path, policy: &Policy) -> io::Result<Result<(), Untrusted>> {
     if descriptor.dacl.is_null() {
         return Ok(Err(Untrusted::NullDacl));
     }
+    let (mut owner_granted, mut owner_denied) = (0_u32, 0_u32);
     // SAFETY: a non-null DACL from GetSecurityInfo.
     let count = unsafe { (*descriptor.dacl).AceCount };
     for index in 0..u32::from(count) {
@@ -424,33 +472,78 @@ fn check(path: &Path, policy: &Policy) -> io::Result<Result<(), Untrusted>> {
         let ace = unsafe { ace.assume_init() };
         // SAFETY: every ACE starts with a header.
         let header = unsafe { &*ace.cast::<ACE_HEADER>() };
-        if !policy.inherit_only_counts && u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+        let inherit_only = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
+        if !policy.inherit_only_counts && inherit_only {
             continue;
         }
-        match header.AceType {
-            ACCESS_DENIED_ACE_TYPE
-            | ACCESS_DENIED_OBJECT_ACE_TYPE
-            | ACCESS_DENIED_CALLBACK_ACE_TYPE
-            | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => continue,
+        let allow = match header.AceType {
+            // Object deny entries carry GUIDs before the SID; like any deny
+            // entry they only ever remove access.
+            ACCESS_DENIED_OBJECT_ACE_TYPE | ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE => continue,
+            ACCESS_DENIED_ACE_TYPE | ACCESS_DENIED_CALLBACK_ACE_TYPE => false,
             // A callback ACE has the allowed layout, with its condition after the SID.
-            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => {}
+            ACCESS_ALLOWED_ACE_TYPE | ACCESS_ALLOWED_CALLBACK_ACE_TYPE => true,
             other => return Ok(Err(Untrusted::UnknownAce(other))),
-        }
-        // SAFETY: both allowed types share ACCESS_ALLOWED_ACE's layout.
-        let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-        if allowed.Mask & policy.rights == 0 {
+        };
+        // SAFETY: the allowed and denied types above share ACCESS_ALLOWED_ACE's
+        // layout (header, mask, SID).
+        let entry = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+        // SAFETY: SidStart begins the ACE's SID, inside the descriptor.
+        let sid = unsafe { sid_slice((&raw const entry.SidStart).cast_mut().cast()) };
+        let writer = policy.writers.iter().any(|writer| writer.0 == sid);
+        if !allow {
+            if !inherit_only && policy.deniable.iter().any(|denied| denied.0 == sid) {
+                owner_denied |= generic_file_rights(entry.Mask);
+            }
             continue;
         }
-        // SAFETY: SidStart begins the ACE's SID, inside the descriptor.
-        let sid = unsafe { sid_slice((&raw const allowed.SidStart).cast_mut().cast()) };
+        if writer && !inherit_only {
+            owner_granted |= generic_file_rights(entry.Mask);
+        }
+        if entry.Mask & policy.rights == 0 {
+            continue;
+        }
         if !policy.grantees.iter().any(|grantee| grantee.0 == sid) {
             return Ok(Err(Untrusted::Granted(Sid(sid.to_vec()).to_string())));
+        }
+    }
+    if !policy.writers.is_empty() {
+        let needed = if metadata.is_dir() {
+            OWNER_DIRECTORY_RIGHTS
+        } else {
+            OWNER_FILE_RIGHTS
+        };
+        if owner_granted & !owner_denied & needed != needed {
+            return Ok(Err(Untrusted::NotWritable));
         }
     }
     if policy.single_link && !metadata.is_dir() && link_count(&file)? != 1 {
         return Ok(Err(Untrusted::HardLinked));
     }
     Ok(Ok(()))
+}
+
+/// The specific file rights an access mask grants, with the generic rights
+/// mapped as the file system maps them.
+fn generic_file_rights(mask: u32) -> u32 {
+    const GENERIC_ALL: u32 = 0x1000_0000;
+    const GENERIC_EXECUTE: u32 = 0x2000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    let mut rights = mask & 0x01FF_FFFF;
+    if mask & GENERIC_ALL != 0 {
+        rights |= 0x001F_01FF; // FILE_ALL_ACCESS
+    }
+    if mask & GENERIC_READ != 0 {
+        rights |= 0x0012_0089; // FILE_GENERIC_READ
+    }
+    if mask & GENERIC_WRITE != 0 {
+        rights |= 0x0012_0116; // FILE_GENERIC_WRITE
+    }
+    if mask & GENERIC_EXECUTE != 0 {
+        rights |= 0x0012_00A0; // FILE_GENERIC_EXECUTE
+    }
+    rights
 }
 
 fn link_count(file: &File) -> io::Result<u32> {

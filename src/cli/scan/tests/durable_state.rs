@@ -1,7 +1,7 @@
 use super::*;
 
 /// A durable scan whose outbox parent another user could read (`0755` on
-/// Unix, an inherited ACL on Windows) fails before scanner-state progress, the
+/// Unix, a `Users` read grant on Windows) fails before scanner-state progress, the
 /// canonical JSONL append or any delivery, and never falls back to best effort.
 #[test]
 fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fallback() {
@@ -16,6 +16,18 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("shared mode");
+    }
+    #[cfg(windows)]
+    {
+        // A folder in the user profile inherits only the user, SYSTEM and
+        // Administrators, which owner-only accepts; grant Users as a folder
+        // elsewhere typically inherits.
+        let output = std::process::Command::new("icacls")
+            .arg(&shared)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .expect("run icacls");
+        assert!(output.status.success(), "{output:?}");
     }
     let outbox_path = shared.join("outbox.sqlite");
 

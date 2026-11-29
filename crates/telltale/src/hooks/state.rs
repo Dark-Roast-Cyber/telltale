@@ -600,7 +600,8 @@ impl SessionHandle {
 /// A directory of its own for one evaluation when no state directory resolves:
 /// created fresh under the system temporary directory, owner-only (`0700` on
 /// Unix; on Windows owned by the user with a protected ACL granting only the
-/// user, see [`crate::windows_security`]), and removed with everything in it
+/// user, `SYSTEM` and `Administrators`, see [`crate::windows_security`]), and
+/// removed with everything in it
 /// when dropped. The location is the environment's choice, so creation is
 /// exclusive: it fails if anything exists at the name, a link included, and a
 /// new random-looking name is tried; a few names taken in a row fail creation.
@@ -667,7 +668,8 @@ fn create_exclusive_private_dir(_path: &Path) -> std::io::Result<()> {
 
 /// Create `dir` and any missing parents owner-only: `0700` on Unix, and on
 /// Windows owned by the user with a protected ACL granting only the user,
-/// which the files later created in them inherit. Directories that already
+/// `SYSTEM` and `Administrators`, which the files later created in them
+/// inherit. Directories that already
 /// exist keep their permissions on both.
 pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]

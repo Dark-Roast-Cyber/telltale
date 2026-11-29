@@ -2079,14 +2079,26 @@ fn delivery_retry_blocked_rejects_a_non_private_outbox_parent() {
     assert!(!stderr.contains(hostile_sink));
 }
 
-/// A directory another user could read: `0755` on Unix, the temporary
-/// directory's inherited ACL on Windows.
+/// A directory another user could read: `0755` on Unix, a `Users` read grant
+/// on Windows.
 fn shared_directory(path: &std::path::Path) {
     fs::create_dir(path).expect("shared directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("shared mode");
+    }
+    #[cfg(windows)]
+    {
+        // A folder in the user profile inherits only the user, SYSTEM and
+        // Administrators, which owner-only accepts; grant Users as a folder
+        // elsewhere typically inherits.
+        let output = std::process::Command::new("icacls")
+            .arg(path)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .expect("run icacls");
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
