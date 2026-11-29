@@ -103,7 +103,10 @@ fn tool_location_catalog_matches_inventory() {
          metadata in [tool locations](tool-locations.md) and adopts no upstream code, assets, \
          or usage calculations. See the [provenance note](../../crates/telltale-discover/data/TOKSCALE-PROVENANCE.md).\n\n\
          ## License\n\n```text\n{}\n```\n",
-        include_str!("../../data/TOKSCALE-LICENSE-MIT").trim_end()
+        // A Windows checkout may convert the vendored license to CRLF.
+        include_str!("../../data/TOKSCALE-LICENSE-MIT")
+            .replace("\r\n", "\n")
+            .trim_end()
     );
 
     let update = std::env::var_os("TELLTALE_UPDATE_CATALOG").is_some();
