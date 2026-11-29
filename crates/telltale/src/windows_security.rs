@@ -37,8 +37,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo,
@@ -329,10 +329,10 @@ pub fn owner_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
 /// at `path`, a link included.
 pub fn create_owner_only_dir(path: &Path) -> io::Result<()> {
     let descriptor = OwnerOnlyDescriptor::new(true)?;
-    let path = wide(long_path(path)?.as_os_str());
+    let name = wide(long_path(path)?.as_os_str());
     // SAFETY: a NUL-terminated path and attributes that outlive the call.
-    if unsafe { CreateDirectoryW(path.as_ptr(), &descriptor.attributes()) } == 0 {
-        return Err(io::Error::last_os_error());
+    if unsafe { CreateDirectoryW(name.as_ptr(), &descriptor.attributes()) } == 0 {
+        return Err(creation_error(path));
     }
     Ok(())
 }
@@ -369,11 +369,11 @@ pub fn create_owner_only_dir_all(path: &Path) -> io::Result<()> {
 /// writing. Fails if anything exists at `path`, a link included.
 pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
     let descriptor = OwnerOnlyDescriptor::new(false)?;
-    let path = wide(long_path(path)?.as_os_str());
+    let name = wide(long_path(path)?.as_os_str());
     // SAFETY: a NUL-terminated path and attributes that outlive the call.
     let handle = unsafe {
         CreateFileW(
-            path.as_ptr(),
+            name.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             &descriptor.attributes(),
@@ -383,10 +383,25 @@ pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+        return Err(creation_error(path));
     }
     // SAFETY: a new, owned file handle.
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// The last error of an exclusive creation at `path`. Windows refuses to
+/// create a file over an existing directory (a junction included), or over an
+/// entry pending deletion, with "access denied" rather than "already exists";
+/// when an entry is visible at `path` that is reported as `AlreadyExists`, as
+/// `O_EXCL` and `mkdir` report it on Unix. Either way nothing is created.
+fn creation_error(path: &Path) -> io::Error {
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+        && std::fs::symlink_metadata(path).is_ok()
+    {
+        return io::Error::new(io::ErrorKind::AlreadyExists, "an entry exists at the path");
+    }
+    error
 }
 
 /// A self-relative descriptor: the current user as owner and a protected DACL

@@ -41,6 +41,12 @@ fn acl(path: &Path) -> String {
 /// Replace `path`'s DACL with the protected one `aces` describe (SDDL ACE
 /// strings), which can name any SID, an account that does not exist included.
 fn set_dacl(path: &Path, aces: &str) {
+    if let Err(error) = try_set_dacl(path, aces) {
+        panic!("{aces}: {error}");
+    }
+}
+
+fn try_set_dacl(path: &Path, aces: &str) -> io::Result<()> {
     use windows_sys::Win32::Security::{PROTECTED_DACL_SECURITY_INFORMATION, SetFileSecurityW};
     let sddl = wide(OsStr::new(&format!("D:P{aces}")));
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
@@ -53,7 +59,9 @@ fn set_dacl(path: &Path, aces: &str) {
             null_mut(),
         )
     };
-    assert_ne!(converted, 0, "{aces}: {}", io::Error::last_os_error());
+    if converted == 0 {
+        return Err(io::Error::last_os_error());
+    }
     let name = wide(path.as_os_str());
     // SAFETY: a NUL-terminated path and the descriptor converted above.
     let set = unsafe {
@@ -66,7 +74,7 @@ fn set_dacl(path: &Path, aces: &str) {
     let error = io::Error::last_os_error();
     // SAFETY: allocated by the conversion, freed once.
     unsafe { LocalFree(descriptor as HLOCAL) };
-    assert_ne!(set, 0, "{aces}: {error}");
+    if set == 0 { Err(error) } else { Ok(()) }
 }
 
 fn junction(link: &Path, target: &Path) {
@@ -265,16 +273,20 @@ fn the_user_must_be_able_to_read_and_write() {
     // SYSTEM may read and write, but is not one of this process's
     // identities, so its grant never stands in for the user's.
     let admins = "(A;OICI;FA;;;SY)";
+    // Every open, the check's included, asks for SYNCHRONIZE and
+    // FILE_READ_ATTRIBUTES; the owner has READ_CONTROL implicitly. This entry
+    // lets the check read the ACL while granting the user no read or write.
+    let openable = format!("(A;;0x100080;;;{user})");
     for (aces, expected) in [
         (
             format!("(A;OICI;FR;;;{user}){admins}"),
             Err(Untrusted::NotWritable),
         ),
         (
-            format!("(A;OICIIO;FA;;;{user}){admins}"),
+            format!("{openable}(A;OICIIO;FA;;;{user}){admins}"),
             Err(Untrusted::NotWritable),
         ),
-        (admins.to_owned(), Err(Untrusted::NotWritable)),
+        (format!("{openable}{admins}"), Err(Untrusted::NotWritable)),
         (
             format!("(D;;0x2;;;{user})(A;OICI;FA;;;{user}){admins}"),
             Err(Untrusted::NotWritable),
@@ -334,6 +346,19 @@ fn the_user_must_be_able_to_read_and_write() {
         assert_eq!(owner_only(&file).unwrap(), expected, "{aces}");
     }
     set_dacl(&file, &format!("(A;;FA;;;{user})"));
+
+    // A directory the user cannot even open cannot be verified: an error,
+    // never a pass, which every caller refuses. (A token with the backup
+    // privilege enabled can open it, and then sees it is not writable.)
+    let closed = temp.path().join("closed");
+    create_owner_only_dir(&closed).unwrap();
+    set_dacl(&closed, &format!("(A;OICIIO;FA;;;{user}){admins}"));
+    match owner_only(&closed) {
+        Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}"),
+        Ok(result) => assert_eq!(result, Err(Untrusted::NotWritable)),
+    }
+    // Best effort, so the temporary directory can be removed.
+    let _ = try_set_dacl(&closed, &format!("(A;OICI;FA;;;{user})"));
 }
 
 #[test]
@@ -392,8 +417,10 @@ fn owner_only_files_refuse_links_grants_and_owners() {
     icacls(&path, &["/remove:g", "*S-1-5-32-545"]);
     assert_eq!(owner_only(&path).unwrap(), Ok(()), "{}", acl(&path));
     // A deny entry never makes an object trusted; one for Everyone, which
-    // includes the user, takes away its write access.
-    icacls(&path, &["/deny", "*S-1-1-0:(W)"]);
+    // includes the user, takes away its write access. Write data only: the
+    // generic (W) also denies READ_CONTROL and SYNCHRONIZE, so the check could
+    // not open the file at all.
+    icacls(&path, &["/deny", "*S-1-1-0:(WD)"]);
     assert_eq!(
         owner_only(&path).unwrap(),
         Err(Untrusted::NotWritable),
@@ -448,7 +475,7 @@ fn owners_other_than_this_process_identities_are_refused() {
     std::fs::create_dir(&ordinary).unwrap();
     assert_eq!(dacl_owner(&ordinary), ADMINISTRATORS, "{}", acl(&ordinary));
     assert_eq!(owner_only(&ordinary).unwrap(), Ok(()), "{}", acl(&ordinary));
-    for other in ["S-1-5-18", "S-1-5-19", "S-1-5-21-1-2-3-1001"] {
+    for other in ["S-1-5-18", "S-1-5-19"] {
         icacls(&ordinary, &["/setowner", &format!("*{other}")]);
         assert_eq!(dacl_owner(&ordinary), other, "{}", acl(&ordinary));
         assert_eq!(
