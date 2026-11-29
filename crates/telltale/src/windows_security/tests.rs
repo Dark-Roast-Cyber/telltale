@@ -148,7 +148,11 @@ fn dacl_entries(path: &Path) -> Vec<(bool, u8, u32, String)> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .unwrap();
-    let descriptor = Descriptor::of(&file).unwrap();
+    entries(&Descriptor::of(file.as_handle(), SE_FILE_OBJECT).unwrap())
+}
+
+/// Each DACL entry of `descriptor` as (allow, flags, mask, SID).
+fn entries(descriptor: &Descriptor) -> Vec<(bool, u8, u32, String)> {
     assert!(!descriptor.dacl.is_null());
     // SAFETY: a non-null DACL kept alive by `descriptor`.
     let count = unsafe { (*descriptor.dacl).AceCount };
@@ -512,7 +516,7 @@ fn dacl_owner(path: &Path) -> String {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)
         .unwrap();
-    let descriptor = Descriptor::of(&file).unwrap();
+    let descriptor = Descriptor::of(file.as_handle(), SE_FILE_OBJECT).unwrap();
     assert!(!descriptor.owner.is_null());
     // SAFETY: the owner points into the descriptor, alive here.
     Sid(unsafe { sid_slice(descriptor.owner) }.to_vec()).to_string()
@@ -714,3 +718,5 @@ fn write_grants_owner_and_links_decide() {
     junction(&linked, temp.path());
     assert_eq!(check(&linked), Err(Untrusted::Link));
 }
+
+mod pipe;

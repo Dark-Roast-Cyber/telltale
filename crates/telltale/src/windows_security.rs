@@ -18,6 +18,11 @@
 //!   durable outbox and Hooks state.
 //! - **Administrator-only**: owned by, and writable only by, Administrators,
 //!   SYSTEM or TrustedInstaller, as for the system config root.
+//! - **User-only**, for the Hooks evaluator's named pipe: the current user as
+//!   owner and a protected DACL that grants read and write to that user and
+//!   no one else, not `SYSTEM` or `Administrators` either. A pipe holds no
+//!   data a forwarder needs; whoever can open it can hand the evaluator a hook
+//!   payload, and the server refuses every other identity anyway.
 //!
 //! Every check opens the object itself, never a link's target, and refuses a
 //! symbolic link or junction. Deny entries never make an object trusted: they
@@ -34,7 +39,7 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
@@ -43,7 +48,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_FILE_OBJECT,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetLengthSid,
@@ -56,7 +61,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, READ_CONTROL,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 /// `BUILTIN\Administrators`. Owner-only storage grants it, as root can read
 /// a `0700` directory on Unix; an administrator can take ownership anyway.
@@ -118,6 +126,45 @@ impl Sid {
     /// Unix process creates files as.
     pub fn current_default_owner() -> io::Result<Self> {
         process_token_sid(TokenOwner)
+    }
+
+    /// The user the process `pid` runs as, read from its token. Fails when
+    /// the process is gone or its token cannot be queried (for example an
+    /// elevated process seen from one that is not).
+    pub fn of_process(pid: u32) -> io::Result<Self> {
+        // SAFETY: no inheritance; the handle is closed below.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut token: HANDLE = null_mut();
+        // SAFETY: a live process handle and a writable output.
+        let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } != 0;
+        let result = if opened {
+            let sid = token_sid(token, TokenUser);
+            // SAFETY: a token handle opened above, closed exactly once.
+            unsafe { CloseHandle(token) };
+            sid
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        // SAFETY: a process handle opened above, closed exactly once.
+        unsafe { CloseHandle(process) };
+        result
+    }
+
+    /// The user of the token this thread is impersonating, opened as the
+    /// process itself so an identification-level token can be read.
+    pub fn of_impersonation() -> io::Result<Self> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: the current-thread pseudo-handle and a writable output.
+        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let result = token_sid(token, TokenUser);
+        // SAFETY: a token handle opened above, closed exactly once.
+        unsafe { CloseHandle(token) };
+        result
     }
 
     /// Parse the `S-1-…` string form.
@@ -282,6 +329,20 @@ impl Policy {
         })
     }
 
+    /// Owned by the user, and any right granted only to the user.
+    fn user_only() -> io::Result<Self> {
+        let user = Sid::current_user()?;
+        Ok(Self {
+            owners: vec![user.clone()],
+            grantees: vec![user],
+            rights: u32::MAX,
+            inherit_only_counts: true,
+            single_link: false,
+            writers: Vec::new(),
+            deniable: Vec::new(),
+        })
+    }
+
     fn administrator_only() -> io::Result<Self> {
         let owners = [ADMINISTRATORS, SYSTEM, TRUSTED_INSTALLER]
             .into_iter()
@@ -327,10 +388,18 @@ pub fn owner_only(path: &Path) -> io::Result<Result<(), Untrusted>> {
     check(path, &Policy::owner_only()?)
 }
 
+/// `Ok(Err(_))` when the kernel object behind `handle` (a named pipe) is not
+/// owned by the current user, or grants any right to anyone else, `SYSTEM`
+/// and `Administrators` included. The handle needs `READ_CONTROL`.
+pub fn user_only_object(handle: BorrowedHandle<'_>) -> io::Result<Result<(), Untrusted>> {
+    let descriptor = Descriptor::of(handle, SE_KERNEL_OBJECT)?;
+    check_descriptor(&descriptor, &Policy::user_only()?, false)
+}
+
 /// Create one directory, owner-only from the start. Fails if anything exists
 /// at `path`, a link included.
 pub fn create_owner_only_dir(path: &Path) -> io::Result<()> {
-    let descriptor = OwnerOnlyDescriptor::new(true)?;
+    let descriptor = SecurityDescriptor::owner_only(true)?;
     let name = wide(long_path(path)?.as_os_str());
     // SAFETY: a NUL-terminated path and attributes that outlive the call.
     if unsafe { CreateDirectoryW(name.as_ptr(), &descriptor.attributes()) } == 0 {
@@ -370,7 +439,7 @@ pub fn create_owner_only_dir_all(path: &Path) -> io::Result<()> {
 /// Create a new file, owner-only from the start, open for reading and
 /// writing. Fails if anything exists at `path`, a link included.
 pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
-    let descriptor = OwnerOnlyDescriptor::new(false)?;
+    let descriptor = SecurityDescriptor::owner_only(false)?;
     let name = wide(long_path(path)?.as_os_str());
     // SAFETY: a NUL-terminated path and attributes that outlive the call.
     let handle = unsafe {
@@ -406,18 +475,42 @@ fn creation_error(path: &Path) -> io::Error {
     error
 }
 
-/// A self-relative descriptor: the current user as owner and a protected DACL
-/// granting full control to that user, `SYSTEM` and `Administrators`,
-/// inherited by a directory's children when `directory`.
-struct OwnerOnlyDescriptor(PSECURITY_DESCRIPTOR);
+/// Read and write data on a pipe, as `GENERIC_READ | GENERIC_WRITE` map for
+/// files and pipes (`FILE_GENERIC_READ | FILE_GENERIC_WRITE`), so the stored
+/// entry carries no generic bits.
+pub const PIPE_READ_WRITE: u32 = 0x0012_019F;
 
-impl OwnerOnlyDescriptor {
-    fn new(directory: bool) -> io::Result<Self> {
+/// A self-relative security descriptor to create an object with.
+pub struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+
+// SAFETY: the descriptor is a buffer this value alone owns and never changes
+// after creation; Windows only reads it.
+unsafe impl Send for SecurityDescriptor {}
+
+impl SecurityDescriptor {
+    /// The owner-only descriptor: the current user as owner and a protected
+    /// DACL granting full control to that user, `SYSTEM` and `Administrators`,
+    /// inherited by a directory's children when `directory`.
+    fn owner_only(directory: bool) -> io::Result<Self> {
         let user = Sid::current_user()?;
         let inherit = if directory { "OICI" } else { "" };
-        let sddl = wide(OsStr::new(&format!(
+        Self::from_sddl(&format!(
             "O:{user}D:P(A;{inherit};FA;;;{user})(A;{inherit};FA;;;{SYSTEM})(A;{inherit};FA;;;{ADMINISTRATORS})"
-        )));
+        ))
+    }
+
+    /// The user-only descriptor of the Hooks evaluator's pipe: the current
+    /// user as owner and a protected DACL with one entry, read and write for
+    /// that user. No `SYSTEM` or `Administrators` entry: nothing needs to
+    /// read a pipe, and an entry would only let another identity hand the
+    /// evaluator a payload it then refuses.
+    pub fn user_only_pipe() -> io::Result<Self> {
+        let user = Sid::current_user()?;
+        Self::from_sddl(&format!("O:{user}D:P(A;;{PIPE_READ_WRITE:#010x};;;{user})"))
+    }
+
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let sddl = wide(OsStr::new(sddl));
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
         // SAFETY: NUL-terminated SDDL and a writable output; freed in Drop.
         if unsafe {
@@ -434,7 +527,8 @@ impl OwnerOnlyDescriptor {
         Ok(Self(descriptor))
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    /// Attributes naming this descriptor, for a handle no child inherits.
+    pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: self.0,
@@ -443,7 +537,7 @@ impl OwnerOnlyDescriptor {
     }
 }
 
-impl Drop for OwnerOnlyDescriptor {
+impl Drop for SecurityDescriptor {
     fn drop(&mut self) {
         // SAFETY: allocated with LocalAlloc by the conversion, freed once.
         unsafe { LocalFree(self.0 as HLOCAL) };
@@ -498,7 +592,23 @@ fn check(path: &Path, policy: &Policy) -> io::Result<Result<(), Untrusted>> {
     if metadata.file_type().is_symlink() {
         return Ok(Err(Untrusted::Link));
     }
-    let descriptor = Descriptor::of(&file)?;
+    let descriptor = Descriptor::of(file.as_handle(), SE_FILE_OBJECT)?;
+    if let Err(untrusted) = check_descriptor(&descriptor, policy, metadata.is_dir())? {
+        return Ok(Err(untrusted));
+    }
+    if policy.single_link && !metadata.is_dir() && link_count(&file)? != 1 {
+        return Ok(Err(Untrusted::HardLinked));
+    }
+    Ok(Ok(()))
+}
+
+/// The owner and DACL of `descriptor` against `policy`; `is_dir` selects the
+/// rights the policy's writers need.
+fn check_descriptor(
+    descriptor: &Descriptor,
+    policy: &Policy,
+    is_dir: bool,
+) -> io::Result<Result<(), Untrusted>> {
     if descriptor.owner.is_null() {
         return Ok(Err(Untrusted::Owner));
     }
@@ -559,7 +669,7 @@ fn check(path: &Path, policy: &Policy) -> io::Result<Result<(), Untrusted>> {
         }
     }
     if !policy.writers.is_empty() {
-        let needed = if metadata.is_dir() {
+        let needed = if is_dir {
             OWNER_DIRECTORY_RIGHTS
         } else {
             OWNER_FILE_RIGHTS
@@ -567,9 +677,6 @@ fn check(path: &Path, policy: &Policy) -> io::Result<Result<(), Untrusted>> {
         if owner_granted & !owner_denied & needed != needed {
             return Ok(Err(Untrusted::NotWritable));
         }
-    }
-    if policy.single_link && !metadata.is_dir() && link_count(&file)? != 1 {
-        return Ok(Err(Untrusted::HardLinked));
     }
     Ok(Ok(()))
 }
@@ -614,7 +721,7 @@ struct Descriptor {
 }
 
 impl Descriptor {
-    fn of(file: &File) -> io::Result<Self> {
+    fn of(handle: BorrowedHandle<'_>, kind: SE_OBJECT_TYPE) -> io::Result<Self> {
         let mut owner = MaybeUninit::uninit();
         let mut dacl = MaybeUninit::uninit();
         let mut descriptor = MaybeUninit::uninit();
@@ -622,8 +729,8 @@ impl Descriptor {
         // descriptor is freed in Drop.
         let result = unsafe {
             GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
+                handle.as_raw_handle(),
+                kind,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 owner.as_mut_ptr(),
                 null_mut(),
