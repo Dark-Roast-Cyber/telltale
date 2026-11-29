@@ -385,6 +385,32 @@ fn hook_journals_are_not_transcripts() {
     }
 }
 
+/// Every registered source identity is read through session records: the
+/// file identities by [`cases`], the SQLite stores by the `opencode` and
+/// `openclaw` modules. A new identity needs transcript coverage here.
+#[test]
+fn every_registered_source_identity_has_session_record_coverage() {
+    use std::collections::BTreeSet;
+    let registered: BTreeSet<_> = telltale_sources::clients::supported_clients()
+        .iter()
+        .flat_map(|client| {
+            client
+                .sources
+                .iter()
+                .map(move |source| (client.id, source.id, source.kind))
+        })
+        .collect();
+    let covered: BTreeSet<_> = cases()
+        .iter()
+        .map(|case| (case.client, case.source_id, case.kind))
+        .chain([
+            (ClientId::OpenCode, "opencode.sqlite", SourceKind::Sqlite),
+            (ClientId::OpenClaw, "openclaw.sqlite", SourceKind::Sqlite),
+        ])
+        .collect();
+    assert_eq!(registered, covered);
+}
+
 #[test]
 fn default_options_return_no_content_class() {
     let case = &cases()[0];
@@ -1091,7 +1117,28 @@ mod opencode {
         assert_eq!(read(&linked, &under_root).err(), Some("non_regular_source"));
     }
 
-    fn check_long_record(record: &telltale_core::SessionRecord, label: &str) {
+    /// A root reached through a linked directory (as macOS `/var` is) is an
+    /// approved alias: the store under it is read.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_store_under_a_linked_root_is_read() {
+        let store = Store::new(SCHEMA);
+        store.user(1, "synthetic prompt");
+        let (_alias, root) = linked_root(&store.source.path);
+        let under_root = {
+            let mut value = options();
+            value.root = Some(root.clone());
+            value
+        };
+        let source = Source {
+            path: root.join("opencode.db"),
+            ..store.source.clone()
+        };
+        let page = read(&source, &under_root).unwrap();
+        assert_eq!(kinds(&page), [SessionRecordKind::UserMessage]);
+    }
+
+    pub(super) fn check_long_record(record: &telltale_core::SessionRecord, label: &str) {
         assert!(!record.truncated(), "{label}: truncated");
         assert!(record.text().len() > 8 * 4096, "{label}: whole length");
         assert!(!record.text().contains(SECRET_TAIL), "{label}: secret");
@@ -1151,6 +1198,16 @@ mod opencode {
     }
 }
 
+/// A root that names the directory holding `store` through a directory link,
+/// so a path component above the store is a link.
+#[cfg(all(unix, feature = "opencode-sqlite"))]
+fn linked_root(store: &Path) -> (tempfile::TempDir, PathBuf) {
+    let alias = tempfile::tempdir().unwrap();
+    let root = alias.path().join("linked");
+    std::os::unix::fs::symlink(store.parent().unwrap(), &root).unwrap();
+    (alias, root)
+}
+
 /// Prompt text over several redaction chunks, one long line with JSON-free
 /// punctuation, a planted secret in the middle and closing words after it.
 fn long_text(label: &str) -> String {
@@ -1166,3 +1223,7 @@ fn long_text(label: &str) -> String {
 
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/openclaw.rs"]
+mod openclaw;

@@ -218,3 +218,73 @@ fn transcript_finds_the_session_under_a_root() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
 }
+
+/// An OpenClaw agent store with a compressed row between two prompts.
+#[test]
+fn transcript_reads_an_openclaw_agent_store_session_under_a_root() {
+    const SESSION: &str = "0b5d6c1e-0000-7000-8000-0000000000c1";
+    let temp = tempdir().unwrap();
+    let path = temp
+        .path()
+        .join(".openclaw/agents/main/agent/openclaw-agent.sqlite");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
+             event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
+             PRIMARY KEY (session_id, seq)) STRICT;",
+        )
+        .unwrap();
+    let user = |seq: i64, text: String| {
+        serde_json::json!({"type":"message","id":format!("e{seq}"),"parentId":null,
+            "timestamp":"2026-11-29T10:00:01.000Z",
+            "message":{"role":"user","content":text,"timestamp":seq}})
+        .to_string()
+    };
+    for (seq, json, zstd) in [
+        (
+            0,
+            Some(
+                serde_json::json!({"type":"session","version":3,"id":SESSION,
+                "timestamp":"2026-11-29T10:00:00.000Z","cwd":"/synthetic"})
+                .to_string(),
+            ),
+            None,
+        ),
+        (
+            1,
+            Some(user(1, format!("deploy with token ghp_{SECRET_TAIL}"))),
+            None,
+        ),
+        (2, None, Some(vec![0x28u8, 0xb5, 0x2f, 0xfd])),
+        (3, Some(user(3, "synthetic follow-up".to_owned())), None),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd) \
+                 VALUES (?1, ?2, ?3, 0, ?4)",
+                rusqlite::params![SESSION, seq, json, zstd],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["investigate", "transcript", "--root"])
+        .arg(temp.path())
+        .args(["--session", SESSION, "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "status");
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["source_id"], "openclaw.sqlite");
+    assert_eq!(document["has_more"], false);
+    assert_eq!(document["quarantined_units"], 1);
+    let records = document["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["text"], "synthetic follow-up");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(SECRET_TAIL),
+        "stdout: secret"
+    );
+}

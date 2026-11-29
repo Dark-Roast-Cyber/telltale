@@ -171,7 +171,7 @@ pub struct SessionRecordOptions {
     /// Exclusive RFC 3339 upper bound on `occurred_at`.
     pub until: Option<String>,
     /// Only records of this session (raw or terminal form). Required for
-    /// stores read per session (OpenCode).
+    /// stores read per session (`opencode.sqlite`, `openclaw.sqlite`).
     pub session_id: Option<String>,
     /// Records per page, `1..=4096`.
     pub max_records: usize,
