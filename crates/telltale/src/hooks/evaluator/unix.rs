@@ -32,6 +32,47 @@ fn peer_closed_timeout_error(error: &std::io::Error) -> bool {
     cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EINVAL)
 }
 
+/// Flags for every send: never block, and where the platform has it, return
+/// `EPIPE` to a peer that closed instead of raising `SIGPIPE`, which would
+/// end a host that embeds the client and has not ignored the signal.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd"
+)))]
+const SEND_FLAGS: libc::c_int = libc::MSG_DONTWAIT;
+
+/// Apple platforms have no `MSG_NOSIGNAL`; the socket carries `SO_NOSIGPIPE`
+/// instead, set once on every stream this module creates or accepts.
+fn without_sigpipe(stream: UnixStream) -> UnixStream {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let on: libc::c_int = 1;
+        // SAFETY: a valid descriptor and an int option of its size.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                (&raw const on).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+    }
+    stream
+}
+
 impl Channel for UnixStream {
     fn peer_is_this_user(&mut self, _deadline: Instant) -> bool {
         peer_uid(self) == Some(crate::hooks::config::current_uid())
@@ -76,9 +117,9 @@ impl Channel for UnixStream {
                 continue;
             }
             // SAFETY: `bytes` is readable for its length; MSG_DONTWAIT makes
-            // this one send non-blocking without changing the socket.
-            let sent =
-                unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) };
+            // this one send non-blocking without changing the socket, and
+            // SEND_FLAGS keeps a closed peer from raising SIGPIPE.
+            let sent = unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), SEND_FLAGS) };
             match sent {
                 0 => return Err(ErrorKind::WriteZero.into()),
                 n if n > 0 => bytes = &bytes[n as usize..],
@@ -146,7 +187,7 @@ fn connect_within(socket: &Path, timeout: Duration) -> Option<UnixStream> {
     let path = socket.to_owned();
     std::thread::Builder::new()
         .spawn(move || {
-            let _ = tx.send(UnixStream::connect(path));
+            let _ = tx.send(UnixStream::connect(path).map(without_sigpipe));
         })
         .ok()?;
     rx.recv_timeout(timeout).ok()?.ok()
@@ -324,7 +365,7 @@ pub fn serve(config: Config) -> Result<(), ServeError> {
     let shared = daemon::start(prepared, endpoint);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        daemon::dispatch(&shared, stream);
+        daemon::dispatch(&shared, without_sigpipe(stream));
     }
     Ok(())
 }

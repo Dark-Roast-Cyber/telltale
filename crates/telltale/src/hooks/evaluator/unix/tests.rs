@@ -48,6 +48,45 @@ fn a_slowly_drained_write_ends_at_its_deadline() {
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
 
+/// A write to an evaluator that already closed fails with an error instead
+/// of raising SIGPIPE, which would end a host embedding the client that has
+/// not ignored the signal. Rust ignores it at startup, so the write runs in a
+/// forked child with the default action restored; the child only makes
+/// system calls, never allocating, as a fork of a threaded process must.
+#[test]
+fn a_write_to_a_closed_peer_fails_without_sigpipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("evaluator.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut stream = connect_within(&socket, Duration::from_secs(5)).unwrap();
+    drop(listener.accept().unwrap());
+    drop(listener);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: the child calls only async-signal-safe functions before _exit.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "{}", std::io::Error::last_os_error());
+    if pid == 0 {
+        // SAFETY: restoring the default action in the child only.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        let code = match stream.write_all_by(b"request", deadline) {
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
+            Err(_) => 2,
+            Ok(()) => 3,
+        };
+        // SAFETY: ends the child without running the parent's destructors.
+        unsafe { libc::_exit(code) };
+    }
+    let mut status = 0;
+    // SAFETY: waits for the child forked above.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(
+        !libc::WIFSIGNALED(status),
+        "killed by signal {}",
+        libc::WTERMSIG(status)
+    );
+    assert_eq!(libc::WEXITSTATUS(status), 0, "not a broken pipe");
+}
+
 /// The macOS failure mode: the peer wrote its whole reply and closed
 /// before the reader re-armed its timeout for the next chunk.
 #[test]
