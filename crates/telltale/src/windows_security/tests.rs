@@ -1,0 +1,391 @@
+//! Real Windows ACLs, created and changed with `icacls`; run on the Windows
+//! CI lanes.
+
+use super::*;
+use std::process::Command;
+
+fn current_user() -> String {
+    let output = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.trim()
+        .rsplit(',')
+        .next()
+        .unwrap()
+        .trim_matches('"')
+        .to_owned()
+}
+
+fn elevated() -> bool {
+    let groups = Command::new("whoami").arg("/groups").output().unwrap();
+    String::from_utf8_lossy(&groups.stdout).contains("S-1-16-12288")
+}
+
+fn icacls(path: &Path, args: &[&str]) {
+    let output = Command::new("icacls")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// The ACL as icacls prints it, for assertion messages.
+fn acl(path: &Path) -> String {
+    let output = Command::new("icacls").arg(path).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn junction(link: &Path, target: &Path) {
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[test]
+fn sid_strings_round_trip() {
+    for sid in [
+        ADMINISTRATORS,
+        SYSTEM,
+        TRUSTED_INSTALLER,
+        OWNER_RIGHTS,
+        CREATOR_OWNER,
+    ] {
+        assert_eq!(Sid::parse(sid).unwrap().to_string(), sid);
+    }
+}
+
+/// The token's user, elevated or not, is the account `whoami` reports.
+#[test]
+fn the_current_user_is_the_token_user() {
+    assert_eq!(Sid::current_user().unwrap().to_string(), current_user());
+}
+
+// ---- Owner-only private storage
+
+/// New directories, every missing parent included, are owned by the user and
+/// grant no one else anything; files later created in them inherit that.
+#[test]
+fn created_directories_and_their_new_files_are_owner_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let leaf = temp.path().join("a").join("b").join("c");
+    create_owner_only_dir_all(&leaf).unwrap();
+    for dir in [
+        temp.path().join("a"),
+        temp.path().join("a").join("b"),
+        leaf.clone(),
+    ] {
+        assert_eq!(owner_only(&dir).unwrap(), Ok(()), "{}", acl(&dir));
+    }
+    // An existing tree is left as it is.
+    create_owner_only_dir_all(&leaf).unwrap();
+    let file = leaf.join("state.json");
+    std::fs::write(&file, b"{}").unwrap();
+    assert_inherits_owner_only(&file);
+    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
+    let nested = leaf.join("sessions");
+    std::fs::create_dir(&nested).unwrap();
+    assert_inherits_owner_only(&nested);
+}
+
+/// An object created the usual way inside an owner-only directory grants only
+/// the user. Its owner is the token's default owner, which elevated is
+/// Administrators rather than the user.
+fn assert_inherits_owner_only(path: &Path) {
+    let mut policy = Policy::owner_only().unwrap();
+    policy.owners.push(Sid::parse(ADMINISTRATORS).unwrap());
+    assert_eq!(check(path, &policy).unwrap(), Ok(()), "{}", acl(path));
+    match owner_only(path).unwrap() {
+        Ok(()) => {}
+        Err(Untrusted::Owner) if elevated() => {}
+        other => panic!("{other:?}: {}", acl(path)),
+    }
+}
+
+/// A directory made the usual way inherits the temporary directory's ACL,
+/// which grants SYSTEM and Administrators; elevated, its owner is
+/// Administrators. Neither is private.
+#[test]
+fn an_inheriting_directory_is_not_owner_only() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(
+        matches!(
+            owner_only(temp.path()).unwrap(),
+            Err(Untrusted::Owner | Untrusted::Granted(_))
+        ),
+        "{}",
+        acl(temp.path())
+    );
+    assert_eq!(
+        owner_only(&temp.path().join("missing")).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn exclusive_creation_refuses_any_existing_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("scratch");
+    create_owner_only_dir(&dir).unwrap();
+    assert_eq!(
+        create_owner_only_dir(&dir).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let linked = temp.path().join("linked");
+    junction(&linked, temp.path());
+    assert_eq!(
+        create_owner_only_dir(&linked).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        create_owner_only_file(&linked).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(std::fs::read_dir(temp.path()).unwrap().count() == 2);
+}
+
+/// A file created owner-only stays so; a second name, a grant to anyone else
+/// (read included) or another owner makes it untrusted.
+#[test]
+fn owner_only_files_refuse_links_grants_and_owners() {
+    use std::io::{Read, Seek, Write};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("outbox.db");
+    let mut file = create_owner_only_file(&path).unwrap();
+    file.write_all(b"data").unwrap();
+    file.rewind().unwrap();
+    let mut read = String::new();
+    file.read_to_string(&mut read).unwrap();
+    assert_eq!(read, "data");
+    drop(file);
+    assert_eq!(owner_only(&path).unwrap(), Ok(()), "{}", acl(&path));
+    assert_eq!(
+        create_owner_only_file(&path).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    let second = temp.path().join("second-name.db");
+    std::fs::hard_link(&path, &second).unwrap();
+    assert_eq!(owner_only(&path).unwrap(), Err(Untrusted::HardLinked));
+    std::fs::remove_file(&second).unwrap();
+    assert_eq!(owner_only(&path).unwrap(), Ok(()));
+
+    icacls(&path, &["/grant", "*S-1-5-32-545:(R)"]);
+    assert_eq!(
+        owner_only(&path).unwrap(),
+        Err(Untrusted::Granted("S-1-5-32-545".into()))
+    );
+    icacls(&path, &["/remove:g", "*S-1-5-32-545"]);
+    assert_eq!(owner_only(&path).unwrap(), Ok(()), "{}", acl(&path));
+    // Deny entries never make an object trusted, nor untrusted.
+    icacls(&path, &["/deny", "*S-1-1-0:(W)"]);
+    assert_eq!(owner_only(&path).unwrap(), Ok(()), "{}", acl(&path));
+
+    if elevated() {
+        icacls(&path, &["/setowner", &format!("*{ADMINISTRATORS}")]);
+        assert_eq!(owner_only(&path).unwrap(), Err(Untrusted::Owner));
+    } else {
+        eprintln!("not elevated: owner change not checked");
+    }
+}
+
+/// On a directory an inherit-only grant counts: what is created there later
+/// would carry it.
+#[test]
+fn owner_only_directories_count_inheritable_grants() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("private");
+    create_owner_only_dir(&dir).unwrap();
+    icacls(&dir, &["/grant", "*S-1-1-0:(OI)(CI)(IO)R"]);
+    assert_eq!(
+        owner_only(&dir).unwrap(),
+        Err(Untrusted::Granted("S-1-1-0".into())),
+        "{}",
+        acl(&dir)
+    );
+    icacls(&dir, &["/remove:g", "*S-1-1-0"]);
+    // An inheritable entry for the creator of each child is the user's own.
+    icacls(&dir, &["/grant", "*S-1-3-0:(OI)(CI)(IO)F"]);
+    assert_eq!(owner_only(&dir).unwrap(), Ok(()), "{}", acl(&dir));
+
+    let linked = temp.path().join("linked");
+    junction(&linked, &dir);
+    assert_eq!(owner_only(&linked).unwrap(), Err(Untrusted::Link));
+}
+
+/// Past the 248-unit limit of the plain wide-string calls, creation still
+/// works and the result is still private.
+#[test]
+fn long_paths_are_created_owner_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut leaf = temp.path().to_path_buf();
+    while leaf.as_os_str().len() < 300 {
+        leaf.push("dddddddddddddddddddddddddddddd");
+    }
+    create_owner_only_dir_all(&leaf).unwrap();
+    assert_eq!(owner_only(&leaf).unwrap(), Ok(()));
+    let file = leaf.join("records.jsonl");
+    drop(create_owner_only_file(&file).unwrap());
+    assert_eq!(owner_only(&file).unwrap(), Ok(()));
+}
+
+// ---- Administrator-only
+
+/// Real system folders pass with the production principals; a folder the
+/// test creates is owned by its user and refused.
+#[test]
+fn administrator_only_reads_real_acls() {
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    for path in [
+        windows.join("System32"),
+        windows.join("System32\\kernel32.dll"),
+    ] {
+        assert_eq!(administrator_only(&path).unwrap(), Ok(()), "{path:?}");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    // Run elevated, the creator may be Administrators: owner or write.
+    assert!(matches!(
+        administrator_only(temp.path()).unwrap(),
+        Err(Untrusted::Owner | Untrusted::Granted(_))
+    ));
+    assert_eq!(
+        administrator_only(&temp.path().join("missing"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    // Owner-only storage is not administrator-only, and the reverse.
+    let private = temp.path().join("private");
+    create_owner_only_dir(&private).unwrap();
+    assert_eq!(administrator_only(&private).unwrap(), Err(Untrusted::Owner));
+    assert_eq!(
+        owner_only(&windows.join("System32")).unwrap(),
+        Err(Untrusted::Owner)
+    );
+}
+
+/// The root that docs/install.md tells operators to create passes, with a
+/// file an administrator adds. Setting the owner to Administrators needs
+/// elevation, which Windows CI runners have.
+#[test]
+fn documented_root_passes_when_elevated() {
+    if !elevated() {
+        eprintln!("not elevated: documented root not checked");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("telltale");
+    std::fs::create_dir(&root).unwrap();
+    icacls(&root, &["/setowner", "*S-1-5-32-544"]);
+    icacls(&root, &["/reset"]);
+    icacls(
+        &root,
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-545:(OI)(CI)RX",
+        ],
+    );
+    let file = root.join("settings.yaml");
+    std::fs::write(&file, b"version: 1\n").unwrap();
+    icacls(&file, &["/setowner", "*S-1-5-32-544"]);
+    assert_eq!(administrator_only(&root).unwrap(), Ok(()), "{}", acl(&root));
+    assert_eq!(administrator_only(&file).unwrap(), Ok(()), "{}", acl(&file));
+    // A user-writable file in it is still refused.
+    icacls(&file, &["/grant", "*S-1-5-32-545:(M)"]);
+    assert_eq!(
+        administrator_only(&file).unwrap(),
+        Err(Untrusted::Granted("S-1-5-32-545".into()))
+    );
+}
+
+/// The administrator-only rules with the test's own user standing in for the
+/// trusted principals, so pass and fail cases run without elevation.
+#[test]
+fn write_grants_owner_and_links_decide() {
+    let user = Sid::current_user().unwrap();
+    let system = Sid::parse(SYSTEM).unwrap();
+    let policy = |owners: Vec<Sid>| Policy {
+        owners,
+        grantees: vec![user.clone(), system.clone()],
+        rights: WRITE_RIGHTS,
+        inherit_only_counts: false,
+        single_link: false,
+    };
+    let trusted = policy(vec![user.clone()]);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("settings.yaml");
+    std::fs::write(&file, b"version: 1\n").unwrap();
+    // Elevated, new objects are owned by Administrators instead.
+    let owner = format!("*{user}");
+    let grant = format!("*{user}:(OI)(CI)F");
+    icacls(&root, &["/setowner", &owner]);
+    icacls(&root, &["/reset"]);
+    icacls(
+        &root,
+        &[
+            "/inheritance:r",
+            "/grant:r",
+            &grant,
+            "/grant:r",
+            "*S-1-5-32-545:(OI)(CI)RX",
+        ],
+    );
+    icacls(&file, &["/setowner", &owner]);
+    icacls(&file, &["/reset"]);
+    let check = |path: &Path| check(path, &trusted).unwrap();
+    assert_eq!(check(&root), Ok(()), "{}", acl(&root));
+    assert_eq!(check(&file), Ok(()), "{}", acl(&file));
+
+    // Users may add files: the folder's content can change.
+    icacls(&root, &["/grant", "*S-1-5-32-545:(AD,WD)"]);
+    assert_eq!(check(&root), Err(Untrusted::Granted("S-1-5-32-545".into())));
+    // An inherit-only grant does not apply to the folder itself.
+    icacls(
+        &root,
+        &[
+            "/remove:g",
+            "*S-1-5-32-545",
+            "/grant",
+            "*S-1-5-32-545:(OI)(CI)(IO)RX",
+        ],
+    );
+    icacls(&root, &["/grant", "*S-1-1-0:(OI)(IO)M"]);
+    assert_eq!(check(&root), Ok(()));
+    // ...but it does apply to a file that inherits it.
+    icacls(&file, &["/reset"]);
+    assert_eq!(check(&file), Err(Untrusted::Granted("S-1-1-0".into())));
+    // Deny entries never make an object trusted.
+    icacls(&file, &["/deny", "*S-1-1-0:(WD,AD)"]);
+    assert_eq!(check(&file), Err(Untrusted::Granted("S-1-1-0".into())));
+    // Extended-attribute writes do not change what is read...
+    icacls(&file, &["/reset"]);
+    icacls(&root, &["/remove:g", "*S-1-1-0"]);
+    icacls(&file, &["/reset"]);
+    icacls(&file, &["/grant", "*S-1-5-32-545:(WEA)"]);
+    assert_eq!(check(&file), Ok(()));
+    // ...but attribute writes can turn the file into a link.
+    icacls(&file, &["/grant", "*S-1-5-32-545:(WA)"]);
+    assert_eq!(check(&file), Err(Untrusted::Granted("S-1-5-32-545".into())));
+    icacls(&file, &["/reset"]);
+    // The owner must be trusted: SYSTEM alone is not an owner here.
+    assert_eq!(
+        super::check(&file, &policy(vec![system.clone()])).unwrap(),
+        Err(Untrusted::Owner)
+    );
+
+    // A junction is refused as a link, whatever its ACL.
+    let linked = root.join("linked");
+    junction(&linked, temp.path());
+    assert_eq!(check(&linked), Err(Untrusted::Link));
+}
