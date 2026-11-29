@@ -1,0 +1,26 @@
+{
+  "description": "OPENCLAW_HOME replaces the OS home, so the default state directory becomes $OPENCLAW_HOME/.openclaw; a leading ~ expands to the OS home.",
+  "harness": "openclaw",
+  "upstream": [
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/packages/normalization-core/src/home-dir.ts#L45-L62",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/state-dir.ts#L12-L14",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/agents/agent-scope-config.ts#L585-L587"
+  ],
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $OPENCLAW_HOME/.openclaw/agents to the default; an explicit --root ignores it. The file reuses a Telltale fixture so only the root differs.",
+  "discover": {
+    "client": "openclaw",
+    "env": {
+      "OPENCLAW_HOME": "~/openclaw-home"
+    },
+    "files": {
+      "openclaw-home/.openclaw/agents/project-b/uc001-openclaw-tool-result.jsonl": {
+        "fixture": "tests/fixtures/session_stores/openclaw/agents/project-b/uc001-openclaw-tool-result.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

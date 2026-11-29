@@ -119,16 +119,20 @@ tests in `telltale-detect`. These checks are conformance, not scenario efficacy.
 The canonical runtime and every `Pipeline` scan method use this Detection v2 path.
 
 Source-conformance cases are normally `not_scored` unless the fixture is also an
-independent efficacy scenario. The denominator is all nine identities in the
+independent efficacy scenario. The denominator is all ten identities in the
 public source registry; the candidate set is empty. Registering a source without
 fixture representation fails the coverage check.
 
 `uc001_fixture_conformance_covers_every_supported_source_identity` separately
-acquires attack and observed benign fixtures for all nine exact registry
-identities. Eight attack fixtures produce critical MCP injection/controlled
+acquires attack and observed benign fixtures for all ten exact registry
+identities. Nine attack fixtures produce critical MCP injection/controlled
 egress matches; Copilot preserves the attack but reports the contract-backed
 UserContext capability gap as indeterminate, not a benign efficacy outcome.
 Mutation tests reject missing/wrong/duplicate identities and bad evidence.
+The two `openclaw-agent.sqlite` fixtures hold the Pi UC-001 and Pi baseline
+entries, one `transcript_events` row each as `event_json`, under the pinned
+OpenClaw schema; they sit in `agent-store/` directories, outside the
+`openclaw/agents` fixture layout, so fixture-root scans do not select them.
 `uc002_copilot_credential_publish_fixture_is_critical` checks its observable
 credential-harvest/publish chain. These are conformance gates, not additional
 efficacy cases, and do not change the manifest or golden report.

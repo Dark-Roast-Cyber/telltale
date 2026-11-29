@@ -1,0 +1,25 @@
+{
+  "description": "PI_CODING_AGENT_SESSION_DIR names the session directory itself: session files are written directly in it, without a cwd-slug subdirectory, and it takes precedence over PI_CODING_AGENT_DIR.",
+  "harness": "pi",
+  "upstream": [
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/main.ts#L739-L743",
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/core/session-manager.ts#L1766-L1769"
+  ],
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $PI_CODING_AGENT_SESSION_DIR to the default; an explicit --root ignores it. A sessionDir setting in settings.json and the --session-dir flag are not read. The file reuses a Telltale fixture so only the root differs.",
+  "discover": {
+    "client": "pi",
+    "env": {
+      "PI_CODING_AGENT_SESSION_DIR": "{home}/pi-sessions"
+    },
+    "files": {
+      "pi-sessions/2026-04-27T18-00-00-000Z_pi-session-a.jsonl": {
+        "fixture": "tests/fixtures/session_stores/pi/sessions/--synthetic-project-a--/2026-04-27T18-00-00-000Z_pi-session-a.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

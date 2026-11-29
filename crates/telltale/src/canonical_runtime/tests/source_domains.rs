@@ -72,6 +72,20 @@ fn registry_acquisition_and_evaluation_domains_agree() {
                 '{"text":"needle","time":{"created":0}}');"#,
         ).unwrap();
     }
+    let openclaw_db = directory.path().join("openclaw-agent.sqlite");
+    #[cfg(feature = "opencode-sqlite")]
+    {
+        let connection = rusqlite::Connection::open(&openclaw_db).unwrap();
+        connection.execute_batch(
+            r#"CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB,
+                PRIMARY KEY (session_id, seq));
+            INSERT INTO transcript_events VALUES ('synthetic', 0,
+                '{"type":"session","version":3,"id":"synthetic"}', 0, NULL);
+            INSERT INTO transcript_events VALUES ('synthetic', 1,
+                '{"type":"message","id":"e1","message":{"role":"user","content":"needle"}}', 0, NULL);"#,
+        ).unwrap();
+    }
     let registered = telltale_sources::clients::supported_clients()
         .iter()
         .flat_map(|client| {
@@ -93,6 +107,7 @@ fn registry_acquisition_and_evaluation_domains_agree() {
             path: match client {
                 ClientId::Codex => codex.clone(),
                 ClientId::Claude => directory.path().join("claude.jsonl"),
+                ClientId::OpenClaw if kind == SourceKind::Sqlite => openclaw_db.clone(),
                 ClientId::OpenClaw => directory.path().join("openclaw.jsonl"),
                 ClientId::Qwen => directory.path().join("qwen.jsonl"),
                 ClientId::Copilot => directory.path().join("copilot.log"),
@@ -108,8 +123,8 @@ fn registry_acquisition_and_evaluation_domains_agree() {
                 batch.observations
             }
             Err(AcquisitionError::CapabilityNotCompiled) if !cfg!(feature = "opencode-sqlite") => {
-                assert_eq!(client, ClientId::OpenCode);
-                assert!(!opencode.exists());
+                assert_eq!(kind, SourceKind::Sqlite);
+                assert!(!opencode.exists() && !openclaw_db.exists());
                 not_compiled.insert((client, source_id, kind));
                 Vec::new()
             }

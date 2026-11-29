@@ -19,6 +19,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                     pattern: SourcePattern::Extension("jsonl"),
                     recursive: true,
                     project_relative_path: None,
+                    relocations: &[],
                 },
                 ClientSourceDef {
                     id: "codex.archived_sessions",
@@ -29,6 +30,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                     pattern: SourcePattern::Extension("jsonl"),
                     recursive: true,
                     project_relative_path: None,
+                    relocations: &[],
                 },
                 ClientSourceDef {
                     id: "codex.headless_sessions",
@@ -39,6 +41,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                     pattern: SourcePattern::Extension("jsonl"),
                     recursive: true,
                     project_relative_path: None,
+                    relocations: &[],
                 },
             ],
         },
@@ -54,6 +57,11 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::Extension("jsonl"),
                 recursive: true,
                 project_relative_path: None,
+                relocations: &[crate::clients::Relocation {
+                    variable: "CLAUDE_CONFIG_DIR",
+                    relative_path: "projects",
+                    expands_home: false,
+                }],
             }],
         },
         ClientDef {
@@ -68,6 +76,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::FileNameContains(".jsonl"),
                 recursive: true,
                 project_relative_path: None,
+                relocations: &[],
             }],
         },
         ClientDef {
@@ -82,6 +91,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::Extension("jsonl"),
                 recursive: true,
                 project_relative_path: None,
+                relocations: &[],
             }],
         },
         ClientDef {
@@ -96,6 +106,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::ExactFile("opencode.db"),
                 recursive: false,
                 project_relative_path: None,
+                relocations: &[],
             }],
         },
         ClientDef {
@@ -110,6 +121,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::Extension("log"),
                 recursive: false,
                 project_relative_path: Some("logs/copilot"),
+                relocations: &[],
             }],
         },
     ];

@@ -16,6 +16,7 @@ const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
     pattern: SourcePattern::Extension("jsonl"),
     recursive: true,
     project_relative_path: None,
+    relocations: &[],
 }];
 
 fn registry() -> Vec<ClientDef> {

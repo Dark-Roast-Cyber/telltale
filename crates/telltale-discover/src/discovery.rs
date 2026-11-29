@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
-use crate::clients::{ClientDef, ClientSourceDef, PathRoot, SourcePattern};
+use crate::clients::{ClientDef, ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
 
@@ -737,17 +737,18 @@ fn source_search_roots(
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
-    if source_def.id == "claude.projects"
-        && root == Path::new(".")
-        && !is_fixture_root(root, registry)
-    {
-        return claude_projects_search_roots(
-            source_search_root(root, source_def, registry),
-            env::var_os("CLAUDE_CONFIG_DIR"),
-        );
-    }
-    if is_fixture_root(root, registry) || source_def.id != "opencode.sqlite" {
+    if is_fixture_root(root, registry) {
         return vec![source_search_root(root, source_def, registry)];
+    }
+    if source_def.id != "opencode.sqlite" {
+        let default = source_search_root(root, source_def, registry);
+        if root != Path::new(".") {
+            return vec![default];
+        }
+        let home = environment_root_context(current_host_platform(), root).home;
+        return relocated_search_roots(default, source_def.relocations, &home, |name| {
+            env::var_os(name)
+        });
     }
     let platform = current_host_platform();
     let mut context = if root == Path::new(".") {
@@ -1050,31 +1051,61 @@ fn bounded_opencode_paths(
     Ok(())
 }
 
-/// Claude Code keeps `projects/` under `CLAUDE_CONFIG_DIR` when that is set.
-/// The default `~/.claude/projects` stays a root as well: a scanner service
-/// may not share the user's environment, and sessions written before the
-/// relocation remain there. Only environment-resolved discovery reads the
-/// variable; an explicit root is a home directory with the default layout.
-/// A relocation that names the default directory yields one root.
-fn claude_projects_search_roots(
+/// The default search root plus one root per set relocation variable, in
+/// registry order. The default stays a root: a scanner service may not share
+/// the user's environment, and sessions written before a relocation remain
+/// there. A set variable is honored even when the harness would let another
+/// one take precedence, since sessions written under either remain. A root
+/// that names one already listed, spelled differently, is listed once.
+fn relocated_search_roots(
     default: PathBuf,
-    config_dir: Option<std::ffi::OsString>,
+    relocations: &[Relocation],
+    home: &Path,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<PathBuf> {
+    let same = |left: &Path, right: &Path| {
+        left == right
+            || matches!(
+                (fs::canonicalize(left), fs::canonicalize(right)),
+                (Ok(left), Ok(right)) if left == right
+            )
+    };
     let mut roots = vec![default];
-    if let Some(config_dir) = config_dir.filter(|value| !value.is_empty()) {
-        let relocated = PathBuf::from(config_dir).join("projects");
-        let same = |left: &Path, right: &Path| {
-            left == right
-                || matches!(
-                    (fs::canonicalize(left), fs::canonicalize(right)),
-                    (Ok(left), Ok(right)) if left == right
-                )
+    for relocation in relocations {
+        let Some(directory) = lookup(relocation.variable)
+            .filter(|value| !value.is_empty())
+            .and_then(|value| relocation_directory(value, relocation.expands_home, home))
+        else {
+            continue;
         };
-        if !same(&roots[0], &relocated) {
+        let relocated = if relocation.relative_path.is_empty() {
+            directory
+        } else {
+            directory.join(relocation.relative_path)
+        };
+        if !roots.iter().any(|root| same(root, &relocated)) {
             roots.push(relocated);
         }
     }
     roots
+}
+
+/// The absolute directory a relocation value names, or `None` for a value
+/// that stays relative. `~`, `~/` and `~\` expand to `home` when the harness
+/// expands them.
+fn relocation_directory(
+    value: std::ffi::OsString,
+    expands_home: bool,
+    home: &Path,
+) -> Option<PathBuf> {
+    let path = match value.to_str() {
+        Some("~") if expands_home => home.to_path_buf(),
+        Some(text) if expands_home && (text.starts_with("~/") || text.starts_with("~\\")) => {
+            home.join(text[2..].trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(value),
+    };
+    path.is_absolute().then_some(path)
 }
 
 fn opencode_search_roots(
@@ -1214,7 +1245,10 @@ fn environment_root_context(platform: HostPlatform, fallback_root: &Path) -> Roo
 
     RootResolutionContext {
         home: home.clone(),
-        codex_home: env::var_os("CODEX_HOME").map(PathBuf::from),
+        // Codex treats an empty CODEX_HOME as unset.
+        codex_home: env::var_os("CODEX_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
         data_home: env_data_home(platform, &home),
     }
 }

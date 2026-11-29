@@ -847,7 +847,8 @@ JSONL or log source larger than it, fails as `source_limit_exceeded`.
 and `copilot.process_log` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
-reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
+reads the source again. `openclaw.sqlite` has no bounded read and fails as
+`unsupported_source_identity`. With the `opencode-sqlite` feature, `opencode.sqlite`
 is read one session at a time, oldest first by the store's per-session `seq`,
 in windows of 256 rows or 32 MiB. Without `session_id` it fails as
 `transcript_session_required`; if the session's rows lack a distinct

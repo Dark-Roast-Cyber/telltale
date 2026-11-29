@@ -44,6 +44,15 @@
     "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
     "note": "v2.1.2 is a source tag without a GitHub Release record. Database paths and tables are unchanged from v2.0.27, but packages/schema/src/session-message.ts replaces provider replay metadata with native and changes compaction fields; v1 message/part stores are legacy."
   },
+  "pi": {
+    "client": "pi",
+    "repository": "earendil-works/pi",
+    "tag": "v1.5.2",
+    "commit": "b4afdddf44e059c67ccf5097e5317d913521b470",
+    "checked": "2026-11-29",
+    "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+    "note": "Pinned to the release the session-format fixtures were written from. v1.7.0 (fb0fe823) keeps the same PI_CODING_AGENT_DIR and PI_CODING_AGENT_SESSION_DIR handling."
+  },
   "qwen-code": {
     "client": "qwen",
     "repository": "QwenLM/qwen-code",

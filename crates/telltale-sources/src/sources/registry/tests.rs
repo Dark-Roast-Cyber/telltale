@@ -137,7 +137,7 @@ fn registry_matches_expected_snapshot() {
         None,
     );
 
-    assert_client(clients, 2, ClientId::OpenClaw, "OpenClaw", 1);
+    assert_client(clients, 2, ClientId::OpenClaw, "OpenClaw", 2);
     assert_source(
         clients[2].sources[0],
         "openclaw.agents",
@@ -146,6 +146,17 @@ fn registry_matches_expected_snapshot() {
         ".openclaw/agents",
         "openclaw/agents",
         SourcePattern::FileNameContains(".jsonl"),
+        true,
+        None,
+    );
+    assert_source(
+        clients[2].sources[1],
+        "openclaw.sqlite",
+        SourceKind::Sqlite,
+        PathRoot::Home,
+        ".openclaw/agents",
+        "openclaw/agents",
+        SourcePattern::ExactFile("openclaw-agent.sqlite"),
         true,
         None,
     );

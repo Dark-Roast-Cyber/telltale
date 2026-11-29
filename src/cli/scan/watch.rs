@@ -870,14 +870,19 @@ fn configured_reader_sidecar(path: &Path, database: Option<&Path>) -> bool {
     })
 }
 
+/// Main-file extensions of the discovered SQLite stores: OpenCode's `.db` and
+/// the OpenClaw agent store's `.sqlite`.
+fn is_sqlite_store_name(name: &str) -> bool {
+    name.ends_with(".db") || name.ends_with(".sqlite")
+}
+
 fn watch_event_path_is_relevant(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return true;
     };
-    !["-shm", "-journal"].iter().any(|suffix| {
-        name.strip_suffix(suffix)
-            .is_some_and(|base| base.ends_with(".db"))
-    })
+    !["-shm", "-journal"]
+        .iter()
+        .any(|suffix| name.strip_suffix(suffix).is_some_and(is_sqlite_store_name))
 }
 
 /// Map SQLite WAL sidecar events onto the main database file and drop `-shm` /
@@ -910,7 +915,7 @@ fn normalize_watch_event_path_with_override(
         return Some(path.to_path_buf());
     };
     if let Some(base) = name.strip_suffix("-wal")
-        && base.ends_with(".db")
+        && is_sqlite_store_name(base)
     {
         return Some(path.with_file_name(base));
     }
