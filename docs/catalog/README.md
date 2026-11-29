@@ -4,7 +4,7 @@
 
 | File | Generated from |
 | --- | --- |
-| [`sources.json`](sources.json) | [Supported-source registry](../../crates/telltale-sources/src/sources/registry.rs): identities, paths, patterns, and fixtures. |
+| [`sources.json`](sources.json) | [Supported-source registry](../../crates/telltale-sources/src/sources/registry.rs): identities, paths, patterns, relocation variables, and fixtures. |
 | [`rule-vocabulary.json`](rule-vocabulary.json) | [Rule v2 reader](../../crates/telltale-rules/src/rule_v2/): accepted fields, values, defaults, and limits. Event 3.0 levels are listed separately. |
 
 `cargo test --locked --test catalog` fails when a file is stale, and when the
@@ -13,7 +13,7 @@ source tables in [session sources](../session-sources.md) or the
 of identities than the registry. Regenerate with `make catalog-update` in the
 same change as the code.
 
-`path_roots` and `source_specific_discovery` are handwritten descriptions
+`path_roots`, `relocations` and `source_specific_discovery` are handwritten descriptions
 of the [discovery code](../../crates/telltale-discover/src/discovery.rs).
 The catalog test checks their text; [upstream format cases](../../tests/upstream_formats/README.md)
 check behavior where coverage exists.

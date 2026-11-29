@@ -2,10 +2,12 @@
   "description": "OPENCLAW_STATE_DIR replaces the ~/.openclaw state root.",
   "harness": "openclaw",
   "upstream": [
-    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/docs/cli/transcripts.md#L20-L34"
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/docs/cli/transcripts.md#L20-L34",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/state-dir.ts#L21-L31",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/agents/agent-scope-config.ts#L585-L587"
   ],
-  "status": "known_gap",
-  "note": "Telltale does not read OPENCLAW_STATE_DIR. The file reuses a Telltale fixture so only the root differs.",
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $OPENCLAW_STATE_DIR/agents to the default ~/.openclaw/agents; an explicit --root ignores it. The file reuses a Telltale fixture so only the root differs.",
   "discover": {
     "client": "openclaw",
     "env": {
@@ -18,6 +20,7 @@
     }
   },
   "expect": {
-    "selected_sources": 0
+    "selected_sources": 1,
+    "min_records": 1
   }
 }

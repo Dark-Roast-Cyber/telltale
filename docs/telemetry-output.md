@@ -345,9 +345,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   command failed.
   `session_store_environment_ignored` (`classification=coverage_limitation`,
   `basis=source_discovery`) reports that a non-`.` `--root` was given while
-  `CODEX_HOME`, or an `OPENCODE_DB` other than `:memory:`, is set for a
-  selected client. That root does not read those variables, so a relocated
-  store is not scanned.
+  `CODEX_HOME`, an `OPENCODE_DB` other than `:memory:`, or one of a selected
+  client's [relocation variables](session-sources.md#relocation-variables) is
+  set. That root does not read those variables, so a relocated store is not
+  scanned.
   Discovery and project-load diagnostics never include roots, paths, source IDs,
   loader errors, or operating-system error text.
   Post-RC1 development builds also emit `source_coverage_partial` with

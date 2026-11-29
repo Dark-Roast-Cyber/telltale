@@ -1,0 +1,26 @@
+{
+  "description": "QWEN_RUNTIME_DIR moves the runtime base directory that holds projects/<sanitized-cwd>/chats/<sessionId>.jsonl, ahead of QWEN_HOME; a leading ~ expands to the home directory.",
+  "harness": "qwen-code",
+  "upstream": [
+    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L71-L91",
+    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L165-L191",
+    "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/config/storage.ts#L619-L623"
+  ],
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $QWEN_RUNTIME_DIR/projects to the default; an explicit --root ignores it. A runtimeOutputDir setting is not read. The file reuses a Telltale fixture so only the root differs.",
+  "discover": {
+    "client": "qwen",
+    "env": {
+      "QWEN_RUNTIME_DIR": "~/qwen-runtime"
+    },
+    "files": {
+      "qwen-runtime/projects/project-a/chats/session-a.jsonl": {
+        "fixture": "tests/fixtures/session_stores/qwen/projects/project-a/chats/session-a.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

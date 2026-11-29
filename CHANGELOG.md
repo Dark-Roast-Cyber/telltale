@@ -6,6 +6,14 @@
 
 ## Unreleased
 
+- Discovery honors harness relocation variables: `PI_CODING_AGENT_DIR`,
+  `PI_CODING_AGENT_SESSION_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`,
+  `OPENCLAW_STATE_DIR` and `OPENCLAW_HOME`, alongside the existing
+  `CLAUDE_CONFIG_DIR`. They are registry data, listed per source in
+  `docs/catalog/sources.json`, read only by environment-resolved discovery,
+  and added to the default roots. An explicit `--root` with one of them set
+  reports `session_store_environment_ignored`.
+
 - Qwen Code: current ChatRecord lines are read. Gemini `parts[].text`
   reaches message content, `functionCall`/`functionResponse` parts become a
   correlated tool request and result, and `type: system` records no longer

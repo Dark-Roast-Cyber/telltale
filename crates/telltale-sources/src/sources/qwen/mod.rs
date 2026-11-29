@@ -4,7 +4,7 @@
 //! `canonical`; both are crate-private and reached only through the
 //! acquisition router. Shared reading belongs in `source_read`, not here.
 
-use crate::clients::{ClientSourceDef, PathRoot, SourcePattern};
+use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::SourceKind;
 
 pub(crate) mod canonical;
@@ -23,6 +23,22 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
     pattern: SourcePattern::Extension("jsonl"),
     recursive: true,
     project_relative_path: None,
+    // QwenLM/qwen-code v0.25.1 (c1a8218f) packages/core/src/config/storage.ts:
+    // projects/ lies under the runtime base directory, QWEN_RUNTIME_DIR, else
+    // QWEN_HOME, else ~/.qwen (#L172-L203, #L619-L623); both expand `~`
+    // (#L71-L91). A runtimeOutputDir setting is not read.
+    relocations: &[
+        Relocation {
+            variable: "QWEN_RUNTIME_DIR",
+            relative_path: "projects",
+            expands_home: true,
+        },
+        Relocation {
+            variable: "QWEN_HOME",
+            relative_path: "projects",
+            expands_home: true,
+        },
+    ],
 }];
 
 #[cfg(test)]

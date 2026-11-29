@@ -262,31 +262,147 @@ fn resolves_confirmed_macos_source_candidates() {
     );
 }
 
+const CONFIG_DIR: &[Relocation] = &[Relocation {
+    variable: "CLAUDE_CONFIG_DIR",
+    relative_path: "projects",
+    expands_home: false,
+}];
+
+const SESSION_DIRS: &[Relocation] = &[
+    Relocation {
+        variable: "SESSION_DIR",
+        relative_path: "",
+        expands_home: true,
+    },
+    Relocation {
+        variable: "AGENT_DIR",
+        relative_path: "sessions",
+        expands_home: true,
+    },
+];
+
+fn env<'a>(values: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+    move |name| {
+        values
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).into())
+    }
+}
+
 #[test]
-fn claude_config_dir_adds_a_relocated_projects_root() {
-    use super::super::claude_projects_search_roots;
+fn relocation_variables_add_roots_after_the_default() {
+    use super::super::relocated_search_roots;
     let temp = tempdir().unwrap();
-    let default = temp.path().join("home/.claude/projects");
+    let home = temp.path().join("home");
+    let default = home.join(".claude/projects");
     let relocated = temp.path().join("relocated");
+    let relocated_text = relocated.to_str().unwrap();
 
     assert_eq!(
-        claude_projects_search_roots(default.clone(), None),
+        relocated_search_roots(default.clone(), CONFIG_DIR, &home, env(&[])),
         vec![default.clone()]
     );
     assert_eq!(
-        claude_projects_search_roots(default.clone(), Some("".into())),
+        relocated_search_roots(
+            default.clone(),
+            CONFIG_DIR,
+            &home,
+            env(&[("CLAUDE_CONFIG_DIR", "")])
+        ),
         vec![default.clone()]
     );
     assert_eq!(
-        claude_projects_search_roots(default.clone(), Some(relocated.clone().into())),
+        relocated_search_roots(
+            default.clone(),
+            CONFIG_DIR,
+            &home,
+            env(&[("CLAUDE_CONFIG_DIR", relocated_text)])
+        ),
         vec![default.clone(), relocated.join("projects")]
     );
     // A relocation naming the default directory, spelled differently, is one root.
     fs::create_dir_all(&default).unwrap();
-    let alias = temp.path().join("home/.claude/../.claude");
+    let alias = home.join(".claude/../.claude");
     assert_eq!(
-        claude_projects_search_roots(default.clone(), Some(alias.into())),
+        relocated_search_roots(
+            default.clone(),
+            CONFIG_DIR,
+            &home,
+            env(&[("CLAUDE_CONFIG_DIR", alias.to_str().unwrap())])
+        ),
         vec![default]
+    );
+}
+
+#[test]
+fn every_set_relocation_variable_is_searched_in_registry_order() {
+    use super::super::relocated_search_roots;
+    let temp = tempdir().unwrap();
+    let home = temp.path().join("home");
+    let default = home.join(".pi/agent/sessions");
+    let sessions = temp.path().join("flat-sessions");
+    let agent = temp.path().join("agent");
+    assert_eq!(
+        relocated_search_roots(
+            default.clone(),
+            SESSION_DIRS,
+            &home,
+            env(&[
+                ("AGENT_DIR", agent.to_str().unwrap()),
+                ("SESSION_DIR", sessions.to_str().unwrap()),
+            ])
+        ),
+        // An empty relative path names the variable's own directory.
+        vec![default, sessions, agent.join("sessions")]
+    );
+}
+
+#[test]
+fn relocation_values_expand_home_only_when_the_harness_does() {
+    use super::super::relocated_search_roots;
+    let temp = tempdir().unwrap();
+    let home = temp.path().join("home");
+    let default = home.join("default");
+    for (value, expected) in [
+        ("~", home.clone()),
+        ("~/moved", home.join("moved")),
+        ("~\\moved", home.join("moved")),
+        ("~//moved", home.join("moved")),
+    ] {
+        assert_eq!(
+            relocated_search_roots(
+                default.clone(),
+                SESSION_DIRS,
+                &home,
+                env(&[("SESSION_DIR", value)])
+            ),
+            vec![default.clone(), expected],
+            "{value}"
+        );
+    }
+    // Without expansion, and for any value still relative, the working
+    // directory the harness would resolve against is unknown: no root.
+    for value in ["~/moved", "relative/dir", "~user/dir", "./x"] {
+        assert_eq!(
+            relocated_search_roots(
+                default.clone(),
+                CONFIG_DIR,
+                &home,
+                env(&[("CLAUDE_CONFIG_DIR", value)])
+            ),
+            vec![default.clone()],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        relocated_search_roots(
+            default.clone(),
+            SESSION_DIRS,
+            &home,
+            env(&[("SESSION_DIR", "relative/dir")])
+        ),
+        vec![default.clone()]
     );
 }
 

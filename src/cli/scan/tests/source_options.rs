@@ -141,4 +141,23 @@ fn explicit_roots_report_unused_session_store_variables_for_selected_clients() {
         &[ClientId::OpenCode],
         &opencode
     ));
+    // Relocation variables come from the source registry.
+    let pi = env(&[("PI_CODING_AGENT_SESSION_DIR", "/synthetic/pi")]);
+    assert!(session_store_environment_ignored(
+        root,
+        &[ClientId::Pi],
+        &pi
+    ));
+    assert!(!session_store_environment_ignored(
+        root,
+        &[ClientId::Claude],
+        &pi
+    ));
+    assert!(!session_store_environment_ignored(Path::new("."), &[], &pi));
+    let claude = env(&[("CLAUDE_CONFIG_DIR", "/synthetic/claude")]);
+    assert!(session_store_environment_ignored(
+        root,
+        &[ClientId::Claude],
+        &claude
+    ));
 }
