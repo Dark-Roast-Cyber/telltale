@@ -320,6 +320,7 @@ mod excerpts;
 mod flags_and_identifiers;
 mod marker_checker;
 mod multiline;
+mod multiline_full;
 mod secrets;
 mod truncation;
 mod unc_paths;

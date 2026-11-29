@@ -1090,4 +1090,79 @@ mod opencode {
         symlink(&wal, link.with_extension("db-wal")).unwrap();
         assert_eq!(read(&linked, &under_root).err(), Some("non_regular_source"));
     }
+
+    fn check_long_record(record: &telltale_core::SessionRecord, label: &str) {
+        assert!(!record.truncated(), "{label}: truncated");
+        assert!(record.text().len() > 8 * 4096, "{label}: whole length");
+        assert!(!record.text().contains(SECRET_TAIL), "{label}: secret");
+        assert!(
+            record
+                .text()
+                .contains("deploy with token [redacted-secret] then"),
+            "{label}: redaction marker in place"
+        );
+        assert!(
+            record.text().ends_with("closing synthetic words"),
+            "{label}: end of text"
+        );
+    }
+
+    /// A full transcript of an OpenCode session: long text whole, and a
+    /// poll after the cursor reads from the cursor's row, not the start.
+    #[test]
+    fn opencode_full_transcript_reads_whole_text_and_resumes_at_the_cursor() {
+        let store = Store::new(SCHEMA);
+        let long = long_text("opencode");
+        store.user(1, &long);
+        store.tool(2);
+        let full = {
+            let mut value = SessionRecordOptions::full_transcript();
+            value.session_id = Some("ses_synthetic".to_owned());
+            value
+        };
+        let page = read(&store.source, &full).unwrap();
+        assert_eq!(
+            kinds(&page),
+            [
+                SessionRecordKind::UserMessage,
+                SessionRecordKind::AssistantMessage,
+                SessionRecordKind::ToolCall
+            ]
+        );
+        check_long_record(&page.records()[0], "opencode");
+        let bounded = read(&store.source, &options()).unwrap();
+        assert!(bounded.records()[0].truncated(), "opencode: bounded cut");
+        assert_eq!(
+            bounded.records()[0].record_key(),
+            page.records()[0].record_key(),
+            "opencode: key independent of the text mode"
+        );
+
+        store.user(3, "synthetic appended");
+        let cursor = {
+            let mut value = full.clone();
+            value.after_ordinal = page.next_after_ordinal();
+            value.after_record_key = page.next_after_record_key().map(str::to_owned);
+            value
+        };
+        let tail = read(&store.source, &cursor).unwrap();
+        let texts: Vec<&str> = tail.records().iter().map(|r| r.text()).collect();
+        assert_eq!(texts, ["synthetic appended"]);
+    }
 }
+
+/// Prompt text over several redaction chunks, one long line with JSON-free
+/// punctuation, a planted secret in the middle and closing words after it.
+fn long_text(label: &str) -> String {
+    let words = (0..900)
+        .map(|index| format!("{label} word {index},"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{words} deploy with token {} then {words} closing synthetic words",
+        secret()
+    )
+}
+
+#[path = "session_records/full_transcript.rs"]
+mod full_transcript;
