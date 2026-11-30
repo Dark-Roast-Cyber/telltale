@@ -2,9 +2,10 @@
 
 Status: operator procedure for validating an exact development build with a
 stable package version. The development-archive installer rejects RC package
-versions; use the published candidate installer path only after an RC Release
-exists. This procedure does not make a build a release or authorize deployment
-to a live host.
+versions, so a release candidate is installed only from its published
+prerelease ([Selecting an RC candidate](install.md#selecting-an-rc-candidate)).
+This procedure does not make a build a release or authorize deployment to a
+live host.
 
 ## Current deployment guidance
 
@@ -17,7 +18,8 @@ process.
 
 The compatibility record and rollback recipe below come from a historical lab
 against `v0.5.0`. They do not establish rollback compatibility with the current
-stable release. A new canary needs its own approved baseline, backup inventory,
+stable release. For upgrading a user install to 0.8 and rolling it back, see
+[Upgrade and rollback](migrations/0.8.0.md#upgrade-and-rollback). A new canary needs its own approved baseline, backup inventory,
 and validated upgrade/rollback evidence.
 
 ## Identity
@@ -94,8 +96,10 @@ Unix release bundle rather than creating a second package format.
 ```sh
 candidate='<full-40-character-sha>'
 target="$(rustc -vV | awk '/^host:/ {print $2}')"
-worktree="/tmp/opencode/telltale-canary-$candidate"
-artifact_dir="/tmp/opencode/telltale-canary-artifacts-$candidate"
+canary_root="${XDG_DATA_HOME:-$HOME/.local/share}/telltale-canary"
+install -d -m 0700 "$canary_root"
+worktree="$canary_root/worktree-$candidate"
+artifact_dir="$canary_root/artifacts-$candidate"
 
 git fetch origin main
 git cat-file -e "$candidate^{commit}"
@@ -142,7 +146,11 @@ CLI arguments. If any of `TELLTALE_STATE_PATH`, `TELLTALE_LOG_PATH`, JSONL
 path and its coordination sidecars to a target-specific source-to-backup
 inventory. The inventory MUST cover every effective configuration root
 (including `/etc/telltale` when present), environment file, scanner state,
-canonical JSONL and rotations/lock, durable outbox and sidecars, and unit file.
+canonical JSONL and rotations/lock, durable outbox and sidecars, unit files and
+their drop-in directories, and Hooks state. Hooks state defaults to `hooks/`
+under the state root below; add the exact directory when `hooks.state_dir`,
+`hooks.telemetry_path`, `TELLTALE_HOOKS_STATE_DIR` or a hook command's
+`--state-dir` moves it.
 For each path, record its absolute source, backup destination, checksum (for an
 existing file), and whether it was absent. A path recorded absent must be
 removed during rollback if the canary created it. Stop before quiescing if any
@@ -154,8 +162,9 @@ set -euo pipefail
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}/telltale"
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}/telltale"
 unit_root="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-backup="/tmp/opencode/telltale-canary-backup-$(date -u +%Y%m%dT%H%M%SZ)"
-install -d -m 0700 "$backup"
+backup_root="${XDG_DATA_HOME:-$HOME/.local/share}/telltale-backups"
+backup="$backup_root/$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 0700 "$backup_root" "$backup"
 
 for unit in telltale-scan.service telltale-scan.timer; do
   systemctl --user is-enabled "$unit" >"$backup/$unit.enabled" || printf 'disabled\n' >"$backup/$unit.enabled"
@@ -173,6 +182,8 @@ paths=(
   /etc/telltale
   "$unit_root/telltale-scan.service"
   "$unit_root/telltale-scan.timer"
+  "$unit_root/telltale-scan.service.d"
+  "$unit_root/telltale-scan.timer.d"
 )
 # Append every effective external JSONL, outbox, state, config root, and sidecar
 # found during inspection. The reviewed target inventory must not omit one.
@@ -243,7 +254,8 @@ the unselected remote path is disabled before claiming no duplicate ingestion.
 
 This recipe restored the historical `v0.5.0` baseline. It is not a
 current-release rollback instruction or evidence that later state or
-configuration is downgrade-safe; adapt it to the approved baseline.
+configuration is downgrade-safe. For 0.8, use
+[Upgrade and rollback](migrations/0.8.0.md#upgrade-and-rollback).
 
 1. Disable and stop the timer; stop the service.
 2. Quarantine the complete post-canary state/config directory for diagnosis.

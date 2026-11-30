@@ -686,7 +686,10 @@ unit_dropin_directory_is_absent() {
                 "$unit_dir/${unit}.d" \
                 "$unit_dir/telltale-.${unit_type}.d" \
                 "$unit_dir/telltale-scan-.${unit_type}.d"; do
-                [[ ! -e "$dropin_directory" && ! -L "$dropin_directory" ]] || return 1
+                if [[ -e "$dropin_directory" || -L "$dropin_directory" ]]; then
+                    error "refusing systemd drop-in directory ${dropin_directory}; remove it and set scan options in the Telltale settings.d directory instead (see docs/install.md)"
+                    return 1
+                fi
             done
             return 0
             ;;

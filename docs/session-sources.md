@@ -486,8 +486,15 @@ Claude Code adapter notes:
   exact `session-owner` envelopes (`sessionId` and non-empty `accountUuid`
   and `organizationUuid` strings) and exact `agent-setting` envelopes
   (`sessionId` and a non-empty `agentSetting` string). No published source
-  defines the last two; their shapes come from current transcripts. None of
-  these values are projected, a `tools-used` list adds no tool activity, and
+  defines the last two; their shapes come from current transcripts. Version 1
+  `data-flow-records` (call, event and response identifiers with tool and
+  server names, up to 16,384 items), `data-flow-incomplete` (numeric codes)
+  and `derived-from` (source sessions and how each was derived) entries, and
+  exact `fork-context-ref` entries (a subagent's parent session, last record
+  and context length) are bookkeeping as well. Their shapes follow the Agent
+  SDK bundled with Claude Code 2.1.332 and current transcripts; every key and
+  value is checked. None of these values are projected, a `tools-used` list
+  or data-flow tool name adds no tool activity, and
   any other shape stays quarantined. API request replays are opaque bookkeeping,
   not another execution of any tool calls they contain. Their nested text and
   tools contribute no activity facts. This is not inference-traffic
