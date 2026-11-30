@@ -316,6 +316,13 @@ struct ScanExecutionArgs {
     #[arg(long)]
     dry_run: bool,
 
+    /// How much of the JSON scan summary to print on stdout. `full` includes
+    /// the per-unit lists source_processing.quarantined_units and
+    /// bounded_value_units. `counts` omits only those lists and keeps every
+    /// count, status and diagnostic warning under the same keys.
+    #[arg(long, value_enum, default_value_t = scan::SummaryForm::Full)]
+    summary: scan::SummaryForm,
+
     /// Emit per-session activity summary events in addition to detections.
     /// Same as events.emit_activity: true in settings.d.
     #[arg(long)]
@@ -660,6 +667,7 @@ struct PreparedScanExecution {
     sink_set: crate::sink::SinkSet,
     state_path: PathBuf,
     dry_run: bool,
+    summary: scan::SummaryForm,
     allow_fixtures: bool,
     resolved_config: ResolvedScanConfig,
     rule_load_mode: RuleLoadMode,
@@ -758,6 +766,7 @@ impl ScanExecutionArgs {
             sink_set,
             state_path,
             dry_run: self.dry_run,
+            summary: self.summary,
             allow_fixtures: self.allow_fixtures,
             resolved_config,
             rule_load_mode: rule_load_mode(self.no_default_rules),
@@ -803,6 +812,7 @@ impl PreparedScanExecution {
             health_heartbeat_interval_seconds: self.settings.health_heartbeat_interval_seconds(),
             process_chain: self.settings.process_chain.value,
             operational_alerts: self.settings.operational_alerts(),
+            summary: self.summary,
             runtime,
             effective_configuration: &self.effective_configuration,
         }

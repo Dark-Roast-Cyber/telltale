@@ -94,8 +94,51 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) health_heartbeat_interval_seconds: Option<u64>,
     pub(crate) process_chain: bool,
     pub(crate) operational_alerts: OperationalAlertConfig,
+    pub(crate) summary: SummaryForm,
     pub(crate) runtime: &'a serde_json::Value,
     pub(crate) effective_configuration: &'a serde_json::Value,
+}
+
+/// How much of the JSON scan summary a scan prints to stdout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SummaryForm {
+    /// The whole summary, including the per-unit coordinate lists.
+    #[default]
+    Full,
+    /// The same summary without its per-unit coordinate lists; every count,
+    /// status and diagnostic warning stays.
+    Counts,
+}
+
+/// `source_processing` lists that name one native unit per entry. Their counts
+/// (`quarantined_unit_count`, `bounded_value_unit_count`) stay in every form.
+const PER_UNIT_SUMMARY_LISTS: [&str; 2] = ["quarantined_units", "bounded_value_units"];
+
+fn apply_summary_form(summary: &mut serde_json::Value, form: SummaryForm) {
+    if form == SummaryForm::Full {
+        return;
+    }
+    if let Some(serde_json::Value::Object(processing)) = summary.get_mut("source_processing") {
+        for key in PER_UNIT_SUMMARY_LISTS {
+            processing.remove(key);
+        }
+    }
+}
+
+/// The `error` code of the `scanner_error` that marks a source evaluated with
+/// over-bound tool values replaced (`canonical_runtime::bounded_values_event`).
+const BOUNDED_VALUES_SCANNER_ERROR: &str = "canonical_values_bounded";
+
+/// Whether a candidate event counts toward `scanner_error_count`: the health
+/// count that drives status attention and the `max_scanner_errors` alert.
+/// Replaced over-bound values are routine and the unit is still evaluated, so
+/// that notice keeps its own `scanner_error` event and summary accounting but
+/// is not counted here.
+fn counts_as_scanner_error(event: &Event) -> bool {
+    event.event_type == "scanner_error"
+        && !event.evidence.iter().any(|evidence| {
+            evidence.field == "error" && evidence.redacted_value == BOUNDED_VALUES_SCANNER_ERROR
+        })
 }
 
 /// A shared scan plus the options only `scan` accepts.
@@ -531,7 +574,7 @@ fn run_scan_with_recorder(
     let op_config = config.execution.operational_alerts;
     let scanner_error_count = detections
         .iter()
-        .filter(|(_, event)| event.event_type == "scanner_error")
+        .filter(|(_, event)| counts_as_scanner_error(event))
         .count() as u64;
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
@@ -853,6 +896,7 @@ fn run_scan_with_recorder(
     if config.history {
         summary["history"] = "all".into();
     }
+    apply_summary_form(&mut summary, config.execution.summary);
     recorder.observe_counts(ScanCounts {
         selected_source_count: source_processing.selected_source_count as u64,
         parsed_record_count: source_processing.parsed_record_count,

@@ -198,7 +198,7 @@ fn rendered_plist_matches_the_linux_timer_scan_contract() {
 
     let home = fixture.home.to_str().unwrap();
     assert_eq!(extract(&plist, "Label"), LABEL);
-    let arguments: Vec<String> = (0..8)
+    let arguments: Vec<String> = (0..10)
         .map(|index| extract(&plist, &format!("ProgramArguments.{index}")))
         .collect();
     assert_eq!(
@@ -208,6 +208,8 @@ fn rendered_plist_matches_the_linux_timer_scan_contract() {
             "scan",
             "--once",
             "--emit-activity",
+            "--summary",
+            "counts",
             "--root",
             home,
             "--path-profile",
@@ -473,7 +475,7 @@ fn real_launchd_runs_the_scheduled_scan_in_a_scratch_home() {
     assert_eq!(
         fs::read_to_string(&marker).unwrap(),
         format!(
-            "scan --once --emit-activity --root {home_text} --path-profile user\n\
+            "scan --once --emit-activity --summary counts --root {home_text} --path-profile user\n\
              {home_text}/Library/Logs/Telltale/telltale-events.jsonl\n\
              {home_text}/Library/Application Support/Telltale/telltale-state.json\n\
              {home_text}\n"

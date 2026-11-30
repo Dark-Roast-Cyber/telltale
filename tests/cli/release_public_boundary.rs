@@ -5620,6 +5620,7 @@ fn systemd_examples_run_periodic_scan_with_env_defaults() {
     assert!(service.contains("--root \"${TELLTALE_SCAN_ROOT}\""));
     assert!(!service.contains("ExecStart=:"));
     assert!(service.contains("--emit-activity"));
+    assert!(service.contains("--summary counts"));
     assert!(service.contains("--path-profile system"));
     assert!(
         service.contains("--log-rotate-disabled"),
@@ -5648,9 +5649,11 @@ fn systemd_examples_run_periodic_scan_with_env_defaults() {
     assert!(!service_template.contains("EnvironmentFile=\"-__TELLTALE_ENV_PATH__\""));
     assert!(service_template.contains("ExecStart=/usr/bin/env -- \"__BINDIR__/telltale\""));
     assert!(service_template.contains("--root \"${TELLTALE_SCAN_ROOT}\""));
+    assert!(service_template.contains("--summary counts"));
     assert!(!service_template.contains("ExecStart=:"));
 
     let task = include_str!("../../config/examples/telltale-scan-task.xml");
     assert!(task.contains(r#"<URI>\TelltaleScan</URI>"#));
     assert!(task.contains(r#"<Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>"#));
+    assert!(task.contains(r#"<Arguments>scan --once --emit-activity --summary counts "#));
 }
