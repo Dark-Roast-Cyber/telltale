@@ -383,3 +383,185 @@ fn completed_command_text_round_trips_through_a_posix_shell() {
         }
     });
 }
+
+/// A completed MCP call as Codex 0.167 persists it in a paginated rollout.
+fn mcp_call(server: &str, tool: &str) -> Value {
+    let mut v = completed("McpToolCall", "call-mcp");
+    v["payload"]["item"] = json!({
+        "type": "McpToolCall",
+        "id": "call-mcp",
+        "server": server,
+        "tool": tool,
+        "arguments": {"query": "synthetic"},
+        "readOnlyHint": true,
+        "status": "completed",
+        "result": {
+            "content": [{"type": "text", "text": "{\"items\":[]}"}],
+            "structuredContent": {"items": []},
+            "isError": false
+        },
+        "duration": {"secs": 0, "nanos": 1}
+    });
+    v
+}
+
+#[test]
+fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
+    use telltale_schema::observation::FactProvenance;
+
+    each(|source| {
+        let batch = acquire(source, &[meta(), mcp_call("synthetic-srv", "list_items")]).unwrap();
+        assert!(batch.quarantined.is_empty());
+        assert!(batch.bounded.is_empty());
+        let counts = &batch.accounting.sessions[0].counts.record_counts;
+        assert_eq!((counts.tool_call, counts.tool_result), (0, 1));
+        assert_eq!(batch.observations.len(), 1);
+        let o = &batch.observations[0];
+        assert_eq!(o.stage(), ObservationStage::ToolResultReturned);
+        assert_eq!(o.correlation().call_id().unwrap().value(), "call-mcp");
+        let ObservationBody::Tool(t) = o.body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.name(), Some("mcp__synthetic-srv__list_items"));
+        assert_eq!(
+            o.fact_metadata()["tool.name"].provenance(),
+            FactProvenance::Derived
+        );
+        assert_eq!(
+            t.arguments(),
+            Some(
+                &JsonValue::object([("query".to_owned(), JsonValue::string("synthetic"))]).unwrap()
+            )
+        );
+        // The text content is the direct result; structured content repeats it.
+        assert_eq!(t.result(), Some(&JsonValue::string("{\"items\":[]}")));
+        assert_eq!(t.is_error(), Some(false));
+        assert_eq!(t.reported_status(), Some(ToolStatus::Succeeded));
+        assert!(t.operation().is_none());
+
+        // A server's tool named like a built-in is never declared as one.
+        let batch = acquire(source, &[meta(), mcp_call("srv", "exec_command")]).unwrap();
+        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.name(), Some("mcp__srv__exec_command"));
+        assert!(t.operation().is_none());
+        assert!(!batch.observations[0].facets().contains_key("command.text"));
+    });
+}
+
+#[test]
+fn completed_mcp_call_failures_errors_and_structured_only_results() {
+    each(|source| {
+        let mut failed = mcp_call("srv", "tool");
+        let item = &mut failed["payload"]["item"];
+        item["status"] = json!("failed");
+        item.as_object_mut().unwrap().remove("result");
+        item["error"] = json!({"message": "synthetic failure"});
+        item["arguments"] = Value::Null;
+        let batch = acquire(source, &[meta(), failed]).unwrap();
+        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.reported_status(), Some(ToolStatus::Failed));
+        assert_eq!(t.arguments(), None);
+        assert_eq!(
+            t.result(),
+            Some(
+                &JsonValue::object([(
+                    "message".to_owned(),
+                    JsonValue::string("synthetic failure")
+                )])
+                .unwrap()
+            )
+        );
+
+        let mut structured = mcp_call("srv", "tool");
+        let result = &mut structured["payload"]["item"]["result"];
+        result["content"] = json!([]);
+        result["isError"] = json!(true);
+        let batch = acquire(source, &[meta(), structured]).unwrap();
+        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(
+            t.result(),
+            Some(&JsonValue::object([("items".to_owned(), JsonValue::array(vec![]))]).unwrap())
+        );
+        assert_eq!(t.is_error(), Some(true));
+    });
+}
+
+#[test]
+fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
+    each(|source| {
+        let with_text = |bytes: usize| {
+            let mut v = mcp_call("srv", "tool");
+            v["payload"]["item"]["result"]["content"] =
+                json!([{"type": "text", "text": "x".repeat(bytes)}]);
+            v
+        };
+        let kept = acquire(source, &[meta(), with_text(57_939)]).unwrap();
+        assert!(kept.quarantined.is_empty() && kept.bounded.is_empty());
+        let ObservationBody::Tool(t) = kept.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.result(), Some(&JsonValue::string("x".repeat(57_939))));
+
+        let replaced = acquire(source, &[meta(), with_text(65_537)]).unwrap();
+        assert!(replaced.quarantined.is_empty());
+        assert_eq!(
+            bounded_units(&replaced),
+            [(
+                "call-mcp",
+                1,
+                BoundedTarget::Result,
+                BoundDimension::StringBytes
+            )]
+        );
+        assert!(!format!("{:?}", replaced.bounded).contains(&"x".repeat(16)));
+    });
+}
+
+#[test]
+fn completed_mcp_call_of_another_shape_fails_the_source_without_content() {
+    each(|source| {
+        let mut invalid = Vec::new();
+        for (key, bad) in [
+            ("server", Value::Null),
+            ("server", json!("")),
+            ("tool", json!(42)),
+            ("status", json!("inProgress")),
+            ("status", json!("PRIVATE")),
+            ("status", Value::Null),
+        ] {
+            let mut v = mcp_call("srv", "tool");
+            v["payload"]["item"][key] = bad;
+            invalid.push(v);
+        }
+        for key in ["server", "tool", "status", "arguments"] {
+            let mut v = mcp_call("srv", "tool");
+            v["payload"]["item"].as_object_mut().unwrap().remove(key);
+            invalid.push(v);
+        }
+        for (key, bad) in [
+            ("content", json!({"text": "PRIVATE"})),
+            ("isError", json!("PRIVATE")),
+        ] {
+            let mut v = mcp_call("srv", "tool");
+            v["payload"]["item"]["result"][key] = bad;
+            invalid.push(v);
+        }
+        for error in [json!({"message": 42}), json!("PRIVATE")] {
+            let mut v = mcp_call("srv", "tool");
+            v["payload"]["item"]["error"] = error;
+            invalid.push(v);
+        }
+        for bad in invalid {
+            let error = acquire(source, &[meta(), bad])
+                .err()
+                .expect("malformed completed MCP call fails the source");
+            assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+        }
+    });
+}

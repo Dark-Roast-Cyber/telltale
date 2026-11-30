@@ -342,7 +342,9 @@ Codex adapter notes:
   any later record or together with `history_base`.
 - Bookkeeping records are skipped: `token_usage_record`, `compacted`,
   `turn_context`, `world_state`, lifecycle and reasoning `event_msg` payloads
-  (including `thread_settings_applied` and `turn_aborted`), and completed
+  (including `thread_settings_applied` and `turn_aborted`), the
+  `additional_tools` tool declarations Codex places before a request (another
+  shape of that item is quarantined by itself), and completed
   `Reasoning`, `ContextCompaction`, `EnteredReviewMode` and
   `ExitedReviewMode` items.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
@@ -352,8 +354,15 @@ Codex adapter notes:
 - Completed `FileChange` maps to one reported Tool result with bounded structured
   patch evidence and a parsed, field-labeled searchable result, not a file-state
   or execution claim.
-- Completed `McpToolCall` and `Extension` items are not mapped yet and are
-  quarantined by themselves (`unsupported_completed_item`). A
+- Completed `McpToolCall` maps to one reported Tool result whose call id is
+  the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
+  tools in hooks, and is never read as a built-in tool. It carries the
+  reported arguments, the text content as the direct result (structured
+  content only when there is no content), `isError` and the terminal status.
+  It is the only record of an MCP call a code-mode script makes, and it is
+  evaluated as a result, not as a tool request.
+- Completed `Extension` items are not mapped yet and are quarantined by
+  themselves (`unsupported_completed_item`). A
   parent rollout repeats its subagents' completed items under the subagent's
   `thread_id`; those copies are quarantined (`foreign_thread_item`), and the
   subagent's own rollout is the one evaluated.

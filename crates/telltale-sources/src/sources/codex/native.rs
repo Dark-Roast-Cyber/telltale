@@ -57,6 +57,7 @@ pub(crate) struct CodexToolFields {
     pub(crate) cwd: Option<String>,
     pub(crate) completed_command: bool,
     pub(crate) completed_file_change: bool,
+    pub(crate) completed_mcp: bool,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -741,9 +742,13 @@ fn completed_record(
         Some("ContextCompaction" | "EnteredReviewMode" | "ExitedReviewMode") => {
             ("lifecycle", None, true)
         }
-        // Known activity this adapter does not map yet. Each is quarantined
-        // by itself and reported, never silently dropped.
-        Some("McpToolCall" | "Extension") => {
+        Some("McpToolCall") => {
+            completed_mcp_tool_call(item, &item_id, &mut tool)?;
+            ("tool_result", None, false)
+        }
+        // Known activity this adapter does not map yet. It is quarantined by
+        // itself and reported, never silently dropped.
+        Some("Extension") => {
             quarantine = Some("unsupported_completed_item");
             ("item_completed", None, false)
         }
@@ -858,6 +863,60 @@ fn completed_record(
         mirrored: false,
         quarantine,
     })
+}
+
+/// A completed MCP tool call (`McpToolCallItem`). A paginated rollout persists
+/// it, and it is the only record of a call a code-mode script makes. It maps
+/// to the call's reported result under the server-qualified name Codex gives
+/// MCP tools in hooks (`mcp__<server>__<tool>`), which is never read as a
+/// built-in tool. MCP servers repeat structured content as text, so the
+/// result is the content; structured content stands in only for empty content.
+fn completed_mcp_tool_call(
+    item: &Value,
+    item_id: &str,
+    tool: &mut CodexToolFields,
+) -> Result<(), &'static str> {
+    let invalid = "Codex completed MCP tool call field has invalid type";
+    let server = required_string(item, "server").map_err(|_| invalid)?;
+    let name = required_string(item, "tool").map_err(|_| invalid)?;
+    tool.status = match item.get("status").and_then(Value::as_str) {
+        Some(status @ ("completed" | "failed")) => Some(status.to_owned()),
+        _ => return Err("Codex completed MCP tool call status is unsupported or nonterminal"),
+    };
+    tool.arguments = match item.get("arguments").ok_or(invalid)? {
+        Value::Null => None,
+        arguments => Some(arguments.clone()),
+    };
+    if let Some(result) = item.get("result").filter(|v| !v.is_null()) {
+        let content = result
+            .get("content")
+            .and_then(Value::as_array)
+            .ok_or(invalid)?;
+        match result.get("isError") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(is_error)) => {
+                tool.is_error = Some(*is_error);
+                tool.is_error_present = true;
+            }
+            Some(_) => return Err(invalid),
+        }
+        tool.result = Some(match result.get("structuredContent") {
+            Some(structured) if content.is_empty() && !structured.is_null() => structured.clone(),
+            _ => Value::Array(content.clone()),
+        });
+        tool.result_present = true;
+    }
+    if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
+        if !error.get("message").is_some_and(Value::is_string) {
+            return Err(invalid);
+        }
+        tool.error = Some(error.clone());
+        tool.error_present = true;
+    }
+    tool.name = Some(format!("mcp__{server}__{name}"));
+    tool.call_id = Some(item_id.to_owned());
+    tool.completed_mcp = true;
+    Ok(())
 }
 
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
@@ -1292,7 +1351,11 @@ fn is_codex_auxiliary(value: &Value) -> Result<bool, &'static str> {
             }
             true
         }
-        Some("response_item") => payload.get("type").and_then(Value::as_str) == Some("reasoning"),
+        Some("response_item") => match payload.get("type").and_then(Value::as_str) {
+            Some("reasoning") => true,
+            Some("additional_tools") => is_tool_declaration_prefix(payload),
+            _ => false,
+        },
         Some("event_msg") => matches!(
             payload.get("type").and_then(Value::as_str),
             Some(
@@ -1310,6 +1373,21 @@ fn is_codex_auxiliary(value: &Value) -> Result<bool, &'static str> {
         ),
         _ => false,
     })
+}
+
+/// The tool declarations Codex places before a request (`AdditionalTools`):
+/// prompt scaffolding rebuilt on every request, not conversation or activity.
+/// Any other shape stays unrecognized and is quarantined by itself.
+fn is_tool_declaration_prefix(payload: &Value) -> bool {
+    payload.as_object().is_some_and(|members| {
+        members
+            .keys()
+            .all(|key| matches!(key.as_str(), "type" | "id" | "role" | "tools"))
+    }) && payload.get("role").is_some_and(Value::is_string)
+        && payload.get("tools").is_some_and(Value::is_array)
+        && payload
+            .get("id")
+            .is_none_or(|id| id.is_null() || id.is_string())
 }
 
 fn codex_role(value: &Value, semantic_value: &Value) -> Option<String> {
