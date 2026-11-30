@@ -27,6 +27,9 @@
   LaunchAgent that runs the same 5-minute scan as the Linux timer, using
   `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
   shown in earlier install docs.
+- The Linux installer's refusal of a scan-unit drop-in directory now names
+  the directory and says to set scan options in `settings.d` instead.
+  Drop-ins are still refused.
 - CI runs the feature slices of `make ci-linux-test` and Clippy without
   default features on macOS and Windows, and the OpenCode Hooks plugin tests
   on macOS.

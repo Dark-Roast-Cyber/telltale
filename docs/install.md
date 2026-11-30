@@ -141,6 +141,26 @@ immutable commit, and builds that exact source revision; it does not skip the
 prebuilt archive download or bypass release provenance. Add `--with-timer` to
 install and enable the canonical user-level systemd timer.
 
+The installer refuses to run while a drop-in directory exists for the scan
+units, such as `~/.config/systemd/user/telltale-scan.service.d/` or
+`telltale-scan.timer.d/`, even with `--no-timer`, and names that directory in
+its error. Set scan options in a [`settings.d`](#operational-settings) file
+instead, then remove the drop-in directory and rerun `systemctl --user
+daemon-reload`. For example, `--emit-session-risk-summary
+--baseline-deviation-scoring --health-heartbeat-interval-seconds 900` becomes:
+
+```yaml
+# ~/.config/telltale/settings.d/50-scan.yaml
+version: 1
+events:
+  emit_session_risk_summary: true
+  baseline_deviation_scoring: true
+  health_heartbeat_interval_seconds: 900
+```
+
+The canonical service already passes `--emit-activity`, which
+`baseline_deviation_scoring` needs. Check the result with `telltale config show`.
+
 The installer does not create system users, configure SIEM shippers, or require
 root. For managed Linux deployments with the `system` path profile, use the
 examples in `config/examples/` and the manual systemd setup below.
