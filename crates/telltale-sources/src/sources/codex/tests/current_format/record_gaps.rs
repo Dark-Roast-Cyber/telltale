@@ -8,6 +8,8 @@ fn current_bookkeeping_records_are_recognized_and_not_projected() {
             json!({"type":"compacted","payload":{"message":"PRIVATE summary","replacement_history":[user("PRIVATE history")]}}),
             json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"thread-a","thread_settings":{"model":"synthetic","cwd":"PRIVATE"}}}),
             json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-a","reason":"interrupted"}}),
+            json!({"type":"response_item","metadata":{},"payload":{"type":"additional_tools","id":"at_synthetic","role":"developer","tools":[{"type":"function","name":"PRIVATE_tool","description":"PRIVATE"}]}}),
+            json!({"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[]}}),
             completed(
                 "thread-a",
                 json!({"type":"ContextCompaction","id":"compaction-a"}),
@@ -36,6 +38,36 @@ fn current_bookkeeping_records_are_recognized_and_not_projected() {
             let counts = &batch.accounting.sessions[0].counts.record_counts;
             assert_eq!(counts.other, count);
             assert_eq!(counts.user_message, 2);
+            assert!(!private(&batch));
+        }
+    });
+}
+
+#[test]
+fn tool_declarations_of_another_shape_are_quarantined_by_themselves() {
+    each(|source| {
+        let declarations = |payload: Value| json!({"type":"response_item","payload":payload});
+        for payload in [
+            json!({"type":"additional_tools","role":"developer","tools":{"name":"PRIVATE"}}),
+            json!({"type":"additional_tools","role":"developer"}),
+            json!({"type":"additional_tools","role":42,"tools":[]}),
+            json!({"type":"additional_tools","id":42,"role":"developer","tools":[]}),
+            json!({"type":"additional_tools","role":"developer","tools":[],"content":"PRIVATE"}),
+        ] {
+            let batch = acquire(
+                source,
+                &[meta(json!({})), user("neighbor"), declarations(payload)],
+            )
+            .unwrap();
+            assert_eq!(batch.observations.len(), 1);
+            assert_eq!(
+                batch
+                    .quarantined
+                    .iter()
+                    .map(|unit| (unit.source_sequence, unit.code))
+                    .collect::<Vec<_>>(),
+                [(2, "unknown_discriminator")]
+            );
             assert!(!private(&batch));
         }
     });

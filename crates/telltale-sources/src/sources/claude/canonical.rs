@@ -12,7 +12,7 @@ use telltale_schema::observation::{
     SourceTimestamp, ToolObservation,
 };
 
-use telltale_schema::observation::CanonicalBoundContext;
+use telltale_schema::observation::{CanonicalBoundContext, CanonicalFieldCategory};
 
 use crate::tool_operation::{
     BoundedRecord, ResultText, ToolSpec, ValueBounds, bounded_records, build_fitted, declare,
@@ -373,7 +373,9 @@ fn build_message_body(
     let mut body = MessageObservation::new(role);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
-            body = body.with_content(JsonValue::try_from_source_message_content(content)?);
+            body = body.with_content(JsonValue::try_from_source_message_content(content).map_err(
+                |error| error.with_bound_category(CanonicalFieldCategory::MessageContent),
+            )?);
         }
     } else {
         for block in blocks {
@@ -394,7 +396,9 @@ fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, ClaudeCanonic
             })?;
             Ok(ContentPart::new(
                 ContentPartKind::Text,
-                JsonValue::try_from_source_message_text(text)?,
+                JsonValue::try_from_source_message_text(text).map_err(|error| {
+                    error.with_bound_category(CanonicalFieldCategory::MessageContentParts)
+                })?,
             ))
         }
         // Tool parts reference their lifecycle by call id. Arguments and

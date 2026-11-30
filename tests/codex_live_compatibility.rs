@@ -75,7 +75,7 @@ fn transcript(suffix: bool) -> Vec<Value> {
         json!({"type":"compacted","payload":{"message":PRIVATE,"replacement_history":[{"type":"user","content":PRIVATE}],"retained_context":{"path":PRIVATE}}}),
     ];
     if suffix {
-        for kind in ["FileChange", "McpToolCall", "Extension"] {
+        for kind in ["FileChange", "Extension", "FutureItem"] {
             let mut value = json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child-a","turn_id":"turn-a","item":{"type":kind,"id":kind,"private":PRIVATE}}});
             if kind == "FileChange" {
                 // Known FileChange fields are supported; an unknown change kind
@@ -239,7 +239,7 @@ fn suffix_and_quarantine_survive_acquisition_embedding_cli_and_replay() {
             [
                 "unsupported_completed_item",
                 "unsupported_completed_item",
-                "unsupported_completed_item",
+                "unknown_discriminator",
             ]
         );
         assert_eq!(batch.bounded.len(), 1);

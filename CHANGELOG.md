@@ -4,6 +4,29 @@
 
 ---
 
+## Unreleased (since 0.8.0-rc.1)
+
+Changes on `main` after the `v0.8.0-rc.1` tag; they are not in that
+prerelease.
+
+- Codex rollouts: map completed `McpToolCall` items (Codex 0.167) to one tool
+  result instead of quarantining them as `unsupported_completed_item`. A
+  paginated rollout persists them, and they are the only record of an MCP call
+  a code-mode script makes. The result is named `mcp__<server>__<tool>`, never
+  declared as a built-in tool, and carries the reported arguments, the text
+  content as the direct result, `isError` and the terminal status; a
+  malformed item fails the source like other completed items.
+
+- Codex rollouts: count exact `additional_tools` response items, the tool
+  declarations Codex places before a request, as bookkeeping instead of
+  quarantining them as `unknown_discriminator`. The declarations are not
+  projected; other shapes still quarantine.
+
+- Claude Code transcripts: a message quarantined because its text exceeds
+  the 64 KiB message budget now reports its `bound_category` (message content
+  or content parts) and `bound_dimension` in `quarantined_units`, as other
+  adapters do. It is still quarantined.
+
 ## 0.8.0-rc.1 — prepared source (not tagged or published)
 
 - Hooks: the long-lived evaluator runs on Windows over a named pipe, with

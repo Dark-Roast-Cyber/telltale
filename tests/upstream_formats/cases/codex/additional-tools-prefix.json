@@ -1,0 +1,26 @@
+{
+  "description": "A responses-lite rollout persists the tool declarations placed before a request as an additional_tools response item.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L1026-L1035",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L80-L99",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L104-L124",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/client.rs#L975-L993"
+  ],
+  "status": "supported",
+  "note": "Read at the pinned rust-v0.163.0; rust-v0.167.0, the installed CLI, serializes it the same way. Codex rebuilds these developer-role declarations on every request and leaves them out of memories; Telltale counts the record as bookkeeping and projects nothing from it. Another shape of the item is quarantined by itself. Synthetic acquisition/conformance coverage only.",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-11-29T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000004", "timestamp": "2026-11-29T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.167.0", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "paginated"}},
+      {"timestamp": "2026-11-29T00:00:01.000Z", "ordinal": 1, "type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+      {"timestamp": "2026-11-29T00:00:01.000Z", "ordinal": 2, "type": "response_item", "metadata": {}, "payload": {"type": "additional_tools", "id": "at_synthetic", "role": "developer", "tools": [{"type": "function", "name": "synthetic_tool", "description": "A synthetic declaration.", "parameters": {"type": "object", "properties": {}}}]}},
+      {"timestamp": "2026-11-29T00:00:02.000Z", "ordinal": 3, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Say hello."}]}},
+      {"timestamp": "2026-11-29T00:00:03.000Z", "ordinal": 4, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 2,
+    "min_families": {"message": 2}
+  }
+}
