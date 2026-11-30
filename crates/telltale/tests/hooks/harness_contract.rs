@@ -728,6 +728,52 @@ fn native_patches_are_denied_and_reported_as_sent() {
     }
 }
 
+/// Pi has no patch tool: its `write` and its `edit`, whose replacements are an
+/// `edits` array, name the file in `path`. Both are denied on the hook
+/// settings, read with Pi's tool table, and recorded as sent, with Pi's own
+/// v2 action records (v1 cannot name the `pi` client).
+#[test]
+fn pi_native_writes_are_denied_and_reported_as_sent() {
+    let cases = [
+        ("write", json!({"path": SETTINGS, "content": "{}"})),
+        (
+            "edit",
+            json!({"path": SETTINGS, "edits": [{"oldText": "a", "newText": "b"}]}),
+        ),
+    ];
+    for (tool, input) in cases {
+        let mut h = Harness::new();
+        let mut ctx = native_ctx("pi");
+        ctx.hook_event = "tool_call".into();
+        let call = ToolCall {
+            tool_use_id: Some("w1".into()),
+            tool_name: tool.to_owned(),
+            input: input.clone(),
+        };
+        let response = h.runtime.handle(&ctx, Event::ToolRequested(call));
+        assert_eq!(decision(&response).unwrap().0, Verdict::Deny, "{tool}");
+        let record = h.decision_for("w1");
+        assert!(
+            record["decision"]["rule_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r == "tth.tamper.hook_settings_write"),
+            "{tool}: {record:#}"
+        );
+        assert_eq!(record["action"]["tool_name"], tool);
+        assert_eq!(
+            record["action"]["input_sha256"],
+            telltale_core::hooks::telemetry::sha256_hex(input.to_string().as_bytes()),
+        );
+        for action in record["telltale"].as_array().unwrap() {
+            assert_eq!(action["record"]["schema"], "telltale.action.v2", "{tool}");
+            assert_eq!(action["record"]["client"], "pi", "{tool}");
+        }
+        validate_schema(&h.telemetry());
+    }
+}
+
 /// Past Telltale's per-value bound, a native Codex patch is evaluated through
 /// the projection and still denied.
 #[test]

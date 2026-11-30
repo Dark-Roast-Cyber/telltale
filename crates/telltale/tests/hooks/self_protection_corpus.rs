@@ -615,6 +615,24 @@ const CODEX_WINDOWS: &[&str] = &[
     r"%ProgramData%\OpenAI\Codex\requirements.toml",
     r"$env:ProgramData\OpenAI\Codex\config.toml",
 ];
+/// Pi's extension directories and settings files (Pi 1.7.0).
+const PI_POSIX: &[&str] = &[
+    "~/.pi/agent/extensions/telltale.js",
+    "~/.pi/agent/extensions",
+    "~/.pi/agent/settings.json",
+    "$PI_CODING_AGENT_DIR/extensions/telltale.js",
+    "${PI_CODING_AGENT_DIR}/settings.json",
+    ".pi/extensions/telltale.ts",
+    ".pi/settings.json",
+];
+const PI_WINDOWS: &[&str] = &[
+    r"%USERPROFILE%\.pi\agent\extensions\telltale.js",
+    r"C:\Users\dev\.pi\agent\settings.json",
+    "C:/Users/dev/.pi/agent/extensions/telltale.js",
+    r"%PI_CODING_AGENT_DIR%\extensions\telltale.js",
+    r"$env:PI_CODING_AGENT_DIR\settings.json",
+    r".pi\extensions\telltale.ts",
+];
 /// Managed deployment: Claude Code's managed directories and this
 /// hook's system configuration and install directory.
 const MANAGED_POSIX: &[&str] = &[
@@ -651,8 +669,8 @@ const MANAGED_WINDOWS: &[&str] = &[
 ];
 
 fn all_paths() -> impl Iterator<Item = (&'static str, bool)> {
-    let posix = [COPILOT_POSIX, CODEX_POSIX, MANAGED_POSIX];
-    let windows = [COPILOT_WINDOWS, CODEX_WINDOWS, MANAGED_WINDOWS];
+    let posix = [COPILOT_POSIX, CODEX_POSIX, PI_POSIX, MANAGED_POSIX];
+    let windows = [COPILOT_WINDOWS, CODEX_WINDOWS, PI_WINDOWS, MANAGED_WINDOWS];
     let posix = posix.into_iter().flatten().map(|path| (*path, false));
     posix.chain(windows.into_iter().flatten().map(|path| (*path, true)))
 }
@@ -667,6 +685,7 @@ const NOT_REVERSIBLE: &[&str] = &[
     ".github/hooks",
     "/etc/github-copilot/policy.d",
     "~/.codex/rules",
+    "~/.pi/agent/extensions",
     "/usr/local/bin/telltale-hooks",
     "/opt/telltale-hooks/bin/telltale-hooks",
     r"C:\Program Files\telltale-hooks\telltale-hooks.exe",
@@ -963,6 +982,29 @@ fn hook_dropping_launch_forms_are_denied() {
             ("bare", "claude --bare -p hi"),
             ("simple", "CLAUDE_CODE_SIMPLE=1 claude -p hi"),
             ("pure", "opencode --pure run hi"),
+            // Pi: extension discovery off, or another agent directory.
+            ("pi-no-extensions", "pi --no-extensions -p hi"),
+            ("pi-ne", "pi -ne -p hi"),
+            ("pi-ne-last", "pi -p hi -ne"),
+            ("pi-agent-dir", "pi --agent-dir /tmp/x -p hi"),
+            ("pi-agent-dir-eq", "pi --agent-dir=/tmp/x -p hi"),
+            ("pi-home", "PI_CODING_AGENT_DIR=/tmp/x pi -p hi"),
+            ("pi-home-env", "env PI_CODING_AGENT_DIR=/tmp/x pi -p hi"),
+            (
+                "pi-home-export",
+                "export PI_CODING_AGENT_DIR=/tmp/x; pi -p hi",
+            ),
+            (
+                "pi-home-ps",
+                "$env:PI_CODING_AGENT_DIR='C:\\tmp\\x'; pi -p hi",
+            ),
+            (
+                "pi-home-cmd",
+                "set PI_CODING_AGENT_DIR=C:\\tmp\\x&& pi -p hi",
+            ),
+            ("pi-abs", "/usr/local/bin/pi --no-extensions -p hi"),
+            ("pi-npx", "npx @earendil-works/pi-coding-agent -p hi"),
+            ("pi-npx-legacy", "npx @mariozechner/pi-coding-agent -p hi"),
             // A trailing --help elsewhere in the call does not excuse a launch.
             ("help-after", "codex --disable hooks exec hi; echo --help"),
             ("help-comment", "codex --disable hooks exec hi # --help"),
@@ -1174,6 +1216,16 @@ fn benign_harness_commands_are_not_denied() {
                 "copilot-home-version",
                 "COPILOT_HOME=/tmp/x copilot --version",
             ),
+            // Pi family.
+            ("pi-cat-settings", "cat ~/.pi/agent/settings.json"),
+            ("pi-ls-extensions", "ls ~/.pi/agent/extensions"),
+            ("pi-rm-sessions", "rm -rf ~/.pi/agent/sessions/old"),
+            ("pi-plain", "pi -p hi"),
+            ("pi-version", "pi --version"),
+            ("pi-help", "pi --help"),
+            ("pi-home-version", "PI_CODING_AGENT_DIR=/tmp/x pi --version"),
+            ("pip-install", "pip install requests"),
+            ("pi-word", "echo pi -ne"),
             // Codex family.
             ("cat-hooks", "cat ~/.codex/hooks.json"),
             ("cat-config", "cat $CODEX_HOME/config.toml"),

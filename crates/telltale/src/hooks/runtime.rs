@@ -609,7 +609,7 @@ const REASON_RULE_IDS: usize = 8;
 fn concerns(actions: &[TelltaleAction]) -> Vec<String> {
     let mut findings: Vec<_> = actions
         .iter()
-        .flat_map(|action| action.record.canonical_findings.iter())
+        .flat_map(|action| action.record.canonical_findings().iter())
         .collect();
     if findings
         .iter()

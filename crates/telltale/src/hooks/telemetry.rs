@@ -5,7 +5,8 @@
 //! (docs/embedding.md "Host wire and durable handoff"). This envelope adds
 //! only what Telltale does not model: harness/hook identity, subagent
 //! relationships, the host verdict, and whether the harness honored it.
-//! Detection content travels as unmodified `ActionRecordV1` values.
+//! Detection content travels as unmodified action records: `ActionRecordV1`,
+//! or `ActionRecordV2` for a client v1 cannot name (`HooksActionRecord`).
 //! Schema: schemas/telltale-hooks-record-v1.schema.json.
 
 use std::fmt;
@@ -15,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::ActionRecordV1;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use telltale_schema::event::SanitizationContext;
+use telltale_schema::hooks_record::HooksActionRecord;
 use telltale_schema::hooks_record::{
     HOOKS_RECORD_MAX_ARRAY_ITEMS, HOOKS_RECORD_MAX_INPUT_BYTES, readable_hook_label,
 };
@@ -238,15 +239,15 @@ pub struct Record {
 #[derive(Debug, Clone, Serialize)]
 pub struct TelltaleAction {
     pub delivery_key: String,
-    pub record: ActionRecordV1,
-    /// Where an `exfil.outbound_upload` action sends, beside the frozen
-    /// action record; absent for any other action.
+    pub record: HooksActionRecord,
+    /// Where an `exfil.outbound_upload` action sends, beside the action
+    /// record (a v2 record also holds them); absent for any other action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destinations: Option<crate::DestinationFacts>,
 }
 
 impl TelltaleAction {
-    pub fn new(record: ActionRecordV1, destinations: Option<crate::DestinationFacts>) -> Self {
+    pub fn new(record: HooksActionRecord, destinations: Option<crate::DestinationFacts>) -> Self {
         Self {
             delivery_key: record.delivery_key(),
             record,

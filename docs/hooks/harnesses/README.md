@@ -9,6 +9,7 @@ payload looks like, and which decisions the harness actually honors.
 | GitHub Copilot CLI | [copilot-cli.md](copilot-cli.md) | 1.0.105 | Implemented; real-model run pending |
 | OpenAI Codex CLI | [codex-cli.md](codex-cli.md) | 0.166.0 | Implemented; scripted-model E2E, real-model run pending |
 | OpenCode v2 | [opencode.md](opencode.md) | 2.2.5 | Request-only pilot; manual install, no settlement or service qualification |
+| Pi | [pi.md](pi.md) | 1.7.0 (source only) | Request-only extension; manual install, synthetic payloads, no capture or real run |
 
 The [capability matrix](../capability-matrix.md) also lists the harnesses that
 have no contract page yet (Cursor, Gemini CLI, OpenClaw, Hermes Agent). The

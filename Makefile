@@ -41,7 +41,7 @@ session-investigation-check:
 hooks-plugin-check:
 	uv run --no-project python tests/hooks_qualification_test.py
 	uv run --no-project python tests/hooks_load_bench_test.py
-	node --test tests/hooks_opencode_plugin.test.mjs
+	node --test tests/hooks_opencode_plugin.test.mjs tests/hooks_pi_extension.test.mjs
 
 ## Show this help
 help:

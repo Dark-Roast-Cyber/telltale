@@ -52,6 +52,9 @@ fn binary(base: &Path, source: &Source, args: &[&str]) -> Command {
         "XDG_RUNTIME_DIR",
         "TELLTALE_HOOKS_STATE_DIR",
         "TELLTALE_HOOKS_TELEMETRY",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "PI_CODING_AGENT_DIR",
     ] {
         command.env_remove(var);
     }

@@ -9,6 +9,22 @@
 Changes on `main` after the `v0.8.0-rc.1` tag; they are not in that
 prerelease.
 
+- Hooks has a Pi adapter (`telltale hooks pi hook`), reached through a
+  forwarding extension, `scripts/hooks/pi-extension.mjs`, that is installed
+  by hand. It forwards Pi's `tool_call` requests only and blocks with
+  `{block: true, reason}`. Self-protection rules cover Pi's extension
+  directories and settings files, `--no-extensions`, `--agent-dir` and
+  `PI_CODING_AGENT_DIR`. The adapter is built from Pi 1.7.0 source and
+  synthetic payloads; no Pi binary has been captured or run with it. See
+  the [Pi contract](docs/hooks/harnesses/pi.md).
+
+- Hooks records carry `telltale.action.v2` records for a client that frozen
+  action record v1 cannot name, such as `pi`. Before this, Hooks scored only
+  v1 records, so a call from such a client was never denied. Records of the
+  v1 clients are unchanged. The strict reader accepts one version per client
+  ([action record versions](docs/hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-29-action-record-versions)).
+  `hooks status --json` can now list `pi`.
+
 - Codex rollouts: map completed `McpToolCall` items (Codex 0.167) to one tool
   result instead of quarantining them as `unsupported_completed_item`. A
   paginated rollout persists them, and they are the only record of an MCP call

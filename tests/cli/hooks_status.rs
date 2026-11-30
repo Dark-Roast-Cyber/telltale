@@ -186,7 +186,10 @@ fn hooks_status_without_install_or_records_does_not_create_state() {
         "version: 1\nhooks:\n  evaluator:\n    enabled: false\n",
     );
     let status = fixture.status();
-    assert_eq!(status["harnesses"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        status["harnesses"].as_array().unwrap().len(),
+        telltale_core::hooks::harness::Harness::ALL.len()
+    );
     for harness in status["harnesses"].as_array().unwrap() {
         assert_eq!(harness["installed_scopes"], json!([]));
     }
@@ -474,6 +477,47 @@ fn hooks_status_reports_the_opencode_pilot_wrapper_by_scope() {
         report["settings"]
             .as_array()
             .unwrap()
+            .iter()
+            .any(|entry| entry["scope"] == "project" && entry["state"] == "altered")
+    );
+}
+
+#[test]
+fn hooks_status_reports_the_pi_extension_wrapper_by_scope() {
+    let fixture = Fixture::new();
+    let user = fixture.home.join(".pi/agent/extensions/telltale.js");
+    let project = fixture.project.join(".pi/extensions/telltale.ts");
+    let wrapper = format!(
+        "import {{ createExtension }} from \"/{HOME_MARKER}/pi-extension.mjs\"\n\
+         export default createExtension({{ executable: \"/{HOME_MARKER}/telltale\", configDirs: [\"/{HOME_MARKER}/config\"], mode: \"detect_only\" }})\n\
+         // {TOKEN}\n"
+    );
+    fixture.write(&user, &wrapper);
+    fixture.write(&project, &wrapper);
+    let pi = |status: &Value| {
+        status["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "pi")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        pi(&fixture.status())["installed_scopes"],
+        json!(["user", "project"])
+    );
+    fs::remove_file(user).unwrap();
+    fixture.write(&project, format!("// {TOKEN}\nexport default {{}};\n"));
+    let report = pi(&fixture.status());
+    let settings = report["settings"].as_array().unwrap();
+    assert!(
+        settings
+            .iter()
+            .any(|entry| entry["scope"] == "user" && entry["state"] == "missing")
+    );
+    assert!(
+        settings
             .iter()
             .any(|entry| entry["scope"] == "project" && entry["state"] == "altered")
     );

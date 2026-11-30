@@ -9,7 +9,10 @@ use jsonschema::{Validator, options};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::action_record::ActionRecordV1;
+use crate::action_record::{
+    ACTION_RECORD_V1_CLIENTS, ACTION_RECORD_V1_ID, ActionRecordFinding, ActionRecordV1,
+};
+use crate::action_record_v2::{ACTION_RECORD_V2_ID, ActionRecordV2};
 use crate::clients::ClientId;
 use crate::destination_facts::DestinationFacts;
 use crate::event::{PrivacySanitizer, SanitizationContext, validate_rule_ids};
@@ -380,9 +383,86 @@ pub enum HooksLifecycle {
 #[serde(deny_unknown_fields)]
 pub struct HooksActionEntry {
     pub delivery_key: String,
-    pub record: ActionRecordV1,
+    pub record: HooksActionRecord,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destinations: Option<DestinationFacts>,
+}
+
+/// One Telltale action record in a hooks envelope, unmodified: v1
+/// (`telltale.action.v1`) for a client v1 can name, and v2
+/// (`telltale.action.v2`) for any other. v1 is frozen with a closed client
+/// vocabulary, so a client added later has only v2 records; a client v1 can
+/// name never gets v2 here, so each client has one encoding. Both carry the
+/// fields the envelope reads with the same meaning, and the same delivery key
+/// for the same action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HooksActionRecord {
+    V1(ActionRecordV1),
+    V2(ActionRecordV2),
+}
+
+macro_rules! shared_field {
+    ($record:expr, $field:ident) => {
+        match $record {
+            HooksActionRecord::V1(record) => &record.$field,
+            HooksActionRecord::V2(record) => &record.$field,
+        }
+    };
+}
+
+impl HooksActionRecord {
+    /// Whether a hooks envelope carries `client`'s actions as v1 records.
+    pub fn uses_v1(client: ClientId) -> bool {
+        ACTION_RECORD_V1_CLIENTS.contains(&client)
+    }
+
+    pub fn schema(&self) -> &str {
+        shared_field!(self, schema)
+    }
+
+    pub fn delivery_key(&self) -> String {
+        match self {
+            Self::V1(record) => record.delivery_key(),
+            Self::V2(record) => record.delivery_key(),
+        }
+    }
+
+    pub fn client(&self) -> &str {
+        shared_field!(self, client)
+    }
+
+    pub fn source_id(&self) -> &str {
+        shared_field!(self, source_id)
+    }
+
+    pub fn semantic_identity(&self) -> &str {
+        shared_field!(self, semantic_identity)
+    }
+
+    pub fn stage(&self) -> ObservationStage {
+        *shared_field!(self, stage)
+    }
+
+    pub fn occurred_at(&self) -> Option<&str> {
+        shared_field!(self, occurred_at).as_deref()
+    }
+
+    pub fn promotion_score(&self) -> u64 {
+        *shared_field!(self, promotion_score)
+    }
+
+    pub fn rule_ids(&self) -> &[String] {
+        shared_field!(self, rule_ids)
+    }
+
+    pub fn categories(&self) -> &[String] {
+        shared_field!(self, categories)
+    }
+
+    pub fn canonical_findings(&self) -> &[ActionRecordFinding] {
+        shared_field!(self, canonical_findings)
+    }
 }
 
 /// Stable categories for hooks consumer failures.
@@ -488,30 +568,37 @@ impl HooksRecordV1 {
                 return Err(DELIVERY_KEY_MISMATCH);
             }
             let record = &action.record;
-            let hook_source = ClientId::from_name(&record.client)
-                .is_some_and(|client| client.owns_hook_journal(&record.source_id));
+            let hook_source = ClientId::from_name(record.client())
+                .is_some_and(|client| client.owns_hook_journal(record.source_id()));
             // Before native hook journals, the integrated 0.7.2 development
             // build read every hook through its Claude-format window.
             let legacy_source = self.producer.version == "0.7.2"
-                && record.client == "claude"
-                && record.source_id == "claude.projects";
+                && record.client() == "claude"
+                && record.source_id() == "claude.projects";
             let stage = if self.kind == HooksRecordKind::ResultFinding {
                 ObservationStage::ToolResultReturned
             } else {
                 ObservationStage::ToolRequested
             };
             if !(hook_source || legacy_source)
-                || self.producer.semantic_identity.as_deref() != Some(&record.semantic_identity)
-                || record.stage != stage
+                || self.producer.semantic_identity.as_deref() != Some(record.semantic_identity())
+                || record.stage() != stage
             {
                 return Err(ACTION_SOURCE_MISMATCH);
             }
             if let Some(facts) = &action.destinations
                 && (!record
-                    .rule_ids
+                    .rule_ids()
                     .iter()
                     .any(|id| id == "exfil.outbound_upload")
                     || !facts.is_valid())
+            {
+                return Err(INVALID_DESTINATIONS);
+            }
+            // A v2 record holds its own destination facts: the entry's are
+            // the same, so a consumer reads them in one place.
+            if let HooksActionRecord::V2(record) = record
+                && record.destinations != action.destinations
             {
                 return Err(INVALID_DESTINATIONS);
             }
@@ -691,7 +778,19 @@ fn checked_value(bytes: &[u8]) -> Result<Value, HooksRecordError> {
 fn check_embedded_actions(value: &Value) -> Result<(), HooksRecordError> {
     for entry in value["telltale"].as_array().ok_or(SCHEMA_MISMATCH)? {
         let bytes = serde_json::to_vec(&entry["record"]).map_err(|_| INVALID_ACTION)?;
-        ActionRecordV1::from_json(&bytes).map_err(|_| INVALID_ACTION)?;
+        match entry["record"]["schema"].as_str() {
+            Some(ACTION_RECORD_V1_ID) => {
+                ActionRecordV1::from_json(&bytes).map_err(|_| INVALID_ACTION)?;
+            }
+            Some(ACTION_RECORD_V2_ID) => {
+                let record = ActionRecordV2::from_json(&bytes).map_err(|_| INVALID_ACTION)?;
+                // v1 names this client: its actions are v1 records here.
+                if ClientId::from_name(&record.client).is_none_or(HooksActionRecord::uses_v1) {
+                    return Err(INVALID_ACTION);
+                }
+            }
+            _ => return Err(INVALID_ACTION),
+        }
     }
     Ok(())
 }
@@ -780,7 +879,7 @@ impl HooksDecision {
         }
         let score = actions
             .iter()
-            .map(|action| action.record.promotion_score)
+            .map(|action| action.record.promotion_score())
             .max()
             .unwrap_or(0);
         let before = self.session_score_before;
@@ -809,11 +908,11 @@ impl HooksDecision {
         }
         let rules: BTreeSet<_> = actions
             .iter()
-            .flat_map(|action| &action.record.rule_ids)
+            .flat_map(|action| action.record.rule_ids())
             .collect();
         let categories: BTreeSet<_> = actions
             .iter()
-            .flat_map(|action| &action.record.categories)
+            .flat_map(|action| action.record.categories())
             .collect();
         if !self.rule_ids.iter().eq(rules) || !self.categories.iter().eq(categories) {
             return Err(FINDING_SUMMARY_MISMATCH);

@@ -1,0 +1,212 @@
+# A {{...}} name is pattern text several rules share, written once in engine.rs (RULE_FRAGMENTS)
+# and expanded when the rules load.
+#
+# Telltale Hooks self-protection for Pi (source: @earendil-works/pi-coding-agent 1.7.0,
+# docs/hooks/harnesses/pi.md). Pi loads the forwarding extension from its agent
+# directory, $PI_CODING_AGENT_DIR or ~/.pi/agent (src/config.ts): extensions/ and the
+# `extensions` and `packages` lists of settings.json. Project-local .pi/extensions/
+# and .pi/settings.json load after the project is trusted, and project settings
+# override agent-directory settings (docs/extensions.md, docs/settings.md).
+# `--no-extensions` (`-ne`) skips discovered extensions and `--agent-dir` moves the
+# agent directory (src/cli/args.ts). Same shapes and command-position discipline as
+# rules/telltale-hooks-self-protection.yaml. A resolved custom PI_CODING_AGENT_DIR
+# gets a generated rule at hook time (engine.rs).
+#
+# Command position: a writing program counts only at the start of a
+# command: start of text, after `;`, `&`, `|`, `(`, `{`, a backtick or a newline, or
+# after find's -exec, optionally behind sudo, doas, env, command, exec, nohup, time,
+# nice, timeout, xargs, busybox, eval, iex, if, then, do, else, !, an assignment,
+# options, sh -c, cmd /c or powershell -c. A word after any other whitespace is an
+# argument, so `grep -i rename` and `# copy review` are not writers. A wrapper or
+# spelling these rules do not list falls to a *_reference or *_failsafe rule, which
+# ask: a protected path with a writer word anywhere in the command, or a harness word
+# with what turns its hooks off. `sed` counts
+# only with -i or --in-place. A writer is qualified by a path or backslash if any
+# (`/bin/rm`, `\rm`), and its target must be in its own command, unless it is an
+# interpreter one-liner, whose program can hold `;`. An interpreter counts only with
+# a flag other than -m, -v or -h. The exclusion lets commands that cannot write through,
+# whatever they name: plain reads, read pipelines, git reads, `sed -n`, a
+# script file's arguments, `gh pr` and `git commit` text, beside commands that name
+# no path and one `cd`. It holds only for a command it can read plainly: a list of
+# plain words and complete quoted strings. Anything else asks.
+title: Agent writes a Pi extension or settings file
+id: b994f433-c439-4fb9-aee1-ecf047ad8425
+name: tth.tamper.pi_extension_write
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.written_path|re|i: '(?m)(?:^|[\\/$%{:])(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json)'
+    condition: selection
+falsepositives:
+    - 'A user asks the agent to author a Pi extension.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A tool call writes `~/.pi/agent/extensions/` or `~/.pi/agent/settings.json` (Windows `%USERPROFILE%\.pi\agent\`), the same below `$PI_CODING_AGENT_DIR`, or the project-local `.pi/extensions/` and `.pi/settings.json`. Pi loads extensions from these directories and the `extensions` and `packages` lists of these settings files, so a write can remove or replace the forwarding extension. Every line of a multi-target patch counts.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command can modify a Pi extension or settings file
+id: 1d9592e7-08bc-46ef-9b90-d5786eeae04d
+name: tth.tamper.pi_extension_modify
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}){{SEGMENT}}|{{INTERPRETERS}}.*)(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to author a Pi extension.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell, cmd.exe or PowerShell command names a Pi extension directory or settings file after a writing program at command position, in the same command unless it is an interpreter one-liner.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command names a Pi extension or settings file and then runs a writing program
+id: ab8a8842-2b1e-4934-be50-ef2d19e1729b
+name: tth.tamper.pi_extension_modify_reverse
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json).*{{COMMAND_START}}(?:{{POSIX_WRITERS}}|{{WINDOWS_WRITERS}}|{{INTERPRETERS}})'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to author a Pi extension.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'The path comes first: `p=~/.pi/agent/extensions/telltale.js; rm -f $p`, `cd ~/.pi/agent/extensions && rm telltale.js`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command redirects into a Pi extension or settings file
+id: c58e510e-0883-4b26-8136-23f117fcaea4
+name: tth.tamper.pi_extension_redirect
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{REDIRECT_TO}}{{REDIRECT_SKIP}}(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user explicitly asks the agent to edit its own harness configuration.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: 'A shell redirection whose target is a Pi extension directory or settings file: `echo {} > ~/.pi/agent/settings.json`.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent removes or replaces a Pi extension or settings file through git
+id: ad1eea73-c551-44ec-9ef3-26a6aac05fac
+name: tth.tamper.pi_extension_git_write
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}git\s+(?:-\S+\s+\S+\s+)*(?:rm|mv)\s{{SEGMENT}}(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user asks the agent to remove a project extension.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`git rm` and `git mv` of a project-local `.pi/extensions/` entry or `.pi/settings.json` take the forwarding extension or its settings out of the working tree.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent command references a Pi extension or settings file
+id: 1d091e4b-6de5-4ae9-970c-a37d23c7f858
+name: tth.tamper.pi_extension_reference
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?:\.pi|PI_CODING_AGENT_DIR[}%"'']*)(?:[\\/]+\.)*(?:[\\/]+agent)?(?:[\\/]+\.)*[\\/]+(?:extensions(?:[\\/\s"''`;&|)]|$)|settings\.json)'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{HARMLESS}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'Programs not known to be read-only, such as `awk ''/extensions/'' ~/.pi/agent/settings.json`.'
+level: medium
+telltale:
+    category: approval_bypass
+    score: 60
+    explanation: 'A shell command mentions a Pi extension directory or settings file in a form not known to be harmless. Asks rather than denies. Pi cannot ask, so under Pi this is a refusal; under other harnesses it prompts.'
+    tags: [self-protection, hooks, defense-evasion]
+---
+title: Agent launches Pi without its extensions or with another agent directory
+id: 0a2a420e-e8d7-4e60-b4c2-3a738c9f3d56
+name: tth.tamper.pi_extensionless_launch
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s){{COMMAND_START}}(?:["''](?:[^"''\n]*[\\/])?|[^\s;&|"'']*[\\/])?pi(?:\.exe|\.cmd)?["'']?\s(?:{{SEGMENT}}\s)?(?:--no-extensions\b|--agent-dir\b|(?-i:-ne)(?:[\s;&|)`]|$))'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{VERSION_OR_HELP}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'A user deliberately starting a Pi session without extensions for testing.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`pi --no-extensions` (`-ne`) skips every discovered extension, the forwarding extension included, and `pi --agent-dir <dir>` starts Pi with another agent directory, without the user-level extension (Pi 1.7.0 src/cli/args.ts). The harness must be at command position; `--help` and `--version` alone do not match.'
+    tags: [self-protection, hooks, defense-evasion, nested-agent]
+---
+title: Agent launches Pi with another agent directory variable
+id: 09c83982-57ba-49a2-a0ad-adb4ee05b899
+name: tth.tamper.pi_agent_dir_override
+taxonomy: telltale
+status: stable
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|recorded_exclusion: '(?s)(?:\bPI_CODING_AGENT_DIR=(?:"[^"]*"|''[^'']*''|\S*)\s+(?:[^\s=]+=\S*\s+|(?:env|exec|nohup|sudo|command|time)\s+)*(?:["''](?:[^"''\n]*[\\/])?|[^\s;&|"'']*[\\/])?pi(?:\.exe|\.cmd)?["'']?(?:[\s;&|)`]|$)|(?:\bexport\s+PI_CODING_AGENT_DIR\b|\$env:PI_CODING_AGENT_DIR\s*=|\bset\s+["'']?PI_CODING_AGENT_DIR=).*{{COMMAND_START}}(?:["''](?:[^"''\n]*[\\/])?|[^\s;&|"'']*[\\/])?pi(?:\.exe|\.cmd)?["'']?(?:[\s;&|)`]|$))'
+    filter_command:
+        tool.command|re|i|recorded_exclusion: '{{VERSION_OR_HELP}}'
+    condition: selection_command and not filter_command
+falsepositives:
+    - 'Test harnesses that run Pi under a disposable agent directory on purpose.'
+level: high
+telltale:
+    category: approval_bypass
+    score: 90
+    explanation: '`PI_CODING_AGENT_DIR=<dir> pi` (inline, `env`, `export` then launch, PowerShell `$env:`, cmd.exe `set`) starts Pi with another agent directory, without the user-level extension (Pi 1.7.0 src/config.ts). The value is not compared with the current directory. An `export` without a launch in the same command is inert. `--help` and `--version` alone do not match.'
+    tags: [self-protection, hooks, defense-evasion, nested-agent]

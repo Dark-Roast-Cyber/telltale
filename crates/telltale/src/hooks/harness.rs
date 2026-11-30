@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::ClientId;
 use crate::hooks::config::{AskRoute, OnError};
-use crate::hooks::harnesses::{claude_code, codex_cli, copilot_cli, opencode};
+use crate::hooks::harnesses::{claude_code, codex_cli, copilot_cli, opencode, pi};
 use crate::hooks::runtime::{Context, Event, Response};
 use crate::hooks::state::Verdict;
 
@@ -24,6 +24,7 @@ pub enum Harness {
     CodexCli,
     CopilotCli,
     OpenCode,
+    Pi,
 }
 
 /// A native hook payload as the adapter understood it.
@@ -112,7 +113,7 @@ pub struct Adapter {
 /// Program names of harnesses that have no hooks adapter in this build but can
 /// still be launched from a monitored session: the remaining source clients
 /// and two harnesses Telltale does not read.
-pub(crate) const EXTRA_HARNESS_LAUNCHERS: &[&str] = &["openclaw", "qwen", "pi", "cursor", "gemini"];
+pub(crate) const EXTRA_HARNESS_LAUNCHERS: &[&str] = &["openclaw", "qwen", "cursor", "gemini"];
 
 /// Every harness launcher program name covered by hooks self-protection rules:
 /// all [`Harness::ALL`] adapters' [`Adapter::launchers`] followed by
@@ -226,6 +227,7 @@ impl Harness {
         Harness::CopilotCli,
         Harness::CodexCli,
         Harness::OpenCode,
+        Harness::Pi,
     ];
 
     /// The harness's descriptor: the only match on a harness.
@@ -235,6 +237,7 @@ impl Harness {
             Self::CodexCli => &codex_cli::ADAPTER,
             Self::CopilotCli => &copilot_cli::ADAPTER,
             Self::OpenCode => &opencode::ADAPTER,
+            Self::Pi => &pi::ADAPTER,
         }
     }
 

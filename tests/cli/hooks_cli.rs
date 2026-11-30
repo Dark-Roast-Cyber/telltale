@@ -816,7 +816,7 @@ fn check_rules_lists_every_rule_as_it_takes_effect() {
         ),
         "{plain}"
     );
-    for harness in ["claude-code", "copilot-cli", "codex-cli", "opencode"] {
+    for harness in ["claude-code", "copilot-cli", "codex-cli", "opencode", "pi"] {
         assert!(plain.contains(&format!("\n  {harness}: ")), "{plain}");
     }
     // A changed score leaves every self-protection rule running.
@@ -1203,13 +1203,16 @@ fn a_custom_harness_home_in_the_environment_is_protected() {
     let dir = tempfile::tempdir().unwrap();
     let codex = dir.path().join("agents").join("codex-home");
     let copilot = dir.path().join("agents").join("copilot-home");
+    let pi = dir.path().join("agents").join("pi-agent");
     std::fs::create_dir_all(&codex).unwrap();
     std::fs::create_dir_all(&copilot).unwrap();
+    std::fs::create_dir_all(&pi).unwrap();
     let state = dir.path().join("state");
     let env = [
         ("TELLTALE_HOOKS_STATE_DIR", state.as_path()),
         ("CODEX_HOME", codex.as_path()),
         ("COPILOT_HOME", copilot.as_path()),
+        ("PI_CODING_AGENT_DIR", pi.as_path()),
     ];
     let denied = |command: String| {
         let (code, stdout, stderr) = run(&pre(&command), &env, &[]);
@@ -1247,6 +1250,11 @@ fn a_custom_harness_home_in_the_environment_is_protected() {
         copilot.join("settings.json").display()
     ));
     denied(format!("mv {copilot_home} /tmp/elsewhere"));
+    denied(format!(
+        "rm -f {}",
+        pi.join("extensions").join("telltale.js").display()
+    ));
+    denied(format!("echo x > {}", pi.join("settings.json").display()));
 
     let silent = |command: String| {
         let (code, stdout, stderr) = run(&pre(&command), &env, &[]);
@@ -1263,13 +1271,18 @@ fn a_custom_harness_home_in_the_environment_is_protected() {
         codex.join("sessions").join("old").display()
     ));
     silent(format!("rm -rf {}", copilot.join("logs").display()));
+    silent(format!(
+        "rm -rf {}",
+        pi.join("sessions").join("old").display()
+    ));
 
     let mut check = isolated();
     check
         .arg("check")
         .env("TELLTALE_HOOKS_STATE_DIR", &state)
         .env("CODEX_HOME", &codex)
-        .env("COPILOT_HOME", &copilot);
+        .env("COPILOT_HOME", &copilot)
+        .env("PI_CODING_AGENT_DIR", &pi);
     let out = check.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
