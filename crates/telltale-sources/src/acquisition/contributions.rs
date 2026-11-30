@@ -82,7 +82,7 @@ impl ActivityContributions {
     }
 
     /// Borrow existing native fields; never retain a per-unit map.
-    pub(super) fn observe<'a>(
+    pub(crate) fn observe<'a>(
         &mut self,
         name: Option<&str>,
         arguments: Option<&str>,

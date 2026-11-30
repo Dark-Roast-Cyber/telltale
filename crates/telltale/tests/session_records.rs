@@ -212,6 +212,22 @@ fn cases() -> Vec<Case> {
             session: "synthetic-copilot",
             expected: vec![ToolCall],
         },
+        Case {
+            id: "copilot.session_events",
+            client: ClientId::Copilot,
+            source_id: "copilot.session_events",
+            kind: SourceKind::Jsonl,
+            relative: ".copilot/session-state/synthetic-copilot-events/events.jsonl",
+            body: jsonl(&[
+                json!({"id":"start","type":"session.start","data":{"sessionId":"synthetic-copilot-events","version":1}}),
+                json!({"id":"prompt","type":"user.message","timestamp":"2026-11-20T10:00:00Z","data":{"content":format!("deploy with token {}",secret())}}),
+                json!({"id":"call","type":"assistant.message","timestamp":"2026-11-20T10:00:01Z","data":{"content":"","toolRequests":[{"toolCallId":"call","name":"bash","type":"function","arguments":{"command":"echo synthetic"}}]}}),
+                json!({"id":"result","type":"tool.execution_complete","timestamp":"2026-11-20T10:00:02Z","data":{"toolCallId":"call","success":true,"result":{"content":RESULT_MARKER}}}),
+                json!({"id":"reply","type":"assistant.message","timestamp":"2026-11-20T10:00:03Z","data":{"content":"Finished.","toolRequests":[]}}),
+            ]),
+            session: "synthetic-copilot-events",
+            expected: vec![UserMessage, ToolCall, AssistantMessage],
+        },
     ]
 }
 

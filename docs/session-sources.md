@@ -82,7 +82,8 @@ than by exact private path or transcript content.
 | OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 store cases; no live-store validation | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are not read; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
-| Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Existing process format only; current CLI home logs unqualified | **Project-local only** — discovered below configured project roots or applicable default project roots. Neither `~/.copilot/logs` nor `COPILOT_HOME/logs` is discovered; see the qualification gap below. |
+| Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded Linux live validation, CLI 1.0.117 (2026-11-30); other platforms unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
+| Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Historical project-local validation only | Discovered below configured project roots or applicable default project roots. UC-001 remains indeterminate. |
 
 ## Relocation Variables
 
@@ -101,6 +102,7 @@ source's `relocations`:
 | `qwen.projects` | `QWEN_HOME` | `<value>/projects` | Yes |
 | `pi.sessions` | `PI_CODING_AGENT_SESSION_DIR` | `<value>` | Yes |
 | `pi.sessions` | `PI_CODING_AGENT_DIR` | `<value>/sessions` | Yes |
+| `copilot.session_events` | `COPILOT_HOME` | `<value>/session-state` | No |
 
 - Only environment-resolved discovery (`--root .`, the default) reads them,
   and only from the **scanner process** environment. An explicit `--root` is
@@ -121,7 +123,6 @@ source's `relocations`:
   approved anchor: a link at or above it is refused.
 - `CODEX_HOME` replaces the Codex root rather than adding one, and OpenCode's
   `OPENCODE_DB` and channel databases follow the OpenCode root rules below.
-  `COPILOT_HOME` is not read; see the Copilot qualification gap.
 
 ## Project Roots
 
@@ -291,6 +292,35 @@ be reviewed before publication or reuse in another environment.
 
 ## Source Adapter Notes
 
+### Copilot CLI sources
+
+`copilot.session_events` reads the exact direct-child layout
+`<home>/.copilot/session-state/<session-id>/events.jsonl`. With `--root .`,
+discovery also checks `session-state` under an absolute `COPILOT_HOME`; an
+explicit root ignores relocation variables. Deeper directories and other
+filenames are not candidates. The first `session.start` record supplies the
+session ID and supported event schema version (`1`).
+The historical project-local `copilot.process_log` remains separate, and its
+UC-001 status remains indeterminate.
+
+The adapter maps main-agent user and assistant content and assistant
+`toolRequests`. Matching `tool.execution_complete` records correlate by native
+call ID; `tool.execution_start` is deduplicated. Reported status and text are
+kept, but denial is not evidence of execution. MCP calls with both upstream
+names use `mcp__<server>__<tool>`. UserContext and ToolCall are
+Supported; ToolExecution is Unknown. Child-agent work in the same file is
+identified by envelope `agentId` and quarantined, not acquired. Known
+bookkeeping is ignored; unknown or unsupported records are quarantined. Reads
+are whole-source, using the shared JSONL reader for session records and bounded
+investigation. Workspace coordinates, PID, shell exit code, and structured
+or detailed results are not mapped. System and reasoning text are ignored.
+The native `permission.requested` and `permission.completed` events are
+quarantined; a denied tool result alone does not reconstruct approvals.
+Each read rebuilds call associations in file order. A request without a
+completion remains a request. A malformed JSON line fails the read under
+the standard JSONL policy; a later scan can retry after Copilot finishes
+writing. Same-file resume was verified; forked and synced history were not.
+
 ### Copilot CLI qualification gap
 
 Copilot CLI v1.0.101's [pinned changelog](https://github.com/github/copilot-cli/blob/84a2bd392a397e3dafaa9a1212b2964c3bd694bc/changelog.md#L1585)
@@ -306,19 +336,27 @@ inspection of the official [v1.0.96 Linux runtime archive](https://github.com/gi
 defines the named `default` log level as `info` in `cli-main.js`'s logging help,
 but does not establish the adapter's `Accumulated output items` format when the
 CLI is invoked without logging flags.
-That assessment is historical v1.0.96 evidence; it does not qualify the current
-v1.0.101 pin's default-level format either.
-The published repository does not contain the log writer. No CLI execution,
-installation, or live capture was used for this assessment.
+That was a static assessment of the historical v1.0.96 runtime.
 
-Home and relocated discovery therefore remain disabled, and both synthetic
+Home and relocated process-log discovery therefore remain disabled, and both synthetic
 [upstream cases](../tests/upstream_formats/cases/copilot/) remain `known_gap`.
 They copy a Telltale fixture to the documented paths, not an upstream-generated
 transcript from either version. Promotion requires authoritative format/default-level
 evidence followed by successful discovery **and** acquisition, not merely
-finding that copied fixture. Explicit `--root`, fixture, and project-local
-discovery are unchanged. `session-state/*/events.jsonl` and `session-store.db`
-have no qualified schema here and are not acquired.
+finding that copied fixture. Discovery for the historical project-local
+format is unchanged.
+
+Bounded Linux harness capture used official Copilot CLI 1.0.117
+([release](https://github.com/github/copilot-cli/releases/tag/v1.0.117)):
+an isolated default home with Ollama `qwen3.8:27b`, and relocated homes with
+an offline scripted provider. The CLI generated successful and failed calls,
+allowed and denied harmless shell calls, a local MCP echo, a freeform
+`apply_patch` request, child-agent events and same-file `--resume` events.
+These runs did not use GitHub authentication. Default process logs lacked the old workspace
+initialization and accumulated-output records, so modern process logs remain
+unsupported. Sampled SQLite schema version 11 had sessions, turns, FTS and
+usage tables, but no tool lifecycle rows in `forge_trajectory_events`; it
+remains unsupported.
 
 Codex adapter notes:
 

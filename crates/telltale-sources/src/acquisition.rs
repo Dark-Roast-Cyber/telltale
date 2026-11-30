@@ -36,6 +36,7 @@ use crate::sources::copilot::canonical::{
     CopilotCanonicalError, CopilotCanonicalOptions, project_copilot_native_events,
 };
 use crate::sources::copilot::native::extract_copilot_native_events_with;
+use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
 use crate::sources::openclaw::canonical::{
     OpenClawCanonicalError, OpenClawCanonicalOptions, project_openclaw_native_records,
 };
@@ -65,7 +66,7 @@ use crate::sources::{
 mod accounting;
 mod contributions;
 pub(crate) mod transcript;
-use accounting::AccountingBuilder;
+pub(crate) use accounting::AccountingBuilder;
 pub(crate) use accounting::session_identity;
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
@@ -81,8 +82,8 @@ pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
     pub progress: AcquisitionProgress,
     pub accounting: SourceAccounting,
-    /// Native units excluded because their own values exceed a size bound.
-    /// Every other unit was still mapped; progress still covers these units.
+    /// Native units wholly or partly excluded by the adapter. Progress still
+    /// covers these units.
     pub quarantined: Vec<QuarantinedUnit>,
     /// Native units mapped with over-bound tool values replaced, one entry per
     /// replaced field and bound. They are evaluated without those values and
@@ -98,8 +99,8 @@ pub struct AcquisitionBatch {
     pub source_scale: SourceScale,
 }
 
-/// Where a quarantined native unit is, and which bound it exceeded. It
-/// carries coordinates only, never source content.
+/// Why a native unit was quarantined and where it is. Carries coordinates
+/// only, never source content.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuarantinedUnit {
     pub session_id: Option<String>,
@@ -586,6 +587,7 @@ fn acquire_source_impl(
         _ if hook_journal => SourceKind::Jsonl,
         (ClientId::Claude, "claude.projects")
         | (ClientId::Codex, "codex.sessions")
+        | (ClientId::Copilot, SESSION_EVENTS_ID)
         | (ClientId::OpenClaw, "openclaw.agents")
         | (ClientId::Qwen, "qwen.projects")
         | (ClientId::Pi, "pi.sessions") => SourceKind::Jsonl,
@@ -1036,6 +1038,20 @@ fn acquire_source_impl(
                         .is_none_or(|sequence| !excluded.contains_key(&sequence))
                 })
                 .collect()
+        }
+        ClientId::Copilot if source.source_id == SESSION_EVENTS_ID => {
+            let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
+                .map_err(|error| map_source_read(error, access))?;
+            source_scale = SourceScale::for_source_bytes(bytes);
+            let observations = session_events::project(
+                &events,
+                &options.observed_at,
+                source_scale,
+                &mut accounting,
+                &mut quarantined,
+            )?;
+            bounded = bounded_units(&observations);
+            observations
         }
         ClientId::Copilot => {
             let events =
@@ -1544,7 +1560,7 @@ pub fn acquire_opencode_sqlite(
 /// projected as a whole, after every unit was counted and projection passed.
 /// A unit with replaced values is not counted, but its labels are checked
 /// exactly as when it is.
-fn account_activity(
+pub(crate) fn account_activity(
     accounting: &mut AccountingBuilder,
     replaced: bool,
     session: Option<&str>,
@@ -1570,7 +1586,7 @@ fn account_activity(
     )
 }
 
-fn map_observation_error(
+pub(crate) fn map_observation_error(
     error: telltale_schema::observation::ObservationError,
 ) -> AcquisitionError {
     match error.bound_context() {

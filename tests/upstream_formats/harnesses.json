@@ -20,11 +20,11 @@
   "copilot-cli": {
     "client": "copilot",
     "repository": "github/copilot-cli",
-    "tag": "v1.0.101",
-    "commit": "84a2bd392a397e3dafaa9a1212b2964c3bd694bc",
-    "checked": "2026-10-21",
+    "tag": "v1.0.117",
+    "commit": "6bf6e8df26da5409e0b4dd779528900770e86edc",
+    "checked": "2026-11-30",
     "tag_pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
-    "note": "No published schema for process logs or session-state events.jsonl; storage comes from the changelog and config-dir reference."
+    "note": "Recheck the Linux runtime's bundled schemas/session-events.schema.json and generate offline sessions at the new tag. The v1.0.117 capture validated the main-agent version-1 events.jsonl shapes; home process logs and session-store.db are outside the adapter."
   },
   "openclaw": {
     "client": "openclaw",

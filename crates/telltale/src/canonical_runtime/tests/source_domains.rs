@@ -56,6 +56,13 @@ fn registry_acquisition_and_evaluation_domains_agree() {
                 "Session completed.\n"
             ),
         ),
+        (
+            "copilot-events.jsonl",
+            concat!(
+                "{\"type\":\"session.start\",\"id\":\"start\",\"data\":{\"sessionId\":\"synthetic\",\"version\":1}}\n",
+                "{\"type\":\"user.message\",\"id\":\"prompt\",\"data\":{\"content\":\"needle\"}}\n"
+            ),
+        ),
     ] {
         std::fs::write(directory.path().join(name), content).unwrap();
     }
@@ -110,6 +117,9 @@ fn registry_acquisition_and_evaluation_domains_agree() {
                 ClientId::OpenClaw if kind == SourceKind::Sqlite => openclaw_db.clone(),
                 ClientId::OpenClaw => directory.path().join("openclaw.jsonl"),
                 ClientId::Qwen => directory.path().join("qwen.jsonl"),
+                ClientId::Copilot if kind == SourceKind::Jsonl => {
+                    directory.path().join("copilot-events.jsonl")
+                }
                 ClientId::Copilot => directory.path().join("copilot.log"),
                 ClientId::Pi => directory.path().join("pi.jsonl"),
                 ClientId::OpenCode => opencode.clone(),

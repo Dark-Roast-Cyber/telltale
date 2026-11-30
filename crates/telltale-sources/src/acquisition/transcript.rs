@@ -59,7 +59,7 @@ pub struct TranscriptEntry {
 #[doc(hidden)]
 pub struct TranscriptBatch {
     pub entries: Vec<TranscriptEntry>,
-    /// Native units left out because their own values exceed a bound.
+    /// Native units from which the adapter excluded evidence.
     pub quarantined: Vec<QuarantinedUnit>,
     /// Store rows after this batch were not read: the next read continues
     /// with this as [`TranscriptReadOptions::from_position`]. Always `None`

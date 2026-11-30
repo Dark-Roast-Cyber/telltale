@@ -237,7 +237,7 @@ fn status_line(page: &SessionRecordPage) -> String {
     };
     if page.quarantined_units() > 0 {
         line.push_str(&format!(
-            "; {} native units left out (over a bound)",
+            "; {} native units quarantined",
             page.quarantined_units()
         ));
     }
@@ -310,8 +310,12 @@ fn resolve_source(
 /// The kind of each source identity a transcript can be read from.
 fn transcript_source_kind(source_id: &str) -> Option<SourceKind> {
     match source_id {
-        "claude.projects" | "codex.sessions" | "openclaw.agents" | "qwen.projects"
-        | "pi.sessions" => Some(SourceKind::Jsonl),
+        "claude.projects"
+        | "codex.sessions"
+        | "openclaw.agents"
+        | "qwen.projects"
+        | "pi.sessions"
+        | "copilot.session_events" => Some(SourceKind::Jsonl),
         "codex.archived_sessions" => Some(SourceKind::ArchivedJsonl),
         "codex.headless_sessions" => Some(SourceKind::HeadlessJsonl),
         "opencode.sqlite" | "openclaw.sqlite" => Some(SourceKind::Sqlite),

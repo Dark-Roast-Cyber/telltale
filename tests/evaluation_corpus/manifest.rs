@@ -535,7 +535,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_derived_source_sets_match_the_ten_source_denominator() {
+    fn registry_derived_source_sets_match_all_eleven_sources() {
         let supported = supported_source_ids();
         let candidates = candidate_source_ids();
         assert_eq!(
@@ -546,6 +546,7 @@ mod tests {
                 "codex.headless_sessions".to_string(),
                 "codex.sessions".to_string(),
                 "copilot.process_log".to_string(),
+                "copilot.session_events".to_string(),
                 "openclaw.agents".to_string(),
                 "openclaw.sqlite".to_string(),
                 "opencode.sqlite".to_string(),

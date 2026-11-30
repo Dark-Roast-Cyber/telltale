@@ -390,7 +390,7 @@ fn evaluate_source_inner(
         (ClientId::OpenClaw, "openclaw.agents" | "openclaw.sqlite") => "openclaw",
         (ClientId::Qwen, "qwen.projects") => "qwen",
         (ClientId::Pi, "pi.sessions") => "pi",
-        (ClientId::Copilot, "copilot.process_log") => "copilot",
+        (ClientId::Copilot, "copilot.process_log" | "copilot.session_events") => "copilot",
         // A client's hook journal: host-fed, never discovered.
         #[cfg(feature = "hook-journal")]
         (client, source_id) if client.owns_hook_journal(source_id) => {

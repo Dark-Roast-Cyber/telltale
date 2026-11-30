@@ -338,7 +338,7 @@ second detector or an Event 3 conversion loop.
 
 ### Source size
 
-A JSONL session source (Claude Code, Codex, OpenClaw, Qwen) of up to 64 MiB
+A JSONL session source (Claude Code, Codex, Copilot session events, OpenClaw, Qwen) of up to 64 MiB
 (`MAX_SCALED_SOURCE_BYTES`) is evaluated whole. Its per-source bounds scale with
 the bytes read: each is its floor per MiB, never below the floor, and stops
 growing at 64 MiB. The floors are 256 MiB of evaluation byte visits, 65,536 observations,
@@ -873,7 +873,7 @@ JSONL or log source larger than it, fails as `source_limit_exceeded`.
 
 **Sources.** `claude.projects`, `codex.sessions`, `codex.archived_sessions`,
 `codex.headless_sessions`, `openclaw.agents`, `qwen.projects`, `pi.sessions`,
-and `copilot.process_log` are read whole under the bounds a scan applies
+`copilot.process_log`, and `copilot.session_events` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
 reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
@@ -989,7 +989,8 @@ out: a tool argument or result over a bound of that client's source read is
 replaced before redaction. A tool argument string over 4 KiB is kept whole
 only where the client's tool table declares it as authored text (the shell
 command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects` and `copilot.process_log` it is replaced
+`openclaw.agents`, `qwen.projects`, `copilot.session_events`, and
+`copilot.process_log` it is replaced
 and the call is marked. A message or tool result over 64 KiB of text is not
 returned at all; it is counted in `quarantined_units()`.
 

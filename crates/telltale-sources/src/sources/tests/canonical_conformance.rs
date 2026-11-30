@@ -393,6 +393,19 @@ fn declared_fixture(
             .expect("Copilot declared fixture");
             return (batch.observations, true, Some(directory));
         }
+        "copilot.session_events" => (
+            jsonl(&[
+                serde_json::json!({"type":"session.start","id":"copilot-start",
+                    "data":{"sessionId":"declared-operations","version":1}}),
+                serde_json::json!({"type":"assistant.message","id":"copilot-request",
+                "timestamp":"2026-09-02T12:00:00Z","data":{"content":"","toolRequests":[
+                    {"toolCallId":"call-0","type":"custom","name":"apply_patch","arguments":patch(WRITTEN)},
+                    {"toolCallId":"call-1","type":"function","name":"view","arguments":{"path":READ}},
+                    {"toolCallId":"call-2","type":"function","name":"bash","arguments":{"command":COMMAND}}
+                ]}}),
+            ]),
+            true,
+        ),
         #[cfg(feature = "opencode-sqlite")]
         "openclaw.sqlite" => {
             let (directory, source) = crate::sources::openclaw::sqlite::fixture(&[

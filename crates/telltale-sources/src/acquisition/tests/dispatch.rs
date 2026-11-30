@@ -62,6 +62,11 @@ fn acquisition_denominator_matches_builtin_sources() {
             (ClientId::OpenClaw, "openclaw.sqlite", SourceKind::Sqlite),
             (
                 ClientId::Copilot,
+                "copilot.session_events",
+                SourceKind::Jsonl,
+            ),
+            (
+                ClientId::Copilot,
                 "copilot.process_log",
                 SourceKind::CopilotProcessLog,
             ),
@@ -76,7 +81,7 @@ fn acquisition_denominator_matches_builtin_sources() {
                 .map(move |source| (client.id, source.id, source.kind))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(expected.len(), 10);
+    assert_eq!(expected.len(), 11);
     assert_eq!(expected, registered);
     // Hook-journal identities are host-fed: no registered source is one.
     for client in ClientId::ALL {
