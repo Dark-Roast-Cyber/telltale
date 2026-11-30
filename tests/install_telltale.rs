@@ -2241,7 +2241,13 @@ fn unit_specific_working_directory_dropin_is_rejected_before_staging() {
     ]);
     let output = command.output().unwrap();
     assert!(!output.status.success());
-    assert!(output_text(&output).contains("effective canonical systemd policy"));
+    let text = output_text(&output);
+    assert!(text.contains("effective canonical systemd policy"));
+    assert!(text.contains(&format!(
+        "refusing systemd drop-in directory {}",
+        dropin.parent().unwrap().display()
+    )));
+    assert!(text.contains("settings.d"));
     assert_eq!(
         fs::read(&dropin).unwrap(),
         b"[Service]\nWorkingDirectory=/tmp\n"
