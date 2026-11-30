@@ -1,13 +1,12 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.2` is prepared source only (not tagged or published). `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased (since 0.8.0-rc.1)
+## 0.8.0-rc.2 — prepared source (not tagged or published)
 
-Changes on `main` after the `v0.8.0-rc.1` tag; they are not in that
-prerelease.
+Changes since `v0.8.0-rc.1`.
 
 - Hooks has a Pi adapter (`telltale hooks pi hook`), reached through a
   forwarding extension, `scripts/hooks/pi-extension.mjs`, that is installed
