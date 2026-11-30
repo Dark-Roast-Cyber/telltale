@@ -783,13 +783,20 @@ fn run_scan_with_recorder(
             }
         };
         if !sink_failures.is_empty() {
+            // Sink names are configuration; endpoints and credentials never
+            // appear here. Names render as in the `sink_failures` summary.
+            let names = sink_failures
+                .iter()
+                .map(|failure| terminal_identifier("sink", &failure.name))
+                .collect::<Vec<_>>()
+                .join(", ");
             if config.execution.sinks.has_canonical_first_write() {
                 eprintln!(
-                    "warning: remote delivery failed (retries exhausted or not applicable); local JSONL retains the event record"
+                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record"
                 );
             } else {
                 eprintln!(
-                    "warning: remote-only delivery failed (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
+                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
                 );
             }
         }

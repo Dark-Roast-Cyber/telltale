@@ -1383,6 +1383,19 @@ sinks:
         "stderr: {stderr}"
     );
     assert!(
+        stderr.contains("remote-only delivery failed for sink(s) remote-only ("),
+        "warning names the failed sink: {stderr}"
+    );
+    let endpoint_authority = unreachable_endpoint
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .expect("authority");
+    assert!(
+        !stderr.contains(endpoint_authority),
+        "endpoint leaked in stderr: {stderr}"
+    );
+    assert!(
         !stderr.contains("test-token"),
         "secret leaked in stderr: {stderr}"
     );

@@ -79,6 +79,10 @@
   with no state directory is evaluated there as on Unix. Tested with
   synthetic unit and CLI tests; no native Windows end-to-end run. See the
   [durable storage boundary](docs/telemetry-output.md#durable-storage-boundaries).
+- Best-effort Elastic delivery resends bulk items that fail with 408, 429 or
+  5xx within the sink's `retry.max_attempts`, instead of rejecting the batch
+  after one attempt; exhausted retryable items report `http_status`. The scan
+  warning for a failed remote delivery now names the failed sink.
 
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
