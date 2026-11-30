@@ -175,6 +175,21 @@ fn transcript() -> Vec<String> {
             "f1",
             serde_json::json!({"snapshot": {"trackedFileBackups": {}}}),
         ),
+        // Data-flow and lineage bookkeeping (2.1.332) carry no uuid or
+        // timestamp; any extra key would leave them quarantined.
+        serde_json::json!({"type": "data-flow-records", "v": 1, "sessionId": SESSION, "records": [
+            {"tool_use_id": "toolu_ps", "tool_name": "PowerShell", "no_message": true},
+            {"response_id": "msg_synthetic2", "listed": ["msg_synthetic1"]}]})
+        .to_string(),
+        serde_json::json!({"type": "data-flow-incomplete", "v": 1, "sessionId": SESSION, "codes": [9]})
+            .to_string(),
+        serde_json::json!({"type": "derived-from", "v": 1, "sessionId": SESSION, "sessions": [
+            {"type": "claude_code_session", "id": "11111111-2222-4333-8444-555555555556", "via": "compact"}]})
+        .to_string(),
+        serde_json::json!({"type": "fork-context-ref", "agentId": "agent-synthetic",
+            "parentSessionId": "11111111-2222-4333-8444-555555555556",
+            "parentLastUuid": "11111111-2222-4333-8444-555555555557", "contextLength": 4})
+        .to_string(),
         assistant(
             "m5",
             serde_json::json!([{"type": "text", "text": "Synthetic audit complete."}]),
