@@ -1,10 +1,85 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.2` is prepared source only (not tagged or published). `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.0` is prepared stable source only (not tagged or published); `v0.7.5` remains the current stable release, and `v0.7.4` the previous stable, until it is. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## 0.8.0-rc.2 — prepared source (not tagged or published)
+## 0.8.0 — prepared stable (not tagged or published)
+
+### Capabilities and fixes since 0.7.5
+
+- Rule v2, Telltale's Sigma profile, is the rule format, and all shipped
+  content uses it: bundled rules and chains, hooks self-protection rules,
+  examples and the community package 0.2.0. Rule catalog v2 and package format
+  v2 replace their v1 forms. See the [rule format reference](docs/rule-format.md).
+- New command `telltale hooks` evaluates Claude Code, Codex CLI and Copilot
+  CLI tool calls before they run, plus OpenCode as a request-only pilot and Pi
+  through a manually installed extension. It is configured through
+  `settings.d` `hooks:` and detect-only by default. The long-lived evaluator
+  runs on Linux and macOS over a user-private socket and on Windows over a
+  named pipe that admits only the same user. Hooks records carry
+  `telltale.action.v2` for a client action record v1 cannot name, such as Pi.
+- New and changed sources: `pi.sessions`; `openclaw.sqlite` (with the
+  `opencode-sqlite` feature); current Qwen Code ChatRecord lines; Codex
+  `McpToolCall` items as tool results named `mcp__<server>__<tool>`; Claude
+  Code 2.1.332 bookkeeping entries counted instead of quarantined. Discovery
+  honors `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `QWEN_HOME`,
+  `QWEN_RUNTIME_DIR`, `OPENCLAW_STATE_DIR` and `OPENCLAW_HOME` beside
+  `CLAUDE_CONFIG_DIR`.
+- Session records and `telltale investigate transcript` read one session's
+  redacted records in store order, with tool results off by default. Full
+  transcripts (`SessionRecordOptions::full_transcript()`) are opt-in for
+  embedders; Telltale's own outputs and CLI ship none.
+- A tool value over its canonical bound is replaced instead of dropping the
+  whole call, so the call's other facts are evaluated. Each affected window
+  reports a content-free `canonical_values_bounded` scanner error, and the
+  summary lists the units.
+- Durable delivery runs on Windows, with the outbox and Hooks storage
+  restricted to the user, `SYSTEM` and `Administrators`. Best-effort Elastic
+  delivery resends bulk items that fail with 408, 429 or 5xx within
+  `retry.max_attempts`.
+- `scan` and `watch` take `--summary counts`, which the Linux timer, a new
+  macOS LaunchAgent script and the Windows Scheduled Task use.
+- Native action reading covers PowerShell web cmdlets, curl and wget option
+  values, commands run through another program and object-storage uploads;
+  upload actions report destination facts. Redaction covers more Windows path
+  forms and more token families.
+
+### Compatibility and operator impact
+
+- **Event 3.0 is frozen and unchanged.** Scanner state stays version `1.0`
+  with the same fields as 0.7.2 to 0.7.5; no migration runs.
+- **Rule v1 and package format v1 are removed**, with no automatic
+  converter. A Rule v1 document in any rule tier fails to load. Rewrite custom
+  rules by hand with the migration guide's key mapping; a replacement of a
+  bundled rule keeps its `id`.
+- **The native action profile is 19**, so every `semantic_identity` changes
+  once (replay identities do not), and the community package's rule set
+  fingerprint changes once. The first 0.8 scan re-emits changed detections;
+  rebaseline as after a rule change.
+- Bundled detections change: `execution.encoded_payload` requires an
+  execution step, the controlled-domain rule is split, and four rules are new.
+  Review saved searches, policies and overrides that name them.
+- Replaced tool values alone no longer count in the health event's
+  `scanner_error_count`, so they do not hold `telltale status` at
+  `scanner_errors`. Map the new `canonical_values_bounded` error code.
+- The Linux installer still refuses a scan-unit drop-in directory and now
+  names it; move those options into `settings.d`. On rollback, restore the
+  backed-up unit files and run `systemctl --user daemon-reload` before
+  reinstalling the older release, whose installer refuses the 0.8 unit.
+- Windows reads system configuration from `%ProgramData%\telltale`, which only
+  administrators may change; an existing `\etc\telltale` fails the load.
+- Embedding crates require **Rust 1.89**. `telltale-core` gains a default
+  `hooks` feature; Rust API changes are listed in the migration guide.
+  Action record v1 is unchanged; move producer and consumer pins together
+  when adopting v2.
+- Follow the [migration guide](docs/migrations/0.8.0.md) and
+  [installation instructions](docs/install.md). Crates.io publication remains
+  deferred.
+
+---
+
+## 0.8.0-rc.2 — published prerelease (five-platform native verified)
 
 Changes since `v0.8.0-rc.1`.
 

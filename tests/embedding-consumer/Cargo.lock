@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-core"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "fs4",
  "getrandom 0.4.3",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-detect"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "hex",
  "regex",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-discover"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "libc",
  "rustix",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-rules"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "hex",
  "regex",
@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-schema"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "hex",
  "hmac",
@@ -1544,7 +1544,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-sources"
-version = "0.8.0-rc.2"
+version = "0.8.0"
 dependencies = [
  "hex",
  "libc",
