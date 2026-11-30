@@ -27,6 +27,20 @@
   LaunchAgent that runs the same 5-minute scan as the Linux timer, using
   `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
   shown in earlier install docs.
+- `scan` and `watch` take `--summary counts`, which prints the stdout summary
+  without the per-unit lists `source_processing.quarantined_units` and
+  `bounded_value_units` and keeps every count, status and warning. The Linux
+  timer, the macOS LaunchAgent, the Windows Scheduled Task and the
+  `config/examples/` units use it; `--summary full` stays the default. The
+  Linux installer upgrades a unit generated without it.
+- The health event's `scanner_error_count` no longer counts
+  `canonical_values_bounded` (replaced over-bound tool values), so they alone
+  no longer hold `telltale status` at `scanner_errors` or reach the
+  `max_scanner_errors` alert. The `scanner_error` event and the summary
+  counts and list are unchanged.
+- The Linux installer's refusal of a scan-unit drop-in directory now names
+  the directory and says to set scan options in `settings.d` instead.
+  Drop-ins are still refused.
 - CI runs the feature slices of `make ci-linux-test` and Clippy without
   default features on macOS and Windows, and the OpenCode Hooks plugin tests
   on macOS.
@@ -1082,6 +1096,12 @@
   quarantined them. Their account, organization and setting values are not
   projected. The Claude Code format cases move to the 2.1.327 pin, which cites
   the Agent SDK definition of `tools-used`.
+
+- Claude Code transcripts: count exact `data-flow-records`,
+  `data-flow-incomplete`, `derived-from` and `fork-context-ref` entries
+  (Claude Code 2.1.332) as bookkeeping instead of quarantining them. Their
+  identifiers, tool names and session lineage are not projected; other
+  shapes still quarantine.
 
 - Claude Code transcripts: a tool result that Claude Code moved to
   `<session>/tool-results/` is read from that file instead of evaluating only

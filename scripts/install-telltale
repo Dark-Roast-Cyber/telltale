@@ -686,7 +686,10 @@ unit_dropin_directory_is_absent() {
                 "$unit_dir/${unit}.d" \
                 "$unit_dir/telltale-.${unit_type}.d" \
                 "$unit_dir/telltale-scan-.${unit_type}.d"; do
-                [[ ! -e "$dropin_directory" && ! -L "$dropin_directory" ]] || return 1
+                if [[ -e "$dropin_directory" || -L "$dropin_directory" ]]; then
+                    error "refusing systemd drop-in directory ${dropin_directory}; remove it and set scan options in the Telltale settings.d directory instead (see docs/install.md)"
+                    return 1
+                fi
             done
             return 0
             ;;
@@ -924,7 +927,10 @@ validate_service_exec_start() {
     esac
     [[ "$trailer" != *'} {'* && "$trailer" != *'path='* && \
         "$trailer" != *'argv[]='* && "$trailer" != *'flags='* ]] || return 1
-    if python3 - "$argv" "$INSTALL_DIR/telltale" <<'PY'
+    # Before staging, the effective unit is the existing install, which may
+    # still carry the previous canonical argv (before --summary counts). After
+    # staging, only the argv this installer generates is accepted.
+    if python3 - "$argv" "$INSTALL_DIR/telltale" "$service_units_staged" <<'PY'
 import shlex
 import sys
 
@@ -932,17 +938,21 @@ try:
     actual = shlex.split(sys.argv[1])
 except ValueError:
     raise SystemExit(1)
-expected = [
+current = [
     sys.argv[2],
     "scan",
     "--once",
     "--emit-activity",
+    "--summary",
+    "counts",
     "--root",
     "${TELLTALE_SCAN_ROOT}",
     "--path-profile",
     "user",
 ]
-raise SystemExit(0 if actual == expected else 1)
+previous = current[:4] + current[6:]
+accepted = [current] if sys.argv[3] == "1" else [current, previous]
+raise SystemExit(0 if actual in accepted else 1)
 PY
     then
         return 0
@@ -1202,7 +1212,7 @@ Environment="TELLTALE_LOG_PATH=${log_value}"
 Environment="TELLTALE_STATE_PATH=${state_value}"
 Environment="TELLTALE_SCAN_ROOT=%h"
 EnvironmentFile=-${env_value}
-ExecStart=/usr/bin/env -- "${executable}" scan --once --emit-activity --root "\${TELLTALE_SCAN_ROOT}" --path-profile user
+ExecStart=/usr/bin/env -- "${executable}" scan --once --emit-activity --summary counts --root "\${TELLTALE_SCAN_ROOT}" --path-profile user
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=no

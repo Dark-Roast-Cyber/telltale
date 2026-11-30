@@ -347,6 +347,66 @@ fn is_claude_bookkeeping(envelope: &Map<String, Value>, kind: Option<&str>) -> b
             && has_session_id(envelope)
             && bounded_identifier(envelope.get("agentSetting"));
     }
+    // The next three have no published serializer either. Their shapes follow
+    // the reader and fork writer in the Agent SDK bundled with the same
+    // release, cross-checked against current transcripts. None of their
+    // identifiers, tool names or lineage is projected.
+    if kind == "data-flow-records" {
+        // Which tool calls, events and API responses fed later turns: call and
+        // response identifiers with tool and server names, never arguments,
+        // results or message text.
+        return is_data_flow_envelope(envelope, kind, &["records"], &["agentId", "snapshot"])
+            && envelope
+                .get("snapshot")
+                .is_none_or(|snapshot| snapshot.is_boolean())
+            && envelope
+                .get("records")
+                .and_then(Value::as_array)
+                .is_some_and(|records| {
+                    records.len() <= DATA_FLOW_MAX_RECORDS && records.iter().all(is_data_flow_item)
+                });
+    }
+    if kind == "data-flow-incomplete" {
+        // Numeric reason codes for data-flow tracking that could not be kept.
+        return is_data_flow_envelope(envelope, kind, &[], &["agentId", "codes"])
+            && envelope.get("codes").is_none_or(|codes| {
+                codes.as_array().is_some_and(|codes| {
+                    codes.len() <= LOCAL_MAX_ARRAY_ITEMS
+                        && codes
+                            .iter()
+                            .all(|code| code.as_u64().is_some_and(|code| (1..=255).contains(&code)))
+                })
+            });
+    }
+    if kind == "derived-from" {
+        // The sessions this one was compacted, forked or resumed from.
+        return is_data_flow_envelope(envelope, kind, &["sessions"], &[])
+            && envelope
+                .get("sessions")
+                .and_then(Value::as_array)
+                .is_some_and(|sessions| {
+                    sessions.len() <= LOCAL_MAX_ARRAY_ITEMS
+                        && sessions.iter().all(is_derived_session)
+                });
+    }
+    if kind == "fork-context-ref" {
+        // A forked subagent's pointer to the parent context it starts from.
+        // The Agent SDK does not read it; its shape comes from transcripts only.
+        return has_exact_keys(
+            envelope,
+            &[
+                "type",
+                "agentId",
+                "parentSessionId",
+                "parentLastUuid",
+                "contextLength",
+            ],
+        ) && envelope.get("type").and_then(Value::as_str) == Some(kind)
+            && ["agentId", "parentSessionId", "parentLastUuid"]
+                .iter()
+                .all(|key| is_short_token(envelope.get(*key)))
+            && envelope.get("contextLength").is_some_and(Value::is_u64);
+    }
     matches!(
         kind,
         "attachment"
@@ -398,6 +458,236 @@ fn bounded_identifier(value: Option<&Value>) -> bool {
         && value
             .and_then(Value::as_str)
             .is_some_and(|text| !text.is_empty())
+}
+
+/// A snapshot repeats every record of the session, so it outgrows the
+/// generic array bound; each item is still shape-checked and the source read
+/// stays byte-bounded.
+const DATA_FLOW_MAX_RECORDS: usize = 16_384;
+
+/// The Agent SDK's identifier check: a non-empty string of at most 256
+/// characters with no control characters.
+fn is_short_token(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty() && is_short_text(text))
+}
+
+fn is_short_text(text: &str) -> bool {
+    text.chars().count() <= 256 && !text.chars().any(char::is_control)
+}
+
+fn is_token_or_null(value: Option<&Value>) -> bool {
+    value.is_some_and(Value::is_null) || is_short_token(value)
+}
+
+fn is_one_of(value: Option<&Value>, allowed: &[&str]) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|text| allowed.contains(&text))
+}
+
+/// Shared envelope of the versioned data-flow kinds: `type`, `v: 1`, a
+/// non-empty `sessionId`, the kind's own keys, an optional subagent `agentId`
+/// and nothing else. Another version is a different, unread shape.
+fn is_data_flow_envelope(
+    envelope: &Map<String, Value>,
+    kind: &str,
+    required: &[&str],
+    optional: &[&str],
+) -> bool {
+    envelope.get("type").and_then(Value::as_str) == Some(kind)
+        && envelope.get("v").and_then(Value::as_u64) == Some(1)
+        && has_session_id(envelope)
+        && required.iter().all(|key| envelope.contains_key(*key))
+        && envelope.keys().all(|key| {
+            ["type", "v", "sessionId"].contains(&key.as_str())
+                || required.contains(&key.as_str())
+                || optional.contains(&key.as_str())
+        })
+        && envelope
+            .get("agentId")
+            .is_none_or(|agent| is_short_token(Some(agent)))
+}
+
+/// One `data-flow-records` item: an API response with the responses it
+/// listed, or a tool call or event with its tool, server and touched-object
+/// identifiers.
+fn is_data_flow_item(item: &Value) -> bool {
+    let Some(item) = item.as_object() else {
+        return false;
+    };
+    if item.contains_key("response_id") {
+        return item
+            .keys()
+            .all(|key| ["response_id", "listed", "mark_sent_by"].contains(&key.as_str()))
+            && is_response_id(item.get("response_id"))
+            && item.get("listed").is_none_or(|listed| {
+                listed.as_array().is_some_and(|listed| {
+                    listed.len() <= LOCAL_MAX_ARRAY_ITEMS
+                        && listed.iter().all(|id| is_response_id(Some(id)))
+                })
+            })
+            && item
+                .get("mark_sent_by")
+                .is_none_or(|marker| is_short_token(Some(marker)));
+    }
+    let optional_token = |key: &str| item.get(key).is_none_or(|v| is_short_token(Some(v)));
+    let optional_bool = |key: &str| item.get(key).is_none_or(Value::is_boolean);
+    item.keys().all(|key| {
+        [
+            "tool_use_id",
+            "event_id",
+            "tool_name",
+            "inner_call_index",
+            "no_message",
+            "implicit",
+            "carried",
+            "server",
+            "mcp_tool_name",
+            "web",
+            "plugin_id",
+            "source",
+            "touched",
+        ]
+        .contains(&key.as_str())
+    }) && (item.contains_key("tool_use_id") || item.contains_key("event_id"))
+        && optional_token("tool_use_id")
+        && optional_token("event_id")
+        && optional_token("mcp_tool_name")
+        && optional_token("plugin_id")
+        // A call keeps its name even when empty; an event may have none.
+        && (!item.contains_key("tool_use_id") || item.contains_key("tool_name"))
+        && item
+            .get("tool_name")
+            .is_none_or(|name| name.as_str().is_some_and(is_short_text))
+        && item
+            .get("inner_call_index")
+            .is_none_or(|index| index.as_u64().is_some_and(|index| index < 1 << 31))
+        && ["no_message", "implicit", "carried"]
+            .iter()
+            .all(|key| optional_bool(key))
+        && item.get("server").is_none_or(is_data_flow_server)
+        && item.get("web").is_none_or(is_data_flow_web)
+        && item.get("source").is_none_or(|source| {
+            source.as_object().is_some_and(|source| {
+                has_exact_keys(source, &["type", "id"])
+                    && is_short_token(source.get("type"))
+                    && is_token_or_null(source.get("id"))
+            })
+        })
+        && item.get("touched").is_none_or(|touched| {
+            touched.as_object().is_some_and(|touched| {
+                touched
+                    .keys()
+                    .all(|key| ["kind", "id", "action", "to"].contains(&key.as_str()))
+                    && is_one_of(touched.get("kind"), &["artifact", "memory", "session"])
+                    && is_one_of(touched.get("action"), &["read", "write", "copy"])
+                    && is_token_or_null(touched.get("id"))
+                    && touched.get("to").is_none_or(|to| is_short_token(Some(to)))
+            })
+        })
+}
+
+/// An Anthropic message identifier (`msg_`, optionally `staging_` or `local_`,
+/// then 1 to 64 ASCII letters or digits), as the Agent SDK checks it.
+fn is_response_id(value: Option<&Value>) -> bool {
+    let Some(rest) = value
+        .and_then(Value::as_str)
+        .and_then(|id| id.strip_prefix("msg_"))
+    else {
+        return false;
+    };
+    let rest = rest
+        .strip_prefix("staging_")
+        .or_else(|| rest.strip_prefix("local_"))
+        .unwrap_or(rest);
+    (1..=64).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// The MCP server attribution of a call, in one of the Agent SDK's four forms.
+fn is_data_flow_server(server: &Value) -> bool {
+    let Some(server) = server.as_object() else {
+        return false;
+    };
+    match server.get("type").and_then(Value::as_str) {
+        Some("unknown") => server.len() == 1,
+        Some("anthropic") => {
+            has_exact_keys(server, &["type", "id"]) && is_short_token(server.get("id"))
+        }
+        Some("claude_ai_connector") => {
+            has_exact_keys(server, &["type", "id", "directory_id"])
+                && is_short_token(server.get("id"))
+                && is_token_or_null(server.get("directory_id"))
+        }
+        Some("client_configured") => {
+            server.keys().all(|key| {
+                ["type", "transport", "plugin_id_hash", "plugin_id"].contains(&key.as_str())
+            }) && is_one_of(server.get("transport"), &["stdio", "http", "in_process"])
+                && ["plugin_id_hash", "plugin_id"]
+                    .iter()
+                    .all(|key| server.get(*key).is_none_or(|v| is_short_token(Some(v))))
+        }
+        _ => false,
+    }
+}
+
+/// Web-access markers: 1 to 8 small numeric tuples, `[0..=4]` or
+/// `[0|1, 0, 1|2]`.
+fn is_data_flow_web(web: &Value) -> bool {
+    web.as_array().is_some_and(|markers| {
+        (1..=8).contains(&markers.len())
+            && markers.iter().all(|marker| {
+                match marker
+                    .as_array()
+                    .map(|parts| parts.iter().map(Value::as_u64).collect::<Option<Vec<_>>>())
+                {
+                    Some(Some(parts)) => match parts.as_slice() {
+                        [kind] => *kind <= 4,
+                        [kind, 0, mode] => *kind <= 1 && (1..=2).contains(mode),
+                        _ => false,
+                    },
+                    _ => false,
+                }
+            })
+    })
+}
+
+/// One `derived-from` source session. Only an `unknown` session may have a
+/// null `id`.
+fn is_derived_session(session: &Value) -> bool {
+    let Some(session) = session.as_object() else {
+        return false;
+    };
+    let id_ok = match session.get("type").and_then(Value::as_str) {
+        Some("claude_code_session") => is_short_token(session.get("id")),
+        Some("unknown") => session.get("id").is_some_and(Value::is_null),
+        _ => false,
+    };
+    id_ok
+        && session
+            .keys()
+            .all(|key| ["type", "id", "via", "started"].contains(&key.as_str()))
+        && is_one_of(
+            session.get("via"),
+            &[
+                "clear",
+                "fork",
+                "branch",
+                "background",
+                "cloud",
+                "teleport",
+                "teammate",
+                "launch",
+                "subprocess",
+                "resume",
+                "import",
+                "compact",
+            ],
+        )
+        && session
+            .get("started")
+            .is_none_or(|started| is_short_token(Some(started)))
 }
 
 /// Claude Code writes a tool result over its inline limit to

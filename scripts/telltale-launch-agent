@@ -172,6 +172,8 @@ render_plist() {
 		<string>scan</string>
 		<string>--once</string>
 		<string>--emit-activity</string>
+		<string>--summary</string>
+		<string>counts</string>
 		<string>--root</string>
 		<string>${home}</string>
 		<string>--path-profile</string>

@@ -491,6 +491,7 @@ try {
     Assert-True ($taskXml.Task.Settings.Enabled -ceq 'true') 'enabled task export can be registered again without disabling execution'
     Assert-True ($taskXml.Task.Principals.Principal.UserId -ceq $script:TTSid -and $taskXml.Task.Principals.Principal.RunLevel -ceq 'LeastPrivilege') 'current-user least-privilege task'
     Assert-True ($taskXml.Task.Triggers.LogonTrigger.Repetition.Interval -ceq 'PT30M' -and $taskXml.Task.Actions.Exec.Arguments.Contains('"')) 'template cadence and quoting'
+    Assert-True ($taskXml.Task.Actions.Exec.Arguments.StartsWith('scan --once --emit-activity --summary counts ')) 'task prints only summary counts'
     & $installer @layout -DevelopmentBinary $binary
     Assert-True ((Get-TTTask).Enabled) 'repeat preserves managed schedule'
     (Get-TTTask).Enabled = $false
