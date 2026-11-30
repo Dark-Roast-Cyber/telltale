@@ -11,10 +11,10 @@ format.
   See the [migration guide](migrations/0.7.0.md) before upgrading from 0.6.x, and
   the 0.7.1, 0.7.2, 0.7.3, 0.7.4 and 0.7.5 changelog entries before upgrading from 0.7.0. The 0.8 line
   replaces Rule v1 with Rule v2; see the [0.8.0 migration guide](migrations/0.8.0.md).
-- `0.8.0` is in release candidates. No 0.8 candidate is published yet; the
-  workspace is prepared at `0.8.0-rc.1`, which is unpublished source
-  preparation. Stable `v0.8.0` requires separate qualification and a reviewed
-  stable-version promotion.
+- `0.8.0` is in release candidates. `v0.8.0-rc.1` is the published
+  prerelease; changes on `main` after it are listed under *Unreleased* in the
+  changelog and need a later candidate. Stable `v0.8.0` requires separate
+  qualification and a reviewed stable-version promotion.
 - The final 0.7.0 prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
   [GitHub Release](https://github.com/Dark-Roast-Cyber/telltale/releases)
