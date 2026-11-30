@@ -1,6 +1,6 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.1` is prepared source only (not tagged or published); see the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
@@ -27,7 +27,7 @@ prerelease.
   or content parts) and `bound_dimension` in `quarantined_units`, as other
   adapters do. It is still quarantined.
 
-## 0.8.0-rc.1 — prepared source (not tagged or published)
+## 0.8.0-rc.1 — published prerelease (five-platform native verified)
 
 - Hooks: the long-lived evaluator runs on Windows over a named pipe, with
   the same protocol, limits, deadlines and in-process fallback as the Unix

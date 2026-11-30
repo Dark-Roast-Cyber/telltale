@@ -924,9 +924,9 @@ result over its size bound (routine for heredocs and large file writes) is
 replaced while the rest of its call is still evaluated. That `scanner_error`
 event is still written, and the scan summary still counts and lists the unit,
 but it does not by itself require attention. Quarantined units, parse failures
-and other scanner errors still count. A health event written by 0.8.0-rc.1
-counted bounded values, so its attention stays reported until the next health
-event.
+and other scanner errors still count. A health event written by 0.7.x counted
+such calls as quarantined units, so its attention stays reported until the next
+health event.
 
 With a successfully inspected durable outbox (`--outbox-path`), an unavailable
 journal produces queue-health JSON with `status: unavailable` and
