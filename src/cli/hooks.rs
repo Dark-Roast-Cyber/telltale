@@ -63,7 +63,7 @@ const COMMON_USAGE: &str = "  telltale hooks codex-cli execpolicy             pr
                                                   launches natively, even if the hook fails
   telltale hooks harnesses                        list the harnesses this build has an adapter for
   telltale hooks serve                            run the long-lived evaluator (normally autostarted;
-                                                  Linux and macOS only, elsewhere hooks evaluate in-process)
+                                                  Linux, macOS and Windows; elsewhere hooks evaluate in-process)
   telltale hooks status [--json]                 report configuration, installation, evaluator and recent telemetry
                                                   as text or telltale_hooks.status.v1
   telltale hooks check [--rules] [--json]         validate config and build the Telltale pipeline; --json alone
