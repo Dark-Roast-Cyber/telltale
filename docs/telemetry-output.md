@@ -708,8 +708,16 @@ Remote-only output is valid but has no built-in persistent replay. After retry
 exhaustion, or process exit/restart while the endpoint is unavailable, events
 may be lost. Elastic uses `_id = event_id`, so a redelivery overwrites the same
 document rather than duplicating it, but this is not an exactly-once guarantee.
-Best-effort Elastic item-level Bulk API errors are observable failures and are
-not retried by the sink. Durable single-event sends instead require exactly one
+Best-effort Elastic bulk items that fail with status 408, 429, or 5xx are
+resent alone, as a new bulk request for the same chunk. Transport, HTTP-status,
+and item resends share one `retry.max_attempts` budget and backoff per chunk,
+so a chunk never makes more than `max_attempts` requests, and the reported
+attempt count is that total. If only retryable item failures remain when the
+budget is exhausted, the failure class is `http_status` with the first such
+item's status. Any other item failure (for example 400, 413, or 422) makes
+the request `sink_application_rejected` after retryable items are retried.
+Both diagnostics keep the failed-item count and status codes and exclude
+response content. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;
