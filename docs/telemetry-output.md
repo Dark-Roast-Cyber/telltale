@@ -267,7 +267,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both.
+  several windows can emit both. The health event's `scanner_error_count`
+  leaves out `canonical_values_bounded`, so replaced values alone do not set
+  `telltale status` attention or reach the `max_scanner_errors` alert;
+  `canonical_units_quarantined` and every other scanner error still count.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL
@@ -380,6 +383,25 @@ fails, status is `unavailable` and all three counters are null. Without a
 configured policy, status remains `not_applicable` and no diagnostic matching
 work is performed.
 
+### Scan summary forms
+
+`scan` and `watch` take `--summary full` (the default) or `--summary counts`.
+`counts` prints the same summary without
+`source_processing.quarantined_units` and
+`source_processing.bounded_value_units`, the only lists with one entry per
+native unit. Every other key is unchanged: `quarantined_unit_count`,
+`bounded_value_unit_count`, `failures`, `selected_source_coverage` and
+`diagnostic_warnings` still report the same values, so a consumer that reads
+counts works with either form. With up to 1,000 units in each list, a full
+summary can reach hundreds of kilobytes per scan.
+
+The schedulers Telltale generates use `--summary counts`: the Linux user
+timer (whose summaries go to the systemd journal), the macOS LaunchAgent and the
+Windows Scheduled Task (both of which discard them), and the
+`config/examples/` systemd units and task template. To see the unit
+coordinates, run the scan by hand with `--summary full`; add `--dry-run` to
+write nothing. The opt-in diagnostics records below do not carry the lists.
+
 ### Opt-in diagnostics records
 
 `scan` can also append one record per scan to a separate diagnostics file,
@@ -480,7 +502,9 @@ Common event types include:
   activity and detection events.
 - `health`: source-discovery and scanner health status. A scan writes it when
   something changed, and optionally on an interval as a
-  [liveness heartbeat](#liveness-heartbeat).
+  [liveness heartbeat](#liveness-heartbeat). Its `scanner_error_count` counts
+  the scan's `scanner_error` candidates before deduplication, except
+  `canonical_values_bounded` (replaced over-bound tool values).
 - `scanner_error`: source-acquisition or scan errors that should be visible to operators.
 - `operational_alert`: operator-facing threshold and delivery alerts, including
   `alert_type=sink_delivery_failure` when a configured remote sink (Splunk HEC,

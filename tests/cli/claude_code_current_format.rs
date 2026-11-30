@@ -1007,3 +1007,250 @@ telltale:
     assert!(detected("synthetic.claude.message") >= 1, "{events:#?}");
     assert_eq!(detected("synthetic.claude.command"), 0);
 }
+
+/// The transcript with one quarantined record beside its replaced value.
+fn transcript_with_quarantine() -> Vec<String> {
+    let mut records = transcript();
+    records.push(record(
+        "Future",
+        "excluded-record",
+        serde_json::json!({"opaque": "synthetic"}),
+    ));
+    records
+}
+
+/// One durable scan of `records` with a zero scanner-error threshold, then
+/// `status` over the same journal.
+struct ScanAndStatus {
+    exit_code: Option<i32>,
+    events: Vec<Value>,
+    status: Value,
+}
+
+fn scan_then_status(records: &[String]) -> ScanAndStatus {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let project = root.join(".claude/projects/C--Users-synthetic-repo");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join(format!("{SESSION}.jsonl")),
+        records.join("\n") + "\n",
+    )
+    .unwrap();
+    let rules = temp.path().join("rules.yaml");
+    fs::write(&rules, RULES).unwrap();
+    let log = temp.path().join("events.jsonl");
+    let state = temp.path().join("state.json");
+    let scan = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .env("TELLTALE_OP_ALERT_MAX_SCANNER_ERRORS", "0")
+        .current_dir(temp.path())
+        .args([
+            "scan",
+            "--once",
+            "--fail-on-source-errors",
+            "--client",
+            "claude",
+            "--no-local-config",
+            "--install-inventory-disabled",
+            "--no-default-rules",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--rules")
+        .arg(&rules)
+        .arg("--log-path")
+        .arg(&log)
+        .arg("--state-path")
+        .arg(&state)
+        .output()
+        .unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .args(["status", "--log-path"])
+        .arg(&log)
+        .arg("--state-path")
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    ScanAndStatus {
+        exit_code: scan.status.code(),
+        events: fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect(),
+        status: serde_json::from_slice(&status.stdout).unwrap(),
+    }
+}
+
+fn evidence_values<'a>(events: &'a [Value], event_type: &str, field: &str) -> Vec<&'a str> {
+    events
+        .iter()
+        .filter(|event| event["event_type"] == event_type)
+        .flat_map(|event| event["evidence"].as_array().unwrap())
+        .filter(|evidence| evidence["field"] == field)
+        .map(|evidence| evidence["redacted_value"].as_str().unwrap())
+        .collect()
+}
+
+fn health_scanner_error_count(events: &[Value]) -> &Value {
+    let health = events
+        .iter()
+        .rfind(|event| event["event_type"] == "health")
+        .expect("the scan emits health");
+    &health["scanner_error_count"]
+}
+
+/// Replaced over-bound values keep their `scanner_error` but are not a
+/// scanner error for health, status attention, the `max_scanner_errors`
+/// alert or `--fail-on-source-errors`.
+#[test]
+fn bounded_values_alone_do_not_count_as_scanner_errors() {
+    let scanned = scan_then_status(&transcript());
+
+    assert_eq!(scanned.exit_code, Some(0));
+    assert_eq!(
+        evidence_values(&scanned.events, "scanner_error", "error"),
+        ["canonical_values_bounded"]
+    );
+    assert_eq!(health_scanner_error_count(&scanned.events), 0);
+    assert_eq!(
+        evidence_values(&scanned.events, "operational_alert", "alert_type"),
+        Vec::<&str>::new(),
+        "no threshold alert at max_scanner_errors=0"
+    );
+    assert_eq!(scanned.status["scanner_error_count"], 0);
+    assert_eq!(scanned.status["attention_required"], false);
+    assert_eq!(scanned.status["attention_reasons"], serde_json::json!([]));
+}
+
+/// A quarantined unit is still a scanner error, beside replaced values.
+#[test]
+fn quarantined_units_still_count_as_scanner_errors() {
+    let scanned = scan_then_status(&transcript_with_quarantine());
+
+    assert_eq!(scanned.exit_code, Some(0));
+    assert_eq!(
+        evidence_values(&scanned.events, "scanner_error", "error"),
+        ["canonical_units_quarantined"]
+    );
+    assert_eq!(health_scanner_error_count(&scanned.events), 1);
+    assert_eq!(
+        evidence_values(&scanned.events, "operational_alert", "alert_type"),
+        ["scanner_error_threshold_exceeded"]
+    );
+    assert_eq!(scanned.status["scanner_error_count"], 1);
+    assert_eq!(scanned.status["attention_required"], true);
+    assert_eq!(
+        scanned.status["attention_reasons"],
+        serde_json::json!(["scanner_error_threshold_exceeded", "scanner_errors"])
+    );
+}
+
+/// `--summary counts` prints the full summary without its per-unit lists,
+/// under the same keys; the default is `--summary full`, byte for byte.
+#[test]
+fn counts_summary_omits_only_the_per_unit_lists() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let project = root.join(".claude/projects/C--Users-synthetic-repo");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join(format!("{SESSION}.jsonl")),
+        transcript_with_quarantine().join("\n") + "\n",
+    )
+    .unwrap();
+    let rules = temp.path().join("rules.yaml");
+    fs::write(&rules, RULES).unwrap();
+    let state = temp.path().join("state.json");
+    let summary = |form: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
+            .env_clear()
+            .current_dir(temp.path())
+            .args([
+                "scan",
+                "--once",
+                "--dry-run",
+                "--client",
+                "claude",
+                "--no-local-config",
+                "--install-inventory-disabled",
+                "--no-default-rules",
+                "--root",
+            ])
+            .arg(&root)
+            .arg("--rules")
+            .arg(&rules)
+            .arg("--state-path")
+            .arg(&state);
+        if let Some(form) = form {
+            command.args(["--summary", form]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+
+    let default = summary(None);
+    assert_eq!(default, summary(Some("full")));
+    let full: Value = serde_json::from_slice(&default).unwrap();
+    let counts: Value = serde_json::from_slice(&summary(Some("counts"))).unwrap();
+
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&counts), keys(&full));
+    assert_eq!(
+        keys(&counts["source_processing"]),
+        [
+            "accounting_complete_source_count",
+            "accounting_partial_source_count",
+            "bounded_value_unit_count",
+            "empty_source_count",
+            "evaluated_window_count",
+            "evaluation_complete_source_count",
+            "failures",
+            "incomplete_window_source_count",
+            "parse_error_source_count",
+            "parse_success_source_count",
+            "parsed_record_count",
+            "quarantined_unit_count",
+            "record_kind_counts",
+            "selected_source_count",
+            "selected_source_coverage",
+            "tool_operand_drift",
+            "unclassified_tool_calls",
+            "visibility_limited_source_count",
+        ]
+    );
+    let processing = &full["source_processing"];
+    assert_eq!(processing["quarantined_units"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        processing["bounded_value_units"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(counts["source_processing"]["quarantined_unit_count"], 1);
+    assert_eq!(counts["source_processing"]["bounded_value_unit_count"], 1);
+
+    let mut expected = full.clone();
+    let lists = expected["source_processing"].as_object_mut().unwrap();
+    lists.remove("quarantined_units");
+    lists.remove("bounded_value_units");
+    assert_eq!(counts, expected);
+}

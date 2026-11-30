@@ -302,7 +302,7 @@ function New-TTTaskXml([string]$Install, [string]$Data, [string]$Id) {
     $scanRoot = [Environment]::GetFolderPath('UserProfile')
     # Windows path validation forbids embedded quotes/control characters.
     Get-TTPath $scanRoot | Out-Null
-    $xml.Task.Actions.Exec.Arguments = 'scan --once --emit-activity --root "{0}" --state-path "{1}" --log-path "{2}"' -f $scanRoot, (Join-Path $Data 'State\telltale-state.json'), (Join-Path $Data 'Logs\telltale-events.jsonl')
+    $xml.Task.Actions.Exec.Arguments = 'scan --once --emit-activity --summary counts --root "{0}" --state-path "{1}" --log-path "{2}"' -f $scanRoot, (Join-Path $Data 'State\telltale-state.json'), (Join-Path $Data 'Logs\telltale-events.jsonl')
     $xml.Task.Actions.Exec.WorkingDirectory = [string]$Install
     # Registration is disabled; enabling follows committed binary + receipt.
     $xml.Task.Settings.Enabled = 'false'

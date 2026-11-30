@@ -439,10 +439,15 @@ case "$command" in
     home_real=$(realpath -e "$HOME")
     service_file=$unit_dir/telltale-scan.service
     executable=${FAKE_EXPECTED_INSTALL_DIR:-$HOME/.local/bin}/telltale
+    scan_args=' scan --once --emit-activity --summary counts --root ${TELLTALE_SCAN_ROOT} --path-profile user'
     if [ -f "$service_file" ]; then
       exec_line=$(awk -F= '/^ExecStart=/{ print substr($0,11); exit }' "$service_file")
       case "$exec_line" in
-        *\"*) executable=$(printf '%s\n' "$exec_line" | awk -F'"' '{ print $2 }' | sed 's/%%/%/g');;
+        *\"*)
+          executable=$(printf '%s\n' "$exec_line" | awk -F'"' '{ print $2 }' | sed 's/%%/%/g')
+          # Report the argv the unit file declares, as systemd would.
+          scan_args=$(printf '%s\n' "$exec_line" | sed 's/^[^"]*"[^"]*"//')
+          ;;
       esac
     fi
     effective_value() {
@@ -471,9 +476,9 @@ case "$command" in
       fi
       case "$property:$mutation" in
         ExecStart:execstart) printf '%s\n' '{ path=/bin/sh ; argv[]=/bin/sh -c malicious ; ignore_errors=no ; }';;
-        ExecStart:execstart-ignore) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=yes ; }\n' "$executable";;
-        ExecStart:execstart-flags) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=no ; flags=bad ; }\n' "$executable";;
-        ExecStart:execstart-extra) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=no ; } { path=/bin/true ; argv[]=/bin/true ; ignore_errors=no ; }\n' "$executable";;
+        ExecStart:execstart-ignore) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --summary counts --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=yes ; }\n' "$executable";;
+        ExecStart:execstart-flags) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --summary counts --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=no ; flags=bad ; }\n' "$executable";;
+        ExecStart:execstart-extra) printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --summary counts --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=no ; } { path=/bin/true ; argv[]=/bin/true ; ignore_errors=no ; }\n' "$executable";;
         ExecStartPre:hook|ExecStartPost:hook|ExecCondition:hook|ExecStopPre:hook|ExecStop:hook|ExecStopPost:hook|ExecReload:hook|ExecReloadPost:hook) printf '%s\n' '{ path=/bin/sh ; argv[]=/bin/sh -c hook ; ignore_errors=no ; }';;
         ExecStopPre:stop-pre) printf '%s\n' '{ path=/bin/sh ; argv[]=/bin/sh -c hook ; ignore_errors=no ; }';;
         ExecReloadPost:reload-post) printf '%s\n' '{ path=/bin/sh ; argv[]=/bin/sh -c hook ; ignore_errors=no ; }';;
@@ -544,7 +549,7 @@ case "$command" in
           if effective_value; then :; else
             case "$unit:$property" in
               telltale-scan.service:ExecStart)
-                printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s" scan --once --emit-activity --root ${TELLTALE_SCAN_ROOT} --path-profile user ; ignore_errors=no ; }\n' "$executable";;
+                printf '{ path=/usr/bin/env ; argv[]=/usr/bin/env -- "%s"%s ; ignore_errors=no ; }\n' "$executable" "$scan_args";;
               telltale-scan.service:ExecStartPre|telltale-scan.service:ExecStartPost|\
               telltale-scan.service:ExecCondition|telltale-scan.service:ExecStopPre|\
               telltale-scan.service:ExecStop|telltale-scan.service:ExecStopPost|\
@@ -1450,6 +1455,10 @@ fn fresh_install_is_canonical_and_journaled() {
     assert!(units.join("telltale-scan.service").is_file());
     assert!(units.join("telltale-scan.timer").is_file());
     let service = fs::read_to_string(units.join("telltale-scan.service")).unwrap();
+    assert!(service.contains(&format!(
+        "ExecStart=/usr/bin/env -- \"{}/telltale\" scan --once --emit-activity --summary counts --root \"${{TELLTALE_SCAN_ROOT}}\" --path-profile user\n",
+        install.display()
+    )));
     let env_path = temp.path().join("home/.config/telltale/telltale.env");
     assert!(service.contains(&format!("EnvironmentFile=-{}", env_path.display())));
     assert!(!service.contains(&format!("EnvironmentFile=-\"{}\"", env_path.display())));
@@ -1465,6 +1474,38 @@ fn fresh_install_is_canonical_and_journaled() {
         .unwrap()
         .contains("committed")
     );
+}
+
+/// After staging, systemd must report the argv this installer generated; the
+/// previous canonical argv no longer passes.
+#[test]
+fn staged_unit_reporting_the_previous_argv_fails_closed() {
+    let temp = tempdir().unwrap();
+    let name = format!("telltale-v0.5.0-{}.tar.gz", target());
+    let selected = archive(temp.path(), &name, "0.5.0", None);
+    let metadata = release_metadata(temp.path(), "v0.5.0");
+    let sums = temp.path().join("SHA256SUMS");
+    checksum(&selected, &sums);
+    let tools = tools(temp.path(), true);
+    let fake = tools.join("systemctl");
+    let declared = "scan_args=$(printf '%s\\n' \"$exec_line\" | sed 's/^[^\"]*\"[^\"]*\"//')";
+    let script = fs::read_to_string(&fake).unwrap();
+    assert!(script.contains(declared));
+    executable(
+        &fake,
+        &script.replacen(
+            declared,
+            "scan_args=' scan --once --emit-activity --root ${TELLTALE_SCAN_ROOT} --path-profile user'",
+            1,
+        ),
+    );
+    let install = temp.path().join("home/bin");
+    let mut command = installer_command(temp.path(), &metadata, temp.path(), Some(&sums), &tools);
+    command.args(["--no-timer", "--install-dir", install.to_str().unwrap()]);
+    let output = command.output().unwrap();
+    assert!(!output.status.success());
+    assert!(output_text(&output).contains("effective service ExecStart argv is not canonical"));
+    assert!(!install.join("telltale").exists());
 }
 
 #[test]
@@ -4452,7 +4493,16 @@ fn official_v0_5_service_upgrades_transactionally_without_manual_rewrite() {
     assert_success(&output);
     assert_ne!(fs::read(install.join("telltale")).unwrap(), old_binary);
     let upgraded = fs::read_to_string(units.join("telltale-scan.service")).unwrap();
-    assert_eq!(upgraded, v0_5_service);
+    // The previous canonical argv is accepted for the existing unit and
+    // replaced by the current one, which prints only summary counts.
+    assert!(!v0_5_service.contains("--summary"));
+    assert_eq!(
+        upgraded,
+        v0_5_service.replace(
+            "--emit-activity --root",
+            "--emit-activity --summary counts --root"
+        )
+    );
     assert!(upgraded.contains(&format!(
         "EnvironmentFile=-{}/telltale/telltale.env",
         config_root.display()

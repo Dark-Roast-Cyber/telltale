@@ -34,7 +34,7 @@
   <Actions Context="Author">
     <Exec>
       <Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>
-      <Arguments>scan --once --emit-activity --root "%USERPROFILE%"</Arguments>
+      <Arguments>scan --once --emit-activity --summary counts --root "%USERPROFILE%"</Arguments>
       <WorkingDirectory>%LOCALAPPDATA%\Telltale</WorkingDirectory>
     </Exec>
   </Actions>
