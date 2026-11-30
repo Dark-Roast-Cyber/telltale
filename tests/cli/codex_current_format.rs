@@ -1,9 +1,10 @@
 //! Current Codex rollouts through the scan binary. The records are synthetic
 //! but keep the shapes Codex writes on Windows today: a paginated parent
 //! rollout with code-mode `exec` calls, text-array tool output, completed
-//! command items with long output, bookkeeping records, an unmapped MCP item
-//! and a parent's copy of a subagent item; and a forked rollout whose ordinals
-//! continue from its parent's history. Commands are inert data, never run.
+//! command items with long output, a completed MCP call, bookkeeping records
+//! (tool declarations among them) and a parent's copy of a subagent item; and
+//! a forked rollout whose ordinals continue from its parent's history.
+//! Commands are inert data, never run.
 
 use super::*;
 
@@ -59,6 +60,24 @@ logsource:
 detection:
     selection_tool_result:
         tool.result|re: 'synthetic-codex-child-result-marker'
+    condition: selection_tool_result
+level: high
+telltale:
+    category: synthetic
+    score: 50
+    explanation: 'Synthetic test.'
+    tags: [synthetic]
+---
+title: Synthetic Codex MCP result marker
+id: 0b7f4f8e-5c1d-4b8e-9a3f-2d6e1c7a9b51
+name: synthetic.codex.mcp_result
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_tool_result:
+        tool.result|re: 'synthetic-codex-mcp-result-marker'
     condition: selection_tool_result
 level: high
 telltale:
@@ -140,7 +159,10 @@ fn parent() -> String {
             item(
                 PARENT,
                 serde_json::json!({"type": "McpToolCall", "id": "mcp-a", "server": "synthetic",
-                    "tool": "search", "arguments": {"query": SECRET}, "status": "completed"}),
+                    "tool": "search", "arguments": {"query": "synthetic"}, "readOnlyHint": true,
+                    "status": "completed", "result": {"content": [{"type": "text",
+                        "text": format!("token={SECRET}\nsynthetic-codex-mcp-result-marker")}],
+                        "isError": false}, "duration": {"secs": 0, "nanos": 1}}),
             ),
             item(
                 SUBAGENT,
@@ -155,6 +177,11 @@ fn parent() -> String {
             event(
                 serde_json::json!({"type": "turn_aborted", "turn_id": "turn-a",
                 "reason": "interrupted"}),
+            ),
+            response(
+                serde_json::json!({"type": "additional_tools", "id": "at_synthetic",
+                "role": "developer", "tools": [{"type": "function", "name": "synthetic",
+                "description": SECRET}]}),
             ),
             event(serde_json::json!({"type": "task_complete", "turn_id": "turn-a"})),
         ],
@@ -249,10 +276,7 @@ fn current_codex_rollouts_are_parsed_and_detected() {
         .collect::<Vec<_>>();
     assert_eq!(
         quarantined,
-        [
-            (PARENT, "mcp-a", 7, "unsupported_completed_item"),
-            (PARENT, "call-sub", 8, "foreign_thread_item"),
-        ],
+        [(PARENT, "call-sub", 8, "foreign_thread_item")],
         "{summary}"
     );
 
@@ -279,6 +303,7 @@ fn current_codex_rollouts_are_parsed_and_detected() {
     };
     assert_eq!(detected("synthetic.codex.exec_result"), 1);
     assert_eq!(detected("synthetic.codex.command_output"), 1);
+    assert_eq!(detected("synthetic.codex.mcp_result"), 1);
     for session in [PARENT, FORK] {
         assert!(
             events

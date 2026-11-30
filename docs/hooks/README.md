@@ -276,8 +276,12 @@ evaluator gets the same folders. A `hooks:` section is accepted and ignored by
 a build without the hooks feature.
 
 `TELLTALE_HOOKS_EVALUATOR=0` disables the evaluator for one process. The
-evaluator runs on Linux and macOS; on Windows hooks always evaluate
-in-process (correct, slower).
+evaluator listens on a private Unix socket on Linux and macOS, and on Windows
+on a named pipe only the user can open (and only at the evaluator's
+integrity level or above to write), keyed by the user and the endpoint
+path (`hooks.evaluator.socket`, which on Windows creates no file). Whatever
+stops a hook from reaching it, the hook evaluates in-process (correct,
+slower).
 
 State and telemetry default to `$XDG_STATE_HOME/telltale/hooks/` or
 `~/.local/state/telltale/hooks/` on Linux and macOS, and to
@@ -444,8 +448,11 @@ effective rule configuration. Invalid command syntax exits **64**.
 - `evaluator` reports `not_configured`, `not_running`, `running`,
   `unreachable`, `config_invalid`, or `unsupported_platform`. On Unix,
   `running` means the configured private socket accepted a same-user
-  connection within 100 ms. No hook request is sent and no evaluator is
-  started. Windows has no evaluator transport.
+  connection within 100 ms; on Windows, that the evaluator's pipe opened
+  within 100 ms, is owned by and open only to the user, and its server runs
+  as the user. No hook request is sent and no evaluator is started.
+  `unsupported_platform` is reported only where there is no transport
+  (neither Unix nor Windows).
 - `telemetry` reports the last complete decision and counts by built-in
   `error_code` and strict-reader rejection code. Unknown record error codes
   are counted as `other`. The scan reads only the active file, up to 64 MiB

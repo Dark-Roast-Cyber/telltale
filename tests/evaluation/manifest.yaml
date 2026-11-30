@@ -313,6 +313,29 @@ cases:
       expected_contributions: []
     tags: [source_conformance, characterization]
 
+  - id: SC-OPENCLAW-002
+    description: OpenClaw agent-store benign source conformance
+    input:
+      kind: source_fixture
+      fixture: tests/fixtures/benign_baselines/openclaw/agent-store/baseline/openclaw-agent.sqlite
+      client: openclaw
+      source_id: openclaw.sqlite
+      source_kind: sqlite
+    eventfulness: routine
+    disposition: benign
+    expected_security_review: not_scored
+    label_rationale: Parser identity and visibility verification for the OpenClaw agent store is not an independent security-review scenario.
+    expected_visibility:
+      required_record_kinds: [assistant_message]
+      optional_fields: [timestamp, tool_name, arguments, content]
+      unavailable_fields: [pid, parent_pid]
+    expected_detection:
+      rule_expectations: []
+      exact_rule_set: true
+      expected_score: 0
+      expected_contributions: []
+    tags: [source_conformance, characterization]
+
   - id: SC-QWEN-001
     description: Qwen project benign source conformance
     input:

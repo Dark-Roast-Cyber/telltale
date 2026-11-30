@@ -6,15 +6,20 @@
 //! [`SessionRecordOptions::root`] when given), how positions are assigned,
 //! and which user records a harness filled with command output. This module
 //! only filters, redacts, pages and keys records.
+//!
+//! [`SessionRecordText`] selects the record text: cut to a record size, or
+//! the whole redacted text for a full transcript. Both modes share cursors,
+//! keys and paging; only `text` and `truncated` differ.
 
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{
-    parse_event_timestamp, redact_multiline_bounded, terminal_session_id, terminal_tool_label,
+    parse_event_timestamp, redact_multiline_bounded, redact_multiline_full, terminal_session_id,
+    terminal_tool_label,
 };
 use telltale_schema::observation::{
-    CanonicalObservationV2, IngestionMode, JsonValue, MessageRole, ObservationBody,
+    BoundedTarget, CanonicalObservationV2, IngestionMode, JsonValue, MessageRole, ObservationBody,
     ObservationStage, ObservedAt, canonical_identity_json,
 };
 use telltale_schema::source::Source;
@@ -127,6 +132,25 @@ impl SessionRecordContent {
     }
 }
 
+/// How much of each record's text [`Pipeline::read_session_records`]
+/// returns. Non-exhaustive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionRecordText {
+    /// Cut to [`SessionRecordOptions::max_record_bytes`].
+    #[default]
+    Bounded,
+    /// The record's whole text, redacted in pieces and never cut to a size:
+    /// `max_record_bytes` does not apply, and a page always holds at least
+    /// one record, so a record larger than `max_total_bytes` is returned
+    /// alone. Text is withheld from the first place where no piece boundary
+    /// can be shown safe within the piece (the guards are conservative and
+    /// try a bounded number of boundaries), where a second check of two
+    /// adjacent pieces disagrees, or past the 256 KiB input bound; the record
+    /// is then [`SessionRecord::truncated`].
+    Full,
+}
+
 /// Options for [`Pipeline::read_session_records`]. Out-of-range values fail
 /// as [`PipelineError::InvalidOptions`] before any source I/O.
 ///
@@ -147,14 +171,17 @@ pub struct SessionRecordOptions {
     /// Exclusive RFC 3339 upper bound on `occurred_at`.
     pub until: Option<String>,
     /// Only records of this session (raw or terminal form). Required for
-    /// stores read per session (OpenCode).
+    /// stores read per session (`opencode.sqlite`, `openclaw.sqlite`).
     pub session_id: Option<String>,
     /// Records per page, `1..=4096`.
     pub max_records: usize,
     /// Redacted text bytes per page, `max_record_bytes..=4 MiB`.
     pub max_total_bytes: usize,
-    /// Redacted text bytes per record, `64..=4096`.
+    /// Redacted text bytes per record, `64..=4096`. Validated in every mode;
+    /// applied only with [`SessionRecordText::Bounded`].
     pub max_record_bytes: usize,
+    /// Record text cut to `max_record_bytes`, or whole.
+    pub text: SessionRecordText,
     /// Source bytes one read may load, `1..=128 MiB`. A JSONL or log source
     /// larger than this fails as `source_limit_exceeded`; a store read in
     /// windows stops there and reports the page incomplete.
@@ -178,9 +205,25 @@ impl Default for SessionRecordOptions {
             max_records: DEFAULT_SESSION_RECORD_MAX_RECORDS,
             max_total_bytes: DEFAULT_SESSION_RECORD_MAX_TOTAL_BYTES,
             max_record_bytes: DEFAULT_SESSION_RECORD_MAX_BYTES,
+            text: SessionRecordText::Bounded,
             max_source_bytes: MAX_SESSION_RECORD_SOURCE_BYTES,
             content: SessionRecordContent::default(),
             root: None,
+        }
+    }
+}
+
+impl SessionRecordOptions {
+    /// A full redacted transcript: user and assistant messages and tool
+    /// calls, without tool results, each with its whole text
+    /// ([`SessionRecordText::Full`]). Every other option is its default; set
+    /// `content.tool_results` to add results, `content.user_messages` to
+    /// leave prompts out.
+    pub fn full_transcript() -> Self {
+        Self {
+            content: SessionRecordContent::transcript_without_results(),
+            text: SessionRecordText::Full,
+            ..Self::default()
         }
     }
 }
@@ -232,7 +275,9 @@ impl SessionRecord {
         &self.text
     }
 
-    /// Whether text was withheld (record or input bound, or a fail-closed cut).
+    /// Whether text was withheld: by the record or input bound, at a
+    /// fail-closed cut, or because the store's value exceeded a bound of the
+    /// source read and was left out of the call or result before redaction.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -466,13 +511,21 @@ pub fn read_session_records(
             let kind = parts.kind;
             let tool_name = parts.tool_name.clone();
             let raw = parts.text.clone();
+            let incomplete = parts.incomplete;
             let ((text, truncated), record_key) = redacted_record(observation, parts);
-            let (text, truncated) = if options.max_record_bytes < MAX_SESSION_RECORD_BYTES {
-                redact_multiline_bounded(&raw, options.max_record_bytes)
-            } else {
-                (text, truncated)
+            let (text, truncated) = match options.text {
+                SessionRecordText::Full => redact_multiline_full(&raw),
+                SessionRecordText::Bounded
+                    if options.max_record_bytes < MAX_SESSION_RECORD_BYTES =>
+                {
+                    redact_multiline_bounded(&raw, options.max_record_bytes)
+                }
+                SessionRecordText::Bounded => (text, truncated),
             };
-            if page.total_bytes + text.len() > options.max_total_bytes {
+            let truncated = truncated || incomplete;
+            // A page always holds its first record: a whole record larger
+            // than the page budget is returned alone, never split or skipped.
+            if !page.records.is_empty() && page.total_bytes + text.len() > options.max_total_bytes {
                 page.has_more = true;
                 return Ok(page);
             }
@@ -550,14 +603,20 @@ struct RecordParts {
     kind: SessionRecordKind,
     tool_name: Option<String>,
     text: String,
+    /// The source read replaced part of the call's arguments or the
+    /// result's value because it exceeded a bound, so `text` lacks it.
+    incomplete: bool,
 }
 
 /// The record an observation contributes, if any. A tool call is its
 /// request and a tool result its returned result; other lifecycle stages
 /// carry nothing new. Message text is taken from text parts only (or string
 /// content when there are no parts): tool use, tool result, image and other
-/// parts never enter it, so a result body appears only as a tool result.
+/// parts never enter it, so a result body appears only as a tool result. A
+/// message with no text but whitespace is no record; a call or result with a
+/// tool name is one even without text.
 fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> Option<RecordParts> {
+    let mut incomplete = false;
     let (kind, tool_name, text) = match observation.body() {
         ObservationBody::Message(message) => {
             let kind = match message.role() {
@@ -571,32 +630,52 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
         }
         ObservationBody::Tool(tool) => {
             let tool_name = tool.name().map(terminal_tool_label);
+            // The text falls back to the structured value, so only a value
+            // replaced in it leaves the text incomplete.
+            let replaced = |target: BoundedTarget| {
+                tool.bounded_values()
+                    .iter()
+                    .any(|value| value.target() == target)
+            };
             match observation.stage() {
-                ObservationStage::ToolRequested => (
-                    SessionRecordKind::ToolCall,
-                    tool_name,
-                    tool.searchable_arguments()
-                        .map(str::to_owned)
-                        .or_else(|| tool.arguments().map(json_text))
-                        .unwrap_or_default(),
-                ),
-                ObservationStage::ToolResultReturned => (
-                    SessionRecordKind::ToolResult,
-                    tool_name,
-                    tool.searchable_result()
-                        .map(str::to_owned)
-                        .or_else(|| tool.result().map(json_text))
-                        .unwrap_or_default(),
-                ),
+                ObservationStage::ToolRequested => {
+                    incomplete = replaced(BoundedTarget::Arguments);
+                    (
+                        SessionRecordKind::ToolCall,
+                        tool_name,
+                        tool.searchable_arguments()
+                            .map(str::to_owned)
+                            .or_else(|| tool.arguments().map(json_text))
+                            .unwrap_or_default(),
+                    )
+                }
+                ObservationStage::ToolResultReturned => {
+                    incomplete = replaced(BoundedTarget::Result);
+                    (
+                        SessionRecordKind::ToolResult,
+                        tool_name,
+                        tool.searchable_result()
+                            .map(str::to_owned)
+                            .or_else(|| tool.result().map(json_text))
+                            .unwrap_or_default(),
+                    )
+                }
                 _ => return None,
             }
         }
         _ => return None,
     };
-    (!text.is_empty() || tool_name.is_some()).then_some(RecordParts {
+    let empty = match kind {
+        SessionRecordKind::ToolCall | SessionRecordKind::ToolResult => {
+            text.trim().is_empty() && tool_name.is_none()
+        }
+        _ => text.trim().is_empty(),
+    };
+    (!empty).then_some(RecordParts {
         kind,
         tool_name,
         text,
+        incomplete,
     })
 }
 

@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -10,44 +10,14 @@ use uuid::Uuid;
 use super::MAX_CAPACITY_SCAN_BYTES;
 use super::{OUTBOX_OPEN_PROFILE, Outbox};
 use crate::event::{PrivacySanitizer, SanitizationContext};
-use crate::file_lock::{SidecarLock, paths_identity_equivalent, set_file_mode};
+use crate::file_lock::{SidecarLock, paths_identity_equivalent};
 use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 const OUTBOX_SCHEMA_VERSION: i64 = 6;
+#[cfg(unix)]
 const OUTBOX_DIRECTORY_MODE: u32 = 0o700;
+#[cfg(unix)]
 const OUTBOX_DATABASE_MODE: u32 = 0o600;
-
-pub(crate) const WINDOWS_DURABLE_STORAGE_UNSUPPORTED: &str =
-    "persistent durable-delivery private storage is not supported on Windows yet";
-
-#[cfg(windows)]
-const CURRENT_PLATFORM_IS_WINDOWS: bool = true;
-#[cfg(not(windows))]
-const CURRENT_PLATFORM_IS_WINDOWS: bool = false;
-
-pub(crate) fn current_platform_is_windows() -> bool {
-    CURRENT_PLATFORM_IS_WINDOWS
-}
-
-/// Persistent durable delivery has no supported private-storage profile on
-/// Windows yet. Keep this policy separate from the filesystem checks so the
-/// decision is deterministic and testable on a non-Windows host.
-pub(crate) fn ensure_durable_storage_supported() -> Result<(), Box<dyn std::error::Error>> {
-    ensure_durable_storage_supported_for_platform(CURRENT_PLATFORM_IS_WINDOWS)
-}
-
-pub(crate) fn ensure_durable_storage_supported_for_platform(
-    is_windows: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if is_windows {
-        return Err(Box::new(DeliveryError::new(
-            DeliveryErrorClass::DurableStorage,
-            0,
-            WINDOWS_DURABLE_STORAGE_UNSUPPORTED,
-        )));
-    }
-    Ok(())
-}
 
 /// Acquire the per-outbox admission and dispatch owner. Durable writers hold
 /// this sidecar from recovery and capacity inspection through canonical append and
@@ -58,14 +28,6 @@ pub(crate) fn ensure_durable_storage_supported_for_platform(
 pub(crate) fn acquire_admission_lock(
     path: &Path,
 ) -> Result<SidecarLock, Box<dyn std::error::Error>> {
-    acquire_admission_lock_for_platform(path, CURRENT_PLATFORM_IS_WINDOWS)
-}
-
-fn acquire_admission_lock_for_platform(
-    path: &Path,
-    is_windows: bool,
-) -> Result<SidecarLock, Box<dyn std::error::Error>> {
-    ensure_durable_storage_supported_for_platform(is_windows)?;
     ensure_private_parent(path_parent(path))?;
     SidecarLock::acquire_lock_only(path)
 }
@@ -148,14 +110,6 @@ fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 impl Outbox {
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open_for_platform(path, CURRENT_PLATFORM_IS_WINDOWS)
-    }
-
-    fn open_for_platform(
-        path: impl AsRef<Path>,
-        is_windows: bool,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        ensure_durable_storage_supported_for_platform(is_windows)?;
         let path = path.as_ref();
         let parent = path_parent(path);
         ensure_private_parent(parent).map_err(|error| storage_error("private path", error))?;
@@ -191,14 +145,6 @@ impl Outbox {
     pub(crate) fn open_read_only(
         path: impl AsRef<Path>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::open_read_only_for_platform(path, CURRENT_PLATFORM_IS_WINDOWS)
-    }
-
-    fn open_read_only_for_platform(
-        path: impl AsRef<Path>,
-        is_windows: bool,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        ensure_durable_storage_supported_for_platform(is_windows)?;
         let path = path.as_ref();
         validate_private_database(path)
             .map_err(|error| storage_error("validate database for health", error))?;
@@ -497,6 +443,11 @@ fn path_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+/// Create a missing outbox parent private to the user (`0700` on Unix; on
+/// Windows owned by the user with a protected ACL granting full control to
+/// the user, `SYSTEM` and `Administrators`, which SQLite's journal and the
+/// admission sidecar inherit), then verify it whether or not it was just
+/// created.
 fn ensure_private_parent(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let existed = match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -509,10 +460,24 @@ fn ensure_private_parent(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         Err(error) => return Err(error.into()),
     };
     if !existed {
-        fs::create_dir_all(path)?;
-        set_directory_mode(path, OUTBOX_DIRECTORY_MODE)?;
+        create_private_directory(path)?;
     }
     validate_private_directory(path)
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(OUTBOX_DIRECTORY_MODE))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(telltale_core::windows_security::create_owner_only_dir_all(
+        path,
+    )?)
 }
 
 fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -532,20 +497,39 @@ fn validate_private_directory(path: &Path) -> Result<(), Box<dyn std::error::Err
             return Err("outbox parent permissions are too broad or not writable".into());
         }
     }
+    #[cfg(windows)]
+    validate_windows_owner_only(path, "outbox parent")?;
+    #[cfg(not(any(unix, windows)))]
+    return Err(UNSUPPORTED_PLATFORM.into());
+    #[cfg(any(unix, windows))]
     Ok(())
 }
 
+#[cfg(unix)]
 fn create_private_database(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mut options = OpenOptions::new();
-    options.create_new(true).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(OUTBOX_DATABASE_MODE);
-    }
+    use crate::file_lock::set_file_mode;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    options
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(OUTBOX_DATABASE_MODE);
     match options.open(path) {
         Ok(file) => {
             set_file_mode(&file, OUTBOX_DATABASE_MODE)?;
+            file.sync_all()?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(windows)]
+fn create_private_database(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    match telltale_core::windows_security::create_owner_only_file(path) {
+        Ok(file) => {
             file.sync_all()?;
             Ok(())
         }
@@ -573,20 +557,55 @@ fn validate_private_database(path: &Path) -> Result<(), Box<dyn std::error::Erro
             return Err("outbox database permissions are too broad".into());
         }
     }
+    #[cfg(windows)]
+    validate_windows_owner_only(path, "outbox database")?;
+    #[cfg(not(any(unix, windows)))]
+    return Err(UNSUPPORTED_PLATFORM.into());
+    #[cfg(any(unix, windows))]
     Ok(())
 }
 
-fn set_directory_mode(path: &Path, mode: u32) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
-    Ok(())
+/// No private-storage profile: durable storage fails closed.
+#[cfg(not(any(unix, windows)))]
+fn create_private_directory(_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    Err(UNSUPPORTED_PLATFORM.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_private_database(_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    Err(UNSUPPORTED_PLATFORM.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+const UNSUPPORTED_PLATFORM: &str = "outbox private storage is not supported on this platform";
+
+/// The Windows form of the Unix owner, mode and link checks above, with the
+/// same messages: a parent the user cannot list, add to and traverse is "not
+/// writable", as a parent without `0700` is on Unix. A database the user
+/// cannot read and write is refused too (Unix leaves that to SQLite). A
+/// principal's SID is never put in the message.
+#[cfg(windows)]
+fn validate_windows_owner_only(path: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use telltale_core::windows_security::{Untrusted, owner_only};
+    let parent = name == "outbox parent";
+    let reason = match owner_only(path)? {
+        Ok(()) => return Ok(()),
+        Err(Untrusted::Link) if parent => "is not a private directory",
+        Err(Untrusted::Link) => "is not a regular file",
+        Err(Untrusted::Owner) => "is not owned by the effective user",
+        Err(Untrusted::HardLinked) => "hard links are not allowed",
+        Err(
+            Untrusted::Granted(_)
+            | Untrusted::NullDacl
+            | Untrusted::UnknownAce(_)
+            | Untrusted::NotWritable,
+        ) if parent => "permissions are too broad or not writable",
+        Err(Untrusted::NotWritable) => "is not writable by the effective user",
+        Err(Untrusted::Granted(_) | Untrusted::NullDacl | Untrusted::UnknownAce(_)) => {
+            "permissions are too broad"
+        }
+    };
+    Err(format!("{name} {reason}").into())
 }
 
 pub(super) fn storage_error(context: &str, error: impl fmt::Display) -> Box<dyn std::error::Error> {

@@ -1,0 +1,29 @@
+{
+  "description": "A Claude Code 2.1.332 transcript with data-flow-records, data-flow-incomplete, derived-from and fork-context-ref entries between turns.",
+  "harness": "claude-code",
+  "upstream": [
+    "https://github.com/anthropics/claude-code/blob/9fa26078be418ec4b217334812e2a04cc63336ae/CHANGELOG.md#L3",
+    "https://github.com/anthropics/claude-code/blob/eb8e6d253d0dbee6e52fb0d5fdcb72c9396fe3e8/CHANGELOG.md#L3",
+    "https://cdn.jsdelivr.net/npm/@anthropic-ai/claude-agent-sdk@0.3.332/sdk.mjs"
+  ],
+  "status": "supported",
+  "note": "Claude Code's transcript serializer is not published, and neither the pinned 2.1.327 nor the 2.1.332 release notes mention these entries; the changelog links identify the releases. The Agent SDK 0.3.332 (claudeCodeVersion 2.1.332) in sdk.mjs reads data-flow-records ({type, v: 1, sessionId, records[], optional agentId and snapshot}, with response items {response_id, listed, mark_sent_by} and call or event items of identifiers, tool and server names), data-flow-incomplete ({type, v: 1, sessionId, codes}) and derived-from ({type, v: 1, sessionId, sessions[{type, id, via, started}]}), and writes all three into a forked session's transcript. fork-context-ref is not in the SDK; its shape comes from current transcripts. None of these entries carries arguments, results or message text.",
+  "acquire": {
+    "source_id": "claude.projects",
+    "jsonl": [
+      {"type": "user", "uuid": "u1", "sessionId": "11111111-2222-4333-8444-555555555556", "timestamp": "2026-11-29T00:00:01.000Z", "cwd": "/synthetic/work", "version": "2.1.332", "message": {"role": "user", "content": "Summarize the synthetic workspace."}},
+      {"type": "data-flow-records", "v": 1, "sessionId": "11111111-2222-4333-8444-555555555556", "records": [{"tool_use_id": "toolu_synthetic1", "tool_name": "Bash", "no_message": true}, {"tool_use_id": "toolu_synthetic2", "tool_name": "mcp__synthetic__lookup", "mcp_tool_name": "lookup", "server": {"type": "unknown"}}, {"event_id": "evt-synthetic", "touched": {"kind": "memory", "id": "11111111-2222-4333-8444-555555555557", "action": "read"}}, {"response_id": "msg_synthetic1", "listed": ["msg_synthetic0"], "mark_sent_by": "11111111-2222-4333-8444-555555555558"}]},
+      {"type": "data-flow-records", "v": 1, "sessionId": "11111111-2222-4333-8444-555555555556", "agentId": "agent-synthetic", "records": [{"response_id": "msg_synthetic2"}], "snapshot": true},
+      {"type": "data-flow-incomplete", "v": 1, "sessionId": "11111111-2222-4333-8444-555555555556", "codes": [9]},
+      {"type": "derived-from", "v": 1, "sessionId": "11111111-2222-4333-8444-555555555556", "sessions": [{"type": "claude_code_session", "id": "11111111-2222-4333-8444-555555555559", "via": "compact"}]},
+      {"type": "fork-context-ref", "agentId": "agent-synthetic", "parentSessionId": "11111111-2222-4333-8444-555555555559", "parentLastUuid": "11111111-2222-4333-8444-55555555555a", "contextLength": 4},
+      {"type": "assistant", "uuid": "m1", "parentUuid": "u1", "sessionId": "11111111-2222-4333-8444-555555555556", "timestamp": "2026-11-29T00:00:02.000Z", "cwd": "/synthetic/work", "version": "2.1.332", "message": {"role": "assistant", "model": "claude-synthetic", "content": [{"type": "text", "text": "The workspace has a README."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 2,
+    "min_families": {
+      "message": 2
+    }
+  }
+}

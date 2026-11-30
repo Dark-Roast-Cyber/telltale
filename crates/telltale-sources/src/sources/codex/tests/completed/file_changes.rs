@@ -242,7 +242,6 @@ fn completed_file_change_rejects_malformed_and_preserves_neighbor_quarantine() {
                 good,
                 foreign,
                 future,
-                completed("McpToolCall", "mcp"),
                 completed("Extension", "extension"),
                 completed("Future", "future"),
                 reasoning,
@@ -256,7 +255,6 @@ fn completed_file_change_rejects_malformed_and_preserves_neighbor_quarantine() {
                 "foreign_thread_item",
                 "unsupported_completed_item",
                 "unsupported_completed_item",
-                "unsupported_completed_item",
                 "unknown_discriminator"
             ]
         );
@@ -264,7 +262,7 @@ fn completed_file_change_rejects_malformed_and_preserves_neighbor_quarantine() {
             batch.accounting.coverage,
             crate::acquisition::AccountingCoverage::PartialSource
         );
-        assert_eq!(batch.accounting.sessions[0].counts.native_units, 8);
+        assert_eq!(batch.accounting.sessions[0].counts.native_units, 7);
         assert!(!format!("{:?} {:?}", batch.observations, batch.quarantined).contains("PRIVATE-"));
     });
 }

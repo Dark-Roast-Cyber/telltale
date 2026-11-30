@@ -1,11 +1,218 @@
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::TcpListener;
 use std::thread;
+use std::time::Duration;
 
-use super::{BulkItemErrorSummary, ElasticBulkSink, bulk_item_errors, elastic_bulk_action_json};
+use super::{
+    BulkItemFailures, DEFAULT_ELASTIC_MAX_BATCH_BYTES, ElasticBulkSink, FailedBulkItem,
+    bulk_item_failures, elastic_bulk_action_json,
+};
 use crate::sink::emit_events;
+use crate::sink::http::{RetryConfig, TlsOptions};
 use crate::sink::test_support::{make_health_event, read_mock_request};
+use crate::sink::{DeliveryError, DeliveryErrorClass};
+
+/// Mock Elasticsearch answering one connection per `(status, body)` pair in
+/// order, then closing its listener. Returns each captured request body; it
+/// stops early if no request arrives within 5 seconds, so a sink that sends
+/// fewer requests fails the request-count assertion instead of hanging.
+fn start_mock_elastic_sequence(
+    responses: Vec<(u16, String)>,
+) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("mock listener");
+    let addr = listener.local_addr().expect("mock addr");
+    let handle = thread::spawn(move || {
+        let mut bodies = Vec::new();
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        for (status, body) in responses {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break Some(stream),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            break None;
+                        }
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
+            };
+            let Some(mut stream) = stream else {
+                break;
+            };
+            let request = String::from_utf8_lossy(&read_mock_request(&mut stream)).to_string();
+            bodies.push(request.split_once("\r\n\r\n").expect("body").1.to_string());
+            let response = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).expect("respond");
+        }
+        bodies
+    });
+    (format!("http://{addr}"), handle)
+}
+
+fn sink_with_attempts(endpoint: &str, max_attempts: u32) -> ElasticBulkSink {
+    ElasticBulkSink::new(endpoint, "telltale-events")
+        .with_transport_warning(
+            Duration::from_secs(5),
+            RetryConfig {
+                max_attempts,
+                base_delay_ms: 1,
+            },
+            &TlsOptions::default(),
+            DEFAULT_ELASTIC_MAX_BATCH_BYTES,
+            false,
+        )
+        .expect("sink")
+}
+
+/// A 200 bulk response with one `index` item per `(id, status)`.
+fn bulk_response(items: &[(&str, u16)]) -> (u16, String) {
+    let errors = items.iter().any(|(_, status)| *status >= 300);
+    let items = items
+        .iter()
+        .map(|(id, status)| {
+            if *status >= 300 {
+                serde_json::json!({"index": {"_id": id, "status": status,
+                    "error": {"type": "es_rejected_execution_exception", "reason": "credential-marker"}}})
+            } else {
+                serde_json::json!({"index": {"_id": id, "status": status, "result": "created"}})
+            }
+        })
+        .collect::<Vec<_>>();
+    (
+        200,
+        serde_json::json!({"took": 1, "errors": errors, "items": items}).to_string(),
+    )
+}
+
+/// The `_id`s of the action lines in a captured bulk request body.
+fn bulk_ids(body: &str) -> Vec<String> {
+    body.lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|value| value["index"]["_id"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn delivery_error<'a>(err: &'a (dyn std::error::Error + 'static)) -> &'a DeliveryError {
+    err.downcast_ref::<DeliveryError>()
+        .expect("structured delivery error")
+}
+
+#[test]
+fn retryable_item_failures_resend_only_those_items() {
+    let events = [
+        make_health_event(),
+        make_health_event(),
+        make_health_event(),
+    ];
+    let ids: Vec<&str> = events.iter().map(|e| e.event_id.as_str()).collect();
+    let (endpoint, handle) = start_mock_elastic_sequence(vec![
+        bulk_response(&[(ids[0], 201), (ids[1], 429), (ids[2], 503)]),
+        bulk_response(&[(ids[1], 201), (ids[2], 201)]),
+    ]);
+
+    emit_events(&sink_with_attempts(&endpoint, 3), &events).expect("item retry succeeds");
+
+    let bodies = handle.join().expect("mock join");
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bulk_ids(&bodies[0]), [ids[0], ids[1], ids[2]]);
+    assert_eq!(bulk_ids(&bodies[1]), [ids[1], ids[2]]);
+}
+
+#[test]
+fn persistent_item_429_exhausts_max_attempts_as_retryable() {
+    let event = make_health_event();
+    let failing = bulk_response(&[(&event.event_id, 429)]);
+    let (endpoint, handle) = start_mock_elastic_sequence(vec![failing.clone(); 3]);
+
+    let err = emit_events(&sink_with_attempts(&endpoint, 3), &[event]).expect_err("exhausted");
+
+    assert_eq!(handle.join().expect("mock join").len(), 3);
+    let delivery = delivery_error(err.as_ref());
+    assert_eq!(
+        delivery.class,
+        DeliveryErrorClass::HttpStatus { status: 429 }
+    );
+    assert!(delivery.class.is_retryable());
+    assert_eq!(delivery.attempts, 3);
+    let message = err.to_string();
+    assert!(
+        message.contains("1 failed item(s); status codes: 429 (after 3 attempts)"),
+        "message: {message}"
+    );
+    assert!(!message.contains("credential-marker"), "message: {message}");
+}
+
+#[test]
+fn permanent_item_failure_rejects_after_retryable_items_are_retried() {
+    let events = [make_health_event(), make_health_event()];
+    let ids: Vec<&str> = events.iter().map(|e| e.event_id.as_str()).collect();
+    let (endpoint, handle) = start_mock_elastic_sequence(vec![
+        bulk_response(&[(ids[0], 400), (ids[1], 429)]),
+        bulk_response(&[(ids[1], 429)]),
+    ]);
+
+    let err = emit_events(&sink_with_attempts(&endpoint, 2), &events).expect_err("rejected");
+
+    let bodies = handle.join().expect("mock join");
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bulk_ids(&bodies[1]), [ids[1]]);
+    let delivery = delivery_error(err.as_ref());
+    assert_eq!(delivery.class, DeliveryErrorClass::SinkApplicationRejected);
+    assert_eq!(delivery.attempts, 2);
+    let message = err.to_string();
+    assert!(
+        message.contains("2 failed item(s); status codes: 400, 429"),
+        "message: {message}"
+    );
+}
+
+#[test]
+fn single_attempt_budget_does_not_resend_items() {
+    let event = make_health_event();
+    let (endpoint, handle) =
+        start_mock_elastic_sequence(vec![bulk_response(&[(&event.event_id, 429)])]);
+
+    let err = emit_events(&sink_with_attempts(&endpoint, 1), &[event]).expect_err("no resend");
+
+    assert_eq!(handle.join().expect("mock join").len(), 1);
+    let delivery = delivery_error(err.as_ref());
+    assert_eq!(
+        delivery.class,
+        DeliveryErrorClass::HttpStatus { status: 429 }
+    );
+    assert_eq!(delivery.attempts, 1);
+}
+
+#[test]
+fn transport_and_item_retries_share_one_attempt_budget() {
+    let event = make_health_event();
+    let item_429 = bulk_response(&[(&event.event_id, 429)]);
+    // One transport-level 429 followed by item-level 429s: three requests in
+    // total, not three per kind of retry. The mock then closes, so a fourth
+    // request would be refused and surface as a transport failure.
+    let (endpoint, handle) = start_mock_elastic_sequence(vec![
+        (429, r#"{"error":"too many requests"}"#.to_string()),
+        item_429.clone(),
+        item_429,
+    ]);
+
+    let err = emit_events(&sink_with_attempts(&endpoint, 3), &[event]).expect_err("exhausted");
+
+    assert_eq!(handle.join().expect("mock join").len(), 3);
+    let delivery = delivery_error(err.as_ref());
+    assert_eq!(
+        delivery.class,
+        DeliveryErrorClass::HttpStatus { status: 429 }
+    );
+    assert_eq!(delivery.attempts, 3);
+}
 
 /// Mock Elasticsearch answering one request with the given body.
 fn start_mock_elastic(response_body: impl Into<String>) -> (String, thread::JoinHandle<String>) {
@@ -136,37 +343,53 @@ fn basic_auth_sets_encoded_authorization_header() {
 }
 
 #[test]
-fn bulk_item_errors_summarizes_counts_and_statuses_without_reasons() {
-    assert_eq!(bulk_item_errors(r#"{"errors":false,"items":[]}"#), Ok(None));
+fn bulk_item_failures_locates_failed_items_by_position() {
     assert_eq!(
-        bulk_item_errors("not json"),
+        bulk_item_failures(r#"{"errors":false,"items":[]}"#),
+        Ok(None)
+    );
+    assert_eq!(
+        bulk_item_failures("not json"),
         Err("response is not valid JSON")
     );
-    assert_eq!(bulk_item_errors(""), Err("response is not valid JSON"));
+    assert_eq!(bulk_item_failures(""), Err("response is not valid JSON"));
     assert_eq!(
-        bulk_item_errors(r#"{"items":[]}"#),
+        bulk_item_failures(r#"{"items":[]}"#),
         Err("response errors field is missing or not boolean")
     );
     assert_eq!(
-        bulk_item_errors(r#"{"errors":"false","items":[]}"#),
+        bulk_item_failures(r#"{"errors":"false","items":[]}"#),
         Err("response errors field is missing or not boolean")
     );
 
-    let summary = bulk_item_errors(
+    let failures = bulk_item_failures(
         r#"{"errors":true,"items":[
                 {"index":{"status":400,"error":{"reason":"credential-marker=one"}}},
-                {"index":{"status":400,"error":{"reason":"credential-marker=two"}}},
+                {"index":{"status":201}},
                 {"index":{"status":429,"error":{"reason":"credential-marker=three"}}},
-                {"index":{"status":201}}
+                {"index":{"error":{"reason":"credential-marker=four"}}}
             ]}"#,
     )
     .expect("valid response")
-    .expect("summary");
+    .expect("failures");
     assert_eq!(
-        summary,
-        BulkItemErrorSummary {
-            failed_count: 3,
-            statuses: BTreeSet::from([400, 429]),
+        failures,
+        BulkItemFailures {
+            items_len: 4,
+            failed: vec![
+                FailedBulkItem {
+                    index: 0,
+                    status: Some(400)
+                },
+                FailedBulkItem {
+                    index: 2,
+                    status: Some(429)
+                },
+                FailedBulkItem {
+                    index: 3,
+                    status: None
+                },
+            ],
         }
     );
 }
@@ -188,5 +411,4 @@ fn action_json_matches_export_format() {
     );
 }
 
-#[cfg(not(windows))]
 mod durable;

@@ -5,8 +5,8 @@
     "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/services/chatRecordingService.ts#L2774-L2800",
     "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/services/chatRecordingService.ts#L2940-L2975"
   ],
-  "status": "known_gap",
-  "note": "The adapter reads content[] and tool_calls, not Gemini parts, so the functionResponse record fails and the whole file is rejected.",
+  "status": "supported",
+  "note": "The assistant record's functionCall part maps to a tool request and the tool_result record's functionResponse part to a tool result; both carry call id call-1.",
   "acquire": {
     "source_id": "qwen.projects",
     "jsonl": [
@@ -77,6 +77,10 @@
     ]
   },
   "expect": {
-    "error": "invalid_tool_result"
+    "min_observations": 4,
+    "min_families": {
+      "tool": 2,
+      "message": 2
+    }
   }
 }

@@ -76,12 +76,52 @@ than by exact private path or transcript content.
 | Codex | `codex.sessions` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | `%CODEX_HOME%\sessions` or `%USERPROFILE%\.codex\sessions` | Confirmed root; Windows bounded live validation (2026-10-14) | Codex CLI docs confirm `~/.codex/sessions`; Telltale also supports `archived_sessions` and `headless` under the same root. |
 | Codex | `codex.archived_sessions` | `$CODEX_HOME/archived_sessions` or `~/.codex/archived_sessions` | `$CODEX_HOME/archived_sessions` or `~/.codex/archived_sessions` | `%CODEX_HOME%\archived_sessions` or `%USERPROFILE%\.codex\archived_sessions` | Confirmed root; Windows unvalidated | Same root model as `codex.sessions`. |
 | Codex | `codex.headless_sessions` | `$CODEX_HOME/headless` or `~/.codex/headless` | `$CODEX_HOME/headless` or `~/.codex/headless` | `%CODEX_HOME%\headless` or `%USERPROFILE%\.codex\headless` | Confirmed root; Windows unvalidated | Same root model as `codex.sessions`. |
-| Claude Code | `claude.projects` | `~/.claude/projects` | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | Candidate; Windows bounded live validation (desktop Code tab, 2026-10-14) | Claude docs confirm `~/.claude/` as the user root; Telltale resolves project JSONL sessions through the platform-aware home root. When `CLAUDE_CONFIG_DIR` is set in the scanner's environment, `$CLAUDE_CONFIG_DIR/projects` is searched as well; `~/.claude/projects` stays a root because a scanner service may not share the user's environment. An explicit `--root` ignores the variable. |
-| Qwen CLI | `qwen.projects` | `~/.qwen/projects` | `~/.qwen/projects` | `%USERPROFILE%\.qwen\projects` | Candidate; Windows unvalidated | Telltale supports this path through the platform-aware home root; upstream and live Windows validation remain incomplete. |
-| OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only; current default store not discovered | Telltale searches this root for older JSONL files, not the current default `agents/<agentId>/agent/openclaw-agent.sqlite` transcripts. Current-store acquisition and live qualification are deferred beyond 0.7; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). |
+| Claude Code | `claude.projects` | `~/.claude/projects` | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | Candidate; Windows bounded live validation (desktop Code tab, 2026-10-14) | Claude docs confirm `~/.claude/` as the user root; Telltale resolves project JSONL sessions through the platform-aware home root. When `CLAUDE_CONFIG_DIR` is set in the scanner's environment, `$CLAUDE_CONFIG_DIR/projects` is searched as well; see [relocation variables](#relocation-variables). |
+| Qwen CLI | `qwen.projects` | `~/.qwen/projects` | `~/.qwen/projects` | `%USERPROFILE%\.qwen\projects` | Candidate; Windows unvalidated | Telltale supports this path through the platform-aware home root; upstream and live Windows validation remain incomplete. `$QWEN_RUNTIME_DIR/projects` and `$QWEN_HOME/projects` are searched as well; see [relocation variables](#relocation-variables). |
+| OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only | Older JSONL transcripts (`*.jsonl*`) under this root. Since v2026.8.1 OpenClaw keeps transcripts in `openclaw.sqlite` instead. `$OPENCLAW_STATE_DIR/agents` and `$OPENCLAW_HOME/.openclaw/agents` are searched as well; see [relocation variables](#relocation-variables). |
+| OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 store cases; no live-store validation | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are not read; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
-| Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR` relocate the store and are not discovered. |
+| Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
 | Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Existing process format only; current CLI home logs unqualified | **Project-local only** — discovered below configured project roots or applicable default project roots. Neither `~/.copilot/logs` nor `COPILOT_HOME/logs` is discovered; see the qualification gap below. |
+
+## Relocation Variables
+
+Some harnesses read an environment variable that moves their session store.
+The source registry lists them, and `docs/catalog/sources.json` shows each
+source's `relocations`:
+
+| Source | Variable | Searched | `~` expanded |
+| --- | --- | --- | --- |
+| `claude.projects` | `CLAUDE_CONFIG_DIR` | `<value>/projects` | No |
+| `openclaw.agents` | `OPENCLAW_STATE_DIR` | `<value>/agents` | Yes |
+| `openclaw.agents` | `OPENCLAW_HOME` | `<value>/.openclaw/agents` | Yes |
+| `openclaw.sqlite` | `OPENCLAW_STATE_DIR` | `<value>/agents` | Yes |
+| `openclaw.sqlite` | `OPENCLAW_HOME` | `<value>/.openclaw/agents` | Yes |
+| `qwen.projects` | `QWEN_RUNTIME_DIR` | `<value>/projects` | Yes |
+| `qwen.projects` | `QWEN_HOME` | `<value>/projects` | Yes |
+| `pi.sessions` | `PI_CODING_AGENT_SESSION_DIR` | `<value>` | Yes |
+| `pi.sessions` | `PI_CODING_AGENT_DIR` | `<value>/sessions` | Yes |
+
+- Only environment-resolved discovery (`--root .`, the default) reads them,
+  and only from the **scanner process** environment. An explicit `--root` is
+  searched as a home directory with the default layout; when a selected
+  client's variable is set, the scan summary reports the
+  `session_store_environment_ignored` diagnostic warning.
+- Relocation is additive. The default root stays searched, and every set
+  variable is searched, even one the harness would rank below another,
+  because sessions written before a change remain where they were.
+- A value is used when it is absolute, or starts with `~`, `~/` or `~\` and
+  the harness expands that to the home directory. A value that is still
+  relative is ignored: the harness resolves it against its own working
+  directory, which the scanner cannot know.
+- Settings-file locations (Pi `sessionDir`, Qwen `runtimeOutputDir`, an
+  OpenClaw per-agent `agentDir`), command-line flags and OpenClaw named
+  profiles (`~/.openclaw-<profile>`) are not read.
+- Bounded discovery and transcript reads do not treat a relocated root as an
+  approved anchor: a link at or above it is refused.
+- `CODEX_HOME` replaces the Codex root rather than adding one, and OpenCode's
+  `OPENCODE_DB` and channel databases follow the OpenCode root rules below.
+  `COPILOT_HOME` is not read; see the Copilot qualification gap.
 
 ## Project Roots
 
@@ -206,8 +246,8 @@ escaping rules.
   must be available to the **scanner process**; the checked-in system service
   uses a non-`.` root, so merely adding the variable to its environment does not
   enable relocation. No service configuration or live validation is implied.
-  When a non-`.` root leaves `CODEX_HOME`, or an `OPENCODE_DB` other than
-  `:memory:`, unused for a selected client, the scan summary reports the
+  When a non-`.` root leaves `CODEX_HOME`, an `OPENCODE_DB` other than
+  `:memory:`, or a relocation variable unused for a selected client, the scan summary reports the
   stdout-only `session_store_environment_ignored` diagnostic warning. It never
   includes the value.
 
@@ -302,7 +342,9 @@ Codex adapter notes:
   any later record or together with `history_base`.
 - Bookkeeping records are skipped: `token_usage_record`, `compacted`,
   `turn_context`, `world_state`, lifecycle and reasoning `event_msg` payloads
-  (including `thread_settings_applied` and `turn_aborted`), and completed
+  (including `thread_settings_applied` and `turn_aborted`), the
+  `additional_tools` tool declarations Codex places before a request (another
+  shape of that item is quarantined by itself), and completed
   `Reasoning`, `ContextCompaction`, `EnteredReviewMode` and
   `ExitedReviewMode` items.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
@@ -312,8 +354,15 @@ Codex adapter notes:
 - Completed `FileChange` maps to one reported Tool result with bounded structured
   patch evidence and a parsed, field-labeled searchable result, not a file-state
   or execution claim.
-- Completed `McpToolCall` and `Extension` items are not mapped yet and are
-  quarantined by themselves (`unsupported_completed_item`). A
+- Completed `McpToolCall` maps to one reported Tool result whose call id is
+  the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
+  tools in hooks, and is never read as a built-in tool. It carries the
+  reported arguments, the text content as the direct result (structured
+  content only when there is no content), `isError` and the terminal status.
+  It is the only record of an MCP call a code-mode script makes, and it is
+  evaluated as a result, not as a tool request.
+- Completed `Extension` items are not mapped yet and are quarantined by
+  themselves (`unsupported_completed_item`). A
   parent rollout repeats its subagents' completed items under the subagent's
   `thread_id`; those copies are quarantined (`foreign_thread_item`), and the
   subagent's own rollout is the one evaluated.
@@ -446,8 +495,15 @@ Claude Code adapter notes:
   exact `session-owner` envelopes (`sessionId` and non-empty `accountUuid`
   and `organizationUuid` strings) and exact `agent-setting` envelopes
   (`sessionId` and a non-empty `agentSetting` string). No published source
-  defines the last two; their shapes come from current transcripts. None of
-  these values are projected, a `tools-used` list adds no tool activity, and
+  defines the last two; their shapes come from current transcripts. Version 1
+  `data-flow-records` (call, event and response identifiers with tool and
+  server names, up to 16,384 items), `data-flow-incomplete` (numeric codes)
+  and `derived-from` (source sessions and how each was derived) entries, and
+  exact `fork-context-ref` entries (a subagent's parent session, last record
+  and context length) are bookkeeping as well. Their shapes follow the Agent
+  SDK bundled with Claude Code 2.1.332 and current transcripts; every key and
+  value is checked. None of these values are projected, a `tools-used` list
+  or data-flow tool name adds no tool activity, and
   any other shape stays quarantined. API request replays are opaque bookkeeping,
   not another execution of any tool calls they contain. Their nested text and
   tools contribute no activity facts. This is not inference-traffic
@@ -497,6 +553,10 @@ Qwen adapter notes:
 - `qwen.projects` uses source-owned modeled JSONL extraction with metadata
   context, tool-call/result classification, and terminal schema/unknown
   boundaries. It is not a generic JSONL fallback.
+- Current ChatRecord lines (v0.25.1) hold a Gemini `Content` message:
+  `parts[].text` is message text, `functionCall` and `functionResponse` parts
+  are a tool request and result correlated on their `id`, and `thought` and
+  media parts are dropped. `type: system` records are counted, not projected.
 
 Pi adapter notes:
 

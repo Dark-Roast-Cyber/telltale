@@ -978,7 +978,16 @@ fn session_transcript_rows(
         more: false,
         bytes: 0,
     };
-    let Some(stored) = stored_session_id(conn, session)? else {
+    // Session ids are the primary key of `session_v2`: scanning it needs no
+    // DISTINCT (which may sort through SQLite's temp store).
+    let Some(stored) = stored_session_id(
+        conn,
+        session,
+        "select 1 from session_message where session_id = ?1 limit 1",
+        "select case when octet_length(id) > ?1 then null else id end, octet_length(id) \
+         from session_v2 where typeof(id) = 'text' limit ?2",
+    )?
+    else {
         return Ok(SessionTranscript::Rows(empty));
     };
     let unordered = conn
@@ -1047,28 +1056,28 @@ fn session_transcript_rows(
     Ok(SessionTranscript::Rows(rows))
 }
 
-/// The stored session id whose terminal form is `session`.
-fn stored_session_id(conn: &Connection, session: &str) -> Result<Option<String>, SourceReadError> {
+/// The stored session id whose terminal form is `session`, in a store read
+/// per session. `exact` selects a row when its `?1` is a stored id. `scan`
+/// lists each stored id once without sorting, as `(id, its byte length)`
+/// with a NULL id when the length exceeds `?1`, at most `?2` rows: SQL
+/// leaves an oversized id out of the row, so the read fails before holding
+/// it.
+pub(crate) fn stored_session_id(
+    conn: &Connection,
+    session: &str,
+    exact: &str,
+    scan: &str,
+) -> Result<Option<String>, SourceReadError> {
     use telltale_schema::event::terminal_session_id;
     if terminal_session_id(session) == session
         && conn
-            .query_row(
-                "select 1 from session_message where session_id = ?1 limit 1",
-                [session],
-                |_| Ok(()),
-            )
+            .query_row(exact, [session], |_| Ok(()))
             .optional()?
             .is_some()
     {
         return Ok(Some(session.to_owned()));
     }
-    // Session ids are the primary key of `session_v2`: scanning it needs no
-    // DISTINCT (which may sort through SQLite's temp store), and SQL leaves an
-    // oversized id out of the row, so the read fails before holding it.
-    let mut stmt = conn.prepare(
-        "select case when octet_length(id) > ?1 then null else id end, octet_length(id) \
-         from session_v2 where typeof(id) = 'text' limit ?2",
-    )?;
+    let mut stmt = conn.prepare(scan)?;
     let mut rows = stmt.query(rusqlite::params![
         TRANSCRIPT_SESSION_ID_BYTES,
         TRANSCRIPT_SESSION_SCAN + 1

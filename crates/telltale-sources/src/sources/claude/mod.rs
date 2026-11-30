@@ -4,7 +4,7 @@
 //! `canonical`; both are crate-private and reached only through the
 //! acquisition router. Shared reading belongs in `source_read`, not here.
 
-use crate::clients::{ClientSourceDef, PathRoot, SourcePattern};
+use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::SourceKind;
 
 pub(crate) mod canonical;
@@ -23,6 +23,14 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
     pattern: SourcePattern::Extension("jsonl"),
     recursive: true,
     project_relative_path: None,
+    // CLAUDE_CONFIG_DIR moves everything Claude Code writes, including
+    // projects/ (anthropics/claude-code CHANGELOG.md#L4631 at 9fa26078;
+    // code.claude.com/docs/en/env-vars). No home expansion is documented.
+    relocations: &[Relocation {
+        variable: "CLAUDE_CONFIG_DIR",
+        relative_path: "projects",
+        expands_home: false,
+    }],
 }];
 
 #[cfg(test)]

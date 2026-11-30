@@ -1,0 +1,26 @@
+{
+  "description": "A paginated rollout persists item_completed McpToolCall items; a call a code-mode script makes has no other record.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L229-L285",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/items.rs#L447-L506",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/mcp.rs#L349-L362",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/mcp_tool_call.rs#L1002-L1007",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/handlers/mcp.rs#L114-L123"
+  ],
+  "status": "supported",
+  "note": "Read at the pinned rust-v0.163.0; these definitions are unchanged in rust-v0.167.0, the installed CLI. The item maps to one ToolResultReturned whose call id is the item id, named mcp__<server>__<tool> as Codex names MCP tools for hooks (Derived), with the reported arguments, the text content as the direct result, isError and the terminal status. It is never declared as a built-in tool. Synthetic acquisition/conformance coverage only.",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-11-29T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000003", "timestamp": "2026-11-29T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.167.0", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "paginated"}},
+      {"timestamp": "2026-11-29T00:00:01.000Z", "ordinal": 1, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "List the synthetic items."}]}},
+      {"timestamp": "2026-11-29T00:00:02.000Z", "ordinal": 2, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "00000000-0000-4000-8000-000000000003", "turn_id": "turn-1", "item": {"type": "McpToolCall", "id": "call_synthetic", "server": "synthetic", "tool": "list_items", "arguments": {}, "readOnlyHint": true, "status": "completed", "result": {"content": [{"type": "text", "text": "{\"items\":[]}"}], "structuredContent": {"items": []}, "isError": false}, "duration": {"secs": 0, "nanos": 1000}}, "started_at_ms": 1795910401000, "completed_at_ms": 1795910402000}},
+      {"timestamp": "2026-11-29T00:00:03.000Z", "ordinal": 3, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "No items."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 3,
+    "min_families": {"message": 2, "tool": 1}
+  }
+}

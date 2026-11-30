@@ -1,18 +1,14 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.4` is the current stable release and `v0.7.3` the previous stable. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.7.5` is the current stable release and `v0.7.4` the previous stable. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting it. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## Unreleased (since 0.8.0-rc.1)
 
-- `scripts/telltale-launch-agent` installs, removes and reports a macOS user
-  LaunchAgent that runs the same 5-minute scan as the Linux timer, using
-  `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
-  shown in earlier install docs.
-- CI runs the feature slices of `make ci-linux-test` and Clippy without
-  default features on macOS and Windows, and the OpenCode Hooks plugin tests
-  on macOS.
+Changes on `main` after the `v0.8.0-rc.1` tag; they are not in that
+prerelease.
+
 - Hooks has a Pi adapter (`telltale hooks pi hook`), reached through a
   forwarding extension, `scripts/hooks/pi-extension.mjs`, that is installed
   by hand. It forwards Pi's `tool_call` requests only and blocks with
@@ -21,12 +17,111 @@
   `PI_CODING_AGENT_DIR`. The adapter is built from Pi 1.7.0 source and
   synthetic payloads; no Pi binary has been captured or run with it. See
   the [Pi contract](docs/hooks/harnesses/pi.md).
+
 - Hooks records carry `telltale.action.v2` records for a client that frozen
   action record v1 cannot name, such as `pi`. Before this, Hooks scored only
   v1 records, so a call from such a client was never denied. Records of the
   v1 clients are unchanged. The strict reader accepts one version per client
   ([action record versions](docs/hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-29-action-record-versions)).
   `hooks status --json` can now list `pi`.
+
+- Codex rollouts: map completed `McpToolCall` items (Codex 0.167) to one tool
+  result instead of quarantining them as `unsupported_completed_item`. A
+  paginated rollout persists them, and they are the only record of an MCP call
+  a code-mode script makes. The result is named `mcp__<server>__<tool>`, never
+  declared as a built-in tool, and carries the reported arguments, the text
+  content as the direct result, `isError` and the terminal status; a
+  malformed item fails the source like other completed items.
+
+- Codex rollouts: count exact `additional_tools` response items, the tool
+  declarations Codex places before a request, as bookkeeping instead of
+  quarantining them as `unknown_discriminator`. The declarations are not
+  projected; other shapes still quarantine.
+
+- Claude Code transcripts: a message quarantined because its text exceeds
+  the 64 KiB message budget now reports its `bound_category` (message content
+  or content parts) and `bound_dimension` in `quarantined_units`, as other
+  adapters do. It is still quarantined.
+
+## 0.8.0-rc.1 — published prerelease (five-platform native verified)
+
+- Hooks: the long-lived evaluator runs on Windows over a named pipe, with
+  the same protocol, limits, deadlines and in-process fallback as the Unix
+  socket, replacing `evaluator_unsupported_platform` there. The pipe is
+  created as its first instance, refuses remote clients and admits only the
+  user. The server checks each client's token, and before it sends anything
+  the client checks the pipe's owner, ACL and mandatory label and the
+  server's token: the same user, an integrity level no lower than its own,
+  and neither an AppContainer nor a restricted token, so a sandboxed process
+  of the same user that takes the pipe name gets no payload and decides no
+  verdict. Autostart inherits no handles. The Windows executable identity in
+  the evaluator fingerprint now includes the file index. Tested on Windows CI
+  with real pipes, the binary and a Low-integrity evaluator process; no
+  Windows latency figures or harness runs.
+- Hooks: on Unix, an evaluator write now ends at its deadline even when the
+  peer drains the socket a little at a time, and a write to a peer that
+  closed fails with `EPIPE` instead of raising `SIGPIPE` in the host.
+
+- `scripts/telltale-launch-agent` installs, removes and reports a macOS user
+  LaunchAgent that runs the same 5-minute scan as the Linux timer, using
+  `launchctl bootstrap`/`bootout` instead of the deprecated `launchctl load`
+  shown in earlier install docs.
+- `scan` and `watch` take `--summary counts`, which prints the stdout summary
+  without the per-unit lists `source_processing.quarantined_units` and
+  `bounded_value_units` and keeps every count, status and warning. The Linux
+  timer, the macOS LaunchAgent, the Windows Scheduled Task and the
+  `config/examples/` units use it; `--summary full` stays the default. The
+  Linux installer upgrades a unit generated without it.
+- The health event's `scanner_error_count` no longer counts
+  `canonical_values_bounded` (replaced over-bound tool values), so they alone
+  no longer hold `telltale status` at `scanner_errors` or reach the
+  `max_scanner_errors` alert. The `scanner_error` event and the summary
+  counts and list are unchanged.
+- The Linux installer's refusal of a scan-unit drop-in directory now names
+  the directory and says to set scan options in `settings.d` instead.
+  Drop-ins are still refused.
+- CI runs the feature slices of `make ci-linux-test` and Clippy without
+  default features on macOS and Windows, and the OpenCode Hooks plugin tests
+  on macOS.
+- Discovery honors harness relocation variables: `PI_CODING_AGENT_DIR`,
+  `PI_CODING_AGENT_SESSION_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`,
+  `OPENCLAW_STATE_DIR` and `OPENCLAW_HOME`, alongside the existing
+  `CLAUDE_CONFIG_DIR`. They are registry data, listed per source in
+  `docs/catalog/sources.json`, read only by environment-resolved discovery,
+  and added to the default roots. An explicit `--root` with one of them set
+  reports `session_store_environment_ignored`.
+
+- Qwen Code: current ChatRecord lines are read. Gemini `parts[].text`
+  reaches message content, `functionCall`/`functionResponse` parts become a
+  correlated tool request and result, and `type: system` records no longer
+  reject the session file.
+
+- OpenClaw: new source `openclaw.sqlite` discovers and reads the default
+  agent store (`agents/<agentId>/agent/openclaw-agent.sqlite`, v2026.8.1 and
+  later) read-only with the `opencode-sqlite` feature. Rows stored
+  zstd-compressed are quarantined as `compressed_native_cell`, not read.
+- Session records and `telltale investigate transcript` read `openclaw.sqlite`
+  (with the `opencode-sqlite` feature), bounded and as full transcripts: one
+  session at a time in `seq` order, with the same cursors, windows and errors
+  as `opencode.sqlite`. Compressed rows count in `quarantined_units` and move
+  no ordinal.
+- Session records with a `root` reached through a linked directory (such as
+  macOS `/var`) now read `opencode.sqlite` instead of failing as
+  `source_read`; a link below the root is still refused.
+- Codex: an empty `CODEX_HOME` is treated as unset.
+- Durable delivery is enabled on Windows, replacing the previous fail-closed
+  rejection. The outbox parent and database are owned by the current user,
+  with a protected access control list granting only that user, `SYSTEM` and
+  `Administrators` (the Windows counterpart of `0700`/`0600`, which root can
+  read), and are refused unless they verify. Hooks state, telemetry and
+  scratch directories get the same access control list on Windows, so a call
+  with no state directory is evaluated there as on Unix. Tested with
+  synthetic unit and CLI tests; no native Windows end-to-end run. See the
+  [durable storage boundary](docs/telemetry-output.md#durable-storage-boundaries).
+- Best-effort Elastic delivery resends bulk items that fail with 408, 429 or
+  5xx within the sink's `retry.max_attempts`, instead of rejecting the batch
+  after one attempt; exhausted retryable items report `http_status`. The scan
+  warning for a failed remote delivery now names the failed sink.
 
 - `telltale hooks status [--json]` reports installation, configuration,
   evaluator reachability, and bounded active telemetry without exposing
@@ -102,6 +197,19 @@
   its budget still names where to continue. Imported history is included and
   flagged. Failures are closed codes. See
   [session records](docs/embedding.md#session-records).
+- Add full transcripts for embedders: `SessionRecordOptions::full_transcript()`
+  (`SessionRecordText::Full`) returns each record's whole redacted text,
+  never cut to a size, with the same cursors and keys as bounded reads. A
+  long line is redacted in pieces that end only where cutting can be shown
+  to change nothing. Text is withheld, and the record marked `truncated`,
+  from where no boundary can be shown safe within the piece, past 256 KiB of
+  text, or where the source read left a value out. Telltale's own outputs
+  and CLI ship no full transcripts. Records also report `truncated` for a
+  tool value the source read replaced, and a message of only whitespace is
+  no longer a record in either mode: a saved cursor that points at such a
+  record now fails as `session_record_cursor_changed`; start that source
+  again from the beginning. See
+  [full transcripts](docs/embedding.md#full-transcripts).
 
 ### Compatibility and operator impact
 
@@ -562,9 +670,9 @@
   background beside one of them is still read on its own. The rule's
   behaviour fingerprint changes, so
   affected sessions can emit once after upgrade. Fixes #179.
-- **Rule v1 segments and native statements share one separator rule.** A
-  background `&` now ends a `detection.scope: segment` or `exclusion_segment`
-  segment, as it ends a native statement, and `|&` is one separator. The `&`
+- **Rule segments and native statements share one separator rule.** A
+  background `&` now ends a `segment` or `exclusion_segment` segment (Rule v2
+  scope modifiers), as it ends a native statement, and `|&` is one separator. The `&`
   of a redirection (`2>&1`, `&>`, `>&2`, `<&3`) ends neither, so the native
   reader no longer splits a statement there. A custom segment-scoped rule whose
   pattern spanned a background `&` matches each side on its own. The
@@ -633,7 +741,7 @@
   unavailable visibility the same way: `tool.arguments` and `tool.result`
   with a replacement, and a text or fact read from those values (argument
   and result text, command, path, URL, written path, argument keys) that is
-  absent while its field has a replacement, are not evaluated, in Rule v1
+  absent while its field has a replacement, are not evaluated, in rule
   content as in native conditions. A URL or written-path list read beside a
   replacement is partial (`SelectorResolution::is_partial`): a match on it
   counts as it did before, and a no-match or a negated condition is not
@@ -729,8 +837,9 @@
   to the header. A Rule v2 document that defines one YAML anchor name more
   than once and aliases it is rejected; anchor names must be unique within a
   document.
-- **Rule v1 has a `tool_kind` target, and `execution.shell` selects it.** The
-  target (`compat.v1.tool_kind`, the tenth compatibility view) is what a call
+- **Rules can select `tool_kind`, and `execution.shell` selects it.** The
+  target (the Rule v2 field `tool_kind`; `compat.v1.tool_kind`, the tenth
+  compatibility view) is what a call
   does: `shell`, `file_read`, `file_write`, `web`, `delegate` or `other`, from
   the declaration of the source's tool table, and for an undeclared call from
   the native file-write, file-read and shell tool names (any letter case); any
@@ -748,8 +857,8 @@
   keep their shapes. The evidence item of `execution.shell` for a kind match now
   reads `tool_kind` with the kind word (`shell`) in place of `tool_name` with the
   tool's name; the event's own `tool_name` field is unchanged. The native action
-  profile is now 7, which adds the target to the action view: semantic
-  identities change and replay identities do not.
+  profile changes to add the target to the action view (see the current profile
+  above): semantic identities change and replay identities do not.
 
 - **Hooks and scans read a declared call in its native shape, and declared tool
   rows say how some arguments are read.** `telltale hooks` no longer reshapes
@@ -824,7 +933,8 @@
   ways). `telltale-cli` has the same default feature, `hooks`; build with
   `--no-default-features` to leave the command and its dependencies out.
 - **New command: `telltale hooks`.** `telltale hooks {claude-code,codex-cli,copilot-cli}
-  {hook,settings}`, `telltale hooks codex-cli execpolicy`, `telltale hooks harnesses`,
+  {hook,settings}`, `telltale hooks opencode {hook,settings}` for the OpenCode
+  pilot, `telltale hooks codex-cli execpolicy`, `telltale hooks harnesses`,
   `telltale hooks serve`, `telltale hooks check` and `telltale hooks version` evaluate harness tool calls
   before they run and reach a verdict of allow, ask or deny. It does nothing until a harness
   is configured to call it, and the scanner and watch commands are unchanged.
@@ -989,8 +1099,9 @@
   `powershell` `command` and `edit` `oldText`/`newText`, the Pi names; no
   earlier client sends them. An `edit` whose nested `edits` text exceeds the
   4 KB nested-value bound is quarantined alone. An unknown entry, role or
-  content block is quarantined alone. `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR`
-  relocations are not discovered. Install inventory gains a `pi` agent (the
+  content block is quarantined alone. `PI_CODING_AGENT_DIR` and
+  `PI_CODING_AGENT_SESSION_DIR` relocations are discovered (see the
+  relocation-variable entry above). Install inventory gains a `pi` agent (the
   `pi` launcher, the `@earendil-works/pi-coding-agent` package, and the managed
   launcher in `~/.pi/agent/bin`), which changes the inventory snapshot hash
   once. Events and alerts name the client `pi`. Action Record v1 is frozen and
@@ -1024,6 +1135,12 @@
   quarantined them. Their account, organization and setting values are not
   projected. The Claude Code format cases move to the 2.1.327 pin, which cites
   the Agent SDK definition of `tools-used`.
+
+- Claude Code transcripts: count exact `data-flow-records`,
+  `data-flow-incomplete`, `derived-from` and `fork-context-ref` entries
+  (Claude Code 2.1.332) as bookkeeping instead of quarantining them. Their
+  identifiers, tool names and session lineage are not projected; other
+  shapes still quarantine.
 
 - Claude Code transcripts: a tool result that Claude Code moved to
   `<session>/tool-results/` is read from that file instead of evaluating only
@@ -1110,7 +1227,7 @@
   can open, is still not followed: discovery skips it and a read reports it
   as a non-regular source. The unconfined reader (MCP configuration, Copilot)
   still refuses every reparse point. (#219)
-- New rule scope `detection.scope: recorded_exclusion`. A rule with it selects from
+- New rule scope `recorded_exclusion` (a Rule v2 scope modifier). A rule with it selects from
   a tool call's command with its quotes removed, as field-scoped rules do, but
   judges its exclusion on the recorded command. Quoted commit, issue and
   pull-request text, quoted paths and quoted search patterns that contain a

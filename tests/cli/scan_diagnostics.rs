@@ -544,7 +544,6 @@ fn a_failed_scan_records_its_failure_stage_and_keeps_its_exit_status() {
 
 /// Scan with a durable queue, configured as `outputs.d` deploys it. Durable
 /// storage is not supported on Windows.
-#[cfg(not(windows))]
 fn durable_scan(workspace: &Workspace, side: &Side, extra: &[&str]) -> std::process::Output {
     let yaml_path = |path: &Path| {
         serde_yaml::to_string(&path.to_string_lossy().to_string())
@@ -588,7 +587,6 @@ fn durable_scan(workspace: &Workspace, side: &Side, extra: &[&str]) -> std::proc
         .expect("run telltale scan")
 }
 
-#[cfg(not(windows))]
 #[test]
 fn with_a_durable_queue_admission_is_timed_and_events_and_state_are_unchanged() {
     let workspace = Workspace::new();
@@ -608,7 +606,6 @@ fn with_a_durable_queue_admission_is_timed_and_events_and_state_are_unchanged() 
     assert!(record["scan_phases"]["state_save_us"].is_u64());
 }
 
-#[cfg(not(windows))]
 #[test]
 fn the_durable_queue_lock_is_refused_as_a_diagnostics_path() {
     let workspace = Workspace::new();

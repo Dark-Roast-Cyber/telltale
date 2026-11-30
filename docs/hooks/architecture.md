@@ -58,7 +58,7 @@ and not a sandbox. It is one enforcement point among several; see the
 | `telemetry` | `telltale_hooks.record.v1` JSONL envelopes ([schema](../../schemas/telltale-hooks-record-v1.schema.json)). |
 | `projection` | Bounded, every-byte projection of tool input that Telltale quarantined. Keeps short top-level values with every variant and the head of a command with each of its later chunks; more than one command member (read by Telltale as one command text) is evaluated in variants without the others. Reports what it had to separate (`pending_input_separated`, floored at `on_unevaluable`). Past its budget it still yields a bounded set of variants: a short command and the first block of short top-level values with every variant, every chunk of a longer command ahead of other values, then the start of other values while variants remain; the rest is unprojected and reported as truncated (`pending_input_truncated`, floored the same way). |
 | `codex_cli` | Parse Codex CLI 0.166.0 hook payloads; composite, escaped correlation key (`session:agent:turn:tool_use_id`); `Stop`/`SubagentStop` settle by `turn_id`; render only `hookSpecificOutput` deny (ask becomes deny, allow prints nothing); generate `hooks.json` and the exec-policy backstop rules. |
-| `evaluator` | Long-lived evaluator: Unix-socket protocol, trust checks, autostart, fallback rules (`evaluator/unix.rs`). Other platforms report `evaluator_unsupported_platform` and evaluate in-process. |
+| `evaluator` | Long-lived evaluator: protocol and fallback rules (`evaluator/protocol.rs`), serving and retirement (`evaluator/daemon.rs`), and the transports with their trust checks and autostart: a Unix socket (`evaluator/unix.rs`) and a Windows named pipe (`evaluator/windows.rs`). Other platforms report `evaluator_unsupported_platform` and evaluate in-process. |
 | `rules/` | Host-owned Rule v2 content (hook self-protection), the shared document and each adapter's own (`Adapter::rules`), loaded additively into the one pipeline that serves every harness, plus a generated rule for this installation's own paths. |
 
 ## Runtime contract for adapters
@@ -326,26 +326,29 @@ The crate builds and its tests run on Linux, macOS and Windows (CI matrix).
 | Config roots (`settings.d` `hooks:` section, rule folders) | `/etc/telltale`, then `$XDG_CONFIG_HOME/telltale` or `~/.config/telltale`; `--config-dir` replaces them | `%ProgramData%\telltale` (the `ProgramData` known folder, on any system drive), then `$XDG_CONFIG_HOME\telltale` or `$HOME\.config\telltale`; `--config-dir` replaces them |
 | System config root trust | `/etc` is writable only by root | The system root, its folders and every file read from it must be owned by, and writable only by, Administrators, SYSTEM or TrustedInstaller, and not be links; otherwise the load fails, also when the root is named with `--config-dir`. The `\etc\telltale` root of earlier releases is refused ([install.md](../install.md#windows-system-config-root)) |
 | State default | `$XDG_STATE_HOME/telltale/hooks`, else `~/.local/state/telltale/hooks` | `%LOCALAPPDATA%\telltale\hooks` |
-| State directory permissions | `0700` | Inherited ACL (no explicit hardening) |
-| Long-lived evaluator | Unix socket, autostarted | None: the client reports `evaluator_unsupported_platform`, nothing is autostarted, and every hook evaluates in-process |
-| Executable identity in the fingerprint | device, inode, size, mtime (Linux: of `/proc/self/exe`); unique to the process if unreadable | path, size, mtime; unique to the process if unreadable |
+| State directory permissions | `0700` (the user; root can read) | The user as owner and a protected ACL granting the user, `SYSTEM` and `Administrators`, inherited by the files created in it |
+| Long-lived evaluator | Unix socket, autostarted | Named pipe `\\.\pipe\telltale-hooks-<digest of the user's SID and the endpoint path>`, autostarted; user-only ACL, client and server identity checked ([ADR 0003](adr/0003-process-model.md#addendum-2026-11-29-windows-named-pipe-transport)) |
+| Executable identity in the fingerprint | device, inode, size, mtime (Linux: of `/proc/self/exe`); unique to the process if unreadable | path, size, mtime, volume serial number and file index; unique to the process if unreadable |
 
-Residual risks, both deferred until the **first verified Windows harness
-E2E** (see the [threat model](../security/hooks-threat-model.md)):
+Residual risk, deferred until the **first verified Windows harness E2E**
+(see the [threat model](../security/hooks-threat-model.md)):
 
-- **No Windows evaluator.** A named-pipe transport with the same trust
-  checks (owner-only pipe ACL, client and server identity, deadlines) is not
-  built. Windows hooks pay the in-process pipeline build (about 0.6 s) on
-  every evaluated event; decisions are unchanged and never fail open.
-- **No Windows ACL hardening.** State, journal and telemetry directories
-  inherit their parent's ACL instead of getting an explicit owner-only one.
+- **Windows evaluator unmeasured.** The named-pipe evaluator is covered by
+  Windows CI with real pipes and the real binary, but its latency and its
+  behaviour under a real harness on a Windows host are not measured. Any
+  failure evaluates in-process (about 0.6 s per evaluated event on Linux);
+  decisions are unchanged and never fail open.
 
-Prerequisite for any Windows evaluator transport: the Windows
-`executable_identity` (path, size, mtime) must also include the file index
-from `GetFileInformationByHandle`. Without it, an in-place rewrite of the
-binary that keeps its size and mtime keeps the fingerprint, and a stale
-evaluator could keep serving the new client. Today Windows has no
-evaluator, so nothing consumes this fingerprint there.
+State, journal and telemetry directories that Hooks creates get an explicit
+ACL on Windows granting only the user, `SYSTEM` and `Administrators`, as they
+get `0700` on Unix, where root can read them. On both, a directory
+that already exists keeps its permissions, and the same OS user (the agent's)
+can still change these files.
+
+The Windows `executable_identity` includes the volume serial number and file
+index from `GetFileInformationByHandle`, so a binary replaced by a file with
+the same size and mtime changes the fingerprint and a stale evaluator
+retires rather than serve the new client.
 
 ## Performance
 

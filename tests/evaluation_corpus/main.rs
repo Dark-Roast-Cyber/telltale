@@ -574,6 +574,13 @@ fn uc001_source_cases() -> Vec<Uc001SourceCase> {
             "session_stores/openclaw/agents/project-a/session-a.jsonl.deleted",
         ),
         (
+            C::OpenClaw,
+            "openclaw.sqlite",
+            K::Sqlite,
+            "session_stores/openclaw/agent-store/uc001/openclaw-agent.sqlite",
+            "benign_baselines/openclaw/agent-store/baseline/openclaw-agent.sqlite",
+        ),
+        (
             C::Qwen,
             "qwen.projects",
             K::Jsonl,
@@ -629,7 +636,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
         .iter()
         .map(|case| (case.0, case.1, case.2))
         .collect::<BTreeSet<_>>();
-    if expected.len() != 9 || represented != expected || cases.len() != represented.len() {
+    if expected.len() != 10 || represented != expected || cases.len() != represented.len() {
         return Err(format!(
             "UC-001 exact identity coverage: expected {expected:?}, represented {represented:?}"
         ));
@@ -662,7 +669,9 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
                 };
                 // Isolate the synthetic SQLite store from the tracked fixture.
                 if kind == SourceKind::Sqlite {
-                    let copy = temp.path().join("opencode.db");
+                    let copy = temp
+                        .path()
+                        .join(source.path.file_name().expect("store name"));
                     fs::copy(&source.path, &copy).map_err(|error| error.to_string())?;
                     source.path = copy;
                 }
@@ -672,7 +681,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
                     AcquisitionOptions::new(ObservedAt::new("2026-10-05T12:00:00Z").unwrap()),
                 )
                 .map_err(|error| format!("{context}: {error}"))?;
-                let expected_coverage = if kind == SourceKind::Sqlite {
+                let expected_coverage = if source_id == "opencode.sqlite" {
                     AccountingCoverage::PartialSource
                 } else {
                     AccountingCoverage::CompleteSource
@@ -690,11 +699,11 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
                 acquired.insert(fixture, batch.observations);
             }
             let context = format!("{source_id} {fixture} positive={is_positive}");
-            // The existing SQLite fixture contains both scenarios in separate native sessions.
+            // The OpenCode fixture contains both scenarios in separate native sessions.
             let observations = acquired[fixture]
                 .iter()
                 .filter(|observation| {
-                    kind != SourceKind::Sqlite
+                    source_id != "opencode.sqlite"
                         || observation.session_id().is_some_and(|session| {
                             session.value()
                                 == if is_positive {
@@ -855,7 +864,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
 #[test]
 fn uc001_fixture_conformance_covers_every_supported_source_identity() {
     check_uc001_source_coverage(&uc001_source_cases(), &repo_root().join("tests/fixtures"))
-        .expect("all nine exact identities need attack and observed benign UC-001 conformance");
+        .expect("all ten exact identities need attack and observed benign UC-001 conformance");
 }
 
 #[test]
@@ -898,7 +907,11 @@ fn uc001_source_coverage_rejects_missing_and_wrong_identities_and_bad_evidence()
             .contains("expected critical")
     );
     let mut copilot_benign_attack = cases.clone();
-    copilot_benign_attack[7].3 = copilot_benign_attack[7].4;
+    let copilot = cases
+        .iter()
+        .position(|case| case.1 == "copilot.process_log")
+        .unwrap();
+    copilot_benign_attack[copilot].3 = copilot_benign_attack[copilot].4;
     assert!(
         check_uc001_source_coverage(&copilot_benign_attack, &root)
             .unwrap_err()

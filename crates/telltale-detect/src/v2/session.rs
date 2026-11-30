@@ -387,7 +387,7 @@ fn evaluate_source_inner(
             "codex.sessions" | "codex.archived_sessions" | "codex.headless_sessions",
         ) => "codex",
         (ClientId::OpenCode, "opencode.sqlite") => "opencode",
-        (ClientId::OpenClaw, "openclaw.agents") => "openclaw",
+        (ClientId::OpenClaw, "openclaw.agents" | "openclaw.sqlite") => "openclaw",
         (ClientId::Qwen, "qwen.projects") => "qwen",
         (ClientId::Pi, "pi.sessions") => "pi",
         (ClientId::Copilot, "copilot.process_log") => "copilot",

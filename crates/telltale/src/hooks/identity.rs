@@ -109,14 +109,22 @@ pub fn executable_identity() -> String {
         .unwrap_or_else(|_| unknown_identity())
 }
 
-/// Path, size and modification time of the running executable (there is no
-/// portable file identity outside Unix), or [`unknown_identity`].
+/// Path, size, modification time and, on Windows, volume serial number and
+/// file index of the running executable, or [`unknown_identity`]. The file
+/// index changes when the file is replaced, even by a copy that keeps its
+/// size and modification time.
 #[cfg(not(unix))]
 pub fn executable_identity() -> String {
     let Ok(exe) = std::env::current_exe() else {
         return unknown_identity();
     };
-    std::fs::metadata(&exe)
+    let Ok(file) = std::fs::File::open(&exe) else {
+        return unknown_identity();
+    };
+    let Some(index) = file_index(&file) else {
+        return unknown_identity();
+    };
+    file.metadata()
         .map(|m| {
             let modified = m
                 .modified()
@@ -124,9 +132,32 @@ pub fn executable_identity() -> String {
                 .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|at| format!("{}.{}", at.as_secs(), at.subsec_nanos()))
                 .unwrap_or_default();
-            format!("{}:{}:{modified}", exe.display(), m.len())
+            format!("{}:{}:{modified}:{index}", exe.display(), m.len())
         })
         .unwrap_or_else(|_| unknown_identity())
+}
+
+/// `<volume serial>:<file index>` of an open file.
+#[cfg(windows)]
+fn file_index(file: &std::fs::File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: a live handle and a writable output.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    // SAFETY: written on success.
+    let info = unsafe { info.assume_init() };
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some(format!("{}:{index}", info.dwVolumeSerialNumber))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_index(_file: &std::fs::File) -> Option<String> {
+    Some(String::new())
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ fn every_registered_source_declares_its_write_read_and_shell_operations() {
     for client in crate::clients::supported_clients() {
         for definition in client.sources {
             #[cfg(not(feature = "opencode-sqlite"))]
-            if definition.id == "opencode.sqlite" {
+            if definition.kind == telltale_schema::clients::SourceKind::Sqlite {
                 continue;
             }
             let (observations, read_tool, _directory) =

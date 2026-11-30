@@ -4,8 +4,8 @@
   "upstream": [
     "https://github.com/QwenLM/qwen-code/blob/c1a8218f38203e272e6e965778ed6a2795cfeed7/packages/core/src/services/chatRecordingService.ts#L355-L413"
   ],
-  "status": "known_gap",
-  "note": "type system is not a known discriminator, so one system record rejects the whole file.",
+  "status": "supported",
+  "note": "The system record is accounted as a session event and not projected; both conversation turns are read.",
   "acquire": {
     "source_id": "qwen.projects",
     "jsonl": [
@@ -57,6 +57,9 @@
     ]
   },
   "expect": {
-    "error": "unknown_discriminator"
+    "min_observations": 2,
+    "min_families": {
+      "message": 2
+    }
   }
 }

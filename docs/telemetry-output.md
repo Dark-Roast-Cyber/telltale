@@ -240,7 +240,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   bound_dimension}`, where `code` is `unbounded_value`,
   `invalid_native_contribution`, `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
-  `oversized_native_cell` or `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  `oversized_native_cell`, `compressed_native_cell` (an OpenClaw agent-store
+  row stored zstd-compressed, which Telltale does not decode) or
+  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
@@ -265,7 +267,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both.
+  several windows can emit both. The health event's `scanner_error_count`
+  leaves out `canonical_values_bounded`, so replaced values alone do not set
+  `telltale status` attention or reach the `max_scanner_errors` alert;
+  `canonical_units_quarantined` and every other scanner error still count.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL
@@ -345,9 +350,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   command failed.
   `session_store_environment_ignored` (`classification=coverage_limitation`,
   `basis=source_discovery`) reports that a non-`.` `--root` was given while
-  `CODEX_HOME`, or an `OPENCODE_DB` other than `:memory:`, is set for a
-  selected client. That root does not read those variables, so a relocated
-  store is not scanned.
+  `CODEX_HOME`, an `OPENCODE_DB` other than `:memory:`, or one of a selected
+  client's [relocation variables](session-sources.md#relocation-variables) is
+  set. That root does not read those variables, so a relocated store is not
+  scanned.
   Discovery and project-load diagnostics never include roots, paths, source IDs,
   loader errors, or operating-system error text.
   Post-RC1 development builds also emit `source_coverage_partial` with
@@ -376,6 +382,25 @@ compilation, evaluation, snapshot integrity, monotonicity, or aggregation
 fails, status is `unavailable` and all three counters are null. Without a
 configured policy, status remains `not_applicable` and no diagnostic matching
 work is performed.
+
+### Scan summary forms
+
+`scan` and `watch` take `--summary full` (the default) or `--summary counts`.
+`counts` prints the same summary without
+`source_processing.quarantined_units` and
+`source_processing.bounded_value_units`, the only lists with one entry per
+native unit. Every other key is unchanged: `quarantined_unit_count`,
+`bounded_value_unit_count`, `failures`, `selected_source_coverage` and
+`diagnostic_warnings` still report the same values, so a consumer that reads
+counts works with either form. With up to 1,000 units in each list, a full
+summary can reach hundreds of kilobytes per scan.
+
+The schedulers Telltale generates use `--summary counts`: the Linux user
+timer (whose summaries go to the systemd journal), the macOS LaunchAgent and the
+Windows Scheduled Task (both of which discard them), and the
+`config/examples/` systemd units and task template. To see the unit
+coordinates, run the scan by hand with `--summary full`; add `--dry-run` to
+write nothing. The opt-in diagnostics records below do not carry the lists.
 
 ### Opt-in diagnostics records
 
@@ -477,7 +502,9 @@ Common event types include:
   activity and detection events.
 - `health`: source-discovery and scanner health status. A scan writes it when
   something changed, and optionally on an interval as a
-  [liveness heartbeat](#liveness-heartbeat).
+  [liveness heartbeat](#liveness-heartbeat). Its `scanner_error_count` counts
+  the scan's `scanner_error` candidates before deduplication, except
+  `canonical_values_bounded` (replaced over-bound tool values).
 - `scanner_error`: source-acquisition or scan errors that should be visible to operators.
 - `operational_alert`: operator-facing threshold and delivery alerts, including
   `alert_type=sink_delivery_failure` when a configured remote sink (Splunk HEC,
@@ -705,8 +732,16 @@ Remote-only output is valid but has no built-in persistent replay. After retry
 exhaustion, or process exit/restart while the endpoint is unavailable, events
 may be lost. Elastic uses `_id = event_id`, so a redelivery overwrites the same
 document rather than duplicating it, but this is not an exactly-once guarantee.
-Best-effort Elastic item-level Bulk API errors are observable failures and are
-not retried by the sink. Durable single-event sends instead require exactly one
+Best-effort Elastic bulk items that fail with status 408, 429, or 5xx are
+resent alone, as a new bulk request for the same chunk. Transport, HTTP-status,
+and item resends share one `retry.max_attempts` budget and backoff per chunk,
+so a chunk never makes more than `max_attempts` requests, and the reported
+attempt count is that total. If only retryable item failures remain when the
+budget is exhausted, the failure class is `http_status` with the first such
+item's status. Any other item failure (for example 400, 413, or 422) makes
+the request `sink_application_rejected` after retryable items are retried.
+Both diagnostics keep the failed-item count and status codes and exclude
+response content. Durable single-event sends instead require exactly one
 `index` item with the matching `_id`, a consistent `errors` flag, and status/result
 `200`/`updated` or `201`/`created` before acknowledgment. Item statuses 408, 429,
 and 5xx use the persisted retry budget; 401/403 block for operator action;
@@ -748,16 +783,47 @@ still reject admission if the bounded drain does not free enough capacity.
 Total network time scales with configured sink count and timeouts, not backlog
 length. Reconciliation and storage costs remain separate limitations below.
 
-Persistent durable delivery currently has one explicit platform boundary:
-Windows durable private storage is rejected fail-closed before outbox or
-sidecar creation/opening/inspection/mutation, before a prospective canonical
-JSONL append, and before scanner-state progress. The bounded diagnostic is
-`persistent durable-delivery private storage is not supported on Windows yet`.
-This does not make Telltale or existing Windows best-effort operation
-unsupported, and a requested durable policy is never silently downgraded to
-best-effort. Cross-platform API/cfg compilation and deterministic policy tests
-do not establish native Windows durable-runtime support. Network filesystems
-are unsupported for durable storage.
+The outbox parent and database must be private to the user running Telltale.
+Who can read them:
+
+- **Unix:** the owning user, and root. A missing parent is created `0700` and
+  the database `0600`. An existing parent must be owned by the effective user,
+  grant nothing to group or others, and give the owner `rwx`; an existing
+  database must be owned by the effective user, grant nothing to group or
+  others, and have one hard link.
+- **Windows:** the owning user, `SYSTEM` and `Administrators`, as root can
+  read on Unix (a service running as `SYSTEM`, such as a log forwarder, can
+  read them; an administrator could take ownership anyway). A missing parent
+  and the database are created with the current user as owner and a protected
+  access control list granting full control to those three, inherited by what
+  is created in the parent. An existing parent or database must be owned by
+  an identity the process creates files as, the Windows counterpart of the
+  effective UID: the current user, or the process's default owner, which is
+  `Administrators` in a typical elevated run (the built-in Administrator
+  account keeps itself), as a root process on Unix accepts a root-owned
+  directory. Any other owner is refused, and a run whose default owner is the
+  user refuses an `Administrators`-owned parent or database. It must also
+  grant no principal other than the user, `SYSTEM` and `Administrators` any
+  access (inheritable entries on the parent included), give the process's own
+  identities read and write through their own entries (list, add and traverse
+  on the parent), not be a link or junction, and the database must have one
+  hard link. Telltale still names the current user as owner of the parent and
+  database it creates. In an elevated run, the files SQLite and the admission
+  sidecar create inside the parent (the rollback journal and the `.lock` file)
+  inherit the parent's access control list but may be owned by
+  `Administrators`;
+  Telltale does not check those files' owner.
+
+A directory that grants anyone else access, such as one created outside the
+user profile, which typically inherits a `Users` entry, is refused: name a
+parent that does not exist yet and let Telltale create it. Anything that
+cannot be verified is refused before outbox or sidecar creation, before a
+prospective canonical JSONL append, and before scanner-state progress; a
+requested durable policy is never downgraded to best-effort. Like file modes,
+these checks do not stop the same user or an administrator. Windows has no
+parent-directory flush: the canonical JSONL relies on flushed file handles and
+write-through renames there. Network filesystems are unsupported for durable
+storage.
 
 The durable guarantee assumes private local storage controlled by a cooperating
 Telltale process/user boundary. Hostile same-OS-principal actors and

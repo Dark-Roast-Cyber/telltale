@@ -232,7 +232,9 @@ impl HttpClient {
     /// POST a body, retrying transport errors, 429, and 5xx with exponential
     /// backoff. Returns the final response (which may still be non-2xx for
     /// non-retryable statuses, or a retryable status once attempts are
-    /// exhausted); `Err` means no response was obtained at all.
+    /// exhausted); `Err` means no response was obtained at all. Production
+    /// callers own a `RetryBudget` and call `post_with_budget`.
+    #[cfg(test)]
     pub fn post(
         &self,
         url: &str,
@@ -240,19 +242,31 @@ impl HttpClient {
         content_type: &str,
         body: &[u8],
     ) -> Result<HttpResponse, HttpPostError> {
-        let max_attempts = self.retry.max_attempts.max(1);
-        let mut delay = Duration::from_millis(self.retry.base_delay_ms);
+        let mut budget = RetryBudget::new(&self.retry);
+        self.post_with_budget(url, headers, content_type, body, &mut budget)
+    }
+
+    /// `post` drawing attempts and backoff from a caller-owned budget, so a
+    /// caller that resends part of a request (Elasticsearch bulk item
+    /// retries) shares one `max_attempts` cap and one backoff sequence with
+    /// the transport/status retries. Reported attempts are the budget's
+    /// running total. Must be called with attempts remaining.
+    pub(crate) fn post_with_budget(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: &[u8],
+        budget: &mut RetryBudget,
+    ) -> Result<HttpResponse, HttpPostError> {
         let mut last_error = None;
         let mut last_response = None;
-        for attempt in 1..=max_attempts {
-            if attempt > 1 {
-                thread::sleep(delay);
-                delay *= 2;
-            }
+        while !budget.exhausted() {
+            budget.begin_attempt();
             match self.post_once_inner(url, headers, content_type, body) {
                 Ok(mut response) => {
-                    response.attempts = attempt;
-                    if is_retryable_status(response.status) && attempt < max_attempts {
+                    response.attempts = budget.used();
+                    if is_retryable_status(response.status) && !budget.exhausted() {
                         last_response = Some(response);
                         continue;
                     }
@@ -266,17 +280,53 @@ impl HttpClient {
         }
         if let Some(response) = last_response {
             return Ok(HttpResponse {
-                attempts: max_attempts,
+                attempts: budget.used(),
                 ..response
             });
         }
         let (kind, message) =
             last_error.unwrap_or((HttpPostErrorKind::NoResponse, "request failed".to_string()));
         Err(HttpPostError {
-            attempts: max_attempts,
+            attempts: budget.used(),
             kind,
             message,
         })
+    }
+}
+
+/// One request's attempt cap and exponential backoff state. The first
+/// attempt does not sleep; each later attempt sleeps the current delay and
+/// doubles it.
+#[derive(Debug)]
+pub(crate) struct RetryBudget {
+    max_attempts: u32,
+    used: u32,
+    delay: Duration,
+}
+
+impl RetryBudget {
+    pub(crate) fn new(retry: &RetryConfig) -> Self {
+        Self {
+            max_attempts: retry.max_attempts.max(1),
+            used: 0,
+            delay: Duration::from_millis(retry.base_delay_ms),
+        }
+    }
+
+    pub(crate) fn used(&self) -> u32 {
+        self.used
+    }
+
+    pub(crate) fn exhausted(&self) -> bool {
+        self.used >= self.max_attempts
+    }
+
+    fn begin_attempt(&mut self) {
+        if self.used > 0 {
+            thread::sleep(self.delay);
+            self.delay *= 2;
+        }
+        self.used += 1;
     }
 }
 
@@ -289,19 +339,42 @@ fn is_retryable_status(status: u16) -> bool {
 /// Elasticsearch bulk API requires and Splunk HEC tolerates). A single
 /// oversized segment is sent alone rather than split.
 pub fn chunk_segments(segments: &[Vec<u8>], max_bytes: usize) -> Vec<Vec<u8>> {
-    let mut chunks = Vec::new();
-    let mut current: Vec<u8> = Vec::new();
-    for segment in segments {
-        if !current.is_empty() && current.len() + segment.len() + 1 > max_bytes {
-            chunks.push(std::mem::take(&mut current));
+    chunk_segment_ranges(segments, max_bytes)
+        .into_iter()
+        .map(|range| join_segments(&segments[range]))
+        .collect()
+}
+
+/// The segment index ranges `chunk_segments` groups into each request body.
+pub(crate) fn chunk_segment_ranges(
+    segments: &[Vec<u8>],
+    max_bytes: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    let mut current_len = 0_usize;
+    for (index, segment) in segments.iter().enumerate() {
+        if current_len != 0 && current_len + segment.len() + 1 > max_bytes {
+            ranges.push(start..index);
+            start = index;
+            current_len = 0;
         }
-        current.extend_from_slice(segment);
-        current.push(b'\n');
+        current_len += segment.len() + 1;
     }
-    if !current.is_empty() {
-        chunks.push(current);
+    if start < segments.len() {
+        ranges.push(start..segments.len());
     }
-    chunks
+    ranges
+}
+
+/// Join segments into one request body, each followed by a newline.
+pub(crate) fn join_segments<S: AsRef<[u8]>>(segments: &[S]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(segments.iter().map(|s| s.as_ref().len() + 1).sum());
+    for segment in segments {
+        body.extend_from_slice(segment.as_ref());
+        body.push(b'\n');
+    }
+    body
 }
 
 #[cfg(test)]

@@ -5,16 +5,12 @@ use tempfile::tempdir;
 use tempfile::tempdir_in;
 
 use super::{
-    CliSinkOverrides, DeliveryConfig, SecretValue, SinkKind, SinkSpec, build_sink_set,
-    build_sink_set_with_presence_and_delivery_for_platform, load_outputs_config_with_delivery,
+    CliSinkOverrides, ConfigDeliveryPolicy, SecretValue, SinkKind, SinkSpec, build_sink_set,
+    load_outputs_config_with_delivery,
 };
-#[cfg(not(windows))]
-use super::{
-    ConfigDeliveryPolicy, JsonlSpec, build_sink_set_with_presence_and_delivery_for_validation,
-};
-#[cfg(not(windows))]
+#[cfg(unix)]
+use super::{DeliveryConfig, JsonlSpec, build_sink_set_with_presence_and_delivery_for_validation};
 use crate::sink::outbox::{CapacityLimits, DEFAULT_MAX_PENDING_BYTES, DEFAULT_MAX_PENDING_EVENTS};
-use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 fn load_outputs_config(paths: &[PathBuf]) -> Result<Vec<SinkSpec>, Box<dyn std::error::Error>> {
     Ok(load_outputs_config_with_delivery(paths)?.sinks)

@@ -24,12 +24,9 @@ use crate::file_lock::{
 };
 
 mod storage;
-#[cfg(test)]
-pub(crate) use storage::WINDOWS_DURABLE_STORAGE_UNSUPPORTED;
 pub(crate) use storage::{
-    acquire_admission_lock, current_platform_is_windows, ensure_durable_storage_supported,
-    ensure_durable_storage_supported_for_platform, reserved_outbox_paths,
-    validate_outbox_jsonl_paths, validate_outbox_path_without_activation,
+    acquire_admission_lock, reserved_outbox_paths, validate_outbox_jsonl_paths,
+    validate_outbox_path_without_activation,
 };
 use storage::{storage_delivery_error, storage_error, storage_message};
 
@@ -275,7 +272,6 @@ impl Outbox {
         sink_ids: &[&str],
         now_seconds: i64,
     ) -> Result<DurableHealth, Box<dyn std::error::Error>> {
-        ensure_durable_storage_supported()?;
         let sink_ids = if sink_ids.is_empty() {
             let mut statement = self
                 .connection
@@ -508,7 +504,7 @@ impl Outbox {
         Ok(())
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn insert_event(
         &mut self,
         event: &Event,
@@ -854,7 +850,7 @@ impl Outbox {
         }))
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn get_delivery(
         &self,
         event_id: &str,
@@ -980,12 +976,12 @@ impl Outbox {
         }))
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn ingest_cursor(&self) -> Result<Option<IngestCursor>, Box<dyn std::error::Error>> {
         read_ingest_cursor(&self.connection)
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn fail_next_prune_deletion(&mut self) {
         self.fail_next_prune_deletion = true;
     }
@@ -1113,7 +1109,7 @@ impl Outbox {
     /// Operator action for a blocked sink/event. No automatic path calls this;
     /// a credential or endpoint repair must be explicit before the row is made
     /// eligible again.
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     pub(crate) fn release_blocked_delivery(
         &mut self,
         event_id: &str,
@@ -1136,7 +1132,7 @@ impl Outbox {
         Ok(())
     }
 
-    #[cfg(all(test, not(windows)))]
+    #[cfg(test)]
     fn meta_value(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
         self.connection
             .query_row(
@@ -2985,5 +2981,5 @@ fn canonical_error(message: impl Into<String>) -> Box<dyn std::error::Error> {
     ))
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests;

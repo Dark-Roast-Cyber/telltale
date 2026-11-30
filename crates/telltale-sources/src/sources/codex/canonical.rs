@@ -661,6 +661,7 @@ fn tool_observation(
         && !has_result
         && !generic
         && !fields.completed_command
+        && !fields.completed_mcp
         && fields.is_error.is_none()
     {
         return Err(mapping(
@@ -677,6 +678,8 @@ fn tool_observation(
             "tool.name",
             if hosted_search {
                 FactProvenance::Parsed
+            } else if fields.completed_mcp {
+                FactProvenance::Derived
             } else {
                 FactProvenance::Reported
             },
@@ -730,7 +733,10 @@ fn tool_observation(
         body = body.with_exit_code(exit_code);
         paths.push(("tool.exit_code", FactProvenance::Reported));
     }
-    if fields.completed_command || fields.completed_file_change && fields.status.is_some() {
+    if fields.completed_command
+        || fields.completed_mcp
+        || fields.completed_file_change && fields.status.is_some()
+    {
         body = body.with_reported_status(match fields.status.as_deref() {
             Some("completed") => ToolStatus::Succeeded,
             Some("failed") => ToolStatus::Failed,
@@ -1039,7 +1045,8 @@ fn common_builder(
     let mut correlation = correlation.unwrap_or_default();
     if let Some(coords) = &record.completed {
         correlation = correlation.with_turn_id(CorrelationId::source_reported(&coords.turn_id)?);
-        if !record.tool.completed_command {
+        // A completed command's or MCP call's item id is its call id.
+        if !(record.tool.completed_command || record.tool.completed_mcp) {
             correlation =
                 correlation.with_response_id(CorrelationId::source_reported(&coords.item_id)?);
         }

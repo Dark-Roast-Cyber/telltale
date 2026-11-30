@@ -146,3 +146,41 @@ fn reasoning_and_media_blocks_are_dropped_from_messages() {
         assert_eq!(message.content_parts()[0].kind(), ContentPartKind::Text);
     }
 }
+
+/// Message text past the message budget is not replaced like a tool value:
+/// the record is quarantined by itself, and its coordinates name the field
+/// and bound that refused it, never its text.
+#[test]
+fn over_budget_message_text_is_quarantined_with_its_bound() {
+    use telltale_schema::observation::{
+        BoundDimension, CanonicalBoundContext, CanonicalFieldCategory,
+    };
+
+    let text = "x".repeat(65_537);
+    let part = format!(
+        r#"{{"type":"user","sessionId":"s","message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#
+    );
+    let whole = format!(
+        r#"{{"type":"user","sessionId":"s","message":{{"role":"user","content":"{text}"}}}}"#
+    );
+    for (line, category) in [
+        (part, CanonicalFieldCategory::MessageContentParts),
+        (whole, CanonicalFieldCategory::MessageContent),
+    ] {
+        let projection = project_lines(&[
+            line.as_str(),
+            r#"{"type":"user","sessionId":"s","message":{"role":"user","content":"Synthetic next turn."}}"#,
+        ]);
+        assert_eq!(projection.observations.len(), 1);
+        assert_eq!(projection.quarantined.len(), 1);
+        assert_eq!(projection.quarantined[0].code, "unbounded_value");
+        assert_eq!(
+            projection.quarantined[0].bound,
+            Some(CanonicalBoundContext {
+                category,
+                dimension: BoundDimension::StringBytes
+            })
+        );
+        assert!(!format!("{:?}", projection.quarantined).contains("xxxx"));
+    }
+}

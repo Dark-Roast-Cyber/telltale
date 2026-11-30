@@ -7,7 +7,7 @@ fn tempdir() -> std::io::Result<tempfile::TempDir> {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize()?)
 }
 
-use crate::clients::{ClientSourceDef, PathRoot};
+use crate::clients::{ClientSourceDef, PathRoot, Relocation};
 
 use super::{
     DiscoveryError, DiscoveryMode, HostPlatform, RootResolutionContext, collect_walk_entries,

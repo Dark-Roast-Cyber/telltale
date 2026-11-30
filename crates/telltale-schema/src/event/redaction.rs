@@ -493,6 +493,185 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
+/// [`redact_multiline_bounded`] without an output bound: the whole text, up
+/// to the input bound, redacted in chunks and never cut to a size. Line
+/// breaks are kept and other whitespace runs in a line collapse to one space.
+/// Returns the text and whether anything was withheld; withheld text ends in
+/// the truncation suffix (alone when nothing could be kept).
+///
+/// Chunks end at a newline when one is safe, by the argument of
+/// [`redact_multiline_bounded`]. A line that has none within the chunk bound
+/// may also be cut at a run of spaces inside it. Those cuts need more than a
+/// newline cut, because some constructs cross spaces but never a newline:
+///
+/// - Assignment values: an authorization value runs to the end of its line
+///   or a `;`, a quoted value to its closing quote, and a quoted key may hold
+///   spaces. The assignment scanner reads only the text after the offset it
+///   tries. A key and a value each end on the line they start on (a quoted
+///   one closes there or not at all), but the whitespace between a key, its
+///   separator and its value may hold newlines. So the scanner is run over
+///   the URL-passed text from the chunk start to the end of the line that
+///   holds the chunk bound, then over any blank lines to the end of the next
+///   line with text, and a cut is refused inside any assignment it finds; an
+///   assignment that reaches the end of that scan (a value on a later line
+///   still, or a block value) counts as open. Without one spanning the cut,
+///   both sides scan as they do joined.
+/// - Paths: a Windows path's last component extends across spaces to a word
+///   with an extension, and directories hold spaces. Every path starts with
+///   `/` or `\`, and no component holds a path stop, so a cut is refused
+///   when a separator follows the last path stop (or the chunk start) before
+///   it.
+/// - Everything a newline cut refuses (keys and their separators, the word
+///   patterns, partial private key armor), and a `\` after the cut, which may
+///   be an escape.
+///
+/// URL passes are split-invariant at a space as at a newline: no URL or
+/// encoded-URL candidate holds whitespace, and their boundaries treat a
+/// space like the start of text. A cut whose URL-passed left side is not a
+/// prefix of the URL-passed chunk is refused. Only the latest 64 candidate
+/// cuts of each kind are tried, and the guards are conservative: where none
+/// can be shown safe within the chunk bound, the text fails closed as
+/// [`redact_multiline_bounded`] does.
+///
+/// As a second check, every two adjacent chunks are redacted again by one
+/// call over their source text; where that differs from their outputs
+/// joined, the text is withheld from the first of the two on. This covers
+/// a construct within two chunks, not a wider one.
+#[doc(hidden)]
+pub fn redact_multiline_full(text: &str) -> (String, bool) {
+    redact_multiline_full_with_limits(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES)
+}
+
+fn redact_multiline_full_with_limits(
+    text: &str,
+    chunk_limit: usize,
+    input_limit: usize,
+) -> (String, bool) {
+    let (normalized, over) = normalize_newlines_bounded(text, input_limit);
+    let bounded = if over {
+        fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
+    } else {
+        normalized.as_str()
+    };
+    let (mut body, truncated) = if bounded.len() <= chunk_limit {
+        (redact_multiline_chunk(bounded), over)
+    } else {
+        let chunked = redact_chunks(bounded, chunk_limit, None, true);
+        (chunked.body, over || chunked.truncated)
+    };
+    if truncated {
+        let kept = body.trim_end().len();
+        body.truncate(kept);
+        if !body.is_empty() {
+            body.push(' ');
+        }
+        body.push_str(TRUNCATED_SUFFIX);
+    }
+    (body, truncated)
+}
+
+/// Redacted chunks of `bounded` joined at verified cuts.
+struct Chunked {
+    body: String,
+    /// Offsets in `body` of the newlines or spaces that join chunks.
+    joins: Vec<usize>,
+    truncated: bool,
+}
+
+/// One redacted chunk: its range in the pre-passed source and in `body`.
+struct Piece {
+    source: std::ops::Range<usize>,
+    body: std::ops::Range<usize>,
+}
+
+/// Redact text longer than one chunk, chunk by chunk, stopping once `body`
+/// passes `max_body`. With `intraline` (full transcripts), chunks may also
+/// end inside a line, and every cut is then checked again (see
+/// [`first_unequal_cut`]).
+fn redact_chunks(
+    bounded: &str,
+    chunk_limit: usize,
+    max_body: Option<usize>,
+    intraline: bool,
+) -> Chunked {
+    let url_passed = bounded
+        .split('\n')
+        .map(url_pass_line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = PRIVATE_KEY_BLOCK_RE.replace_all(&url_passed, REDACTED_SECRET);
+    let mut lines = MultilineSource::new(&source, chunk_limit);
+    lines.intraline = intraline;
+    let mut chunked = Chunked {
+        body: String::new(),
+        joins: Vec::new(),
+        truncated: false,
+    };
+    let mut pieces = Vec::new();
+    let mut push = |chunked: &mut Chunked, range: std::ops::Range<usize>| {
+        let start = chunked.body.len();
+        chunked
+            .body
+            .push_str(&redact_multiline_chunk(&source[range.clone()]));
+        pieces.push(Piece {
+            source: range,
+            body: start..chunked.body.len(),
+        });
+    };
+    let mut base = 0;
+    let mut joiner = None;
+    loop {
+        if let Some(joiner) = joiner {
+            chunked.joins.push(chunked.body.len());
+            chunked.body.push(joiner);
+        }
+        match lines.next_chunk(base) {
+            MultilineChunk::Rest => {
+                push(&mut chunked, base..source.len());
+                break;
+            }
+            MultilineChunk::Cut { end, resume, join } => {
+                push(&mut chunked, base..end);
+                base = resume;
+                joiner = Some(join);
+                if max_body.is_some_and(|max| chunked.body.len() > max) {
+                    chunked.truncated = true;
+                    break;
+                }
+            }
+            MultilineChunk::FailClosed(window) => {
+                let start = window.as_ptr() as usize - source.as_ptr() as usize;
+                push(
+                    &mut chunked,
+                    start..start + fail_closed_prefix(window).len(),
+                );
+                chunked.truncated = true;
+                break;
+            }
+        }
+    }
+    if intraline && let Some(from) = first_unequal_cut(&source, &chunked.body, &pieces) {
+        chunked.body.truncate(from);
+        chunked.truncated = true;
+    }
+    chunked
+}
+
+/// Defense in depth for the cut guards: two adjacent chunks redacted by one
+/// sanitizer call must give their two outputs joined. Where they do not, a
+/// cut was not as safe as its guards claim, and the text is withheld from
+/// the first chunk of that pair on, since a value split at the cut could
+/// show its first part in that chunk. Each check is one call over at most
+/// two chunks of input. A construct wider than two chunks is checked only
+/// in part.
+fn first_unequal_cut(source: &str, body: &str, pieces: &[Piece]) -> Option<usize> {
+    pieces.windows(2).find_map(|pair| {
+        let joined = redact_multiline_chunk(&source[pair[0].source.start..pair[1].source.end]);
+        let shown = &body[pair[0].body.start..pair[1].body.end];
+        (joined.trim() != shown.trim()).then_some(pair[0].body.start)
+    })
+}
+
 fn redact_multiline_with_limits(
     text: &str,
     max_output_bytes: usize,
@@ -511,47 +690,15 @@ fn redact_multiline_with_limits(
         normalized.as_str()
     };
 
-    let mut body = String::new();
     // Offsets in `body` of the newlines that join chunks: verified safe cuts.
-    let mut joins = Vec::new();
-    if bounded.len() <= chunk_limit {
+    let (body, mut joins) = if bounded.len() <= chunk_limit {
         // One sanitizer call: exactly what the single call hides.
-        body = redact_multiline_chunk(bounded);
+        (redact_multiline_chunk(bounded), Vec::new())
     } else {
-        let url_passed = bounded
-            .split('\n')
-            .map(url_pass_line)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let source = PRIVATE_KEY_BLOCK_RE.replace_all(&url_passed, REDACTED_SECRET);
-        let mut lines = MultilineSource::new(&source, chunk_limit);
-        let mut first = 0;
-        while first < lines.len() {
-            if first > 0 {
-                joins.push(body.len());
-                body.push('\n');
-            }
-            match lines.next_chunk(first) {
-                MultilineChunk::Rest => {
-                    body.push_str(&redact_multiline_chunk(lines.raw(first, lines.len() - 1)));
-                    break;
-                }
-                MultilineChunk::Cut(last) => {
-                    body.push_str(&redact_multiline_chunk(lines.raw(first, last)));
-                    first = last + 1;
-                    if body.len() > max_output_bytes {
-                        truncated = true;
-                        break;
-                    }
-                }
-                MultilineChunk::FailClosed(window) => {
-                    body.push_str(&redact_multiline_chunk(fail_closed_prefix(window)));
-                    truncated = true;
-                    break;
-                }
-            }
-        }
-    }
+        let chunked = redact_chunks(bounded, chunk_limit, Some(max_output_bytes), false);
+        truncated |= chunked.truncated;
+        (chunked.body, chunked.joins)
+    };
 
     // Keep at most one sanitizer call of joined text: drop trailing chunks at
     // their joins, which are safe cuts. A single chunk that redaction grew
@@ -771,8 +918,13 @@ fn is_path_stop(character: char) -> bool {
 enum MultilineChunk<'a> {
     /// The rest of the text fits one chunk.
     Rest,
-    /// Cut after this line.
-    Cut(usize),
+    /// The chunk ends at `end`; the next starts at `resume`, joined by `join`
+    /// (a newline, or a space for a cut inside a line).
+    Cut {
+        end: usize,
+        resume: usize,
+        join: char,
+    },
     /// No safe cut within the bound: fail closed on this window.
     FailClosed(&'a str),
 }
@@ -785,6 +937,20 @@ struct MultilineSource<'a> {
     /// longer than a chunk, which is never read.
     url_passed: Vec<Option<Option<String>>>,
     chunk_limit: usize,
+    /// Whether a chunk may also end at a run of spaces inside a line.
+    intraline: bool,
+    /// The assignment scan of the last cut inside a line, reused by the
+    /// chunks after it on the same line.
+    scan: Option<AssignmentScan>,
+}
+
+/// Assignment spans over the URL-passed text from `origin` to `end`, in
+/// offsets of that text; a span that may run past `end` reaches `MAX`.
+struct AssignmentScan {
+    origin: usize,
+    end: usize,
+    scanned: String,
+    spans: Vec<(usize, usize)>,
 }
 
 impl<'a> MultilineSource<'a> {
@@ -802,15 +968,9 @@ impl<'a> MultilineSource<'a> {
             lines,
             url_passed,
             chunk_limit: chunk_limit.max(1),
+            intraline: false,
+            scan: None,
         }
-    }
-
-    fn len(&self) -> usize {
-        self.lines.len()
-    }
-
-    fn raw(&self, first: usize, last: usize) -> &'a str {
-        &self.text[self.lines[first].0..self.lines[last].1]
     }
 
     fn url_passed(&mut self, line: usize) -> Option<&str> {
@@ -825,36 +985,223 @@ impl<'a> MultilineSource<'a> {
             .and_then(|passed| passed.as_deref())
     }
 
-    fn next_chunk(&mut self, first: usize) -> MultilineChunk<'a> {
-        let base = self.lines[first].0;
+    /// The index of the line that holds byte `offset`.
+    fn line_at(&self, offset: usize) -> usize {
+        self.lines.partition_point(|(_, end)| *end < offset)
+    }
+
+    /// The URL-pass output of `text[start..end]`, line by line.
+    fn passed_range(&self, start: usize, end: usize) -> String {
+        self.text[start..end]
+            .split('\n')
+            .map(url_pass_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The chunk that starts at byte `base`, the start of a line or of a
+    /// word after a cut inside a line.
+    fn next_chunk(&mut self, base: usize) -> MultilineChunk<'a> {
         if self.text.len() - base <= self.chunk_limit {
             return MultilineChunk::Rest;
         }
         let window = &self.text[base..floor_char_boundary(self.text, base + self.chunk_limit)];
+        let first = self.line_at(base);
+        if let Some(cut) = self.newline_cut(base, first) {
+            return cut;
+        }
+        if self.intraline
+            && let Some(cut) = self.intraline_cut(base, window.len())
+        {
+            return cut;
+        }
+        MultilineChunk::FailClosed(window)
+    }
+
+    /// The latest safe newline within the chunk bound.
+    fn newline_cut(&mut self, base: usize, first: usize) -> Option<MultilineChunk<'a>> {
         let last_fitting = (first..self.lines.len() - 1)
             .take_while(|line| self.lines[*line].1 - base <= self.chunk_limit)
-            .last();
-        let Some(last_fitting) = last_fitting else {
-            return MultilineChunk::FailClosed(window);
-        };
+            .last()?;
         let mut left = String::new();
         let mut left_ends = Vec::with_capacity(last_fitting + 1 - first);
         for line in first..=last_fitting {
             if line > first {
                 left.push('\n');
             }
-            let passed = self
-                .url_passed(line)
-                .expect("a line inside a chunk is URL-passed");
-            left.push_str(passed);
+            if line == first && base > self.lines[first].0 {
+                left.push_str(&url_pass_line(&self.text[base..self.lines[first].1]));
+            } else {
+                let passed = self
+                    .url_passed(line)
+                    .expect("a line inside a chunk is URL-passed");
+                left.push_str(passed);
+            }
             left_ends.push(left.len());
         }
         for line in (first..=last_fitting).rev().take(MAX_CUT_PROBES) {
             if self.cut_is_safe(&left[..left_ends[line - first]], line + 1) {
-                return MultilineChunk::Cut(line);
+                return Some(MultilineChunk::Cut {
+                    end: self.lines[line].1,
+                    resume: self.lines[line + 1].0,
+                    join: '\n',
+                });
             }
         }
-        MultilineChunk::FailClosed(window)
+        None
+    }
+
+    /// The latest safe run of spaces inside a line within the first `window`
+    /// bytes after `base`.
+    fn intraline_cut(&mut self, base: usize, window: usize) -> Option<MultilineChunk<'a>> {
+        // Space runs that hold no newline, as (start, end), latest first. A
+        // run may end past the window; the chunk before it still fits.
+        let mut runs = Vec::new();
+        let mut run_start = None;
+        let mut has_newline = false;
+        for (offset, character) in self.text[base..].char_indices() {
+            if run_start.is_none() && offset >= window {
+                break;
+            }
+            if character.is_whitespace() {
+                if run_start.is_none() {
+                    run_start = Some(offset);
+                    has_newline = false;
+                }
+                has_newline |= character == '\n';
+            } else if let Some(start) = run_start.take()
+                && start > 0
+                && !has_newline
+            {
+                runs.push((base + start, base + offset));
+            }
+        }
+        if runs.is_empty() {
+            return None;
+        }
+        // Assignment spans as far as an assignment that starts in the window
+        // can reach (see `assignment_reach`); a span that reaches the end of
+        // a scan short of the text may run on, so it reaches everything
+        // after it.
+        let scan_end = self.assignment_reach(base + window);
+        self.cache_assignment_scan(base, scan_end);
+        let scan = self.scan.take().expect("assignment scan is cached");
+        // Offset of `base` in the scanned text (split-invariance at a space).
+        let base_at = if scan.origin == base {
+            Some(0)
+        } else {
+            let before = self.passed_range(scan.origin, base);
+            scan.scanned
+                .starts_with(before.as_str())
+                .then_some(before.len())
+        };
+        let cut =
+            base_at.and_then(|base_at| self.probe_intraline_runs(base, &runs, &scan, base_at));
+        self.scan = Some(scan);
+        cut
+    }
+
+    /// The end of the text an assignment the scanner starts before `from`
+    /// can read, short of a block value. The scanner reads a key, which
+    /// ends on its own line (a quoted key closes there or not at all), then
+    /// whitespace including newlines, before any separator. So the scan
+    /// runs past the end of the line that holds `from` over blank lines, as
+    /// the scanner reads them (URL-passed and escape-decoded), to the end of
+    /// the next line with anything on it. A value ends on the line it
+    /// starts on; one that starts on a later line still, after a separator,
+    /// leaves the assignment running to the end of the scan, so it counts
+    /// as open.
+    fn assignment_reach(&self, from: usize) -> usize {
+        let text = self.text;
+        let line_end = |at: usize| {
+            text[at..]
+                .find('\n')
+                .map_or(text.len(), |offset| at + offset)
+        };
+        let mut end = line_end(from);
+        while end < text.len() {
+            let start = end + 1;
+            end = line_end(start);
+            let passed = url_pass_line(&text[start..end]);
+            let decoded = decode_assignment_syntax(&passed);
+            let line = decoded
+                .as_ref()
+                .map_or(passed.as_str(), |decoded| decoded.text.as_str());
+            if !line.trim().is_empty() {
+                return end;
+            }
+        }
+        end
+    }
+
+    /// The cached assignment scan if it covers a chunk at `base` up to
+    /// `end`, else a new scan from `base`. A scan from an earlier origin
+    /// serves a later chunk: every cut between them was refused where an
+    /// assignment crosses it, so the scanner reaches each such cut fresh and
+    /// finds after it what a scan from the cut finds.
+    fn cache_assignment_scan(&mut self, base: usize, end: usize) {
+        let reusable = self
+            .scan
+            .as_ref()
+            .is_some_and(|scan| scan.origin <= base && base < scan.end && end <= scan.end);
+        if !reusable {
+            let scanned = self.passed_range(base, end);
+            let open = end < self.text.len();
+            let spans = assignment_spans(&scanned)
+                .into_iter()
+                .map(|(start, stop)| {
+                    (
+                        start,
+                        if open && stop >= scanned.len() {
+                            usize::MAX
+                        } else {
+                            stop
+                        },
+                    )
+                })
+                .collect();
+            self.scan = Some(AssignmentScan {
+                origin: base,
+                end,
+                scanned,
+                spans,
+            });
+        }
+    }
+
+    /// The latest of `runs` (space runs after `base`) where a cut is safe.
+    fn probe_intraline_runs(
+        &self,
+        base: usize,
+        runs: &[(usize, usize)],
+        scan: &AssignmentScan,
+        base_at: usize,
+    ) -> Option<MultilineChunk<'a>> {
+        let scanned = &scan.scanned[base_at..];
+        for &(start, resume) in runs.iter().rev().take(MAX_CUT_PROBES) {
+            let left = self.passed_range(base, start);
+            // Split-invariance at a space: the left side is a prefix of the
+            // scanned text, so span offsets apply to it.
+            if !scanned.starts_with(left.as_str()) {
+                continue;
+            }
+            let Some(first_next) = scanned[left.len()..].trim_start().chars().next() else {
+                continue;
+            };
+            let at = base_at + left.len();
+            if first_next != '\\'
+                && !scan.spans.iter().any(|(from, to)| *from < at && at < *to)
+                && !separator_before(&left)
+                && word_guards_allow_cut(&left)
+            {
+                return Some(MultilineChunk::Cut {
+                    end: start,
+                    resume,
+                    join: ' ',
+                });
+            }
+        }
+        None
     }
 
     /// Whether no later pass can match across the newline before `next`,
@@ -868,39 +1215,10 @@ impl<'a> MultilineSource<'a> {
         if first_next.is_whitespace() || first_next == '\\' {
             return false;
         }
-        let trimmed = left.trim_end();
-        let Some(last) = trimmed.chars().next_back() else {
+        let Some(last) = left.trim_end().chars().next_back() else {
             return true;
         };
-        if may_end_secret_key(trimmed) {
-            return false;
-        }
-        if matches!(last, '=' | ':') && may_end_secret_key(&trimmed[..trimmed.len() - 1]) {
-            return false;
-        }
-        let mut tokens = trimmed.split_whitespace().rev();
-        if let (Some(subcommand), Some(manager)) = (tokens.next(), tokens.next())
-            && PACKAGE_MANAGER_SUBCOMMAND_RE.is_match(subcommand)
-            && ends_with_guard_word(manager, &PACKAGE_MANAGER_WORD_RE)
-        {
-            return false;
-        }
-        if left.contains("-----") {
-            if PRIVATE_KEY_BLOCK_RE
-                .find_iter(left)
-                .any(|block| block.end() == left.len())
-            {
-                return false;
-            }
-            // Every letter and digit, as the armor's `(?i)[A-Z0-9 ]` folds.
-            let before_armor_words = trimmed.trim_end_matches(|character: char| {
-                character.is_alphanumeric() || character.is_whitespace()
-            });
-            if before_armor_words.ends_with("-----") {
-                return false;
-            }
-        }
-        self.path_cannot_span(left, last, first_next, next)
+        word_guards_allow_cut(left) && self.path_cannot_span(left, last, first_next, next)
     }
 
     /// A directory component joined over whitespace needs component
@@ -911,12 +1229,7 @@ impl<'a> MultilineSource<'a> {
         if is_path_stop(last) || last == '/' || is_path_stop(first_next) || first_next == '/' {
             return true;
         }
-        let separator_before = left
-            .chars()
-            .rev()
-            .find(|character| is_path_stop(*character) || matches!(character, '/' | '\\'))
-            .is_some_and(|character| matches!(character, '/' | '\\'));
-        if !separator_before {
+        if !separator_before(left) {
             return true;
         }
         let mut scanned = 0;
@@ -939,6 +1252,55 @@ impl<'a> MultilineSource<'a> {
         }
         true
     }
+}
+
+/// Whether a `/` or `\` follows the last path stop in `left` (or its start):
+/// a path may have started there and still be open.
+fn separator_before(left: &str) -> bool {
+    left.chars()
+        .rev()
+        .find(|character| is_path_stop(*character) || matches!(character, '/' | '\\'))
+        .is_some_and(|character| matches!(character, '/' | '\\'))
+}
+
+/// The cut rules that look only at the text before a cut, for a newline cut
+/// and a cut inside a line alike: it must not end in a possible secret key
+/// or its separator, a word a cross-whitespace pattern continues from, a
+/// package-manager subcommand, or a private key block or partial armor.
+fn word_guards_allow_cut(left: &str) -> bool {
+    let trimmed = left.trim_end();
+    let Some(last) = trimmed.chars().next_back() else {
+        return true;
+    };
+    if may_end_secret_key(trimmed) {
+        return false;
+    }
+    if matches!(last, '=' | ':') && may_end_secret_key(&trimmed[..trimmed.len() - 1]) {
+        return false;
+    }
+    let mut tokens = trimmed.split_whitespace().rev();
+    if let (Some(subcommand), Some(manager)) = (tokens.next(), tokens.next())
+        && PACKAGE_MANAGER_SUBCOMMAND_RE.is_match(subcommand)
+        && ends_with_guard_word(manager, &PACKAGE_MANAGER_WORD_RE)
+    {
+        return false;
+    }
+    if left.contains("-----") {
+        if PRIVATE_KEY_BLOCK_RE
+            .find_iter(left)
+            .any(|block| block.end() == left.len())
+        {
+            return false;
+        }
+        // Every letter and digit, as the armor's `(?i)[A-Z0-9 ]` folds.
+        let before_armor_words = trimmed.trim_end_matches(|character: char| {
+            character.is_alphanumeric() || character.is_whitespace()
+        });
+        if before_armor_words.ends_with("-----") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `text` may end in a key the assignment scanner treats as secret,
@@ -1846,9 +2208,10 @@ pub(crate) fn contains_credential_material(text: &str) -> bool {
 }
 
 fn contains_secret_assignment(text: &str) -> bool {
+    let mut scanner = AssignmentScanner::new(text);
     let mut offset = 0;
     while offset < text.len() {
-        if scan_secret_assignment(&text[offset..], true).is_some() {
+        if scanner.scan(offset, true).is_some() {
             return true;
         }
         let character = text[offset..]
@@ -1903,6 +2266,43 @@ fn redact_assignments<E>(
     Ok(redacted)
 }
 
+/// The byte ranges of `text` that [`redact_assignments`] replaces (with flags
+/// allowed): the same URL segments, decoded or literal scan and assignment
+/// ends, from key to value end.
+fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut segment_start = 0;
+    let segment = |start: usize, end: usize, spans: &mut Vec<(usize, usize)>| {
+        let segment = &text[start..end];
+        let classified = decode_assignment_syntax(segment);
+        let scanned = classified
+            .as_ref()
+            .map_or(segment, |classified| classified.text.as_str());
+        let source = |offset: usize| {
+            start
+                + classified
+                    .as_ref()
+                    .map_or(offset, |classified| classified.source_offset(offset))
+        };
+        let mut scanner = AssignmentScanner::new(scanned);
+        let mut offset = 0;
+        while offset < scanned.len() {
+            if let Some(assignment) = scanner.scan(offset, true) {
+                spans.push((source(offset), source(offset + assignment.end)));
+                offset += assignment.end;
+            } else {
+                offset += scanned[offset..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    };
+    for url in URL_RE.find_iter(text) {
+        segment(segment_start, url.start(), &mut spans);
+        segment_start = url.end();
+    }
+    segment(segment_start, text.len(), &mut spans);
+    spans
+}
+
 fn redact_sensitive_labels(text: &str) -> String {
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;
@@ -1949,14 +2349,13 @@ fn redact_assignments_outside_urls<E>(
         return redact_literal_assignments(text, allow_flags, charge);
     };
     let mut redacted = String::with_capacity(text.len());
+    let mut scanner = AssignmentScanner::new(&classified.text);
     let mut classified_offset = 0;
     let mut source_offset = 0;
 
     while classified_offset < classified.text.len() {
-        reserve_assignment_scan(&classified.text[classified_offset..], charge)?;
-        if let Some(assignment) =
-            scan_secret_assignment(&classified.text[classified_offset..], allow_flags)
-        {
+        scanner.reserve(classified_offset, charge)?;
+        if let Some(assignment) = scanner.scan(classified_offset, allow_flags) {
             let assignment_start = classified.source_offset(classified_offset);
             let assignment_end = classified.source_offset(classified_offset + assignment.end);
             redacted.push_str(&text[source_offset..assignment_start]);
@@ -1986,12 +2385,13 @@ fn redact_literal_assignments<E>(
     allow_flags: bool,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
+    let mut scanner = AssignmentScanner::new(text);
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;
 
     while offset < text.len() {
-        reserve_assignment_scan(&text[offset..], charge)?;
-        if let Some(assignment) = scan_secret_assignment(&text[offset..], allow_flags) {
+        scanner.reserve(offset, charge)?;
+        if let Some(assignment) = scanner.scan(offset, allow_flags) {
             let (_, replacement) = redact_assignment_value(
                 &text[offset..],
                 assignment.value_start,
@@ -2010,48 +2410,6 @@ fn redact_literal_assignments<E>(
     }
 
     Ok(redacted)
-}
-
-fn reserve_assignment_scan<E>(
-    text: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<(), E> {
-    if text.starts_with(['"', '\'']) {
-        let quote = text.as_bytes()[0];
-        for (index, byte) in text.bytes().enumerate().skip(1) {
-            charge(1)?;
-            // Match find_quote's existing lexical rules exactly, including its
-            // immediate preceding-backslash check and newline termination.
-            if matches!(byte, b'\n' | b'\r') {
-                return charge(index.saturating_mul(16));
-            }
-            if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
-                charge(index.saturating_mul(16))?;
-                if is_secret_key(&text[1..index]) {
-                    charge(text.len().saturating_mul(16))?;
-                }
-                return Ok(());
-            }
-        }
-        // A missing closing delimiter still visits the complete suffix.
-        return charge(text.len().saturating_mul(16));
-    }
-    let mut end: usize = 0;
-    for byte in text.bytes() {
-        charge(1)?;
-        if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')) {
-            break;
-        }
-        end += 1;
-    }
-    // Covers rescanning the key, component classification/normalization and
-    // temporary key material. Malicious long tokens still incur quadratic work
-    // over successive suffix attempts and exhaust the same source budget.
-    charge(end.saturating_mul(16))?;
-    if end != 0 && is_secret_key(&text[..end]) {
-        charge(text.len().saturating_mul(16))?;
-    }
-    Ok(())
 }
 
 fn redact_classified_assignment(
@@ -2159,12 +2517,12 @@ impl DecodedAssignmentSyntax {
     }
 
     fn source_offset(&self, decoded_offset: usize) -> usize {
-        self.source_boundaries
-            .iter()
-            .find_map(|(offset, source_offset)| {
-                (*offset == decoded_offset).then_some(*source_offset)
-            })
-            .expect("decoded offset remains on a source character boundary")
+        // Boundaries are pushed in increasing decoded order.
+        let index = self
+            .source_boundaries
+            .binary_search_by_key(&decoded_offset, |(offset, _)| *offset)
+            .expect("decoded offset remains on a source character boundary");
+        self.source_boundaries[index].1
     }
 }
 
@@ -2223,45 +2581,169 @@ struct SecretAssignment {
     authorization: bool,
 }
 
-fn scan_secret_assignment(text: &str, allow_flags: bool) -> Option<SecretAssignment> {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
-        return None;
+/// The assignment scanner over one text, tried at successive offsets. An
+/// unquoted key runs from the offset (after a `--` flag) to the end of the
+/// key-character run, so every offset in one run reads a key with the same
+/// end and the same text after it. The run is analysed once ([`KeySuffixes`])
+/// and the whitespace after it skipped once, which keeps a scan of every
+/// offset linear in the text instead of quadratic in each run's length.
+struct AssignmentScanner<'a> {
+    text: &'a str,
+    run: Option<KeyRun>,
+}
+
+/// The cached unquoted key-character run `origin..end`.
+struct KeyRun {
+    keys: KeySuffixes,
+    /// The end of the whitespace after the run, once a key needed it.
+    gap_end: Option<usize>,
+}
+
+impl<'a> AssignmentScanner<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, run: None }
     }
 
-    let mut cursor = 0;
-    let (key_start, key_end, flag) = if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
-        let key_start = 1;
-        let key_end = find_quote(text, key_start, quote)?;
-        cursor = key_end + 1;
-        (key_start, key_end, false)
-    } else {
+    /// The assignment that starts at `offset`, in offsets of `text[offset..]`.
+    fn scan(&mut self, offset: usize, allow_flags: bool) -> Option<SecretAssignment> {
+        let text = &self.text[offset..];
+        let bytes = text.as_bytes();
+        if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
+            let key_end = find_quote(text, 1, quote)?;
+            let key = &text[1..key_end];
+            if key.is_empty() || !is_secret_key(key) {
+                return None;
+            }
+            let mut cursor = key_end + 1;
+            skip_assignment_whitespace(text, &mut cursor);
+            return finish_assignment(
+                text,
+                key_end + 1,
+                cursor,
+                false,
+                allow_flags,
+                is_authorization_key(key),
+            );
+        }
         let flag = text.starts_with("--");
-        if flag {
-            cursor += 2;
+        let key_start = offset + if flag { 2 } else { 0 };
+        let whole = self.text;
+        let run = self.run_at(key_start)?;
+        if !run.keys.is_secret_from(key_start) {
+            return None;
         }
-        let key_start = cursor;
-        while bytes
-            .get(cursor)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'_' | b'.' | b'-'))
-        {
-            cursor += 1;
-        }
-        (key_start, cursor, flag)
-    };
-    let key = &text[key_start..key_end];
-    if key.is_empty() || !is_secret_key(key) {
-        return None;
+        let authorization = run.keys.is_authorization_from(key_start);
+        let key_end = run.keys.end;
+        let gap_end = *run.gap_end.get_or_insert_with(|| {
+            let mut cursor = key_end;
+            skip_assignment_whitespace(whole, &mut cursor);
+            cursor
+        });
+        finish_assignment(
+            text,
+            key_end - offset,
+            gap_end - offset,
+            flag,
+            allow_flags,
+            authorization,
+        )
     }
 
-    let whitespace_start = cursor;
-    skip_assignment_whitespace(text, &mut cursor);
-    let authorization = is_authorization_key(key);
-    let has_separator = matches!(bytes.get(cursor), Some(b'=' | b':'));
+    /// Reserve the work a scan at `offset` is charged for: one visit per byte
+    /// of the key it reads (and the byte that stops it), sixteen per key byte
+    /// for classification, and sixteen per remaining byte once the key is
+    /// secret. Charges are a conservative model, the same for a run analysed
+    /// once as for one rescanned at every offset.
+    fn reserve<E>(
+        &mut self,
+        offset: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let text = &self.text[offset..];
+        if text.starts_with(['"', '\'']) {
+            let quote = text.as_bytes()[0];
+            for (index, byte) in text.bytes().enumerate().skip(1) {
+                charge(1)?;
+                // Match find_quote's existing lexical rules exactly, including its
+                // immediate preceding-backslash check and newline termination.
+                if matches!(byte, b'\n' | b'\r') {
+                    return charge(index.saturating_mul(16));
+                }
+                if byte == quote && (index == 1 || text.as_bytes()[index - 1] != b'\\') {
+                    charge(index.saturating_mul(16))?;
+                    if is_secret_key(&text[1..index]) {
+                        charge(text.len().saturating_mul(16))?;
+                    }
+                    return Ok(());
+                }
+            }
+            // A missing closing delimiter still visits the complete suffix.
+            return charge(text.len().saturating_mul(16));
+        }
+        let (end, secret) = self.run_at(offset).map_or((0, false), |run| {
+            (run.keys.end - offset, run.keys.is_secret_from(offset))
+        });
+        let visited = if end < text.len() { end + 1 } else { end };
+        if visited != 0 {
+            charge(visited)?;
+        }
+        // Covers rescanning the key, component classification/normalization and
+        // temporary key material, as if every suffix attempt reread its run:
+        // malicious long tokens are still charged quadratically and exhaust
+        // the same source budget, though the scanner reads each run once.
+        charge(end.saturating_mul(16))?;
+        if secret {
+            charge(text.len().saturating_mul(16))?;
+        }
+        Ok(())
+    }
+
+    /// The key-character run from `start`, analysed from the earliest offset
+    /// of it asked for; `None` when no key character is at `start`.
+    fn run_at(&mut self, start: usize) -> Option<&mut KeyRun> {
+        let cached = self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.keys.origin <= start && start < run.keys.end);
+        if !cached {
+            let bytes = self.text.as_bytes();
+            let end = start
+                + bytes[start..]
+                    .iter()
+                    .take_while(|byte| is_key_byte(**byte))
+                    .count();
+            if end == start {
+                return None;
+            }
+            self.run = Some(KeyRun {
+                keys: KeySuffixes::new(self.text, start, end),
+                gap_end: None,
+            });
+        }
+        self.run.as_mut()
+    }
+}
+
+fn is_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
+}
+
+/// The scan after a secret key: `key_end` is where the key (and its closing
+/// quote) ends and `cursor` where the whitespace after it ends, both in
+/// offsets of `text`.
+fn finish_assignment(
+    text: &str,
+    key_end: usize,
+    mut cursor: usize,
+    flag: bool,
+    allow_flags: bool,
+    authorization: bool,
+) -> Option<SecretAssignment> {
+    let has_separator = matches!(text.as_bytes().get(cursor), Some(b'=' | b':'));
     if has_separator {
         cursor += 1;
         skip_assignment_whitespace(text, &mut cursor);
-    } else if !flag || !allow_flags || cursor == whitespace_start {
+    } else if !flag || !allow_flags || cursor == key_end {
         return None;
     }
 
@@ -2301,47 +2783,154 @@ const SECRET_KEY_WORDS: [&str; 15] = [
     "key",
 ];
 
+const AUTHORIZATION_KEY_WORDS: [&str; 3] = ["authorization", "auth", "bearer"];
+
+/// The longest word a key's parts are compared with.
+const MAX_SECRET_KEY_WORD_BYTES: usize = {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < SECRET_KEY_WORDS.len() {
+        if SECRET_KEY_WORDS[index].len() > longest {
+            longest = SECRET_KEY_WORDS[index].len();
+        }
+        index += 1;
+    }
+    longest
+};
+
+/// A key is secret when its letters and digits, lowercased, form a secret
+/// word, or its last part does. Parts are the runs of ASCII letters and
+/// digits, split again where an uppercase letter follows a lowercase one.
 fn is_secret_key(key: &str) -> bool {
-    let parts = secret_key_parts(key);
-    let compact = parts.join("");
-    SECRET_KEY_WORDS.contains(&compact.as_str())
-        || parts
-            .last()
-            .is_some_and(|part| SECRET_KEY_WORDS.contains(&part.as_str()))
+    KeySuffixes::new(key, 0, key.len()).is_secret_from(0)
 }
 
-fn secret_key_parts(key: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut previous_was_lowercase = false;
-
-    for character in key.chars() {
-        if !character.is_ascii_alphanumeric() {
-            if !current.is_empty() {
-                parts.push(std::mem::take(&mut current));
-            }
-            previous_was_lowercase = false;
-            continue;
-        }
-        if character.is_ascii_uppercase() && previous_was_lowercase && !current.is_empty() {
-            parts.push(std::mem::take(&mut current));
-        }
-        current.push(character.to_ascii_lowercase());
-        previous_was_lowercase = character.is_ascii_lowercase();
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts
-}
-
+/// Whether a key's letters and digits, lowercased, name an authorization
+/// header, whose value runs to the end of its line.
 fn is_authorization_key(key: &str) -> bool {
-    let normalized = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    matches!(normalized.as_str(), "authorization" | "auth" | "bearer")
+    KeySuffixes::new(key, 0, key.len()).is_authorization_from(0)
+}
+
+/// The key classification of every suffix `text[from..end]` with
+/// `origin <= from <= end`, from one pass over `text[origin..end]`.
+///
+/// A part boundary inside a suffix depends only on the byte before it (a
+/// separator, or a lowercase letter before an uppercase one), never on where
+/// the suffix starts, so a suffix's parts are the whole text's parts after
+/// `from`, the first one cut at `from`. Its last part is therefore the
+/// whole text's last part when `from` is at or before that part's start, and
+/// the rest of that part otherwise. Its letters and digits are the whole
+/// text's after `from`, and only a suffix with at most
+/// [`MAX_SECRET_KEY_WORD_BYTES`] of them can spell a word, so the last few
+/// are enough. Bytes outside ASCII act as separators, as their characters do.
+struct KeySuffixes {
+    origin: usize,
+    end: usize,
+    /// Where the last part of `text[origin..end]` starts and ends.
+    last_part: Option<(usize, usize)>,
+    /// The last letters and digits of `text[origin..end]`, lowercased, with
+    /// their offsets, latest last: one more than a word holds, which tells
+    /// a longer suffix apart. The last part's end lies among them.
+    tail: [(usize, u8); MAX_SECRET_KEY_WORD_BYTES + 1],
+    tail_len: usize,
+}
+
+impl KeySuffixes {
+    fn new(text: &str, origin: usize, end: usize) -> Self {
+        let bytes = text.as_bytes();
+        let mut part_start = None;
+        let mut last_part = None;
+        let mut previous_was_lowercase = false;
+        for (index, byte) in bytes.iter().enumerate().take(end).skip(origin) {
+            if !byte.is_ascii_alphanumeric() {
+                if let Some(start) = part_start.take() {
+                    last_part = Some((start, index));
+                }
+                previous_was_lowercase = false;
+                continue;
+            }
+            if byte.is_ascii_uppercase()
+                && previous_was_lowercase
+                && let Some(start) = part_start.replace(index)
+            {
+                last_part = Some((start, index));
+            }
+            part_start.get_or_insert(index);
+            previous_was_lowercase = byte.is_ascii_lowercase();
+        }
+        if let Some(start) = part_start {
+            last_part = Some((start, end));
+        }
+
+        let mut tail = [(0, 0); MAX_SECRET_KEY_WORD_BYTES + 1];
+        let mut tail_len = 0;
+        for index in (origin..end).rev() {
+            if tail_len == tail.len() {
+                break;
+            }
+            if bytes[index].is_ascii_alphanumeric() {
+                tail_len += 1;
+                tail[tail.len() - tail_len] = (index, bytes[index].to_ascii_lowercase());
+            }
+        }
+        let unused = tail.len() - tail_len;
+        tail.rotate_left(unused);
+        Self {
+            origin,
+            end,
+            last_part,
+            tail,
+            tail_len,
+        }
+    }
+
+    fn is_secret_from(&self, from: usize) -> bool {
+        self.letters_and_digits_spell(from, &SECRET_KEY_WORDS)
+            || self.last_part_spells(from, &SECRET_KEY_WORDS)
+    }
+
+    fn is_authorization_from(&self, from: usize) -> bool {
+        self.letters_and_digits_spell(from, &AUTHORIZATION_KEY_WORDS)
+    }
+
+    /// Whether the lowercased letters and digits of `text[from..end]` are
+    /// one of `words`.
+    fn letters_and_digits_spell(&self, from: usize, words: &[&str]) -> bool {
+        debug_assert!(self.origin <= from && from <= self.end);
+        let tail = &self.tail[..self.tail_len];
+        let suffix = &tail[tail.partition_point(|(offset, _)| *offset < from)..];
+        suffix.len() <= MAX_SECRET_KEY_WORD_BYTES
+            && words.iter().any(|word| {
+                word.len() == suffix.len()
+                    && word
+                        .bytes()
+                        .zip(suffix)
+                        .all(|(letter, (_, byte))| letter == *byte)
+            })
+    }
+
+    /// Whether the lowercased last part of `text[from..end]` is one of
+    /// `words`. Every byte of a part is a letter or digit, so a part short
+    /// enough to be a word lies within `tail`.
+    fn last_part_spells(&self, from: usize, words: &[&str]) -> bool {
+        let Some((start, end)) = self.last_part else {
+            return false;
+        };
+        let start = from.max(start);
+        if start >= end || end - start > MAX_SECRET_KEY_WORD_BYTES {
+            return false;
+        }
+        let tail = &self.tail[..self.tail_len];
+        let part = &tail[tail.len() - (end - start)..];
+        debug_assert_eq!(part.first().map(|(offset, _)| *offset), Some(start));
+        words.iter().any(|word| {
+            word.len() == part.len()
+                && word
+                    .bytes()
+                    .zip(part)
+                    .all(|(letter, (_, byte))| letter == *byte)
+        })
+    }
 }
 
 fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) -> (usize, String) {

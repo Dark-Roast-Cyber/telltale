@@ -50,11 +50,13 @@ fn completed_rejects_late_wrong_shapes_and_ownership_atomically() {
         for kind in ["agent_message", "Future"] {
             quarantined.push((completed(kind, "bad"), "unknown_discriminator"));
         }
-        for kind in ["McpToolCall", "Extension"] {
-            let mut v = completed(kind, "bad");
-            v["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
-            quarantined.push((v, "unsupported_completed_item"));
-        }
+        let mut extension = completed("Extension", "bad");
+        extension["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
+        quarantined.push((extension, "unsupported_completed_item"));
+        // A mapped MCP call without its server, tool and status is drift.
+        let mut mcp = completed("McpToolCall", "bad");
+        mcp["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
+        invalid.push(mcp);
         for wrapper in ["response_item", "unknown"] {
             let mut v = good.clone();
             v["type"] = json!(wrapper);

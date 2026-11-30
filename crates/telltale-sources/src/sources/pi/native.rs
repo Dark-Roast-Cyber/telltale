@@ -102,6 +102,19 @@ pub(crate) fn extract_pi_native_records_with_limits(
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<PiNativeRecord>, usize), SourceReadError> {
     let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
+    Ok((pi_native_records(source, values, None, 0)?, bytes))
+}
+
+/// The entries of one Pi session, in order. `owner` is a session ID the store
+/// reports outside the entries (a database column): it joins the `session`
+/// headers' IDs, and any disagreement is conflicting ownership. Entry
+/// `source_sequence` values start at `first_sequence`.
+pub(crate) fn pi_native_records(
+    source: &Source,
+    values: Vec<Value>,
+    owner: Option<&str>,
+    first_sequence: u64,
+) -> Result<Vec<PiNativeRecord>, SourceReadError> {
     if values.iter().any(|value| !value.is_object()) {
         return Err(SourceReadError::SchemaDrift {
             client: source.client,
@@ -110,16 +123,20 @@ pub(crate) fn extract_pi_native_records_with_limits(
         });
     }
 
+    let owner = owner.map(|owner| Value::String(owner.to_owned()));
     let ownership = session_identity(
-        values
-            .iter()
-            .filter(|value| value.get("type").and_then(Value::as_str) == Some("session"))
-            .filter_map(|header| header.get("id")),
+        owner.iter().chain(
+            values
+                .iter()
+                .filter(|value| value.get("type").and_then(Value::as_str) == Some("session"))
+                .filter_map(|header| header.get("id")),
+        ),
     );
     let session_id = ownership.as_ref().ok().cloned().flatten();
 
     let mut records = Vec::with_capacity(values.len());
-    for (source_sequence, value) in values.into_iter().enumerate() {
+    for (index, value) in values.into_iter().enumerate() {
+        let source_sequence = first_sequence + index as u64;
         let discriminator = value.get("type").and_then(Value::as_str);
         let message = (discriminator == Some("message"))
             .then(|| value.get("message"))
@@ -178,7 +195,7 @@ pub(crate) fn extract_pi_native_records_with_limits(
             attestation: ownership
                 .clone()
                 .and_then(|_| attestation(discriminator, &value, message)),
-            source_sequence: source_sequence as u64,
+            source_sequence,
             native_id: value
                 .get("id")
                 .and_then(Value::as_str)
@@ -199,7 +216,7 @@ pub(crate) fn extract_pi_native_records_with_limits(
         records.push(native);
     }
 
-    Ok((records, bytes))
+    Ok(records)
 }
 
 impl PiNativeRecord {

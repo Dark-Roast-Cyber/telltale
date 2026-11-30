@@ -1,0 +1,24 @@
+{
+  "description": "An empty CODEX_HOME counts as unset: Codex keeps ~/.codex, including sessions/YYYY/MM/DD rollouts.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/utils/home-dir/src/lib.rs#L13-L18"
+  ],
+  "status": "supported",
+  "note": "The file reuses a Telltale fixture so only the root differs.",
+  "discover": {
+    "client": "codex",
+    "env": {
+      "CODEX_HOME": ""
+    },
+    "files": {
+      ".codex/sessions/2026/04/agent-instruction-write.jsonl": {
+        "fixture": "tests/fixtures/session_stores/codex/sessions/2026/04/agent-instruction-write.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

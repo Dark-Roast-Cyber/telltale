@@ -10,6 +10,8 @@ use telltale_schema::observation::{
 };
 use telltale_schema::source::Source;
 
+mod chat_record;
+
 const OBSERVED_AT: &str = "2026-09-04T12:00:00Z";
 
 fn qwen_source(path: std::path::PathBuf) -> Source {

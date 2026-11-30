@@ -1152,10 +1152,10 @@ fn default_locations_follow_platform_conventions() {
     );
 }
 
-/// Without an evaluator transport (non-Unix), an enabled evaluator must
-/// neither fail open nor start anything: the hook evaluates in-process and
-/// records why.
-#[cfg(not(unix))]
+/// Without an evaluator transport (neither Unix nor Windows), an enabled
+/// evaluator must neither fail open nor start anything: the hook evaluates
+/// in-process and records why.
+#[cfg(not(any(unix, windows)))]
 #[test]
 fn without_an_evaluator_transport_hooks_evaluate_in_process() {
     let dir = tempfile::tempdir().unwrap();

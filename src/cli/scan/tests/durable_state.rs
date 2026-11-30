@@ -1,13 +1,35 @@
 use super::*;
 
+/// A durable scan whose outbox parent another user could read (`0755` on
+/// Unix, a `Users` read grant on Windows) fails before scanner-state progress, the
+/// canonical JSONL append or any delivery, and never falls back to best effort.
 #[test]
-fn simulated_windows_durable_scan_rejects_before_state_progress_or_best_effort_fallback() {
+fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fallback() {
     let temp = tempfile::tempdir().expect("tempdir");
     let root = temp.path().join("synthetic-root");
     fs::create_dir_all(&root).expect("synthetic root");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
-    let outbox_path = temp.path().join("private").join("outbox.sqlite");
+    let shared = temp.path().join("shared");
+    fs::create_dir(&shared).expect("shared outbox parent");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("shared mode");
+    }
+    #[cfg(windows)]
+    {
+        // A folder in the user profile inherits only the user, SYSTEM and
+        // Administrators, which owner-only accepts; grant Users as a folder
+        // elsewhere typically inherits.
+        let output = std::process::Command::new("icacls")
+            .arg(&shared)
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .output()
+            .expect("run icacls");
+        assert!(output.status.success(), "{output:?}");
+    }
+    let outbox_path = shared.join("outbox.sqlite");
 
     let mut initial_state = ScanState::default();
     initial_state
@@ -70,6 +92,7 @@ fn simulated_windows_durable_scan_rejects_before_state_progress_or_best_effort_f
             health_heartbeat_interval_seconds: None,
             process_chain: true,
             operational_alerts: Default::default(),
+            summary: SummaryForm::Full,
             runtime: &runtime,
             effective_configuration: &effective_configuration,
         },
@@ -79,33 +102,18 @@ fn simulated_windows_durable_scan_rejects_before_state_progress_or_best_effort_f
         diagnostics: None,
     };
 
-    let error = match run_scan_for_platform(
-        config,
-        ScanTargets::Full,
-        StateSavePolicy::Always,
-        true,
-        &mut ScanRecorder::disabled(),
-    ) {
-        Ok(_) => panic!("Windows durable scan must be rejected"),
+    let error = match run_scan(config, ScanTargets::Full, StateSavePolicy::Always) {
+        Ok(_) => panic!("a shared outbox parent must be rejected"),
         Err(error) => error,
     };
-    let delivery = error
-        .downcast_ref::<DeliveryError>()
-        .expect("platform rejection must be structured");
-    assert_eq!(delivery.class, DeliveryErrorClass::DurableStorage);
-    assert_eq!(delivery.attempts, 0);
-    assert_eq!(
-        delivery.message,
-        crate::sink::outbox::WINDOWS_DURABLE_STORAGE_UNSUPPORTED
-    );
+    assert!(error.to_string().contains("outbox parent"), "{error}");
 
     assert_eq!(
         fs::read(&state_path).expect("read state after rejection"),
         state_before
     );
     assert!(!log_path.exists());
-    assert!(!outbox_path.parent().expect("outbox parent").exists());
-    assert!(!outbox_path.exists());
+    assert_eq!(fs::read_dir(&shared).expect("shared parent").count(), 0);
     assert_eq!(delivery_calls.load(Ordering::SeqCst), 0);
 }
 

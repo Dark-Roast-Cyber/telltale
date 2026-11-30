@@ -94,8 +94,51 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) health_heartbeat_interval_seconds: Option<u64>,
     pub(crate) process_chain: bool,
     pub(crate) operational_alerts: OperationalAlertConfig,
+    pub(crate) summary: SummaryForm,
     pub(crate) runtime: &'a serde_json::Value,
     pub(crate) effective_configuration: &'a serde_json::Value,
+}
+
+/// How much of the JSON scan summary a scan prints to stdout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SummaryForm {
+    /// The whole summary, including the per-unit coordinate lists.
+    #[default]
+    Full,
+    /// The same summary without its per-unit coordinate lists; every count,
+    /// status and diagnostic warning stays.
+    Counts,
+}
+
+/// `source_processing` lists that name one native unit per entry. Their counts
+/// (`quarantined_unit_count`, `bounded_value_unit_count`) stay in every form.
+const PER_UNIT_SUMMARY_LISTS: [&str; 2] = ["quarantined_units", "bounded_value_units"];
+
+fn apply_summary_form(summary: &mut serde_json::Value, form: SummaryForm) {
+    if form == SummaryForm::Full {
+        return;
+    }
+    if let Some(serde_json::Value::Object(processing)) = summary.get_mut("source_processing") {
+        for key in PER_UNIT_SUMMARY_LISTS {
+            processing.remove(key);
+        }
+    }
+}
+
+/// The `error` code of the `scanner_error` that marks a source evaluated with
+/// over-bound tool values replaced (`canonical_runtime::bounded_values_event`).
+const BOUNDED_VALUES_SCANNER_ERROR: &str = "canonical_values_bounded";
+
+/// Whether a candidate event counts toward `scanner_error_count`: the health
+/// count that drives status attention and the `max_scanner_errors` alert.
+/// Replaced over-bound values are routine and the unit is still evaluated, so
+/// that notice keeps its own `scanner_error` event and summary accounting but
+/// is not counted here.
+fn counts_as_scanner_error(event: &Event) -> bool {
+    event.event_type == "scanner_error"
+        && !event.evidence.iter().any(|evidence| {
+            evidence.field == "error" && evidence.redacted_value == BOUNDED_VALUES_SCANNER_ERROR
+        })
 }
 
 /// A shared scan plus the options only `scan` accepts.
@@ -166,21 +209,9 @@ enum StateSavePolicy {
     OnChange,
 }
 
-fn ensure_durable_scan_platform(
-    sinks: &SinkSet,
-    is_windows: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if sinks.has_persistent_replay() {
-        crate::sink::outbox::ensure_durable_storage_supported_for_platform(is_windows)?;
-    }
-    Ok(())
-}
-
 fn validate_scan_execution_paths(
     execution: ScanExecutionConfig<'_>,
-    is_windows: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    ensure_durable_scan_platform(execution.sinks, is_windows)?;
     validate_runtime_paths(
         execution.state_path,
         &execution.sinks.local_persistence_paths(),
@@ -198,10 +229,7 @@ fn validate_scan_execution_paths(
 pub(super) fn validate_scan_execution(
     execution: ScanExecutionConfig<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    validate_scan_execution_paths(
-        execution,
-        crate::sink::outbox::current_platform_is_windows(),
-    )?;
+    validate_scan_execution_paths(execution)?;
     let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
         execution.rule_pack_paths,
         execution.rule_paths,
@@ -264,11 +292,10 @@ fn run_recorded_scan(
     first_scan: bool,
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut recorder = ScanRecorder::new(config.diagnostics, first_scan);
-    let result = run_scan_for_platform(
+    let result = run_scan_with_recorder(
         config,
         ScanTargets::Full,
         StateSavePolicy::Always,
-        crate::sink::outbox::current_platform_is_windows(),
         &mut recorder,
     );
     recorder.finish(&config, result.is_ok());
@@ -296,23 +323,16 @@ fn run_scan(
     targets: ScanTargets,
     save_policy: StateSavePolicy,
 ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
-    run_scan_for_platform(
-        config,
-        targets,
-        save_policy,
-        crate::sink::outbox::current_platform_is_windows(),
-        &mut ScanRecorder::disabled(),
-    )
+    run_scan_with_recorder(config, targets, save_policy, &mut ScanRecorder::disabled())
 }
 
-fn run_scan_for_platform(
+fn run_scan_with_recorder(
     config: ScanConfig<'_>,
     targets: ScanTargets,
     save_policy: StateSavePolicy,
-    is_windows: bool,
     recorder: &mut ScanRecorder<'_>,
 ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
-    validate_scan_execution_paths(config.execution, is_windows)?;
+    validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
     let (mut sources, targeted, source_discovery, workspace_roots) = match targets {
@@ -554,7 +574,7 @@ fn run_scan_for_platform(
     let op_config = config.execution.operational_alerts;
     let scanner_error_count = detections
         .iter()
-        .filter(|(_, event)| event.event_type == "scanner_error")
+        .filter(|(_, event)| counts_as_scanner_error(event))
         .count() as u64;
     // Durable full scans alert only on the first crossing and stay quiet while
     // the pre-dedup count remains above, including when it rises. History,
@@ -763,13 +783,20 @@ fn run_scan_for_platform(
             }
         };
         if !sink_failures.is_empty() {
+            // Sink names are configuration; endpoints and credentials never
+            // appear here. Names render as in the `sink_failures` summary.
+            let names = sink_failures
+                .iter()
+                .map(|failure| terminal_identifier("sink", &failure.name))
+                .collect::<Vec<_>>()
+                .join(", ");
             if config.execution.sinks.has_canonical_first_write() {
                 eprintln!(
-                    "warning: remote delivery failed (retries exhausted or not applicable); local JSONL retains the event record"
+                    "warning: remote delivery failed for sink(s) {names} (retries exhausted or not applicable); local JSONL retains the event record"
                 );
             } else {
                 eprintln!(
-                    "warning: remote-only delivery failed (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
+                    "warning: remote-only delivery failed for sink(s) {names} (retries exhausted or not applicable); the failed batch is not persisted and is not recoverable for replay"
                 );
             }
         }
@@ -876,6 +903,7 @@ fn run_scan_for_platform(
     if config.history {
         summary["history"] = "all".into();
     }
+    apply_summary_form(&mut summary, config.execution.summary);
     recorder.observe_counts(ScanCounts {
         selected_source_count: source_processing.selected_source_count as u64,
         parsed_record_count: source_processing.parsed_record_count,
@@ -944,6 +972,12 @@ fn session_store_environment_ignored(
     (selected(ClientId::Codex) && set("CODEX_HOME").is_some())
         || (selected(ClientId::OpenCode)
             && set("OPENCODE_DB").is_some_and(|value| value != ":memory:"))
+        || telltale_sources::clients::supported_clients()
+            .iter()
+            .filter(|client| selected(client.id))
+            .flat_map(|client| client.sources)
+            .flat_map(|source| source.relocations)
+            .any(|relocation| set(relocation.variable).is_some())
 }
 
 /// Whether this scan should emit `scanner_error_threshold_exceeded`.

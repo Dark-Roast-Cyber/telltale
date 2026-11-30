@@ -54,6 +54,11 @@ pub mod local_event_feed;
 pub mod provenance;
 pub mod rule_resolution;
 pub mod session_records;
+/// Unstable cross-crate seam for owner-only private storage and
+/// administrator-only trust checks, not a supported embedding API.
+#[cfg(windows)]
+#[doc(hidden)]
+pub mod windows_security;
 
 pub use session_records::{
     DEFAULT_SESSION_RECORD_MAX_BYTES, DEFAULT_SESSION_RECORD_MAX_RECORDS,
@@ -61,7 +66,7 @@ pub use session_records::{
     MAX_SESSION_RECORD_MAX_RECORDS, MAX_SESSION_RECORD_MAX_TOTAL_BYTES,
     MAX_SESSION_RECORD_SOURCE_BYTES, MIN_SESSION_RECORD_BYTES, SESSION_RECORD_CURSOR_CHANGED,
     SessionRecord, SessionRecordContent, SessionRecordKind, SessionRecordOptions,
-    SessionRecordPage, SessionRecordReadError, read_session_records,
+    SessionRecordPage, SessionRecordReadError, SessionRecordText, read_session_records,
 };
 
 pub use hooks_record_feed::{

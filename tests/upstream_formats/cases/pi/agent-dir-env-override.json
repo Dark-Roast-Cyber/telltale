@@ -1,0 +1,27 @@
+{
+  "description": "PI_CODING_AGENT_DIR replaces ~/.pi/agent, so sessions are written to $PI_CODING_AGENT_DIR/sessions/<cwd slug>/<timestamp>_<id>.jsonl; a leading ~ expands to the home directory.",
+  "harness": "pi",
+  "upstream": [
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/config.ts#L630-L636",
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/config.ts#L674-L676",
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/core/session-manager.ts#L590-L595",
+    "https://github.com/earendil-works/pi/blob/b4afdddf44e059c67ccf5097e5317d913521b470/packages/coding-agent/src/utils/paths.ts#L132-L138"
+  ],
+  "status": "supported",
+  "note": "Environment-resolved discovery adds $PI_CODING_AGENT_DIR/sessions to the default ~/.pi/agent/sessions; an explicit --root ignores it. The file reuses a Telltale fixture so only the root differs.",
+  "discover": {
+    "client": "pi",
+    "env": {
+      "PI_CODING_AGENT_DIR": "~/relocated-pi-agent"
+    },
+    "files": {
+      "relocated-pi-agent/sessions/--synthetic-project-a--/2026-04-27T18-00-00-000Z_pi-session-a.jsonl": {
+        "fixture": "tests/fixtures/session_stores/pi/sessions/--synthetic-project-a--/2026-04-27T18-00-00-000Z_pi-session-a.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 1
+  }
+}

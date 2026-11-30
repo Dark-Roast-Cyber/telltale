@@ -385,6 +385,32 @@ fn hook_journals_are_not_transcripts() {
     }
 }
 
+/// Every registered source identity is read through session records: the
+/// file identities by [`cases`], the SQLite stores by the `opencode` and
+/// `openclaw` modules. A new identity needs transcript coverage here.
+#[test]
+fn every_registered_source_identity_has_session_record_coverage() {
+    use std::collections::BTreeSet;
+    let registered: BTreeSet<_> = telltale_sources::clients::supported_clients()
+        .iter()
+        .flat_map(|client| {
+            client
+                .sources
+                .iter()
+                .map(move |source| (client.id, source.id, source.kind))
+        })
+        .collect();
+    let covered: BTreeSet<_> = cases()
+        .iter()
+        .map(|case| (case.client, case.source_id, case.kind))
+        .chain([
+            (ClientId::OpenCode, "opencode.sqlite", SourceKind::Sqlite),
+            (ClientId::OpenClaw, "openclaw.sqlite", SourceKind::Sqlite),
+        ])
+        .collect();
+    assert_eq!(registered, covered);
+}
+
 #[test]
 fn default_options_return_no_content_class() {
     let case = &cases()[0];
@@ -1090,4 +1116,114 @@ mod opencode {
         symlink(&wal, link.with_extension("db-wal")).unwrap();
         assert_eq!(read(&linked, &under_root).err(), Some("non_regular_source"));
     }
+
+    /// A root reached through a linked directory (as macOS `/var` is) is an
+    /// approved alias: the store under it is read.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_store_under_a_linked_root_is_read() {
+        let store = Store::new(SCHEMA);
+        store.user(1, "synthetic prompt");
+        let (_alias, root) = linked_root(&store.source.path);
+        let under_root = {
+            let mut value = options();
+            value.root = Some(root.clone());
+            value
+        };
+        let source = Source {
+            path: root.join("opencode.db"),
+            ..store.source.clone()
+        };
+        let page = read(&source, &under_root).unwrap();
+        assert_eq!(kinds(&page), [SessionRecordKind::UserMessage]);
+    }
+
+    pub(super) fn check_long_record(record: &telltale_core::SessionRecord, label: &str) {
+        assert!(!record.truncated(), "{label}: truncated");
+        assert!(record.text().len() > 8 * 4096, "{label}: whole length");
+        assert!(!record.text().contains(SECRET_TAIL), "{label}: secret");
+        assert!(
+            record
+                .text()
+                .contains("deploy with token [redacted-secret] then"),
+            "{label}: redaction marker in place"
+        );
+        assert!(
+            record.text().ends_with("closing synthetic words"),
+            "{label}: end of text"
+        );
+    }
+
+    /// A full transcript of an OpenCode session: long text whole, and a
+    /// poll after the cursor reads from the cursor's row, not the start.
+    #[test]
+    fn opencode_full_transcript_reads_whole_text_and_resumes_at_the_cursor() {
+        let store = Store::new(SCHEMA);
+        let long = long_text("opencode");
+        store.user(1, &long);
+        store.tool(2);
+        let full = {
+            let mut value = SessionRecordOptions::full_transcript();
+            value.session_id = Some("ses_synthetic".to_owned());
+            value
+        };
+        let page = read(&store.source, &full).unwrap();
+        assert_eq!(
+            kinds(&page),
+            [
+                SessionRecordKind::UserMessage,
+                SessionRecordKind::AssistantMessage,
+                SessionRecordKind::ToolCall
+            ]
+        );
+        check_long_record(&page.records()[0], "opencode");
+        let bounded = read(&store.source, &options()).unwrap();
+        assert!(bounded.records()[0].truncated(), "opencode: bounded cut");
+        assert_eq!(
+            bounded.records()[0].record_key(),
+            page.records()[0].record_key(),
+            "opencode: key independent of the text mode"
+        );
+
+        store.user(3, "synthetic appended");
+        let cursor = {
+            let mut value = full.clone();
+            value.after_ordinal = page.next_after_ordinal();
+            value.after_record_key = page.next_after_record_key().map(str::to_owned);
+            value
+        };
+        let tail = read(&store.source, &cursor).unwrap();
+        let texts: Vec<&str> = tail.records().iter().map(|r| r.text()).collect();
+        assert_eq!(texts, ["synthetic appended"]);
+    }
 }
+
+/// A root that names the directory holding `store` through a directory link,
+/// so a path component above the store is a link.
+#[cfg(all(unix, feature = "opencode-sqlite"))]
+fn linked_root(store: &Path) -> (tempfile::TempDir, PathBuf) {
+    let alias = tempfile::tempdir().unwrap();
+    let root = alias.path().join("linked");
+    std::os::unix::fs::symlink(store.parent().unwrap(), &root).unwrap();
+    (alias, root)
+}
+
+/// Prompt text over several redaction chunks, one long line with JSON-free
+/// punctuation, a planted secret in the middle and closing words after it.
+fn long_text(label: &str) -> String {
+    let words = (0..900)
+        .map(|index| format!("{label} word {index},"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{words} deploy with token {} then {words} closing synthetic words",
+        secret()
+    )
+}
+
+#[path = "session_records/full_transcript.rs"]
+mod full_transcript;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/openclaw.rs"]
+mod openclaw;

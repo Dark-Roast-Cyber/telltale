@@ -7,7 +7,9 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use crate::event::Event;
-use crate::sink::http::{HttpClient, RetryConfig, TlsOptions, chunk_segments};
+use crate::sink::http::{
+    HttpClient, RetryBudget, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments,
+};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
 pub const DEFAULT_ELASTIC_INDEX: &str = "telltale-events";
@@ -78,6 +80,84 @@ impl ElasticBulkSink {
         self.max_batch_bytes = max_batch_bytes;
         Ok(self)
     }
+
+    /// Deliver one bulk chunk. Transport/status retries and resends of
+    /// items that failed with a retryable status draw from one
+    /// `RetryBudget`, so the chunk never makes more than `max_attempts`
+    /// requests in total. A resend contains only the retryable items'
+    /// segments; `_id = event_id` keeps it idempotent.
+    fn emit_chunk(&self, segments: &[Vec<u8>]) -> Result<(), Box<dyn std::error::Error>> {
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if let Some(auth) = &self.auth_header {
+            headers.push(("Authorization", auth));
+        }
+        let mut budget = RetryBudget::new(self.client.retry_config());
+        let mut pending: Vec<&[u8]> = segments.iter().map(Vec::as_slice).collect();
+        let mut rejected = BulkItemErrorSummary::default();
+        loop {
+            let response = self
+                .client
+                .post_with_budget(
+                    &self.bulk_url,
+                    &headers,
+                    "application/x-ndjson",
+                    &join_segments(&pending),
+                    &mut budget,
+                )
+                .map_err(elastic_transport_error)?;
+            let attempts = response.attempts;
+            if !(200..300).contains(&response.status) {
+                return Err(elastic_status_error(response.status, attempts).into());
+            }
+            let failures = bulk_item_failures(&response.body).map_err(|reason| {
+                DeliveryError::new(
+                    DeliveryErrorClass::SinkApplicationRejected,
+                    attempts,
+                    format!("Elasticsearch bulk response is invalid: {reason}"),
+                )
+            })?;
+            let Some(failures) = failures else {
+                return rejected.into_result(attempts);
+            };
+            // Items are positional only when the response accounts for every
+            // request segment; otherwise no failure can be safely resent.
+            let positional = failures.items_len == pending.len();
+            let (retryable, permanent): (Vec<_>, Vec<_>) =
+                failures.failed.into_iter().partition(|item| {
+                    positional
+                        && item.status.is_some_and(|status| {
+                            DeliveryErrorClass::HttpStatus { status }.is_retryable()
+                        })
+                });
+            rejected.record(&permanent, true);
+            if retryable.is_empty() {
+                // `errors: true` without an attributable failed item is still
+                // a rejection rather than a success.
+                rejected.reported_errors = true;
+                return rejected.into_result(attempts);
+            }
+            if !budget.exhausted() {
+                pending = retryable.iter().map(|item| pending[item.index]).collect();
+                continue;
+            }
+            let first_retryable_status = retryable[0].status.unwrap_or_default();
+            rejected.record(&retryable, false);
+            // Any permanent item rejection makes the request a rejection. When
+            // only retryable failures remain, report the first one's status in
+            // response order: deterministic and a status the receiver sent.
+            if !rejected.has_permanent {
+                return Err(DeliveryError::new(
+                    DeliveryErrorClass::HttpStatus {
+                        status: first_retryable_status,
+                    },
+                    attempts,
+                    rejected.describe(),
+                )
+                .into());
+            }
+            return rejected.into_result(attempts);
+        }
+    }
 }
 
 impl EventSink for ElasticBulkSink {
@@ -97,19 +177,8 @@ impl EventSink for ElasticBulkSink {
             segment.extend_from_slice(&event_bytes);
             segments.push(segment);
         }
-        let mut headers: Vec<(&str, &str)> = Vec::new();
-        if let Some(auth) = &self.auth_header {
-            headers.push(("Authorization", auth));
-        }
-        for chunk in chunk_segments(&segments, self.max_batch_bytes) {
-            let response = self
-                .client
-                .post(&self.bulk_url, &headers, "application/x-ndjson", &chunk)
-                .map_err(elastic_transport_error)?;
-            if !(200..300).contains(&response.status) {
-                return Err(elastic_status_error(response.status, response.attempts).into());
-            }
-            validate_bulk_response(&response.body, response.attempts)?;
+        for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
+            self.emit_chunk(&segments[range])?;
         }
         Ok(())
     }
@@ -164,40 +233,6 @@ fn redirects_are_releasable_not_poison() {
             DeliveryErrorClass::SinkResponseBlocked
         );
     }
-}
-
-fn validate_bulk_response(body: &str, attempts: u32) -> Result<(), Box<dyn std::error::Error>> {
-    // The bulk API returns 200 even when individual items failed, but every
-    // successful response must still carry a valid `errors` flag.
-    let item_errors = bulk_item_errors(body).map_err(|reason| {
-        Box::new(DeliveryError::new(
-            DeliveryErrorClass::SinkApplicationRejected,
-            attempts,
-            format!("Elasticsearch bulk response is invalid: {reason}"),
-        )) as Box<dyn std::error::Error>
-    })?;
-    if let Some(item_errors) = item_errors {
-        let statuses = item_errors
-            .statuses
-            .iter()
-            .map(u16::to_string)
-            .collect::<Vec<_>>();
-        let detail = if statuses.is_empty() {
-            "no parseable item statuses".to_string()
-        } else {
-            format!("status codes: {}", statuses.join(", "))
-        };
-        return Err(DeliveryError::new(
-            DeliveryErrorClass::SinkApplicationRejected,
-            attempts,
-            format!(
-                "Elasticsearch bulk response reported {} failed item(s); {detail}",
-                item_errors.failed_count
-            ),
-        )
-        .into());
-    }
-    Ok(())
 }
 
 fn validate_durable_bulk_response(
@@ -323,10 +358,65 @@ pub fn elastic_bulk_action_json(index: &str, event_id: Option<&str>) -> serde_js
     serde_json::json!({ "index": metadata })
 }
 
+/// Failed items of one bulk response, by position in its `items` array.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct BulkItemFailures {
+    items_len: usize,
+    failed: Vec<FailedBulkItem>,
+}
+
 #[derive(Debug, Eq, PartialEq)]
+struct FailedBulkItem {
+    index: usize,
+    status: Option<u16>,
+}
+
+/// Item failures accumulated across one chunk's requests. Diagnostics keep
+/// counts and statuses only, never endpoint-controlled reasons.
+#[derive(Debug, Default)]
 struct BulkItemErrorSummary {
     failed_count: usize,
     statuses: BTreeSet<u16>,
+    has_permanent: bool,
+    reported_errors: bool,
+}
+
+impl BulkItemErrorSummary {
+    fn record(&mut self, items: &[FailedBulkItem], permanent: bool) {
+        if items.is_empty() {
+            return;
+        }
+        self.reported_errors = true;
+        self.has_permanent |= permanent;
+        self.failed_count += items.len();
+        self.statuses
+            .extend(items.iter().filter_map(|item| item.status));
+    }
+
+    fn describe(&self) -> String {
+        let detail = if self.statuses.is_empty() {
+            "no parseable item statuses".to_string()
+        } else {
+            let statuses = self.statuses.iter().map(u16::to_string).collect::<Vec<_>>();
+            format!("status codes: {}", statuses.join(", "))
+        };
+        format!(
+            "Elasticsearch bulk response reported {} failed item(s); {detail}",
+            self.failed_count
+        )
+    }
+
+    fn into_result(self, attempts: u32) -> Result<(), Box<dyn std::error::Error>> {
+        if !self.reported_errors {
+            return Ok(());
+        }
+        Err(DeliveryError::new(
+            DeliveryErrorClass::SinkApplicationRejected,
+            attempts,
+            self.describe(),
+        )
+        .into())
+    }
 }
 
 fn parse_bulk_response(body: &str) -> Result<(serde_json::Value, bool), &'static str> {
@@ -339,35 +429,34 @@ fn parse_bulk_response(body: &str) -> Result<(serde_json::Value, bool), &'static
     Ok((parsed, errors))
 }
 
-/// Summarize legacy best-effort failures without endpoint-controlled reasons.
-fn bulk_item_errors(body: &str) -> Result<Option<BulkItemErrorSummary>, &'static str> {
+/// Locate failed items in a best-effort bulk response. `None` means the
+/// response reported no errors.
+fn bulk_item_failures(body: &str) -> Result<Option<BulkItemFailures>, &'static str> {
     let (parsed, errors) = parse_bulk_response(body)?;
     if !errors {
         return Ok(None);
     }
-    let mut failed_count = 0_usize;
-    let mut statuses = BTreeSet::new();
-    if let Some(items) = parsed.get("items").and_then(|value| value.as_array()) {
-        for item in items {
-            let Some(action) = item.as_object().and_then(|map| map.values().next()) else {
-                continue;
-            };
-            let Some(_) = action.get("error") else {
-                continue;
-            };
-            failed_count += 1;
-            if let Some(status) = action
+    let items = parsed
+        .get("items")
+        .and_then(|value| value.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let failed = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let action = item.as_object()?.values().next()?;
+            action.get("error")?;
+            let status = action
                 .get("status")
                 .and_then(|value| value.as_u64())
-                .and_then(|status| u16::try_from(status).ok())
-            {
-                statuses.insert(status);
-            }
-        }
-    }
-    Ok(Some(BulkItemErrorSummary {
-        failed_count,
-        statuses,
+                .and_then(|status| u16::try_from(status).ok());
+            Some(FailedBulkItem { index, status })
+        })
+        .collect();
+    Ok(Some(BulkItemFailures {
+        items_len: items.len(),
+        failed,
     }))
 }
 

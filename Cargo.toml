@@ -20,7 +20,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.7.5"
+version = "0.8.0-rc.1"
 edition = "2024"
 # Embedding crates only; the CLI and tests build with rust-toolchain.toml.
 rust-version = "1.89"
@@ -46,13 +46,13 @@ hex = "0.4.3"
 time = { version = "0.3.47", features = ["formatting", "macros", "parsing"] }
 unicode-normalization = "0.1"
 uuid = { version = "1.11", features = ["v4"] }
-telltale-schema = { path = "crates/telltale-schema", version = "=0.7.5" }
-telltale-inference = { path = "crates/telltale-inference", version = "=0.7.5" }
-telltale-rules = { path = "crates/telltale-rules", version = "=0.7.5" }
-telltale-discover = { path = "crates/telltale-discover", version = "=0.7.5" }
-telltale-sources = { path = "crates/telltale-sources", version = "=0.7.5" }
-telltale-detect = { path = "crates/telltale-detect", version = "=0.7.5" }
-telltale-core = { path = "crates/telltale", version = "=0.7.5", default-features = false }
+telltale-schema = { path = "crates/telltale-schema", version = "=0.8.0-rc.1" }
+telltale-inference = { path = "crates/telltale-inference", version = "=0.8.0-rc.1" }
+telltale-rules = { path = "crates/telltale-rules", version = "=0.8.0-rc.1" }
+telltale-discover = { path = "crates/telltale-discover", version = "=0.8.0-rc.1" }
+telltale-sources = { path = "crates/telltale-sources", version = "=0.8.0-rc.1" }
+telltale-detect = { path = "crates/telltale-detect", version = "=0.8.0-rc.1" }
+telltale-core = { path = "crates/telltale", version = "=0.8.0-rc.1", default-features = false }
 
 [package]
 name = "telltale-cli"
@@ -128,6 +128,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_Shell",

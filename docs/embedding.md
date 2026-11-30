@@ -23,14 +23,17 @@ fleet wire/IPC and version migration, host identity, promotion thresholds,
 incident grouping, storage, rendering, inference, catalog publication, and pin
 refresh. Returning a finding is not durable delivery.
 
-### 0.7 surface classification
+### Surface classification
+
+This table classifies the surface on Git `main`, the 0.8 line. Published
+v0.7.5 has a smaller surface; see [What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [migration guide](migrations/0.7.0.md). |
-| Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept for 0.7; new integrations use detailed scans and `collect_mcp_inventory`. |
+| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides. |
+| Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
 | Unstable | `investigation`, `assignment` (`protected-assignment`), `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares) | Usable, but may change or be removed with notice. |
-| Not an API | `canonical_runtime`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
+| Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 | Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
 | Unstable | `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
 
@@ -70,14 +73,38 @@ Empty separator lines advance the cursor without a rejection. Records files
 must be regular files with at most one hard link; both writer and feed refuse
 multiply linked files.
 
-### Qualification status
+### What published 0.7.5 has
 
-Published `v0.7.0-rc.2` implements the pre-v2 facade, not this whole contract.
-OpenCode v2 resume, cut-window tokens, and quarantine described here are
-later than RC2. Neither published RC1 nor RC2 qualifies this tree. RC2 is not a
-stable API freeze or a fully qualified release (clean-host gates are pending).
-A passing host test of a Git pin is integration evidence, not release
-qualification.
+Published v0.7.5, the current stable release, has the 0.7 facade: detailed
+scans and resume tokens, `SourceScan` without `bounded_units()` or
+`action_records_v2()`, `ActionFinding` without `destination_facts()`,
+`ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
+compatibility and unstable entries above except `rule_resolution`. Its Rust
+API names a rule compile error `RuleV1CompileError`.
+
+New on `main` for 0.8, and not in any published release:
+
+- `SourceScan::bounded_units()`, `SourceScan::action_records_v2()`,
+  `ActionRecordV2`, and `ActionFinding::destination_facts()` with
+  `DestinationFacts`.
+- Session records: `Pipeline::read_session_records` and the
+  `session_records` module, including full transcripts.
+- Rule catalog v2 (`RuleCatalogV2`, which replaces `RuleCatalogV1`),
+  `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`,
+  `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, and
+  `PipelineBuilder::skip_unknown_override_rules` with
+  `Pipeline::skipped_overrides`.
+- The default `hooks` feature (`telltale_core::hooks`), Hooks record readback
+  (`HooksRecordV1`) and the unstable `HooksRecordFeed`, and the unstable
+  `rule_resolution` module.
+- The `telltale-discover` crate.
+
+The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes.
+Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
+their records are historical (see the [changelog](../CHANGELOG.md) and the
+[v0.7.3 native verification record](release-verification-v0.7.3.md)). This
+contract is not a stable API freeze. A passing host test of a Git pin is
+integration evidence, not release qualification.
 
 ## Getting the crate
 
@@ -796,21 +823,23 @@ time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
 `truncated`, `imported`, and `record_key`.
 
-`SessionRecordOptions` and `SessionRecordContent` are `#[non_exhaustive]`:
-start from `SessionRecordOptions::default()` and
+`SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
+`#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
+`SessionRecordOptions::full_transcript()`, and
 `SessionRecordContent::default()`, `transcript_without_results()`, or `all()`,
 then set fields.
 
 | Option | Default | Accepted |
 | --- | --- | --- |
 | `content` | every class off | `transcript_without_results()` (user, assistant, tool calls) or `all()`; tool results are their own switch |
+| `text` | `Bounded` | `Bounded` (cut to `max_record_bytes`) or `Full` (the whole text; see [full transcripts](#full-transcripts)) |
 | `max_records` | 256 | 1..=4,096 |
-| `max_record_bytes` | 4,096 | 64..=4,096 |
-| `max_total_bytes` | 256 KiB | `max_record_bytes`..=4 MiB |
+| `max_record_bytes` | 4,096 | 64..=4,096; validated in both modes, applied only with `Bounded` |
+| `max_total_bytes` | 256 KiB | `max_record_bytes`..=4 MiB; a page always holds its first record |
 | `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
-| `session_id` | none | raw or terminal form; required for `opencode.sqlite` |
+| `session_id` | none | raw or terminal form; required for `opencode.sqlite` and `openclaw.sqlite` |
 | `root` | none | the approved discovery root of the source |
 
 Out-of-range options fail as `InvalidOptions` before any source I/O.
@@ -820,17 +849,19 @@ after the cursor. When it is true, continue with `after_ordinal =
 next_after_ordinal()` and `after_record_key = next_after_record_key()`.
 Ordinals increase in store order, are not dense, and stay the same while the
 store only grows at its end. For a JSONL or log source an ordinal is the
-record's index among the source's readable records; for `opencode.sqlite` it
-is built from the row's `seq`. With `after_record_key`, the read fails as
+record's index among the source's readable records; for `opencode.sqlite` and
+`openclaw.sqlite` it is built from the row's `seq`, so a row left unread
+(counted in `quarantined_units()`) moves no other record's ordinal. With
+`after_record_key`, the read fails as
 `session_record_cursor_changed` unless the record at that ordinal still has
 that key, which reports a store that was truncated, replaced, or rewritten at
 the cursor. The key covers that one record. A change before the cursor that
-leaves an equal record at the cursor's ordinal, and an `opencode.sqlite` row
-added with a lower `seq`, are not detected, and continuing does not return
-what they added. Without a key nothing is checked. A caller that reads a store
-something else may rewrite starts again from the beginning. One page of
-`opencode.sqlite` is read in windows, each in its own read transaction, so a
-page is not one snapshot of a store that changes during the read.
+leaves an equal record at the cursor's ordinal, and a store row added with a
+lower `seq`, are not detected, and continuing does not return what they added.
+Without a key nothing is checked. A caller that reads a store something else
+may rewrite starts again from the beginning. One page of a store read per
+session is read in windows, each in its own read transaction, so a page is not
+one snapshot of a store that changes during the read.
 
 A read stops when it has used `max_source_bytes`, or after 4,096 windows of a
 windowed store. If it found no matching record by then, it returns an empty
@@ -846,20 +877,24 @@ and `copilot.process_log` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
 reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
-is read one session at a time, oldest first by the store's per-session `seq`,
-in windows of 256 rows or 32 MiB. Without `session_id` it fails as
-`transcript_session_required`; if the session's rows lack a distinct
-non-negative integer `seq`, or the store has the legacy schema, it fails as
-`transcript_order_unavailable`. Hook journals are not transcripts
+and `openclaw.sqlite` are read one session at a time, oldest first by the
+store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
+`session_id` they fail as `transcript_session_required`; if the session's rows
+lack a distinct non-negative integer `seq`, or an OpenCode store has the
+legacy schema, the read fails as `transcript_order_unavailable`. An
+`openclaw.sqlite` row stored zstd-compressed, or larger than 8 MiB, is not
+read and counts in `quarantined_units()`. Hook journals are not transcripts
 (`unsupported_source_identity`).
 
 **Opening.** With `root`, the source is opened under the root's trust anchors
 as bounded discovery does, and a link fails as `non_regular_source`. For
-`opencode.sqlite`, the store and its `-wal`, `-shm`, and `-journal` files are
-checked that way, then SQLite opens the store by name without following a
-link at the final component. A file that is not a link and replaces one of
-them between the check and the open is not refused, and a FIFO put there can
-block the read. SQLite reads a store in WAL mode through its `-wal` and `-shm`
+`opencode.sqlite` and `openclaw.sqlite`, the store and its `-wal`, `-shm`, and
+`-journal` files are checked that way. SQLite then opens the store by name
+without following a link in any component: the root is resolved, so aliases
+at or above it (such as macOS `/var`) are accepted, and the part below it is
+kept as given, so a link that appears there after the check is refused. A file that is
+not a link and replaces one of them between the check and the open is not
+refused, and a FIFO put there can block the read. SQLite reads a store in WAL mode through its `-wal` and `-shm`
 files and may create or refresh them in the store's directory, as a scan of
 the store does. A source outside `root` is opened without following a link
 anywhere in its path. Without `root`, the path is resolved once and then
@@ -895,12 +930,82 @@ key.
 `SessionRecordReadError` carries a closed code only, never a path or session
 content.
 
+### Full transcripts
+
+`SessionRecordOptions::full_transcript()` reads user and assistant messages
+and tool calls, without tool results, each with its whole redacted text
+(`text = SessionRecordText::Full`). It is a mode of the same reader: order,
+ordinals, `record_key`, cursors, paging and failures are as described above,
+so a cursor taken in either mode resumes the other. Set
+`content.tool_results` to add results (including command output a harness
+stores as a user record) and `content.user_messages = false` to leave prompts
+out. A message whose text is only whitespace is not a record in either mode;
+a tool call or result with a tool name is one even without text.
+
+```rust
+let mut options = SessionRecordOptions::full_transcript();
+options.root = Some(discovery_root);
+loop {
+    let page = pipeline.read_session_records(&source, &options)?;
+    for record in page.records() {
+        ship(record.ordinal(), record.kind(), record.text(), record.truncated());
+    }
+    if !page.has_more() {
+        break; // poll again later from the same cursor
+    }
+    options.after_ordinal = page.next_after_ordinal();
+    options.after_record_key = page.next_after_record_key().map(str::to_owned);
+}
+```
+
+Text goes through the same evidence redaction, with line breaks kept and
+other whitespace runs in a line collapsed to one space, in pieces of one
+sanitizer call each, and is never cut to a size. A piece ends at a line
+break, or inside a line longer than one piece at a run of spaces, only where
+cutting can be shown to change nothing: never inside an assignment (an
+authorization value runs to the end of its line, a quoted value or key to
+its quote), after an open path separator, before an escape, or after a word
+a pattern continues across whitespace. These rules are conservative, and a
+bounded number of boundaries is tried per piece. Where no boundary can be
+shown safe within the piece, as in an unbroken run longer than 4 KiB, the
+rest of the record is withheld, the text ends in `[truncated]`, and
+`truncated()` is true. As a second check, every two adjacent pieces are
+redacted again together; where that differs from the pieces, the text is
+withheld from the first of them on. Text past 256 KiB is withheld the same
+way.
+
+Redaction time grows with the square of each unbroken run of word
+characters: ordinary text redacts in well under a second per 256 KiB, but a
+record of many runs of thousands of characters (encoded data, minified code)
+can take tens of seconds. Read such sources off any latency-sensitive path.
+
+`max_record_bytes` does not apply. A record larger than `max_total_bytes` is
+returned alone on its page, so a page can exceed the page budget by one
+record; memory follows the largest record, as it follows the source for a
+JSONL read.
+
+`truncated()` is also true when the source read itself left part of a value
+out: a tool argument or result over a bound of that client's source read is
+replaced before redaction. A tool argument string over 4 KiB is kept whole
+only where the client's tool table declares it as authored text (the shell
+command of `claude.projects` and `pi.sessions`); in `codex.*`,
+`openclaw.agents`, `qwen.projects` and `copilot.process_log` it is replaced
+and the call is marked. A message or tool result over 64 KiB of text is not
+returned at all; it is counted in `quarantined_units()`.
+
+Each read of a JSONL or log source parses it whole, as above; a cursor only
+decides which records are returned and redacted. Polling an unchanged or
+growing JSONL source therefore costs one parse of the source per page, and a
+source over `max_source_bytes` (128 MiB at most) fails as
+`source_limit_exceeded`. An `opencode.sqlite` read starts at the cursor's row.
+
 **Accepted limits.**
 
 - The SQLite files are checked before SQLite opens them by name; a link
   swapped in between those steps is only refused at the final component.
-- Long text is redacted in line-aligned chunks. Where a cut could split a
-  value, the text around the cut is withheld and the record is `truncated`.
+- Long text is redacted in chunks: at line breaks with `Bounded`, and also at
+  spaces inside a long line with `Full`. Where a cut could split a value, the
+  text from the cut on is withheld and the record is `truncated`.
 - `has_more()` can be true for a windowed store when the rest of the session
   holds no matching record.
 - An OpenCode session named by its hashed terminal form is found by scanning
