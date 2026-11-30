@@ -11,10 +11,10 @@ format.
   See the [migration guide](migrations/0.7.0.md) before upgrading from 0.6.x, and
   the 0.7.1, 0.7.2, 0.7.3, 0.7.4 and 0.7.5 changelog entries before upgrading from 0.7.0. The 0.8 line
   replaces Rule v1 with Rule v2; see the [0.8.0 migration guide](migrations/0.8.0.md).
-- `0.8.0` is in release candidates. `v0.8.0-rc.1` is the published
-  prerelease; the workspace is prepared at `0.8.0-rc.2`, which is unpublished
-  source preparation. Stable `v0.8.0` requires separate qualification and a
-  reviewed stable-version promotion.
+- The workspace is prepared at stable `0.8.0`, which is not yet tagged or
+  published; `v0.7.5` remains the current stable until it is. The 0.8
+  candidates were `v0.8.0-rc.1` and `v0.8.0-rc.2`. Stable `v0.8.0` still
+  requires its own exact-source qualification.
 - The final 0.7.0 prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
   [GitHub Release](https://github.com/Dark-Roast-Cyber/telltale/releases)
@@ -201,7 +201,7 @@ availability immediately before publication, then publish in the gate's order,
 waiting after each until it resolves from the index without a local patch.
 After all seven are available, remove every local `patch.crates-io` override and
 confirm the clean consumers and CLI installation using only pinned
-`=0.8.0-rc.2` registry dependencies while that remains the workspace package
+`=0.8.0` registry dependencies while that remains the workspace package
 version. Advance that pin with each reviewed lockstep package version. Do not
 declare publication complete before those unpatched checks pass, and do not
 publish credentials or local release state.
