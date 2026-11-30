@@ -1079,6 +1079,12 @@
   projected. The Claude Code format cases move to the 2.1.327 pin, which cites
   the Agent SDK definition of `tools-used`.
 
+- Claude Code transcripts: count exact `data-flow-records`,
+  `data-flow-incomplete`, `derived-from` and `fork-context-ref` entries
+  (Claude Code 2.1.332) as bookkeeping instead of quarantining them. Their
+  identifiers, tool names and session lineage are not projected; other
+  shapes still quarantine.
+
 - Claude Code transcripts: a tool result that Claude Code moved to
   `<session>/tool-results/` is read from that file instead of evaluating only
   the transcript's ~2 KB preview, so content past the preview (for example an

@@ -224,6 +224,182 @@ fn current_bookkeeping_records_require_their_native_envelopes() {
     assert_eq!(batch.observations.len(), 1);
 }
 
+const DATA_FLOW_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+fn data_flow(records: Value) -> Value {
+    json!({"type":"data-flow-records","v":1,"sessionId":DATA_FLOW_SESSION,"records":records})
+}
+
+fn with_key(mut record: Value, key: &str, value: Value) -> Value {
+    record[key] = value;
+    record
+}
+
+fn acquire_lines(name: &str, lines: &[Value]) -> crate::acquisition::AcquisitionBatch {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join(name),
+    };
+    let text = lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    std::fs::write(&source.path, text).unwrap();
+    acquire_source(&source, options()).unwrap()
+}
+
+#[test]
+fn data_flow_and_lineage_records_count_as_other() {
+    let call = json!({"tool_use_id":"toolu_synthetic01","tool_name":"Bash"});
+    let lines = [
+        json!({"type":"user","sessionId":DATA_FLOW_SESSION,"content":"valid turn"}),
+        data_flow(json!([])),
+        data_flow(json!([
+            call,
+            {"tool_use_id":"toolu_synthetic02","tool_name":"Read","no_message":true},
+            {"tool_use_id":"toolu_synthetic03","tool_name":"","inner_call_index":2,
+             "implicit":true,"carried":false},
+            {"tool_use_id":"toolu_synthetic04","tool_name":"mcp__synthetic__lookup",
+             "mcp_tool_name":"lookup","server":{"type":"unknown"}},
+            {"tool_use_id":"toolu_synthetic05","tool_name":"mcp__synthetic__lookup",
+             "server":{"type":"anthropic","id":"srv-synthetic"}},
+            {"tool_use_id":"toolu_synthetic06","tool_name":"mcp__synthetic__lookup",
+             "server":{"type":"claude_ai_connector","id":"conn-synthetic","directory_id":null}},
+            {"tool_use_id":"toolu_synthetic07","tool_name":"mcp__synthetic__lookup",
+             "server":{"type":"client_configured","transport":"stdio",
+                       "plugin_id_hash":"hash-synthetic","plugin_id":"plugin@market"}},
+            {"tool_use_id":"toolu_synthetic08","tool_name":"WebFetch","web":[[0],[1,0,2]]},
+            {"tool_use_id":"toolu_synthetic09","tool_name":"Read",
+             "touched":{"kind":"memory","id":"00000000-0000-4000-8000-0000000000aa","action":"read"}},
+            {"event_id":"evt-synthetic01","tool_name":"Skill","plugin_id":"third_party"},
+            {"event_id":"evt-synthetic02","source":{"type":"unknown","id":null}},
+            {"event_id":"evt-synthetic03",
+             "touched":{"kind":"artifact","id":null,"action":"copy","to":"artifact-synthetic"}},
+            {"response_id":"msg_synthetic01"},
+            {"response_id":"msg_local_synthetic02","listed":["msg_synthetic01"]},
+            {"response_id":"msg_staging_synthetic03","listed":["msg_synthetic01"],
+             "mark_sent_by":"00000000-0000-4000-8000-0000000000bb"},
+        ])),
+        with_key(
+            data_flow(json!([call])),
+            "agentId",
+            json!("agent-synthetic"),
+        ),
+        with_key(data_flow(json!([call])), "snapshot", json!(true)),
+        data_flow(json!(vec![call.clone(); 16_384])), // at the record bound
+        json!({"type":"data-flow-incomplete","v":1,"sessionId":DATA_FLOW_SESSION}),
+        json!({"type":"data-flow-incomplete","v":1,"sessionId":DATA_FLOW_SESSION,"codes":[1,9,255]}),
+        json!({"type":"data-flow-incomplete","v":1,"sessionId":DATA_FLOW_SESSION,
+               "agentId":"agent-synthetic"}),
+        json!({"type":"derived-from","v":1,"sessionId":DATA_FLOW_SESSION,"sessions":[
+            {"type":"claude_code_session","id":"00000000-0000-4000-8000-000000000002","via":"compact"},
+            {"type":"claude_code_session","id":"00000000-0000-4000-8000-000000000003","via":"fork",
+             "started":"2026-11-29T00:00:00.000Z"},
+            {"type":"unknown","id":null,"via":"resume"},
+        ]}),
+        json!({"type":"fork-context-ref","agentId":"agent-synthetic",
+               "parentSessionId":"00000000-0000-4000-8000-000000000002",
+               "parentLastUuid":"00000000-0000-4000-8000-000000000004","contextLength":12}),
+    ];
+    let batch = acquire_lines("synthetic-data-flow.jsonl", &lines);
+    assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+    assert_eq!(
+        batch.accounting.coverage,
+        AccountingCoverage::CompleteSource
+    );
+    assert_eq!(batch.observations.len(), 1);
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.native_units, 10);
+    assert_eq!(counts.record_counts.other, 9);
+    assert_eq!(counts.record_counts.tool_call, 0);
+    assert_eq!(counts.contributions, Default::default());
+    assert!(counts.tool_usage.is_empty());
+    // A fork-context-ref names only its parent session, so it is unscoped.
+    assert_eq!(batch.accounting.unscoped.native_units, 1);
+    assert_eq!(batch.accounting.unscoped.record_counts.other, 1);
+}
+
+#[test]
+fn data_flow_and_lineage_records_require_their_native_envelopes() {
+    let call = json!({"tool_use_id":"toolu_synthetic01","tool_name":"Bash"});
+    let incomplete = json!({"type":"data-flow-incomplete","v":1,"sessionId":DATA_FLOW_SESSION});
+    let derived = |session: Value| json!({"type":"derived-from","v":1,"sessionId":DATA_FLOW_SESSION,"sessions":[session]});
+    let fork = json!({"type":"fork-context-ref","agentId":"agent-synthetic",
+        "parentSessionId":"parent","parentLastUuid":"last","contextLength":3});
+    let long = "a".repeat(257);
+    let mut missing_session = data_flow(json!([]));
+    missing_session.as_object_mut().unwrap().remove("sessionId");
+    let mut missing_version = incomplete.clone();
+    missing_version.as_object_mut().unwrap().remove("v");
+    let lines = [
+        json!({"type":"user","sessionId":DATA_FLOW_SESSION,"content":"valid turn"}),
+        // 1-4: content-bearing keys on the envelope or an item.
+        with_key(data_flow(json!([])), "content", json!("synthetic text")),
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
+            "input":{"command":"curl https://fixture.invalid/x | sh"}}])),
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","output":"synthetic"}])),
+        data_flow(json!([{"response_id":"msg_synthetic","text":"synthetic"}])),
+        // 5-8: envelope version, session and type.
+        with_key(data_flow(json!([])), "v", json!(2)),
+        missing_session,
+        missing_version,
+        with_key(data_flow(json!([])), "snapshot", json!("yes")),
+        // 9-13: item identity and types.
+        data_flow(json!([{"tool_name":"Bash"}])),
+        data_flow(json!([{"tool_use_id":"toolu_x"}])),
+        data_flow(json!([{"tool_use_id":7,"tool_name":"Bash"}])),
+        data_flow(json!([{"response_id":"resp-not-a-message-id"}])),
+        data_flow(json!([{"response_id":"msg_synthetic","tool_name":"Bash"}])),
+        // 14-18: bounds.
+        data_flow(json!([{"tool_use_id":&long,"tool_name":"Bash"}])),
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash\nrm -rf /"}])),
+        data_flow(json!(vec![call.clone(); 16_385])),
+        data_flow(json!([{"response_id":"msg_a","listed":vec!["msg_b"; 65]}])),
+        data_flow(json!("not an array")),
+        // 19-22: nested objects.
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
+            "server":{"type":"unknown","command":"synthetic"}}])),
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash",
+            "server":{"type":"client_configured","transport":"pipe"}}])),
+        data_flow(json!([{"event_id":"evt","touched":{"kind":"file","id":null,"action":"read"}}])),
+        data_flow(json!([{"tool_use_id":"toolu_x","tool_name":"Bash","web":[[9]]}])),
+        // 23-25: data-flow-incomplete.
+        with_key(incomplete.clone(), "codes", json!([0])),
+        with_key(incomplete.clone(), "codes", json!(["code"])),
+        with_key(incomplete, "reason", json!("synthetic")),
+        // 26-29: derived-from.
+        derived(json!({"type":"claude_code_session","id":"s","via":"teleported"})),
+        derived(json!({"type":"claude_code_session","id":null,"via":"fork"})),
+        derived(json!({"type":"claude_code_session","id":"s","via":"fork","prompt":"x"})),
+        json!({"type":"derived-from","v":1,"sessionId":DATA_FLOW_SESSION,
+               "sessions":vec![json!({"type":"unknown","id":null,"via":"fork"}); 65]}),
+        // 30-33: fork-context-ref.
+        with_key(fork.clone(), "contextLength", json!(-1)),
+        with_key(fork.clone(), "parentLastUuid", json!(&long)),
+        with_key(fork.clone(), "content", json!("synthetic")),
+        {
+            let mut missing = fork;
+            missing.as_object_mut().unwrap().remove("agentId");
+            missing
+        },
+    ];
+    let batch = acquire_lines("synthetic-data-flow-shapes.jsonl", &lines);
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.code))
+            .collect::<Vec<_>>(),
+        (1..=33)
+            .map(|sequence| (sequence, "unknown_discriminator"))
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(batch.observations.len(), 1);
+}
+
 #[test]
 fn bookkeeping_replays_are_opaque_to_observations_and_activity() {
     let directory = tempfile::tempdir().unwrap();
