@@ -149,6 +149,26 @@ fn pair_peers_report_this_uid() {
     assert_eq!(peer_uid(&a), Some(crate::hooks::config::current_uid()));
 }
 
+/// Refused on accepting and closed before the request was sent: the peer
+/// check and the failed write both come after the close, and the refusal is
+/// still what the client reports.
+#[test]
+fn a_refusal_from_an_evaluator_that_closed_first_is_reported() {
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    write_frame(&mut server, b"{\"v\":2,\"status\":\"busy\"}").unwrap();
+    drop(server);
+    assert_eq!(
+        exchange(
+            &mut client,
+            Harness::ClaudeCode,
+            "fp",
+            b"{}",
+            Duration::from_secs(1)
+        ),
+        ClientOutcome::NotDelivered("evaluator_busy")
+    );
+}
+
 /// The client's reading of each refusal: nothing recorded, so evaluate
 /// in-process; and an evaluator that read the request and hung up may have
 /// recorded it.
