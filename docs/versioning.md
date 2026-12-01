@@ -7,15 +7,12 @@ format.
 
 ## Current Series
 
-- `v0.7.5` is the current stable GitHub Release; `v0.7.4` is the previous stable.
-  See the [migration guide](migrations/0.7.0.md) before upgrading from 0.6.x, and
-  the 0.7.1, 0.7.2, 0.7.3, 0.7.4 and 0.7.5 changelog entries before upgrading from 0.7.0. The 0.8 line
-  replaces Rule v1 with Rule v2; see the [0.8.0 migration guide](migrations/0.8.0.md).
-- The workspace is prepared at stable `0.8.0`, which is not yet tagged or
-  published; `v0.7.5` remains the current stable until it is. The 0.8
-  candidates were `v0.8.0-rc.1` and `v0.8.0-rc.2`. Stable `v0.8.0` still
-  requires its own exact-source qualification.
-- The final 0.7.0 prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
+- `v0.8.0` is the current stable GitHub Release; `v0.7.5` is the previous stable.
+  The 0.8 line replaces Rule v1 with Rule v2; see the
+  [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from 0.7.x, and
+  the [0.7 migration guide](migrations/0.7.0.md) before upgrading from 0.6.x.
+- The 0.8 candidates were `v0.8.0-rc.1` and `v0.8.0-rc.2`; the final 0.7.0
+  prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
   [GitHub Release](https://github.com/Dark-Roast-Cyber/telltale/releases)
   and the release qualification issue. Candidate evidence does not replace
