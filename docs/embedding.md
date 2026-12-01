@@ -25,8 +25,9 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This table classifies the surface on Git `main`, the 0.8 line. Published
-v0.7.5 has a smaller surface; see [What published 0.7.5 has](#what-published-075-has).
+This table classifies the surface on Git `main`, the 0.8 line, published as
+v0.8.0. The previous stable, v0.7.5, has a smaller surface; see
+[What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
@@ -75,7 +76,7 @@ multiply linked files.
 
 ### What published 0.7.5 has
 
-Published v0.7.5, the current stable release, has the 0.7 facade: detailed
+Published v0.7.5, the previous stable release, has the 0.7 facade: detailed
 scans and resume tokens, `SourceScan` without `bounded_units()` or
 `action_records_v2()`, `ActionFinding` without `destination_facts()`,
 `ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
