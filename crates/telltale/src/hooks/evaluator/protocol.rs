@@ -224,7 +224,8 @@ pub(super) fn exchange(
         return ClientOutcome::NotDelivered("evaluator_request_encoding");
     };
     if write_frame_by(stream, &bytes, deadline).is_err() {
-        return ClientOutcome::NotDelivered("evaluator_write_failed");
+        return refused_unread(stream, deadline)
+            .unwrap_or(ClientOutcome::NotDelivered("evaluator_write_failed"));
     }
     let reply = match read_frame_by(stream, deadline) {
         Ok(reply) => reply,
@@ -245,3 +246,25 @@ pub(super) fn exchange(
         Err(_) => ClientOutcome::DeliveredNoAnswer("evaluator_protocol_error"),
     }
 }
+
+/// Why an evaluator that never read the request refused it. It sends `busy`
+/// or `fingerprint_mismatch` on accepting a connection and closes without
+/// reading, so a request written after that close fails while the refusal is
+/// still there to read. Nothing was delivered whatever arrives: any other
+/// reply, or none within the time a refusal may take, is `None`.
+fn refused_unread(stream: &mut impl Channel, deadline: Instant) -> Option<ClientOutcome> {
+    let by = deadline.min(Instant::now() + REFUSAL_WRITE_DEADLINE);
+    let reply = read_frame_by(stream, by).ok()?;
+    let response = serde_json::from_slice::<Response>(&reply).ok()?;
+    if response.v != PROTOCOL_VERSION {
+        return None;
+    }
+    match response.status.as_str() {
+        "busy" => Some(ClientOutcome::NotDelivered("evaluator_busy")),
+        "fingerprint_mismatch" => Some(ClientOutcome::NotDelivered("evaluator_config_mismatch")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;
