@@ -32,7 +32,26 @@ impl Channel for ClosedAfter {
     }
 }
 
-fn ask(stream: &mut ClosedAfter) -> ClientOutcome {
+/// An evaluator that took nothing and says nothing: writes fail, and a read
+/// waits out its deadline.
+struct Silent;
+
+impl Channel for Silent {
+    fn peer_is_this_user(&mut self, _deadline: Instant) -> bool {
+        true
+    }
+
+    fn read_by(&mut self, _buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        std::thread::sleep(remaining(deadline)?);
+        Err(timed_out())
+    }
+
+    fn write_all_by(&mut self, _bytes: &[u8], _deadline: Instant) -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+fn ask(stream: &mut impl Channel) -> ClientOutcome {
     exchange(
         stream,
         Harness::ClaudeCode,
@@ -85,5 +104,22 @@ fn a_failed_write_is_not_delivered_whatever_follows() {
     assert_eq!(
         ask(&mut nothing),
         ClientOutcome::NotDelivered("evaluator_write_failed")
+    );
+}
+
+/// Looking for a refusal after a failed write takes no longer than writing
+/// one may, not the rest of the request's wait, which is at least
+/// [`DEADLINE_MARGIN`].
+#[test]
+fn a_silent_evaluator_holds_a_failed_write_only_as_long_as_a_refusal_takes() {
+    let start = Instant::now();
+    assert_eq!(
+        ask(&mut Silent),
+        ClientOutcome::NotDelivered("evaluator_write_failed")
+    );
+    assert!(
+        start.elapsed() < REFUSAL_WRITE_DEADLINE + Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
     );
 }

@@ -264,8 +264,9 @@ fn a_read_completing_while_cancelled_keeps_its_bytes() {
     drop(writer.join().unwrap());
 }
 
-/// A refusal is written on accepting and the pipe closed unread, so a request
-/// written after that fails. The refusal must still be there to read.
+/// A refusal is written on accepting and the pipe closed unread, so the
+/// client's checks and its request can come after the close. The checks still
+/// pass, the request fails, and the refusal is still there to read.
 #[test]
 fn a_reply_outlives_the_server_closing_before_the_request() {
     let dir = tempfile::tempdir().unwrap();
@@ -277,6 +278,8 @@ fn a_reply_outlives_the_server_closing_before_the_request() {
     let busy = serde_json::to_vec(&Response::status("busy")).unwrap();
     write_frame_by(&mut server_end, &busy, soon()).unwrap();
     drop(server_end);
+    assert!(client.private(&TokenIdentity::current().unwrap()));
+    assert!(client.peer_is_this_user(soon()));
     assert!(write_frame_by(&mut client, b"request", soon()).is_err());
     assert_eq!(read_frame_by(&mut client, soon()).unwrap(), busy);
 }

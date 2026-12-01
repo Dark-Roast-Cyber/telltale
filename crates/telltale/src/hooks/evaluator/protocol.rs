@@ -35,7 +35,8 @@ pub(super) const SERVER_READ_DEADLINE: Duration = Duration::from_secs(5);
 /// How long the daemon may take to hand a reply to its client.
 pub(super) const SERVER_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a refusal (`busy`, or `fingerprint_mismatch` while retiring) may
-/// hold the accept loop.
+/// hold the accept loop, and so how long a client whose request could not be
+/// written reads for one.
 pub(super) const REFUSAL_WRITE_DEADLINE: Duration = Duration::from_millis(100);
 /// Concurrent connections served; more get "busy" (the client falls back).
 pub(super) const MAX_CONNECTIONS: usize = 32;
