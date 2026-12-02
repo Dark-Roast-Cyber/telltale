@@ -74,7 +74,12 @@ do
     esac
     # OpenClaw's compressed rows need the zstd decoder; nothing else links it.
     case "$features" in
-        *opencode-sqlite*) printf '%s\n' "$core_graph" | grep -q '^ruzstd v' ;;
+        *opencode-sqlite*)
+            printf '%s\n' "$core_graph" | grep -q '^ruzstd v' || {
+                echo 'opencode-sqlite no longer links the zstd decoder' >&2
+                exit 1
+            }
+            ;;
         *)
             if printf '%s\n' "$core_graph" | grep -q '^ruzstd '; then
                 echo 'An independent feature linked the zstd decoder' >&2

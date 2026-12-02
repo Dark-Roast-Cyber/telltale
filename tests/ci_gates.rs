@@ -138,6 +138,9 @@ if test "$1" = tree; then
         *--prune*) : ;;
         *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
     esac
+    case "$*" in
+        *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
+    esac
 fi
 "#,
     )
@@ -229,6 +232,9 @@ if test "$1" = tree; then
         *opencode-sqlite*|*protected-assignment*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
         *--prune*) : ;;
         *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
+    esac
+    case "$*" in
+        *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
     esac
 fi
 "#,
