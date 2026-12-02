@@ -107,9 +107,12 @@ pub struct QuarantinedUnit {
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_native_contribution` (a request-input contribution bound) or
-    /// `oversized_native_cell` (a stored payload over the read cell limit,
-    /// never loaded), `compressed_native_cell` (a stored payload in a
-    /// compression this build does not decode, never read) or
+    /// `oversized_native_cell` (a stored payload, or a compressed payload's
+    /// declared or decoded size, over the read cell limit, never read),
+    /// `invalid_compressed_cell` (a compressed payload that is corrupt,
+    /// truncated or fails its checksum, never read), `compressed_native_cell`
+    /// (a stored payload in a compression this build does not decode, never
+    /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
     /// exceeded evaluation work or projection capacity).
     pub code: &'static str,

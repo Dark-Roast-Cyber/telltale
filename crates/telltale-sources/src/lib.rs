@@ -7,6 +7,8 @@
 
 pub mod acquisition;
 pub mod clients;
+#[cfg(feature = "zstd")]
+pub mod compression;
 pub mod discovery;
 pub mod install_inventory;
 pub mod journal;

@@ -4,6 +4,23 @@
 
 ---
 
+## Unreleased (since v0.8.0)
+
+- OpenClaw: `openclaw.sqlite` rows stored zstd-compressed in `event_zstd` are
+  decoded and read like `event_json` rows, in scans and session records,
+  instead of being quarantined as `compressed_native_cell`. Decoding is bounded
+  by the 8 MiB record limit: a frame whose stored size, declared window,
+  declared content size or decoded size exceeds it is quarantined as
+  `oversized_native_cell`, and a corrupt, truncated or checksum-failing frame
+  as the new code `invalid_compressed_cell`. `compressed_native_cell` now only
+  marks a frame that needs a zstd dictionary. Decode work, including that of
+  frames that fail, counts toward the 128 MiB source bound in a scan and
+  toward the window budget in a session-record read.
+- New `telltale-sources` feature `zstd`, enabled by `opencode-sqlite`:
+  `compression::decode_zstd` decodes one zstd frame up to an output limit with
+  the pure-Rust `ruzstd` decoder (0.9.1 or later, which fixes
+  RUSTSEC-2026-0344), verifying frame checksums.
+
 ## 0.8.0 — published stable (2026-12-01)
 
 ### Capabilities and fixes since 0.7.5

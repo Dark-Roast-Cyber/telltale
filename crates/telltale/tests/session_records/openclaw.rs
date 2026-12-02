@@ -50,7 +50,7 @@ impl Store {
             .unwrap();
     }
 
-    /// A row stored as a zstd frame, which this build does not decode.
+    /// A row whose zstd frame ends after its header, so it is not decoded.
     fn compressed(&self, seq: i64) {
         self.connection
             .execute(

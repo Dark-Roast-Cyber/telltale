@@ -35,7 +35,7 @@ ToolExecution **Unknown**.
 | Codex | `codex.headless_sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Same as `codex.sessions` |
 | Claude Code | `claude.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation | Workspace, process ID and exit code absent; timestamps and call ID/error state/parts conditional |
 | OpenClaw | `openclaw.agents` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Existing JSONL fixtures only (older transcripts) | Workspace, process ID and exit code absent; ToolExecution unknown |
-| OpenClaw | `openclaw.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Synthetic v2026.10.2 agent-store cases; no live-store validation | zstd-compressed rows (entries of 1 KiB or more) quarantined unread, in scans and session-record reads; no bounded investigation reads; whole-store re-read each scan; workspace, process ID and exit code absent; ToolExecution unknown |
+| OpenClaw | `openclaw.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Synthetic v2026.10.2 agent-store cases; no live-store validation | zstd-compressed rows over 8 MiB decoded, or with an invalid frame, quarantined unread; no bounded investigation reads; whole-store re-read each scan; workspace, process ID and exit code absent; ToolExecution unknown |
 | Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed, including synthetic v0.25.1 ChatRecord cases; no live-store validation | Workspace, process ID and exit code absent; Gemini thought and media parts dropped; function responses carry no error flag; ToolExecution unknown |
 | OpenCode | `opencode.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed + bounded live validation (legacy schema); bounded v2.0.28 shell-stage acquisition live-validated; v2 routine drain and full `--history all` pass live-validated after the request-side contribution fix, with oversized rows quarantined | Workspace conditional; process ID absent; exit code only for v2 shell commands and settled v2 `shell` tool calls; v2 tool-entry ToolExecution stays Unknown even when `executed: true` or a settled `shell` tool call emits an execution stage; v2 user shell commands report Supported; call ID/error state/parts conditional |
 | Copilot | `copilot.process_log` | ✅ project-local; ⚠️ CLI home | ✅ existing format | ✅ | ✅ | ⚠️ | ✅ | — | ✅ Existing-format fixtures + historical bounded project-local live validation; v1.0.96 default logs unqualified | Home/COPILOT_HOME discovery blocked on current default-level format evidence; events.jsonl and session-store.db not acquired; UC-001 capability-indeterminate: UserContext unsupported; content parts absent; tool results conditional; ToolExecution unknown |
@@ -52,17 +52,25 @@ mapping and OpenClaw's tool table. The
 [SQLite-store case](../tests/upstream_formats/cases/openclaw/agent-sqlite-store.json)
 covers discovery and reading of a synthetic store with the pinned schema.
 
+OpenClaw stores an entry of 1 KiB to 4 MiB as a zstd frame in `event_zstd`
+when its runtime has zstd, so large tool calls and results are often
+compressed. Telltale decodes the frame under the 8 MiB record bound that
+applies to `event_json` and reads the entry like a text row, in scans and
+session records
+([case](../tests/upstream_formats/cases/openclaw/agent-sqlite-compressed-row.json),
+a synthetic frame from the reference `zstd` CLI). A row is quarantined by
+coordinates, and the scan's coverage is partial, when its stored frame or the
+frame's declared window, content size or decoded bytes exceed that bound
+(`oversized_native_cell`), when the frame is corrupt, truncated or fails its
+checksum (`invalid_compressed_cell`), or when it names a dictionary
+(`compressed_native_cell`). No live store has been read.
+
 Known gaps:
 
-- OpenClaw stores an entry of 1 KiB or more as a zstd frame in `event_zstd`
-  when its runtime has zstd, so large tool calls and results are often
-  compressed. Telltale does not decode zstd: such a row is quarantined as
-  `compressed_native_cell` and the scan's coverage is partial
-  ([case](../tests/upstream_formats/cases/openclaw/agent-sqlite-compressed-row.json)).
 - The store is re-read whole on every scan; scan state suppresses repeats.
   Bounded investigation reads are not supported for it. Session records
   (bounded and full transcripts) read one session in `seq` order, in windows;
-  a compressed row there is counted as a quarantined unit and its text is
+  a quarantined row there is counted as a quarantined unit and its text is
   missing from the transcript.
 - Watch maps writes to the store's `-wal` onto the store. The macOS metadata
   poll that catches WAL commits FSEvents can miss covers OpenCode only.
