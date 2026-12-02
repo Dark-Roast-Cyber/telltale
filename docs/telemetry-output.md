@@ -241,7 +241,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   `invalid_native_contribution`, `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
   `oversized_native_cell` (a stored payload, or an OpenClaw agent-store zstd
-  frame's declared or decoded size, over the 8 MiB read cell limit),
+  frame's declared window, declared content size or decoded size, over the
+  8 MiB read cell limit),
   `invalid_compressed_cell` (an OpenClaw agent-store zstd frame that is
   corrupt, truncated or fails its checksum), `compressed_native_cell` (an
   OpenClaw agent-store frame in a compression Telltale does not decode, such

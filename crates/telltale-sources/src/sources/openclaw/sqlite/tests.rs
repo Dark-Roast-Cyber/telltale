@@ -227,6 +227,23 @@ fn compressed_rows_that_are_not_decoded_are_quarantined_by_reason() {
 }
 
 #[test]
+fn failed_decodes_are_charged_to_the_source_bound() {
+    // Each bomb decodes past the record bound before it fails; enough of them
+    // exceed the source bound, which then fails the store.
+    let rows_over = crate::source_read::PRODUCTION_SOURCE_BYTES / super::DECODED_EVENT_BYTES + 1;
+    let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
+    let bomb = test_frames::bomb();
+    for seq in 1..=rows_over {
+        insert_frame(&source, SESSION, seq as i64, &bomb);
+    }
+
+    assert_eq!(
+        acquire_source(&source, options()).map(|batch| batch.quarantined.len()),
+        Err(AcquisitionError::SourceRead)
+    );
+}
+
+#[test]
 fn a_stored_frame_over_the_record_bound_is_not_loaded() {
     let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
     let mut frame = test_frames::header(test_frames::WINDOW);
@@ -376,6 +393,35 @@ fn transcript_positions_follow_seq_across_unread_rows() {
         Err(AcquisitionError::BoundedSourceRead(
             crate::source_read::BoundedReadError::LimitExceeded
         ))
+    );
+}
+
+#[test]
+fn transcript_windows_end_once_decode_work_passes_the_window_budget() {
+    let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
+    let bomb = test_frames::bomb();
+    for seq in 1..=6 {
+        insert_frame(&source, SESSION, seq, &bomb);
+    }
+    // Each bomb costs a little over 8 MiB of work; the window holds 32 MiB.
+    let first =
+        transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
+    assert_eq!(first.quarantined.len(), 4);
+    assert_eq!(first.continue_from, Some(5 << ROW));
+    let second = transcript_read(
+        &source,
+        first.continue_from,
+        crate::source_read::PRODUCTION_SOURCE_BYTES,
+    )
+    .unwrap();
+    let rest = second
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rest,
+        [(5, "oversized_native_cell"), (6, "oversized_native_cell")]
     );
 }
 

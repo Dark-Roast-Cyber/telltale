@@ -2,7 +2,7 @@ use super::test_frames::{
     MAGIC, WINDOW, block_header, bomb, compress, dictionary_frame, header, header_with_size,
     rle_blocks,
 };
-use super::{ZstdError, decode_zstd};
+use super::{ZstdError, decode_zstd, decode_zstd_metered};
 
 const KIB: usize = 1024;
 
@@ -155,4 +155,49 @@ fn mutated_frames_return_bounded_results_without_panicking() {
             }
         }
     }
+}
+
+#[test]
+fn a_declared_content_size_of_zero_admits_no_output() {
+    let mut frame = header_with_size(WINDOW, 0);
+    frame.extend(block_header(0, 1, true));
+    frame.push(b'a');
+
+    assert_eq!(decode_zstd(&frame, WINDOW), Err(ZstdError::Malformed));
+}
+
+#[test]
+fn a_checksummed_frame_of_exactly_the_limit_decodes_and_its_checksum_is_checked() {
+    // Over the encoder's 128 KiB window, so the limit admits the window.
+    let content = entry(130 * KIB);
+    let frame = compress(&content);
+    let limit = content.len();
+
+    assert_eq!(decode_zstd(&frame, limit), Ok(content));
+    let mut corrupt = frame;
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x01;
+    assert_eq!(
+        decode_zstd(&corrupt, limit),
+        Err(ZstdError::ChecksumMismatch)
+    );
+}
+
+#[test]
+fn metered_decodes_report_the_bytes_produced_on_failure() {
+    let limit = 8 * 1024 * KIB;
+    assert_eq!(
+        decode_zstd_metered(&bomb(), limit),
+        (Err(ZstdError::OutputLimit), limit + 1)
+    );
+    assert_eq!(
+        decode_zstd_metered(&header(1024 * KIB), 1024 * KIB - 1),
+        (Err(ZstdError::WindowLimit), 0)
+    );
+    let mut corrupt = compress(&entry(2 * KIB));
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x01;
+    let (decoded, produced) = decode_zstd_metered(&corrupt, WINDOW);
+    assert_eq!(decoded, Err(ZstdError::ChecksumMismatch));
+    assert!(produced >= 2 * KIB, "{produced}");
 }

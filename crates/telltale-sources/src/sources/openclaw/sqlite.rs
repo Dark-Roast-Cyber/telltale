@@ -32,7 +32,7 @@ use serde_json::Value;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
-use crate::compression::{ZstdError, decode_zstd};
+use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::SourceReadError;
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
@@ -62,13 +62,18 @@ const INVALID_COMPRESSED: &str = "invalid_compressed_cell";
 const UNDECODABLE: &str = "compressed_native_cell";
 
 /// The entry bytes of an `event_zstd` frame, or the quarantine code of a
-/// frame that was not decoded.
-fn decode_event(frame: &[u8]) -> Result<Vec<u8>, &'static str> {
-    decode_zstd(frame, DECODED_EVENT_BYTES).map_err(|error| match error {
+/// frame that was not decoded, and the decode work either cost: the frame's
+/// bytes plus the bytes decoded from it, at most twice
+/// [`DECODED_EVENT_BYTES`] and one byte. A read charges that work whatever the
+/// outcome, so frames that fail late cannot repeat it without bound.
+fn decode_event(frame: &[u8]) -> (Result<Vec<u8>, &'static str>, usize) {
+    let (decoded, produced) = decode_zstd_metered(frame, DECODED_EVENT_BYTES);
+    let decoded = decoded.map_err(|error| match error {
         ZstdError::OutputLimit | ZstdError::WindowLimit => OVERSIZED,
         ZstdError::Malformed | ZstdError::ChecksumMismatch => INVALID_COMPRESSED,
         ZstdError::DictionaryRequired => UNDECODABLE,
-    })
+    });
+    (decoded, frame.len().saturating_add(produced))
 }
 
 pub(crate) struct OpenClawSqliteRead {
@@ -180,6 +185,8 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
     let mut query = statement.query([record_bytes])?;
     let mut rows = Vec::new();
     let mut bytes = 0usize;
+    // Decode work of every frame, read or quarantined, within the source bound.
+    let mut decode_work = 0usize;
     while let Some(row) = query.next()? {
         let session_id: String = row.get(0)?;
         let text: Option<String> = row.get(1)?;
@@ -192,13 +199,17 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
                 (Some(serde_json::from_str::<Value>(&text)?), None)
             }
             (None, true, _, _) | (_, false, None, true) => (None, Some(OVERSIZED)),
-            (_, false, Some(frame), _) => match decode_event(&frame) {
-                Ok(entry) => {
-                    admit(&mut bytes, entry.len())?;
-                    (Some(serde_json::from_slice::<Value>(&entry)?), None)
+            (_, false, Some(frame), _) => {
+                let (decoded, work) = decode_event(&frame);
+                admit(&mut decode_work, work)?;
+                match decoded {
+                    Ok(entry) => {
+                        admit(&mut bytes, entry.len())?;
+                        (Some(serde_json::from_slice::<Value>(&entry)?), None)
+                    }
+                    Err(code) => (None, Some(code)),
                 }
-                Err(code) => (None, Some(code)),
-            },
+            }
             (_, false, None, false) => {
                 return Err(SourceReadError::SchemaDrift {
                     client: source.client,
@@ -221,7 +232,7 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
     Ok((rows, bytes))
 }
 
-/// Adds an entry's bytes to a whole-store read within the source bound.
+/// Adds bytes to a whole-store read total within the source bound.
 fn admit(bytes: &mut usize, entry: usize) -> Result<(), SourceReadError> {
     *bytes = bytes
         .checked_add(entry)
@@ -349,7 +360,9 @@ fn session_window(
     let Ok(from) = i64::try_from(from_seq) else {
         return Ok(SessionTranscript::Rows(window));
     };
-    // A row over the read budget is left in SQLite: only its length is read.
+    // An `event_json` over the read budget is left in SQLite: only its length
+    // is read. An `event_zstd` frame is loaded under `DECODED_EVENT_BYTES`
+    // and decoded; its decoded size is then compared with the budget.
     let load = i64::try_from(PRODUCTION_RECORD_BYTES.min(read_bytes)).unwrap_or(i64::MAX);
     let lookahead = i64::try_from(limit.saturating_add(1)).map_err(|_| limit_error())?;
     let frame_bytes = i64::try_from(DECODED_EVENT_BYTES).unwrap_or(i64::MAX);
@@ -368,6 +381,8 @@ fn session_window(
         frame_bytes
     ])?;
     let mut previous = None;
+    // Decode work of the window's frames, read or quarantined.
+    let mut decode_work = 0usize;
     while let Some(row) = query.next()? {
         let seq: i64 = row.get(0)?;
         if previous == Some(seq) {
@@ -401,13 +416,17 @@ fn session_window(
             (Some(_), Some(text), _) => Ok(text.into_bytes()),
             // Not reached: a length within the budget is within `load`.
             (Some(_), None, _) => return Err(limit_error()),
-            (None, _, Some(frame)) => match decode_event(&frame) {
-                Ok(entry) if window.bytes.saturating_add(entry.len()) > cap => {
-                    window.more = true;
-                    break;
+            (None, _, Some(frame)) => {
+                let (decoded, work) = decode_event(&frame);
+                decode_work = decode_work.saturating_add(work);
+                match decoded {
+                    Ok(entry) if window.bytes.saturating_add(entry.len()) > cap => {
+                        window.more = true;
+                        break;
+                    }
+                    decoded => decoded,
                 }
-                decoded => decoded,
-            },
+            }
             (None, _, None) if compressed => Err(OVERSIZED),
             (None, _, None) => {
                 return Err(SourceReadError::SchemaDrift {
@@ -427,6 +446,12 @@ fn session_window(
             Err(code) => Err(code),
         };
         window.rows.push(TranscriptRow { seq, entry });
+        // Decode work over the budget ends the window after the row that
+        // reached it, so each window does at most one frame's work past it.
+        if decode_work > cap {
+            window.more = true;
+            break;
+        }
     }
     Ok(SessionTranscript::Rows(window))
 }
