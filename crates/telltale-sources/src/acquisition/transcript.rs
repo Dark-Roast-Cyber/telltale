@@ -399,9 +399,9 @@ fn opencode_rows(
 }
 
 /// OpenClaw rows hold Pi entries and are never updated: a position is
-/// `seq << 20 | the observation's index among its row's`. A compressed or
-/// oversized row is a quarantined unit that keeps its `seq`, so it shifts no
-/// other row's positions.
+/// `seq << 20 | the observation's index among its row's`. A row that is not
+/// read (oversized, or a frame that is not decoded) is a quarantined unit that
+/// keeps its `seq`, so it shifts no other row's positions.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_rows(
     source: &Source,

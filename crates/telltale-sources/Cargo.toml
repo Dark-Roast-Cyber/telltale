@@ -16,7 +16,9 @@ include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/src/**", "/tes
 
 [features]
 default = []
-opencode-sqlite = ["dep:rusqlite"]
+opencode-sqlite = ["dep:rusqlite", "zstd"]
+# Bounded zstd frame decoding (`compression::decode_zstd`).
+zstd = ["dep:ruzstd"]
 # Hook-journal identities (`claude.hooks`, `codex.hooks`, `copilot.hooks`): host-fed
 # sources that read the journal encoding of `telltale-core`'s hooks. Never discovered.
 hook-journal = []
@@ -32,6 +34,7 @@ sha2.workspace = true
 time.workspace = true
 walkdir = "2.5"
 rusqlite = { workspace = true, optional = true }
+ruzstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 rusqlite.workspace = true
