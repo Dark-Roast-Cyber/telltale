@@ -25,14 +25,15 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This table classifies the surface on Git `main`, the 0.8 line. Published
-v0.7.5 has a smaller surface; see [What published 0.7.5 has](#what-published-075-has).
+This table classifies the surface on Git `main`, the 0.8 line, published as
+v0.8.0. The previous stable, v0.7.5, has a smaller surface; see
+[What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
 | Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides. |
 | Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
-| Unstable | `investigation`, `assignment` (`protected-assignment`), `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares) | Usable, but may change or be removed with notice. |
+| Unstable | `investigation`, `assignment` (`protected-assignment`), `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
 | Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 | Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
 | Unstable | `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
@@ -75,7 +76,7 @@ multiply linked files.
 
 ### What published 0.7.5 has
 
-Published v0.7.5, the current stable release, has the 0.7 facade: detailed
+Published v0.7.5, the previous stable release, has the 0.7 facade: detailed
 scans and resume tokens, `SourceScan` without `bounded_units()` or
 `action_records_v2()`, `ActionFinding` without `destination_facts()`,
 `ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
@@ -148,7 +149,7 @@ Default features:
 Default-off features:
 
 - `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
-  The default normal dependency graph has no `rusqlite`.
+  The default normal dependency graph has no `rusqlite` and no `ruzstd`.
 - `protected-assignment`: the Linux-only store that persists observation
   identity assignments when used; see
   [protected assignment store](#protected-assignment-store). It also links
@@ -882,8 +883,9 @@ store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
 `session_id` they fail as `transcript_session_required`; if the session's rows
 lack a distinct non-negative integer `seq`, or an OpenCode store has the
 legacy schema, the read fails as `transcript_order_unavailable`. An
-`openclaw.sqlite` row stored zstd-compressed, or larger than 8 MiB, is not
-read and counts in `quarantined_units()`. Hook journals are not transcripts
+`openclaw.sqlite` row stored zstd-compressed is decoded and read like a text
+row; a row larger than 8 MiB stored or decoded, or whose frame is invalid, is
+not read and counts in `quarantined_units()`. Hook journals are not transcripts
 (`unsupported_source_identity`).
 
 **Opening.** With `root`, the source is opened under the root's trust anchors
@@ -1184,6 +1186,12 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
     release accepts the fixed `libsqlite3-sys` yet.
   - `make embedding-contract-check` builds the 0.32.1 end; the CLI and its
     tests build the 0.41.1 end.
+- It also enables the `zstd` feature of `telltale-sources`, which links the
+  pure-Rust `ruzstd` decoder (0.9.1 or later, MIT) to read `openclaw.sqlite`
+  rows stored zstd-compressed. `telltale-sources` can enable `zstd` alone for
+  `telltale_sources::compression::decode_zstd`, which decodes one frame up to
+  a caller-given output limit and refuses a frame whose declared window or
+  content size exceeds it before decoding.
 - Without the feature, OpenCode fails closed per source with no source I/O:
   `failure()` reports `AcquisitionError::CapabilityNotCompiled`
   (`capability_not_compiled`), while Event 3 keeps the generic

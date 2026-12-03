@@ -79,10 +79,10 @@ than by exact private path or transcript content.
 | Claude Code | `claude.projects` | `~/.claude/projects` | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | Candidate; Windows bounded live validation (desktop Code tab, 2026-10-14) | Claude docs confirm `~/.claude/` as the user root; Telltale resolves project JSONL sessions through the platform-aware home root. When `CLAUDE_CONFIG_DIR` is set in the scanner's environment, `$CLAUDE_CONFIG_DIR/projects` is searched as well; see [relocation variables](#relocation-variables). |
 | Qwen CLI | `qwen.projects` | `~/.qwen/projects` | `~/.qwen/projects` | `%USERPROFILE%\.qwen\projects` | Candidate; Windows unvalidated | Telltale supports this path through the platform-aware home root; upstream and live Windows validation remain incomplete. `$QWEN_RUNTIME_DIR/projects` and `$QWEN_HOME/projects` are searched as well; see [relocation variables](#relocation-variables). |
 | OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only | Older JSONL transcripts (`*.jsonl*`) under this root. Since v2026.8.1 OpenClaw keeps transcripts in `openclaw.sqlite` instead. `$OPENCLAW_STATE_DIR/agents` and `$OPENCLAW_HOME/.openclaw/agents` are searched as well; see [relocation variables](#relocation-variables). |
-| OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 store cases; no live-store validation | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are not read; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
+| OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 store cases; no live-store validation | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are decoded under the 8 MiB record bound and read like text rows; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
-| Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded Linux live validation, CLI 1.0.117 (2026-11-30); other platforms unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
+| Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded live validation, CLI 1.0.117: Linux (2026-11-30) and macOS arm64 (2026-12-03), unauthenticated; Windows sessions unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
 | Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Historical project-local validation only | Discovered below configured project roots or applicable default project roots. UC-001 remains indeterminate. |
 
 ## Relocation Variables
@@ -305,11 +305,21 @@ UC-001 status remains indeterminate.
 
 The adapter maps main-agent user and assistant content and assistant
 `toolRequests`. Matching `tool.execution_complete` records correlate by native
-call ID; `tool.execution_start` is deduplicated. Reported status and text are
-kept, but denial is not evidence of execution. MCP calls with both upstream
-names use `mcp__<server>__<tool>`. UserContext and ToolCall are
-Supported; ToolExecution is Unknown. Child-agent work in the same file is
-identified by envelope `agentId` and quarantined, not acquired. Known
+call ID. A `tool.execution_start` is checked against its request's tool name
+and otherwise ignored; a start that names another tool, or no known request,
+is quarantined, and a mismatch leaves that call's later completion unlinked.
+Reported status and text are kept, but denial is not evidence of execution.
+MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
+and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
+same file is identified by envelope `agentId` and quarantined, not acquired.
+
+Accounting covers main-agent requests only. An assistant event holding
+several requests counts once as a tool-call record, and each request counts
+as a call in the per-call total that MCP usage attribution uses. A rejected
+request is quarantined without dropping the event's other requests; a request
+with replaced values still counts as a call but adds no tool usage. A
+child-agent event counts as an `other` record, and its requests are not
+counted as calls. Known
 bookkeeping is ignored; unknown or unsupported records are quarantined. Reads
 are whole-source, using the shared JSONL reader for session records and bounded
 investigation. Workspace coordinates, PID, shell exit code, and structured
@@ -357,6 +367,16 @@ initialization and accumulated-output records, so modern process logs remain
 unsupported. Sampled SQLite schema version 11 had sessions, turns, FTS and
 usage tables, but no tool lifecycle rows in `forge_trajectory_events`; it
 remains unsupported.
+
+A bounded native macOS arm64 run of the same CLI version used local Ollama
+without GitHub authentication, against an isolated default home and an
+absolute relocated `COPILOT_HOME`. Both homes were discovered and acquired as
+`copilot.session_events` with no parse errors or quarantined units, a `view`
+call appeared in activity, and same-file `--resume` was read. An explicit
+`--root` ignored the relocated home, as designed. Native discovery, source,
+catalog, upstream-format and CLI test slices passed on that host. Genuine
+Windows sessions and authenticated sessions on any platform remain
+unvalidated.
 
 Codex adapter notes:
 

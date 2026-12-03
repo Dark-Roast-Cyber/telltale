@@ -240,8 +240,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   bound_dimension}`, where `code` is `unbounded_value`,
   `invalid_native_contribution`, `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
-  `oversized_native_cell`, `compressed_native_cell` (an OpenClaw agent-store
-  row stored zstd-compressed, which Telltale does not decode) or
+  `oversized_native_cell` (a stored payload, or an OpenClaw agent-store zstd
+  frame's declared window, declared content size or decoded size, over the
+  8 MiB read cell limit),
+  `invalid_compressed_cell` (an OpenClaw agent-store zstd frame that is
+  corrupt, truncated or fails its checksum), `compressed_native_cell` (an
+  OpenClaw agent-store frame in a compression Telltale does not decode, such
+  as one that needs a zstd dictionary) or
   `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
@@ -491,7 +496,13 @@ as without diagnostics.
 
 Common event types include:
 
-- `activity`: redacted per-session activity summaries.
+- `activity`: redacted per-session activity summaries. Each one is a
+  cumulative summary of its session, emitted again when the session changes,
+  so do not sum `record_counts` across a session's activity events. The
+  `tool_call` entry of `record_counts` counts native records that request a
+  tool: a record holding several calls counts once, while `tool_names` and the
+  baseline name every call. OpenCode session-message rows are the exception:
+  they count once per call.
 - `activity` with `check_name=install_inventory`: metadata-only installed-agent
   inventory collected on a cadence. Evidence records agent, confidence, and
   `kind:name` signals. Path material stays inside the hashed agent JSON, not

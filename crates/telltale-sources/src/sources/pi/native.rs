@@ -232,22 +232,26 @@ impl PiNativeRecord {
         }
     }
 
-    pub(crate) fn accounting_tool_name(&self) -> Option<&str> {
+    /// One name per tool call of this unit, in source order. A unit without
+    /// a `toolCall` block reports one unnamed call.
+    pub(crate) fn accounting_tool_names(&self) -> Vec<Option<&str>> {
         if self.bash.is_some() {
-            return Some("bashExecution");
+            return vec![Some("bashExecution")];
         }
-        self.tool_call_name()
+        let names = self
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|block| match block {
+                PiContentBlock::ToolCall { name, .. } => Some(name.as_deref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if names.is_empty() { vec![None] } else { names }
     }
 
     pub(crate) fn contribution_strings(&self) -> &[String] {
         &self.contribution_strings
-    }
-
-    fn tool_call_name(&self) -> Option<&str> {
-        self.blocks.as_ref()?.iter().find_map(|block| match block {
-            PiContentBlock::ToolCall { name, .. } => name.as_deref(),
-            _ => None,
-        })
     }
 
     fn has_tool_call(&self) -> bool {

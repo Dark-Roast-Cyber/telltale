@@ -229,11 +229,7 @@ fn write_input(name: &str, input: &Input, path: &Path) {
     } else if let Some(text) = &input.text {
         fs::write(path, text).expect("write text");
     } else if let Some(hex) = &input.hex {
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex byte"))
-            .collect::<Vec<_>>();
-        fs::write(path, bytes).expect("write bytes");
+        fs::write(path, hex_bytes(hex)).expect("write bytes");
     } else if let Some(fixture) = &input.fixture {
         fs::copy(repo_path(fixture), path)
             .unwrap_or_else(|error| panic!("{name}: copy {fixture}: {error}"));
@@ -242,9 +238,21 @@ fn write_input(name: &str, input: &Input, path: &Path) {
     }
 }
 
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex byte"))
+        .collect()
+}
+
+/// The one key of a SQLite cell object that holds BLOB bytes as hex.
+const BLOB_HEX: &str = "$blob_hex";
+
 /// Builds a SQLite store; object and array cell values are stored as compact
-/// JSON text, the way the harnesses store their `data` columns. Tables are
-/// filled in name order, so foreign keys are only enforced by the schema.
+/// JSON text, the way the harnesses store their `data` columns, except a
+/// `{"$blob_hex": "..."}` cell, which is stored as those bytes in a BLOB.
+/// Tables are filled in name order, so foreign keys are only enforced by the
+/// schema.
 fn write_sqlite(name: &str, sqlite: &Sqlite, path: &Path) {
     let connection = Connection::open(path).expect("open SQLite");
     connection
@@ -271,6 +279,10 @@ fn write_sqlite(name: &str, sqlite: &Sqlite, path: &Path) {
                         .map(SqlValue::Integer)
                         .unwrap_or_else(|| SqlValue::Real(number.as_f64().expect("number"))),
                     Value::String(text) => SqlValue::Text(text.clone()),
+                    Value::Object(cell) if cell.len() == 1 && cell.contains_key(BLOB_HEX) => {
+                        let hex = cell[BLOB_HEX].as_str().expect("blob hex string");
+                        SqlValue::Blob(hex_bytes(hex))
+                    }
                     other => SqlValue::Text(serde_json::to_string(other).expect("JSON cell")),
                 })
                 .collect::<Vec<_>>();

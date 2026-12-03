@@ -72,6 +72,21 @@ do
             fi
             ;;
     esac
+    # OpenClaw's compressed rows need the zstd decoder; nothing else links it.
+    case "$features" in
+        *opencode-sqlite*)
+            printf '%s\n' "$core_graph" | grep -q '^ruzstd v' || {
+                echo 'opencode-sqlite no longer links the zstd decoder' >&2
+                exit 1
+            }
+            ;;
+        *)
+            if printf '%s\n' "$core_graph" | grep -q '^ruzstd '; then
+                echo 'An independent feature linked the zstd decoder' >&2
+                exit 1
+            fi
+            ;;
+    esac
     # The hooks feature adds no package of its own to this graph, so the
     # feature set that Cargo resolved for telltale-core is the evidence. Only
     # the feature list is read: the package's path may contain the word.

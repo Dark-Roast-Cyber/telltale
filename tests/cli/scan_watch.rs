@@ -1768,13 +1768,15 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
     );
     assert_eq!(summary["source_processing"]["empty_source_count"], 0);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 184);
+    // A native record counts each of its kinds once, so a Copilot assistant
+    // event holding two requests adds one tool-call record.
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 183);
     assert_eq!(
         summary["source_processing"]["record_kind_counts"],
         serde_json::json!({
             "user_message": 28,
             "assistant_message": 28,
-            "tool_call": 50,
+            "tool_call": 49,
             "tool_result": 19,
             "session_meta": 53,
             "other": 6,

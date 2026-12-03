@@ -11,11 +11,16 @@
 //! source-reported owner of each row; a header naming another session is
 //! conflicting ownership.
 //!
-//! Rows of 1 KiB or more may be stored as a zstd frame in `event_zstd`
-//! (`src/config/sessions/transcript-payload.ts`). This reader does not decode
-//! zstd: such a row is quarantined by coordinates as `compressed_native_cell`
-//! and never read. A row whose `event_json` exceeds the production record
-//! bound is quarantined as `oversized_native_cell` without being loaded.
+//! Rows of 1 KiB to 4 MiB may be stored as a zstd frame in `event_zstd`
+//! (`src/config/sessions/transcript-payload.ts`). Such a frame is decoded
+//! under the same production record bound as `event_json`
+//! ([`DECODED_EVENT_BYTES`]) and the decoded entry is read like an
+//! `event_json` one. A row is quarantined by coordinates without being read
+//! when its `event_json`, its stored frame or the frame's declared window,
+//! content size or decoded bytes exceed that bound (`oversized_native_cell`),
+//! when the frame is corrupt, truncated or fails its checksum
+//! (`invalid_compressed_cell`), or when it names a dictionary, which this
+//! reader does not have (`compressed_native_cell`).
 //!
 //! The store is opened read-only and read in one snapshot. Every scan read is
 //! a full read: the shared scan state deduplicates repeated events. A
@@ -27,6 +32,7 @@ use serde_json::Value;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
+use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::SourceReadError;
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
@@ -46,9 +52,34 @@ pub(crate) const ADAPTER: PiEntryAdapter = PiEntryAdapter {
     metadata_entry_types: &["reset", "leaf"],
 };
 
+/// The most bytes an `event_zstd` frame is stored in or decodes to: the
+/// production record bound an `event_json` cell is loaded under, so a
+/// compressed entry is read exactly when the same entry stored as text is.
+pub(crate) const DECODED_EVENT_BYTES: usize = PRODUCTION_RECORD_BYTES;
+
+const OVERSIZED: &str = "oversized_native_cell";
+const INVALID_COMPRESSED: &str = "invalid_compressed_cell";
+const UNDECODABLE: &str = "compressed_native_cell";
+
+/// The entry bytes of an `event_zstd` frame, or the quarantine code of a
+/// frame that was not decoded, and the decode work either cost: the frame's
+/// bytes plus the bytes decoded from it, at most twice
+/// [`DECODED_EVENT_BYTES`] and one byte. A read charges that work whatever the
+/// outcome, so frames that fail late cannot repeat it without bound.
+fn decode_event(frame: &[u8]) -> (Result<Vec<u8>, &'static str>, usize) {
+    let (decoded, produced) = decode_zstd_metered(frame, DECODED_EVENT_BYTES);
+    let decoded = decoded.map_err(|error| match error {
+        ZstdError::OutputLimit | ZstdError::WindowLimit => OVERSIZED,
+        ZstdError::Malformed | ZstdError::ChecksumMismatch => INVALID_COMPRESSED,
+        ZstdError::DictionaryRequired => UNDECODABLE,
+    });
+    (decoded, frame.len().saturating_add(produced))
+}
+
 pub(crate) struct OpenClawSqliteRead {
     pub(crate) records: Vec<PiNativeRecord>,
-    /// Bytes of `event_json` read, which scale the source's bounds.
+    /// Entry bytes read (`event_json` text or decoded `event_zstd` frames),
+    /// which scale the source's bounds.
     pub(crate) bytes: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
@@ -146,28 +177,40 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
     let mut statement = snapshot.prepare(
         "SELECT session_id, \
                 CASE WHEN length(CAST(event_json AS BLOB)) <= ?1 THEN event_json END, \
-                event_json IS NOT NULL, event_zstd IS NOT NULL \
+                event_json IS NOT NULL, \
+                CASE WHEN length(CAST(event_zstd AS BLOB)) <= ?1 THEN CAST(event_zstd AS BLOB) END, \
+                event_zstd IS NOT NULL \
          FROM transcript_events ORDER BY session_id, seq",
     )?;
     let mut query = statement.query([record_bytes])?;
     let mut rows = Vec::new();
     let mut bytes = 0usize;
+    // Decode work of every frame, read or quarantined, within the source bound.
+    let mut decode_work = 0usize;
     while let Some(row) = query.next()? {
         let session_id: String = row.get(0)?;
         let text: Option<String> = row.get(1)?;
         let has_json: bool = row.get(2)?;
-        let has_zstd: bool = row.get(3)?;
-        let (event, code) = match (text, has_json, has_zstd) {
-            (Some(text), true, _) => {
-                bytes = bytes
-                    .checked_add(text.len())
-                    .filter(|total| *total <= PRODUCTION_SOURCE_BYTES)
-                    .ok_or_else(limit_error)?;
+        let frame: Option<Vec<u8>> = row.get(3)?;
+        let has_zstd: bool = row.get(4)?;
+        let (event, code) = match (text, has_json, frame, has_zstd) {
+            (Some(text), true, _, _) => {
+                admit(&mut bytes, text.len())?;
                 (Some(serde_json::from_str::<Value>(&text)?), None)
             }
-            (None, true, _) => (None, Some("oversized_native_cell")),
-            (_, false, true) => (None, Some("compressed_native_cell")),
-            (_, false, false) => {
+            (None, true, _, _) | (_, false, None, true) => (None, Some(OVERSIZED)),
+            (_, false, Some(frame), _) => {
+                let (decoded, work) = decode_event(&frame);
+                admit(&mut decode_work, work)?;
+                match decoded {
+                    Ok(entry) => {
+                        admit(&mut bytes, entry.len())?;
+                        (Some(serde_json::from_slice::<Value>(&entry)?), None)
+                    }
+                    Err(code) => (None, Some(code)),
+                }
+            }
+            (_, false, None, false) => {
                 return Err(SourceReadError::SchemaDrift {
                     client: source.client,
                     source_id: source.source_id.clone(),
@@ -187,6 +230,15 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
         });
     }
     Ok((rows, bytes))
+}
+
+/// Adds bytes to a whole-store read total within the source bound.
+fn admit(bytes: &mut usize, entry: usize) -> Result<(), SourceReadError> {
+    *bytes = bytes
+        .checked_add(entry)
+        .filter(|total| *total <= PRODUCTION_SOURCE_BYTES)
+        .ok_or_else(limit_error)?;
+    Ok(())
 }
 
 fn limit_error() -> SourceReadError {
@@ -213,7 +265,7 @@ pub(crate) struct TranscriptWindow {
     pub(crate) rows: Vec<TranscriptRow>,
     /// Rows of the session follow the last row.
     pub(crate) more: bool,
-    /// `event_json` bytes the window loaded.
+    /// Entry bytes the window loaded: `event_json` text and decoded frames.
     pub(crate) bytes: usize,
 }
 
@@ -225,12 +277,13 @@ pub(crate) enum SessionTranscript {
 }
 
 /// Up to `limit` rows of the session whose terminal id is `session`, from
-/// `seq >= from_seq` in `seq` order, in one read snapshot. An `event_json`
-/// is loaded while it fits `read_bytes`, and after the first row also
-/// `window_bytes`; a first row over `read_bytes` is not loaded (no rows, and
-/// `more`). Compressed and oversized rows are kept in place as quarantined,
-/// loading nothing. `source.path` must be resolved: the store is opened
-/// read-only by name, refusing a link in any component.
+/// `seq >= from_seq` in `seq` order, in one read snapshot. An entry
+/// (`event_json` text, or an `event_zstd` frame once decoded) is read while
+/// it fits `read_bytes`, and after the first row also `window_bytes`; a first
+/// row over `read_bytes` is not read (no rows, and `more`). Rows quarantined
+/// as in a scan read are kept in place, loading nothing. `source.path` must
+/// be resolved: the store is opened read-only by name, refusing a link in any
+/// component.
 pub(crate) fn read_session_transcript(
     source: &Source,
     session: &str,
@@ -307,17 +360,29 @@ fn session_window(
     let Ok(from) = i64::try_from(from_seq) else {
         return Ok(SessionTranscript::Rows(window));
     };
-    // A row over the read budget is left in SQLite: only its length is read.
+    // An `event_json` over the read budget is left in SQLite: only its length
+    // is read. An `event_zstd` frame is loaded under `DECODED_EVENT_BYTES`
+    // and decoded; its decoded size is then compared with the budget.
     let load = i64::try_from(PRODUCTION_RECORD_BYTES.min(read_bytes)).unwrap_or(i64::MAX);
     let lookahead = i64::try_from(limit.saturating_add(1)).map_err(|_| limit_error())?;
+    let frame_bytes = i64::try_from(DECODED_EVENT_BYTES).unwrap_or(i64::MAX);
     let mut statement = snapshot.prepare(
         "SELECT seq, length(CAST(event_json AS BLOB)), \
                 CASE WHEN length(CAST(event_json AS BLOB)) <= ?3 THEN event_json END, \
+                CASE WHEN length(CAST(event_zstd AS BLOB)) <= ?5 THEN CAST(event_zstd AS BLOB) END, \
                 event_zstd IS NOT NULL \
          FROM transcript_events WHERE session_id = ?1 AND seq >= ?2 ORDER BY seq LIMIT ?4",
     )?;
-    let mut query = statement.query(rusqlite::params![stored, from, load, lookahead])?;
+    let mut query = statement.query(rusqlite::params![
+        stored,
+        from,
+        load,
+        lookahead,
+        frame_bytes
+    ])?;
     let mut previous = None;
+    // Decode work of the window's frames, read or quarantined.
+    let mut decode_work = 0usize;
     while let Some(row) = query.next()? {
         let seq: i64 = row.get(0)?;
         if previous == Some(seq) {
@@ -331,31 +396,39 @@ fn session_window(
         let seq = u64::try_from(seq).map_err(|_| limit_error())?;
         let length: Option<i64> = row.get(1)?;
         let text: Option<String> = row.get(2)?;
-        let compressed: bool = row.get(3)?;
+        let frame: Option<Vec<u8>> = row.get(3)?;
+        let compressed: bool = row.get(4)?;
         let cap = if window.rows.is_empty() {
             read_bytes
         } else {
             read_bytes.min(window_bytes)
         };
-        let entry = match (
+        let loaded = match (
             length.map(|length| usize::try_from(length).unwrap_or(usize::MAX)),
             text,
+            frame,
         ) {
-            (Some(length), _) if length > PRODUCTION_RECORD_BYTES => Err("oversized_native_cell"),
-            (Some(length), _) if window.bytes.saturating_add(length) > cap => {
+            (Some(length), _, _) if length > PRODUCTION_RECORD_BYTES => Err(OVERSIZED),
+            (Some(length), _, _) if window.bytes.saturating_add(length) > cap => {
                 window.more = true;
                 break;
             }
-            (Some(_), Some(text)) => {
-                window.bytes += text.len();
-                let value = serde_json::from_str::<Value>(&text)?;
-                let mut records = pi_native_records(source, vec![value], Some(&stored), seq)?;
-                Ok(records.pop().expect("one entry maps to one record"))
-            }
+            (Some(_), Some(text), _) => Ok(text.into_bytes()),
             // Not reached: a length within the budget is within `load`.
-            (Some(_), None) => return Err(limit_error()),
-            (None, _) if compressed => Err("compressed_native_cell"),
-            (None, _) => {
+            (Some(_), None, _) => return Err(limit_error()),
+            (None, _, Some(frame)) => {
+                let (decoded, work) = decode_event(&frame);
+                decode_work = decode_work.saturating_add(work);
+                match decoded {
+                    Ok(entry) if window.bytes.saturating_add(entry.len()) > cap => {
+                        window.more = true;
+                        break;
+                    }
+                    decoded => decoded,
+                }
+            }
+            (None, _, None) if compressed => Err(OVERSIZED),
+            (None, _, None) => {
                 return Err(SourceReadError::SchemaDrift {
                     client: source.client,
                     source_id: source.source_id.clone(),
@@ -363,14 +436,29 @@ fn session_window(
                 });
             }
         };
+        let entry = match loaded {
+            Ok(entry) => {
+                window.bytes += entry.len();
+                let value = serde_json::from_slice::<Value>(&entry)?;
+                let mut records = pi_native_records(source, vec![value], Some(&stored), seq)?;
+                Ok(records.pop().expect("one entry maps to one record"))
+            }
+            Err(code) => Err(code),
+        };
         window.rows.push(TranscriptRow { seq, entry });
+        // Decode work over the budget ends the window after the row that
+        // reached it, so each window does at most one frame's work past it.
+        if decode_work > cap {
+            window.more = true;
+            break;
+        }
     }
     Ok(SessionTranscript::Rows(window))
 }
 
 /// A synthetic agent store with the pinned `transcript_events` columns and
-/// the given `(session_id, seq, event)` rows. A string event is stored as a
-/// zstd placeholder blob instead of `event_json`.
+/// the given `(session_id, seq, event)` rows. A string event is stored as its
+/// bytes in `event_zstd` instead of `event_json`: not a zstd frame.
 #[cfg(test)]
 pub(crate) fn fixture(rows: &[(&str, i64, Value)]) -> (tempfile::TempDir, Source) {
     let directory = tempfile::tempdir().expect("tempdir");
@@ -404,6 +492,19 @@ pub(crate) fn fixture(rows: &[(&str, i64, Value)]) -> (tempfile::TempDir, Source
         path,
     };
     (directory, source)
+}
+
+/// Adds a row whose `event_zstd` holds `frame` to a [`fixture`] store.
+#[cfg(test)]
+pub(crate) fn insert_frame(source: &Source, session_id: &str, seq: i64, frame: &[u8]) {
+    Connection::open(&source.path)
+        .expect("fixture store")
+        .execute(
+            "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
+             VALUES (?1, ?2, 0, ?3)",
+            rusqlite::params![session_id, seq, frame],
+        )
+        .expect("fixture frame row");
 }
 
 #[cfg(test)]

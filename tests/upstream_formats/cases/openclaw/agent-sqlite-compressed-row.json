@@ -1,17 +1,18 @@
 {
-  "description": "Transcript entries of 1 KiB or more are stored as a zstd frame in event_zstd instead of event_json text when the runtime has zstd (headers never are), so large tool output is often compressed.",
+  "description": "Transcript entries of 1 KiB to 4 MiB are stored as a zstd frame (libzstd level 1 with a content checksum) in event_zstd instead of event_json text when the runtime has zstd (headers never are), so large tool calls and output are often compressed.",
   "harness": "openclaw",
   "upstream": [
     "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/transcript-payload.ts",
-    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/state/openclaw-agent-schema.sql"
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/state/openclaw-agent-schema.sql",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/infra/zstd-codec.ts"
   ],
-  "status": "known_gap",
-  "note": "Telltale does not decode zstd: the compressed row is quarantined by coordinates as compressed_native_cell and the other rows are read. The case drops STRICT so the runner can store a text placeholder in the BLOB column; the reader never reads the cell.",
+  "status": "supported",
+  "note": "The seq 2 event_zstd cell is a synthetic assistant entry compressed with the zstd 1.5.7 CLI (zstd -1 --check), as the runtime's level-1, checksummed compression does; from a file the CLI writes a single-segment frame with its content size. The case asserts the decoded tool call is read like event_json.",
   "acquire": {
     "source_id": "openclaw.sqlite",
     "sqlite": {
       "schema": [
-        "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq), CHECK ((event_json IS NULL) <> (event_zstd IS NULL)))"
+        "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq), CHECK ((event_json IS NULL) <> (event_zstd IS NULL))) STRICT"
       ],
       "rows": {
         "transcript_events": [
@@ -50,7 +51,10 @@
             "seq": 2,
             "event_json": null,
             "created_at": 1795953600002,
-            "event_zstd": "placeholder for a zstd frame of an entry of 1 KiB or more"
+            "event_zstd": {
+              "$blob_hex": "28b52ffd64a604cd0700b65033215089aa032005b40a49235b558a40909ee2e2bc8e8ab36f98d9ca87076663665630280028002a00a99906940449094924995ccfb4edc86df5d193a21dc3658e9ef0f5cb3a3a2f36466ed733b3d07f0487197d3a2e76185b8da3b8a2b783bb40df8edb3d75f476db71c5b8d7337bf00f4527c84c43929a017fe8633b6e090bb84757ece0ebb9ad3b7a42185bc5d80ab0f750f36360b54c4480af71d46a66b45b88014d9399492600100a4209488c97d78e90eb212f4be141e6c8a069de8a0f1e640e87b30c39915dbfb86deda90d0062e503350700d4319ce5565419b6492e1b9e4cf61c791b7701a9ff54b8e08ff2e4842a9c6b92011eb08a31"
+            },
+            "event_utf8_bytes": 1446
           },
           {
             "session_id": "0b5d6c1e-0000-7000-8000-000000000001",
@@ -82,9 +86,10 @@
     }
   },
   "expect": {
-    "observations": 2,
-    "quarantine_codes": [
-      "compressed_native_cell"
-    ]
+    "min_observations": 4,
+    "min_families": {
+      "message": 2,
+      "tool": 2
+    }
   }
 }

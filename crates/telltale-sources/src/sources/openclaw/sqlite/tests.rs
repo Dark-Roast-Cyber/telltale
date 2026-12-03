@@ -4,10 +4,11 @@
 use serde_json::{Value, json};
 use telltale_schema::observation::{ObservationBody, ObservationStage, ObservedAt, ToolKind};
 
-use super::fixture;
+use super::{fixture, insert_frame};
 use crate::acquisition::{
     AccountingCoverage, AcquisitionError, AcquisitionOptions, acquire_source,
 };
+use crate::compression::test_frames::{self, compress};
 
 const SESSION: &str = "0b5d6c1e-0000-7000-8000-000000000001";
 
@@ -92,6 +93,106 @@ fn agent_store_rows_map_as_pi_entries_under_the_openclaw_identity() {
 }
 
 #[test]
+fn a_row_with_two_calls_counts_once_and_names_each_call() {
+    let (_directory, source) = fixture(&rows(
+        SESSION,
+        vec![
+            header(SESSION),
+            entry(
+                "e1",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-1","name":"ls",
+                        "arguments":{"path":"/tmp/synthetic"}},
+                    {"type":"toolCall","id":"call-2","name":"read",
+                        "arguments":{"path":"https://synthetic.example/notes"}}],
+                    "timestamp":2}),
+            ),
+        ],
+    ));
+    let batch = acquire_source(&source, options()).unwrap();
+    assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    let usage = counts
+        .tool_usage
+        .iter()
+        .map(|(name, usage)| (name.as_str(), usage.count))
+        .collect::<Vec<_>>();
+    assert_eq!(usage, [("ls", 1), ("read", 1)]);
+    let contributed = counts
+        .contributions
+        .tool_calls
+        .iter()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect::<Vec<_>>();
+    assert_eq!(contributed, [("ls", 1), ("read", 1)]);
+    // The row's path and host are counted once, not once per call.
+    assert_eq!(
+        counts
+            .contributions
+            .path_classes
+            .iter()
+            .map(|(class, count)| (*class, *count))
+            .collect::<Vec<_>>(),
+        [(telltale_schema::activity_facts::PathClass::Temp, 1)]
+    );
+    let hosts = counts
+        .contributions
+        .network_hosts
+        .iter()
+        .map(|(host, count)| (host.as_str(), *count))
+        .collect::<Vec<_>>();
+    assert_eq!(hosts, [("synthetic.example", 1)]);
+}
+
+/// A rejected name on a row's later call quarantines that row alone; the
+/// store's other rows are still read.
+#[test]
+fn a_rejected_later_call_name_quarantines_one_row() {
+    let (_directory, source) = fixture(&rows(
+        SESSION,
+        vec![
+            header(SESSION),
+            entry(
+                "e1",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-1","name":"ls","arguments":{}},
+                    {"type":"toolCall","id":"call-2","name":"read\u{7}","arguments":{}}],
+                    "timestamp":2}),
+            ),
+            entry(
+                "e2",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-3","name":"exec","arguments":{"command":"true"}}],
+                    "timestamp":3}),
+            ),
+        ],
+    ));
+    let batch = acquire_source(&source, options()).unwrap();
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
+    assert_eq!(batch.quarantined[0].source_sequence, 1);
+    assert!(!batch.observations.is_empty());
+    assert!(
+        batch
+            .observations
+            .iter()
+            .all(|observation| observation.source().source_sequence() == Some(2))
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 2);
+    assert_eq!(counts.tool_calls, 3);
+    assert_eq!(
+        counts
+            .tool_usage
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["exec"]
+    );
+}
+
+#[test]
 fn sessions_in_one_store_keep_their_own_ownership() {
     let other = "0b5d6c1e-0000-7000-8000-000000000002";
     let mut store = rows(
@@ -122,8 +223,70 @@ fn sessions_in_one_store_keep_their_own_ownership() {
     assert_eq!(batch.accounting.sessions.len(), 2);
 }
 
+/// An assistant tool call of more than 1 KiB, the size OpenClaw compresses.
+fn large_tool_call() -> Value {
+    entry(
+        "e2",
+        json!({"role":"assistant","content":[
+            {"type":"text","text":"synthetic explanation ".repeat(60)},
+            {"type":"toolCall","id":"call-1","name":"exec",
+             "arguments":{"command":"cat /synthetic/project/README.md"}}],
+            "provider":"synthetic-provider","model":"synthetic-model","timestamp":2}),
+    )
+}
+
 #[test]
-fn compressed_rows_are_quarantined_by_coordinates_and_the_rest_is_read() {
+fn compressed_rows_are_decoded_and_read_like_event_json() {
+    let call = large_tool_call();
+    let text = call.to_string();
+    assert!(text.len() > 1024);
+    let plain_rows = rows(
+        SESSION,
+        vec![
+            header(SESSION),
+            entry(
+                "e1",
+                json!({"role":"user","content":"before","timestamp":1}),
+            ),
+            call,
+        ],
+    );
+    let (_plain_directory, plain) = fixture(&plain_rows);
+    let (_directory, source) = fixture(&plain_rows[..2]);
+    insert_frame(&source, SESSION, 2, &compress(text.as_bytes()));
+
+    let batch = acquire_source(&source, options()).unwrap();
+    assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+    assert_eq!(
+        batch.accounting.coverage,
+        AccountingCoverage::CompleteSource
+    );
+    let ObservationBody::Tool(call) = batch.observations.last().unwrap().body() else {
+        panic!("tool call");
+    };
+    assert_eq!(
+        call.operation().unwrap().commands(),
+        ["cat /synthetic/project/README.md"]
+    );
+    // Observation ids derive from the observation's content.
+    assert_eq!(
+        format!("{:?}", batch.observations),
+        format!(
+            "{:?}",
+            acquire_source(&plain, options()).unwrap().observations
+        ),
+        "the same observations as the row stored as event_json"
+    );
+}
+
+#[test]
+fn compressed_rows_that_are_not_decoded_are_quarantined_by_reason() {
+    let mut corrupt = compress(large_tool_call().to_string().as_bytes());
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x01;
+    let mut wide = test_frames::header(16 * 1024 * 1024);
+    test_frames::rle_blocks(&mut wide, 1, 16);
+
     let (_directory, source) = fixture(&rows(
         SESSION,
         vec![
@@ -132,19 +295,68 @@ fn compressed_rows_are_quarantined_by_coordinates_and_the_rest_is_read() {
                 "e1",
                 json!({"role":"user","content":"before","timestamp":1}),
             ),
-            // Stored as an event_zstd blob, which this build does not decode.
+            // Stored in event_zstd as these bytes, which are no zstd frame.
             Value::String("PRIVATE-COMPRESSED-PAYLOAD".into()),
-            entry("e3", json!({"role":"user","content":"after","timestamp":3})),
         ],
     ));
+    insert_frame(&source, SESSION, 3, &corrupt);
+    insert_frame(&source, SESSION, 4, &test_frames::bomb());
+    insert_frame(&source, SESSION, 5, &wide);
+    insert_frame(&source, SESSION, 6, &test_frames::dictionary_frame(7));
+    let after = entry("e7", json!({"role":"user","content":"after","timestamp":7}));
+    insert_frame(&source, SESSION, 7, &compress(after.to_string().as_bytes()));
+
     let batch = acquire_source(&source, options()).unwrap();
-    assert_eq!(batch.quarantined.len(), 1);
-    let unit = &batch.quarantined[0];
-    assert_eq!(unit.code, "compressed_native_cell");
-    assert_eq!(unit.session_id.as_deref(), Some(SESSION));
-    assert_eq!(unit.source_sequence, 2);
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.session_id.as_deref(), unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        units,
+        [
+            (Some(SESSION), 2, "invalid_compressed_cell"),
+            (Some(SESSION), 3, "invalid_compressed_cell"),
+            (Some(SESSION), 4, "oversized_native_cell"),
+            (Some(SESSION), 5, "oversized_native_cell"),
+            (Some(SESSION), 6, "compressed_native_cell"),
+        ]
+    );
     assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
-    assert_eq!(batch.observations.len(), 2);
+    assert_eq!(batch.observations.len(), 2, "before and after");
+}
+
+#[test]
+fn failed_decodes_are_charged_to_the_source_bound() {
+    // Each bomb decodes past the record bound before it fails; enough of them
+    // exceed the source bound, which then fails the store.
+    let rows_over = crate::source_read::PRODUCTION_SOURCE_BYTES / super::DECODED_EVENT_BYTES + 1;
+    let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
+    let bomb = test_frames::bomb();
+    for seq in 1..=rows_over {
+        insert_frame(&source, SESSION, seq as i64, &bomb);
+    }
+
+    assert_eq!(
+        acquire_source(&source, options()).map(|batch| batch.quarantined.len()),
+        Err(AcquisitionError::SourceRead)
+    );
+}
+
+#[test]
+fn a_stored_frame_over_the_record_bound_is_not_loaded() {
+    let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
+    let mut frame = test_frames::header(test_frames::WINDOW);
+    frame.resize(super::DECODED_EVENT_BYTES + 1, 0);
+    insert_frame(&source, SESSION, 1, &frame);
+
+    let batch = acquire_source(&source, options()).unwrap();
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(units, [(1, "oversized_native_cell")]);
 }
 
 #[test]
@@ -235,6 +447,9 @@ fn transcript_positions_follow_seq_across_unread_rows() {
             entry("e4", json!({"role":"user","content":"after","timestamp":4})),
         ),
     ]);
+    let compressed = large_tool_call().to_string();
+    insert_frame(&source, SESSION, 5, &compress(compressed.as_bytes()));
+    insert_frame(&source, SESSION, 6, &test_frames::bomb());
     let batch =
         transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
     let positions = batch
@@ -242,7 +457,7 @@ fn transcript_positions_follow_seq_across_unread_rows() {
         .iter()
         .map(|entry| (entry.position >> ROW, entry.position & ((1 << ROW) - 1)))
         .collect::<Vec<_>>();
-    assert_eq!(positions, [(1, 0), (1, 1), (4, 0)]);
+    assert_eq!(positions, [(1, 0), (1, 1), (4, 0), (5, 0), (5, 1)]);
     let units = batch
         .quarantined
         .iter()
@@ -250,16 +465,64 @@ fn transcript_positions_follow_seq_across_unread_rows() {
         .collect::<Vec<_>>();
     assert_eq!(
         units,
-        [(2, "compressed_native_cell"), (3, "oversized_native_cell")]
+        [
+            (2, "invalid_compressed_cell"),
+            (3, "oversized_native_cell"),
+            (6, "oversized_native_cell")
+        ]
     );
     assert!(batch.continue_from.is_none());
-    assert!(batch.bytes_read < 1024, "unread rows load nothing");
+    assert!(
+        batch.bytes_read > compressed.len() && batch.bytes_read < compressed.len() + 1024,
+        "decoded rows count their entry bytes; unread rows load nothing"
+    );
     assert!(!format!("{:?}", batch.quarantined).contains("PRIVATE"));
 
     // A read from a later position starts at its row.
-    let tail = transcript_read(&source, Some(4 << ROW), 1024).unwrap();
+    let tail = transcript_read(&source, Some(4 << ROW), 512).unwrap();
     assert_eq!(tail.entries.len(), 1);
     assert_eq!(tail.entries[0].position, 4 << ROW);
+    assert_eq!(
+        tail.continue_from,
+        Some(5 << ROW),
+        "the decoded row is over"
+    );
+    // A decoded first row over the whole budget cannot be read.
+    assert_eq!(
+        transcript_read(&source, Some(5 << ROW), 1024).map(|_| ()),
+        Err(AcquisitionError::BoundedSourceRead(
+            crate::source_read::BoundedReadError::LimitExceeded
+        ))
+    );
+}
+
+#[test]
+fn transcript_windows_end_once_decode_work_passes_the_window_budget() {
+    let (_directory, source) = fixture(&rows(SESSION, vec![header(SESSION)]));
+    let bomb = test_frames::bomb();
+    for seq in 1..=6 {
+        insert_frame(&source, SESSION, seq, &bomb);
+    }
+    // Each bomb costs a little over 8 MiB of work; the window holds 32 MiB.
+    let first =
+        transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).unwrap();
+    assert_eq!(first.quarantined.len(), 4);
+    assert_eq!(first.continue_from, Some(5 << ROW));
+    let second = transcript_read(
+        &source,
+        first.continue_from,
+        crate::source_read::PRODUCTION_SOURCE_BYTES,
+    )
+    .unwrap();
+    let rest = second
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rest,
+        [(5, "oversized_native_cell"), (6, "oversized_native_cell")]
+    );
 }
 
 #[test]

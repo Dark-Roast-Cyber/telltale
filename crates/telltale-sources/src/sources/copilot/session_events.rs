@@ -15,8 +15,8 @@ use telltale_schema::observation::{
 use telltale_schema::record::RecordKind;
 
 use crate::acquisition::{
-    AccountingBuilder, AcquisitionError, ActivityContributions, CanonicalCollector,
-    QuarantinedUnit, SessionMetadata, account_activity, map_observation_error, session_identity,
+    AccountingBuilder, AcquisitionError, CanonicalCollector, QuarantinedUnit, SessionMetadata,
+    account_activity, check_unit_contribution, map_observation_error, session_identity,
 };
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, with_source_arguments, with_source_result,
@@ -95,10 +95,13 @@ pub(crate) fn project(
         } else {
             None
         };
-        if let Some(requests) = requests {
-            kinds.extend(std::iter::repeat_n(RecordKind::ToolCall, requests.len()));
+        // Like other record sources, an event holding several requests counts
+        // once as a tool-call record, and each request counts as a call.
+        let tool_calls = requests.map_or(0, Vec::len) as u64;
+        if tool_calls > 0 {
+            kinds.push(RecordKind::ToolCall);
         }
-        accounting.record(Some(session.value()), &metadata, &kinds)?;
+        accounting.record(Some(session.value()), &metadata, &kinds, tool_calls)?;
 
         // Bookkeeping can be large, and can contain prompts or tool declarations.
         // It is counted but never interpreted as user, assistant, or tool evidence.
@@ -176,12 +179,15 @@ pub(crate) fn project(
                                     .cloned()
                             })
                             .collect();
-                        let mut keys = 0;
-                        match ActivityContributions::default().observe(
-                            tool.name(),
-                            None,
-                            operands.iter().map(String::as_str),
-                            &mut keys,
+                        let timestamp = observation.occurred_at().map(SourceTimestamp::as_str);
+                        // A rejected token quarantines this call alone, before
+                        // any of it is counted.
+                        match check_unit_contribution(
+                            accounting,
+                            Some(session.value()),
+                            &[tool.name()],
+                            timestamp,
+                            operands.iter().map(String::as_str).filter(|_| !replaced),
                         ) {
                             Ok(()) => {}
                             Err(AcquisitionError::InvalidContribution) => {
@@ -195,8 +201,8 @@ pub(crate) fn project(
                             replaced,
                             Some(session.value()),
                             RecordKind::ToolCall,
-                            tool.name(),
-                            observation.occurred_at().map(SourceTimestamp::as_str),
+                            &[tool.name()],
+                            timestamp,
                             &operands,
                         )?;
                         calls.insert(call_id, Some(call));

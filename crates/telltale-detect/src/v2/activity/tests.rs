@@ -406,3 +406,83 @@ fn durable_host_normalization_aggregation_is_checked() {
     hosts.insert("synthetic.example".into(), 1);
     assert!(run(&input, &BaselineSnapshotStore::default()).is_err());
 }
+
+/// The accounting of a synthetic Claude transcript whose records each carry
+/// the given tool calls, read through acquisition.
+fn acquired(session: &str, records: &[&[&str]]) -> SourceAccounting {
+    use telltale_schema::clients::SourceKind;
+    use telltale_schema::observation::ObservedAt;
+    use telltale_schema::source::Source;
+    use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".into(),
+        kind: SourceKind::Jsonl,
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    let lines = records
+        .iter()
+        .enumerate()
+        .map(|(index, names)| {
+            let blocks = names
+                .iter()
+                .map(|name| {
+                    serde_json::json!({"type":"tool_use","id":format!("call-{index}-{name}"),
+                        "name":name,"input":{}})
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"type":"assistant","sessionId":session,
+                "model":"synthetic-model","provider":"synthetic-provider","content":blocks})
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(&source.path, lines.join("\n")).unwrap();
+    let options = AcquisitionOptions::new(ObservedAt::new("2026-12-02T00:00:00Z").unwrap());
+    let batch = acquire_source(&source, options).unwrap();
+    assert!(batch.quarantined.is_empty());
+    batch.accounting
+}
+
+/// A session whose records always carry two calls teaches the baseline both
+/// names, and its activity event names both; the record histogram still
+/// counts each native record once.
+#[test]
+fn every_call_of_a_multi_call_record_reaches_the_baseline_and_activity() {
+    let pair: &[&str] = &["ls", "synthetic_second_tool"];
+    let prior_session = acquired("prior", &[pair; 5]);
+    let first = run(&prior_session, &BaselineSnapshotStore::default()).unwrap();
+    let previous = replacement(&first)[0].clone();
+    assert_eq!(previous.observations.tool_calls, 5);
+    assert_eq!(
+        previous
+            .tool_call_counts
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect::<Vec<_>>(),
+        [("ls", 5), ("synthetic_second_tool", 5)]
+    );
+    let event = &first.events[0];
+    let evidence = |field: &str| {
+        event
+            .evidence
+            .iter()
+            .find(|item| item.field == field)
+            .unwrap()
+            .redacted_value
+            .clone()
+    };
+    assert_eq!(evidence("tool_names"), "ls,synthetic_second_tool");
+    assert_eq!(evidence("record_counts"), r#"{"tool_call":5}"#);
+
+    let mut prior = BaselineSnapshotStore::default();
+    prior
+        .snapshots
+        .insert(baseline_snapshot_id(&previous.key), previous);
+    // The second tool alone is known, not new.
+    let known = run(&acquired("known", &[&["synthetic_second_tool"]]), &prior).unwrap();
+    assert_eq!(known.events[0].risk_score, 0);
+    // A tool the baseline never saw still deviates.
+    let novel = run(&acquired("novel", &[&["synthetic_third_tool"]]), &prior).unwrap();
+    assert_eq!(novel.events[0].risk_score, 5);
+}

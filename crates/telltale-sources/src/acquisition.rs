@@ -108,9 +108,12 @@ pub struct QuarantinedUnit {
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_native_contribution` (a request-input contribution bound) or
-    /// `oversized_native_cell` (a stored payload over the read cell limit,
-    /// never loaded), `compressed_native_cell` (a stored payload in a
-    /// compression this build does not decode, never read) or
+    /// `oversized_native_cell` (a stored payload, or a compressed payload's
+    /// declared or decoded size, over the read cell limit, never read),
+    /// `invalid_compressed_cell` (a compressed payload that is corrupt,
+    /// truncated or fails its checksum, never read), `compressed_native_cell`
+    /// (a stored payload in a compression this build does not decode, never
+    /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
     /// exceeded evaluation work or projection capacity).
     pub code: &'static str,
@@ -633,6 +636,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let canonical =
@@ -661,92 +665,28 @@ fn acquire_source_impl(
                 .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
                 .collect::<std::collections::BTreeMap<_, _>>();
             for record in &records {
-                // Check this record's contribution alone before shared
-                // accounting changes, so a rejected token quarantines the
-                // record instead of half-counting it. Accounting counts only
-                // tool calls, so only they are checked.
-                let mut keys = 0;
-                if record.accounting_kind() == RecordKind::ToolCall
-                    && !excluded.contains_key(&record.source_sequence)
-                    && let Err(error) = ActivityContributions::default().observe(
-                        record.accounting_tool_name(),
-                        None,
-                        // A unit with replaced values keeps its label check
-                        // but contributes no text.
-                        record
-                            .contribution_strings()
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|_| !replaced.contains_key(&record.source_sequence)),
-                        &mut keys,
-                    )
-                {
-                    match error {
-                        AcquisitionError::InvalidContribution => {
-                            excluded.insert(
-                                record.source_sequence,
-                                ("invalid_native_contribution", None),
-                            );
-                        }
-                        error => return Err(error),
-                    }
-                }
-                if let Some((code, bound)) = excluded.get(&record.source_sequence) {
-                    quarantined.push(QuarantinedUnit {
-                        session_id: record.session_id.clone(),
-                        native_id: record.native_id.clone().unwrap_or_default(),
-                        source_sequence: record.source_sequence,
-                        code,
-                        bound: *bound,
-                    });
-                    continue;
-                }
-                if let Some(records) = replaced.get(&record.source_sequence) {
-                    // Nothing is derived from a value the observation does
-                    // not carry: like an excluded unit, a unit with replaced
-                    // values takes no part in contribution accounting.
-                    // Its call's name and time are still checked.
-                    accounting.check_tool_usage(
-                        record.session_id.as_deref(),
-                        record.accounting_kind(),
-                        record.accounting_tool_name(),
-                        record.timestamp.as_deref(),
-                    )?;
-                    bounded.extend(records.iter().map(|replaced| {
+                let replaced_records = replaced.get(&record.source_sequence);
+                let unit = NativeUnit {
+                    session_id: record.session_id.as_deref(),
+                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    kind: record.accounting_kind(),
+                    tool_names: record.accounting_tool_names(),
+                    timestamp: record.timestamp.as_deref(),
+                    texts: record.contribution_strings(),
+                    replaced: replaced_records.is_some(),
+                };
+                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
+                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
                         BoundedUnit::new(
                             record.session_id.clone(),
                             record.native_id.clone().unwrap_or_default(),
                             replaced.clone(),
                         )
                     }));
-                    continue;
                 }
-                let session = record.session_id.as_deref();
-                let kind = record.accounting_kind();
-                accounting.tool_usage(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    record.timestamp.as_deref(),
-                )?;
-                accounting.contribute(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    None,
-                    record.contribution_strings().iter().map(String::as_str),
-                )?;
             }
-            projection
-                .observations
-                .into_iter()
-                .filter(|observation| {
-                    observation
-                        .source()
-                        .source_sequence()
-                        .is_none_or(|sequence| !excluded.contains_key(&sequence))
-                })
-                .collect()
+            without_excluded(projection.observations, &excluded)
         }
         ClientId::Codex => {
             let (records, bytes) = extract_codex_native_records_with_limits(source, access)
@@ -759,6 +699,7 @@ fn acquire_source_impl(
                     record.effective_session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let projection = project_codex_native_records(
@@ -773,92 +714,28 @@ fn acquire_source_impl(
                 .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
                 .collect::<std::collections::BTreeMap<_, _>>();
             for record in &records {
-                // Check this record's contribution alone before shared
-                // accounting changes, so a rejected token quarantines the
-                // record instead of half-counting it. Accounting counts only
-                // tool calls, so only they are checked.
-                let mut keys = 0;
-                if record.accounting_kind() == RecordKind::ToolCall
-                    && !excluded.contains_key(&record.source_sequence)
-                    && let Err(error) = ActivityContributions::default().observe(
-                        record.accounting_tool_name(),
-                        None,
-                        // A unit with replaced values keeps its label check
-                        // but contributes no text.
-                        record
-                            .contribution_strings()
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|_| !replaced.contains_key(&record.source_sequence)),
-                        &mut keys,
-                    )
-                {
-                    match error {
-                        AcquisitionError::InvalidContribution => {
-                            excluded.insert(
-                                record.source_sequence,
-                                ("invalid_native_contribution", None),
-                            );
-                        }
-                        error => return Err(error),
-                    }
-                }
-                if let Some((code, bound)) = excluded.get(&record.source_sequence) {
-                    quarantined.push(QuarantinedUnit {
-                        session_id: record.effective_session_id.clone(),
-                        native_id: record.quarantine_native_id(),
-                        source_sequence: record.source_sequence,
-                        code,
-                        bound: *bound,
-                    });
-                    continue;
-                }
-                if let Some(records) = replaced.get(&record.source_sequence) {
-                    // Nothing is derived from a value the observation does
-                    // not carry: like an excluded unit, a unit with replaced
-                    // values takes no part in contribution accounting.
-                    // Its call's name and time are still checked.
-                    accounting.check_tool_usage(
-                        record.effective_session_id.as_deref(),
-                        record.accounting_kind(),
-                        record.accounting_tool_name(),
-                        record.timestamp.as_deref(),
-                    )?;
-                    bounded.extend(records.iter().map(|replaced| {
+                let replaced_records = replaced.get(&record.source_sequence);
+                let unit = NativeUnit {
+                    session_id: record.effective_session_id.as_deref(),
+                    native_id: || record.quarantine_native_id(),
+                    source_sequence: record.source_sequence,
+                    kind: record.accounting_kind(),
+                    tool_names: record.accounting_tool_names(),
+                    timestamp: record.timestamp.as_deref(),
+                    texts: record.contribution_strings(),
+                    replaced: replaced_records.is_some(),
+                };
+                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
+                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
                         BoundedUnit::new(
                             record.effective_session_id.clone(),
                             record.quarantine_native_id(),
                             replaced.clone(),
                         )
                     }));
-                    continue;
                 }
-                let session = record.effective_session_id.as_deref();
-                let kind = record.accounting_kind();
-                accounting.tool_usage(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    record.timestamp.as_deref(),
-                )?;
-                accounting.contribute(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    None,
-                    record.contribution_strings().iter().map(String::as_str),
-                )?;
             }
-            projection
-                .observations
-                .into_iter()
-                .filter(|observation| {
-                    observation
-                        .source()
-                        .source_sequence()
-                        .is_none_or(|sequence| !excluded.contains_key(&sequence))
-                })
-                .collect()
+            without_excluded(projection.observations, &excluded)
         }
         ClientId::OpenClaw if source.kind != SourceKind::Sqlite => {
             let (records, bytes) = extract_openclaw_native_records_with_limits(source, access)
@@ -869,6 +746,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let observations = project_openclaw_native_records(
@@ -877,20 +755,26 @@ fn acquire_source_impl(
             )
             .map_err(map_openclaw_error)?;
             bounded = bounded_units(&observations);
+            let mut excluded = std::collections::BTreeMap::new();
             for record in &records {
-                account_activity(
-                    &mut accounting,
-                    bounded
+                let unit = NativeUnit {
+                    session_id: record.session_id.as_deref(),
+                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    kind: record.accounting_kind(),
+                    tool_names: record.accounting_tool_names(),
+                    timestamp: record.source_timestamp.as_deref(),
+                    texts: record.contribution_strings(),
+                    replaced: bounded
                         .iter()
                         .any(|unit| unit.source_sequence == record.source_sequence),
-                    record.session_id.as_deref(),
-                    record.accounting_kind(),
-                    record.accounting_tool_name(),
-                    record.source_timestamp.as_deref(),
-                    record.contribution_strings(),
-                )?;
+                };
+                account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)?;
             }
-            observations
+            // A quarantined record is not evaluated, so none of its values is
+            // reported as replaced.
+            bounded.retain(|unit| !excluded.contains_key(&unit.source_sequence));
+            without_excluded(observations, &excluded)
         }
         ClientId::Qwen => {
             let (records, bytes) = extract_qwen_native_records_with_limits(source, access)
@@ -901,6 +785,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let observations = project_qwen_native_records(
@@ -909,20 +794,26 @@ fn acquire_source_impl(
             )
             .map_err(map_qwen_error)?;
             bounded = bounded_units(&observations);
+            let mut excluded = std::collections::BTreeMap::new();
             for record in &records {
-                account_activity(
-                    &mut accounting,
-                    bounded
+                let unit = NativeUnit {
+                    session_id: record.session_id.as_deref(),
+                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    kind: record.accounting_kind(),
+                    tool_names: record.accounting_tool_names(),
+                    timestamp: record.source_timestamp.as_deref(),
+                    texts: record.contribution_strings(),
+                    replaced: bounded
                         .iter()
                         .any(|unit| unit.source_sequence == record.source_sequence),
-                    record.session_id.as_deref(),
-                    record.accounting_kind(),
-                    record.accounting_tool_name(),
-                    record.source_timestamp.as_deref(),
-                    record.contribution_strings(),
-                )?;
+                };
+                account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)?;
             }
-            observations
+            // A quarantined record is not evaluated, so none of its values is
+            // reported as replaced.
+            bounded.retain(|unit| !excluded.contains_key(&unit.source_sequence));
+            without_excluded(observations, &excluded)
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::Pi | ClientId::OpenClaw => {
@@ -941,6 +832,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let projection =
@@ -953,91 +845,28 @@ fn acquire_source_impl(
                 .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
                 .collect::<std::collections::BTreeMap<_, _>>();
             for record in &records {
-                // Check this record's contribution alone before shared
-                // accounting changes, so a rejected token quarantines the
-                // record instead of half-counting it.
-                let mut keys = 0;
-                if record.accounting_kind() == RecordKind::ToolCall
-                    && !excluded.contains_key(&record.source_sequence)
-                    && let Err(error) = ActivityContributions::default().observe(
-                        record.accounting_tool_name(),
-                        None,
-                        // A unit with replaced values keeps its label check
-                        // but contributes no text.
-                        record
-                            .contribution_strings()
-                            .iter()
-                            .map(String::as_str)
-                            .filter(|_| !replaced.contains_key(&record.source_sequence)),
-                        &mut keys,
-                    )
-                {
-                    match error {
-                        AcquisitionError::InvalidContribution => {
-                            excluded.insert(
-                                record.source_sequence,
-                                ("invalid_native_contribution", None),
-                            );
-                        }
-                        error => return Err(error),
-                    }
-                }
-                if let Some((code, bound)) = excluded.get(&record.source_sequence) {
-                    quarantined.push(QuarantinedUnit {
-                        session_id: record.session_id.clone(),
-                        native_id: record.native_id.clone().unwrap_or_default(),
-                        source_sequence: record.source_sequence,
-                        code,
-                        bound: *bound,
-                    });
-                    continue;
-                }
-                if let Some(records) = replaced.get(&record.source_sequence) {
-                    // Nothing is derived from a value the observation does
-                    // not carry: like an excluded unit, a unit with replaced
-                    // values takes no part in contribution accounting.
-                    // Its call's name and time are still checked.
-                    accounting.check_tool_usage(
-                        record.session_id.as_deref(),
-                        record.accounting_kind(),
-                        record.accounting_tool_name(),
-                        record.timestamp.as_deref(),
-                    )?;
-                    bounded.extend(records.iter().map(|replaced| {
+                let replaced_records = replaced.get(&record.source_sequence);
+                let unit = NativeUnit {
+                    session_id: record.session_id.as_deref(),
+                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    source_sequence: record.source_sequence,
+                    kind: record.accounting_kind(),
+                    tool_names: record.accounting_tool_names(),
+                    timestamp: record.timestamp.as_deref(),
+                    texts: record.contribution_strings(),
+                    replaced: replaced_records.is_some(),
+                };
+                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
+                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
                         BoundedUnit::new(
                             record.session_id.clone(),
                             record.native_id.clone().unwrap_or_default(),
                             replaced.clone(),
                         )
                     }));
-                    continue;
                 }
-                let session = record.session_id.as_deref();
-                let kind = record.accounting_kind();
-                accounting.tool_usage(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    record.timestamp.as_deref(),
-                )?;
-                accounting.contribute(
-                    session,
-                    kind,
-                    record.accounting_tool_name(),
-                    None,
-                    record.contribution_strings().iter().map(String::as_str),
-                )?;
             }
-            projection
-                .observations
-                .into_iter()
-                .filter(|observation| {
-                    observation
-                        .source()
-                        .source_sequence()
-                        .is_none_or(|sequence| !excluded.contains_key(&sequence))
-                })
-                .collect()
+            without_excluded(projection.observations, &excluded)
         }
         ClientId::Copilot if source.source_id == SESSION_EVENTS_ID => {
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
@@ -1080,6 +909,7 @@ fn acquire_source_impl(
                             source_session_id.as_deref(),
                             &Ok(SessionMetadata::default()),
                             &[RecordKind::SessionMeta],
+                            0,
                         )?;
                     }
                     CopilotNativeEvent::AccumulatedOutputItem {
@@ -1091,6 +921,7 @@ fn acquire_source_impl(
                             canonical_session_id.as_deref(),
                             &item.attestation,
                             item.record_kinds(),
+                            kind_tool_calls(item.record_kinds()),
                         )?;
                     }
                     CopilotNativeEvent::SessionCompleted
@@ -1296,7 +1127,12 @@ pub fn acquire_opencode_sqlite(
             OpenCodeNativeExtraction::Legacy(extraction) => {
                 for record in &extraction.records {
                     let facts = record.accounting();
-                    accounting.record(facts.session_id, facts.attestation, &[facts.kind])?;
+                    accounting.record(
+                        facts.session_id,
+                        facts.attestation,
+                        &[facts.kind],
+                        kind_tool_calls(&[facts.kind]),
+                    )?;
                 }
                 let observations =
                     project_opencode_native_records(&extraction.records, &options.observed_at)
@@ -1314,7 +1150,7 @@ pub fn acquire_opencode_sqlite(
                         replaced,
                         facts.session_id,
                         facts.kind,
-                        facts.tool_name,
+                        &[facts.tool_name],
                         facts.timestamp,
                         &facts.contribution_strings,
                     )?;
@@ -1480,7 +1316,13 @@ pub fn acquire_opencode_sqlite(
                 let mut collector = CanonicalCollector::default();
                 for (record, tools, outcome) in window {
                     let session = record.session_id.as_deref();
-                    accounting.record(session, &record.attestation, &record.accounting_kinds())?;
+                    let kinds = record.accounting_kinds();
+                    accounting.record(
+                        session,
+                        &record.attestation,
+                        &kinds,
+                        kind_tool_calls(&kinds),
+                    )?;
                     match outcome {
                         Ok((observations, replaced)) => {
                             let activity = if replaced.is_empty() { &tools[..] } else { &[] };
@@ -1558,32 +1400,171 @@ pub fn acquire_opencode_sqlite(
 
 /// Tool usage and request-input contributions of one unit of a source
 /// projected as a whole, after every unit was counted and projection passed.
-/// A unit with replaced values is not counted, but its labels are checked
-/// exactly as when it is.
+/// Each of the unit's tool calls counts under its own name. The unit's
+/// request strings span all of its calls, so they count once, with its first
+/// call. A unit with replaced values is not counted, but its labels are
+/// checked exactly as when it is.
 pub(crate) fn account_activity(
     accounting: &mut AccountingBuilder,
     replaced: bool,
     session: Option<&str>,
     kind: RecordKind,
-    tool_name: Option<&str>,
+    tool_names: &[Option<&str>],
     timestamp: Option<&str>,
     texts: &[String],
 ) -> Result<(), AcquisitionError> {
-    if replaced {
-        accounting.check_tool_usage(session, kind, tool_name, timestamp)?;
-        if kind == RecordKind::ToolCall {
-            contributions::check_name(tool_name)?;
+    for (index, &tool_name) in tool_names.iter().enumerate() {
+        if replaced {
+            accounting.check_tool_usage(session, kind, tool_name, timestamp)?;
+            if kind == RecordKind::ToolCall {
+                contributions::check_name(tool_name)?;
+            }
+            continue;
         }
-        return Ok(());
+        accounting.tool_usage(session, kind, tool_name, timestamp)?;
+        let texts = if index == 0 { texts } else { &[] };
+        accounting.contribute(
+            session,
+            kind,
+            tool_name,
+            None,
+            texts.iter().map(String::as_str),
+        )?;
     }
-    accounting.tool_usage(session, kind, tool_name, timestamp)?;
-    accounting.contribute(
-        session,
-        kind,
-        tool_name,
-        None,
-        texts.iter().map(String::as_str),
-    )
+    Ok(())
+}
+
+/// The calls a native unit requests: one per named or unnamed call of a
+/// tool-call unit, none for any other unit.
+fn unit_tool_calls(kind: RecordKind, tool_names: &[Option<&str>]) -> u64 {
+    if kind == RecordKind::ToolCall {
+        tool_names.len() as u64
+    } else {
+        0
+    }
+}
+
+/// The calls a unit classified once per call it holds requests.
+fn kind_tool_calls(kinds: &[RecordKind]) -> u64 {
+    kinds
+        .iter()
+        .filter(|kind| **kind == RecordKind::ToolCall)
+        .count() as u64
+}
+
+/// Records excluded from evaluation, by source sequence, with the quarantine
+/// code and bound reported for each.
+type Excluded = std::collections::BTreeMap<u64, (&'static str, Option<CanonicalBoundContext>)>;
+
+/// The accounting facts of one native record. `native_id` is only built for
+/// a quarantined record.
+struct NativeUnit<'a, F> {
+    session_id: Option<&'a str>,
+    native_id: F,
+    source_sequence: u64,
+    kind: RecordKind,
+    tool_names: Vec<Option<&'a str>>,
+    timestamp: Option<&'a str>,
+    texts: &'a [String],
+    /// Projection replaced some of the record's values.
+    replaced: bool,
+}
+
+/// Accounts one native record after every record was counted and projection
+/// passed. A record already excluded, or whose names, time or request strings are
+/// rejected, is quarantined by itself and the source keeps reading. Checking
+/// the record alone first means a rejected token never half-counts it. A
+/// record with replaced values keeps its label checks but contributes no
+/// text. Returns whether the record was accounted.
+fn account_unit<F: FnOnce() -> String>(
+    accounting: &mut AccountingBuilder,
+    excluded: &mut Excluded,
+    quarantined: &mut Vec<QuarantinedUnit>,
+    unit: NativeUnit<'_, F>,
+) -> Result<bool, AcquisitionError> {
+    let sequence = unit.source_sequence;
+    // Accounting counts only tool calls, so only they are checked.
+    if unit.kind == RecordKind::ToolCall
+        && !excluded.contains_key(&sequence)
+        && let Err(error) = check_unit_contribution(
+            accounting,
+            unit.session_id,
+            &unit.tool_names,
+            unit.timestamp,
+            unit.texts
+                .iter()
+                .map(String::as_str)
+                .filter(|_| !unit.replaced),
+        )
+    {
+        match error {
+            AcquisitionError::InvalidContribution => {
+                excluded.insert(sequence, ("invalid_native_contribution", None));
+            }
+            error => return Err(error),
+        }
+    }
+    if let Some(&(code, bound)) = excluded.get(&sequence) {
+        quarantined.push(QuarantinedUnit {
+            session_id: unit.session_id.map(str::to_owned),
+            native_id: (unit.native_id)(),
+            source_sequence: sequence,
+            code,
+            bound,
+        });
+        return Ok(false);
+    }
+    account_activity(
+        accounting,
+        unit.replaced,
+        unit.session_id,
+        unit.kind,
+        &unit.tool_names,
+        unit.timestamp,
+        unit.texts,
+    )?;
+    Ok(true)
+}
+
+/// The observations of records not excluded from evaluation.
+fn without_excluded(
+    observations: Vec<CanonicalObservationV2>,
+    excluded: &Excluded,
+) -> Vec<CanonicalObservationV2> {
+    observations
+        .into_iter()
+        .filter(|observation| {
+            observation
+                .source()
+                .source_sequence()
+                .is_none_or(|sequence| !excluded.contains_key(&sequence))
+        })
+        .collect()
+}
+
+/// The checks shared accounting makes of one tool-call unit's names, time
+/// and request strings, made alone so a rejected token quarantines the unit
+/// instead of half-counting it.
+pub(crate) fn check_unit_contribution<'a>(
+    accounting: &AccountingBuilder,
+    session: Option<&str>,
+    tool_names: &[Option<&str>],
+    timestamp: Option<&str>,
+    texts: impl IntoIterator<Item = &'a str>,
+) -> Result<(), AcquisitionError> {
+    let mut facts = ActivityContributions::default();
+    let mut keys = 0;
+    let mut texts = Some(texts);
+    for &tool_name in tool_names {
+        accounting.check_tool_usage(session, RecordKind::ToolCall, tool_name, timestamp)?;
+        facts.observe(
+            tool_name,
+            None,
+            texts.take().into_iter().flatten(),
+            &mut keys,
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn map_observation_error(

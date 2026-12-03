@@ -134,6 +134,9 @@ pub(crate) fn session_identity<'a>(
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.
+/// `tool_call` counts native units that request a tool, so a record holding
+/// several calls counts once; `ToolUsage` and contributions name each call.
+/// OpenCode session-message rows are classified once per call they hold.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct RecordCounts {
     pub user_message: u64,
@@ -165,6 +168,11 @@ impl RecordCounts {
 pub struct NativeCounts {
     pub native_units: u64,
     pub record_counts: RecordCounts,
+    /// Tool calls the counted units request, one per call: a unit holding
+    /// several calls adds each, where `record_counts.tool_call` adds the unit
+    /// once. Quarantined, replaced and unnamed calls are included, as their
+    /// units are in `record_counts`.
+    pub tool_calls: u64,
     pub contributions: ActivityContributions,
     pub tool_usage: BTreeMap<String, ToolUsage>,
 }
@@ -188,6 +196,7 @@ impl fmt::Debug for NativeCounts {
         f.debug_struct("NativeCounts")
             .field("native_units", &self.native_units)
             .field("record_counts", &self.record_counts)
+            .field("tool_calls", &self.tool_calls)
             .field("contributions", &self.contributions)
             .field("tool_usage_keys", &self.tool_usage.len())
             .finish()
@@ -195,10 +204,14 @@ impl fmt::Debug for NativeCounts {
 }
 
 impl NativeCounts {
-    fn add_unit(&mut self, kinds: &[RecordKind]) -> Result<(), AcquisitionError> {
+    fn add_unit(&mut self, kinds: &[RecordKind], tool_calls: u64) -> Result<(), AcquisitionError> {
         self.native_units = self
             .native_units
             .checked_add(1)
+            .ok_or(AcquisitionError::AccountingOverflow)?;
+        self.tool_calls = self
+            .tool_calls
+            .checked_add(tool_calls)
             .ok_or(AcquisitionError::AccountingOverflow)?;
         for &kind in kinds {
             self.record_counts.increment(kind)?;
@@ -355,15 +368,18 @@ impl AccountingBuilder {
         }
         Ok(())
     }
+    /// Counts one native unit of the given kinds, which requests
+    /// `tool_calls` calls.
     pub(crate) fn record(
         &mut self,
         session: Option<&str>,
         metadata: &Result<SessionMetadata, AcquisitionError>,
         kinds: &[RecordKind],
+        tool_calls: u64,
     ) -> Result<(), AcquisitionError> {
         let metadata = metadata.as_ref().map_err(|error| *error)?;
         let Some(session) = session else {
-            return self.unscoped.add_unit(kinds);
+            return self.unscoped.add_unit(kinds, tool_calls);
         };
         if session.len() > LOCAL_MAX_STRING_BYTES {
             return Err(AcquisitionError::InvalidAttestation);
@@ -388,7 +404,7 @@ impl AccountingBuilder {
             .get_mut(session)
             .ok_or(AcquisitionError::InvalidAttestation)?;
         entry.metadata.merge(metadata);
-        entry.counts.add_unit(kinds)
+        entry.counts.add_unit(kinds, tool_calls)
     }
 
     pub(super) fn contribute<'a>(

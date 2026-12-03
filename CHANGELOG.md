@@ -1,10 +1,49 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.0` is prepared stable source only (not tagged or published); `v0.7.5` remains the current stable release, and `v0.7.4` the previous stable, until it is. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before adopting 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.0` is the current stable release, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.7.5` is the previous stable. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## 0.8.0 — prepared stable (not tagged or published)
+## Unreleased (since v0.8.0)
+
+- OpenClaw: `openclaw.sqlite` rows stored zstd-compressed in `event_zstd` are
+  decoded and read like `event_json` rows, in scans and session records,
+  instead of being quarantined as `compressed_native_cell`. Decoding is bounded
+  by the 8 MiB record limit: a frame whose stored size, declared window,
+  declared content size or decoded size exceeds it is quarantined as
+  `oversized_native_cell`, and a corrupt, truncated or checksum-failing frame
+  as the new code `invalid_compressed_cell`. `compressed_native_cell` now only
+  marks a frame that needs a zstd dictionary. Decode work, including that of
+  frames that fail, counts toward the 128 MiB source bound in a scan and
+  toward the window budget in a session-record read.
+- New `telltale-sources` feature `zstd`, enabled by `opencode-sqlite`:
+  `compression::decode_zstd` decodes one zstd frame up to an output limit with
+  the pure-Rust `ruzstd` decoder (0.9.1 or later, which fixes
+  RUSTSEC-2026-0344), verifying frame checksums.
+- Activity accounting names every tool call in a native record that holds
+  several (Claude, Codex content blocks, Pi, OpenClaw and Qwen). Before, only
+  the first call's name reached `tool_names` and the baseline, so a tool that
+  always followed another in the same record was never learned. Detection
+  rules were not affected. `record_counts.tool_call` still counts the record
+  once, and its paths and hosts still count once. Operator impact: after
+  upgrading, tools that were hidden behind a first call can appear as new to
+  the baseline once, so a one-time `baseline.deviation` is possible.
+  Accounted names also follow what projection emits: a record's content
+  blocks come before its envelope tool name (Codex, OpenClaw, Qwen) or its
+  `tool_calls` entries (OpenClaw, Qwen), which can make one more tool new to
+  the baseline. Calls without a name each count as `unknown`.
+- MCP usage summaries count `unattributed_tool_calls` per call. A session
+  with a record holding two calls to configured MCP tools no longer fails
+  activity processing, and a record mixing MCP and other calls reports each
+  other call as unattributed.
+- A record whose tool-call time is rejected for accounting is quarantined as
+  `invalid_native_contribution` instead of failing the whole source.
+- OpenClaw JSONL and Qwen: a record whose tool-call name or request input is
+  rejected for accounting is quarantined by itself as
+  `invalid_native_contribution`, as Claude, Codex and Pi already did, instead
+  of failing the whole source. The rest of the source is still read.
+
+## 0.8.0 — published stable (2026-12-01)
 
 ### Capabilities and fixes since 0.7.5
 

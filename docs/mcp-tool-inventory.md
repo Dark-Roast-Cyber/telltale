@@ -17,6 +17,13 @@ path, source identity, and server name keeps its own candidate attribution, even
 when names overlap. Case/whitespace variants of one server's declaration do not
 multiply calls. Multiple matching configurations remain ambiguous: their usage
 counts are not additive observed-call totals, and do not prove which server ran.
+The usage summary counts calls, not records: `tool_call_count` and each
+`call_count` count the attributed calls, and `unattributed_tool_calls` counts
+the session's other tool calls, including unnamed calls and calls in records
+that were quarantined or had replaced values. A native record that holds
+several calls counts each of them. Only calls an adapter accounts as native
+tool requests are counted: Copilot session-event requests made by a child
+agent are excluded.
 
 The supported Rust inventory facade remains `telltale_core::inventory`.
 `collect_mcp_inventory` accepts explicit files or fixed-root paths without a

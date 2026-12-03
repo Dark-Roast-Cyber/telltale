@@ -37,7 +37,8 @@ They are synthetic conformance evidence, not live-host validation; see the
 An input is exactly one of `jsonl` (records, one per line), `text`, `hex`
 (raw bytes), `fixture` (a repository path to copy) or `sqlite` (`schema`
 statements and `rows` per table; object and array cells are stored as JSON
-text, the way harnesses store their `data` columns).
+text, the way harnesses store their `data` columns, and a
+`{"$blob_hex": "..."}` cell is stored as those bytes in a BLOB).
 
 `acquire` expectations: `error` (the acquisition error code, or absent for
 success), `observations` (exact), `min_observations`, `min_families`
