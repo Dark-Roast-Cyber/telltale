@@ -521,8 +521,16 @@
     ]
   },
   "copilot-cli": {
-    "evidence": "not_published",
-    "scope": "The source is not published and the changelog at the pin names only a few tools, so no list is recorded. The table rows are kept as they are."
+    "evidence": "documentation",
+    "complete": false,
+    "scope": "Partial list. The tool source is not published: the only reference is the pinned v1.0.117 release, whose runtime archive bundles schemas/session-events.schema.json; that schema and controlled offline captures of that release show the shell, read, patch and delegation envelopes. No published reference names the built-in tools, and the list depends on the model and mode.",
+    "references": ["https://github.com/github/copilot-cli/releases/tag/v1.0.117"],
+    "tools": [
+      {"name": "bash", "kind": "shell", "operands": {"command": ["command"]}},
+      {"name": "view", "kind": "file_read", "operands": {"read": ["path"]}},
+      {"name": "apply_patch", "kind": "file_write"},
+      {"name": "task", "kind": "delegate"}
+    ]
   },
   "openclaw": {
     "evidence": "source",

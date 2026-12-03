@@ -271,7 +271,7 @@ pub struct SourceAccounting {
 }
 
 #[derive(Default)]
-pub(super) struct AccountingBuilder {
+pub(crate) struct AccountingBuilder {
     // All insertion is SourceReported; no second, origin-less public session key.
     sessions: BTreeMap<String, SessionAccounting>,
     unscoped: NativeCounts,
@@ -370,7 +370,7 @@ impl AccountingBuilder {
     }
     /// Counts one native unit of the given kinds, which requests
     /// `tool_calls` calls.
-    pub(super) fn record(
+    pub(crate) fn record(
         &mut self,
         session: Option<&str>,
         metadata: &Result<SessionMetadata, AcquisitionError>,

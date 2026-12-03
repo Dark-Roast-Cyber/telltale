@@ -1,19 +1,16 @@
 {
-  "description": "Copilot CLI writes one process log per session to ~/.copilot/logs/process-<timestamp>-<pid>.log under the default home. copilot-home-relocation covers COPILOT_HOME.",
+  "description": "Copilot CLI default process logs are distinct from session-state events and historical project-local process logs.",
   "harness": "copilot-cli",
   "upstream": [
-    "https://github.com/github/copilot-cli/blob/84a2bd392a397e3dafaa9a1212b2964c3bd694bc/changelog.md#L1585",
-    "https://github.com/github/copilot-cli/blob/84a2bd392a397e3dafaa9a1212b2964c3bd694bc/changelog.md#L1795",
-    "https://github.com/github/docs/blob/92991ed6d17c5023f52e324ee70d36fe7c36dd7d/content/copilot/reference/copilot-cli-reference/cli-config-dir-reference.md#L345-L355",
-    "https://github.com/github/copilot-cli/releases/download/v1.0.96/github-copilot-1.0.96-linux-x64.tgz",
+    "https://github.com/github/copilot-cli/blob/6bf6e8df26da5409e0b4dd779528900770e86edc/README.md",
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "known_gap",
-  "note": "Path-only characterization: Telltale registers only project-local logs/copilot. The pinned v1.0.101 changelog and configuration docs confirm the home path, not these Telltale synthetic fixture contents. Static inspection of the earlier official v1.0.96 Linux runtime archive (SHA256 e6c9513e7dcff38e424c247a8ae7b5b8a283e93973b77eb31fba9ef769f1c95b) documents default logging as info but does not establish the required Accumulated output items format. It does not qualify v1.0.101 either. Home discovery and supported promotion remain blocked on authoritative format/default-level evidence and successful discovery plus acquisition. No live capture was performed.",
+  "note": "Path-only exclusion characterization. No upstream source defines the process-log format: the pinned README only names ~/.copilot, and the official configuration-directory reference (documentation, not serialization code) gives the logs location. Default v1.0.117 Linux process logs from an isolated live capture contained neither historical adapter frame, and this case stages a synthetic legacy-format log at the modern default location. Home discovery and supported promotion remain blocked on authoritative format/default-level evidence and successful discovery plus acquisition.",
   "discover": {
     "client": "copilot",
     "files": {
-      ".copilot/logs/process-2026-10-13T00-00-00-1234.log": {
+      ".copilot/logs/process-2026-11-30-1234.log": {
         "fixture": "tests/fixtures/session_stores/copilot/process-fixture.log"
       }
     }

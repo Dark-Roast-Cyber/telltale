@@ -1,19 +1,16 @@
 {
-  "description": "COPILOT_HOME replaces ~/.copilot, so process logs are written to $COPILOT_HOME/logs/process-<timestamp>-<pid>.log.",
+  "description": "Telltale honors COPILOT_HOME for session-state events but does not discover relocated process logs.",
   "harness": "copilot-cli",
   "upstream": [
-    "https://github.com/github/copilot-cli/blob/84a2bd392a397e3dafaa9a1212b2964c3bd694bc/changelog.md#L1585",
-    "https://github.com/github/copilot-cli/blob/84a2bd392a397e3dafaa9a1212b2964c3bd694bc/changelog.md#L1795",
-    "https://github.com/github/docs/blob/92991ed6d17c5023f52e324ee70d36fe7c36dd7d/content/copilot/reference/copilot-cli-reference/cli-config-dir-reference.md#L378-L388",
-    "https://github.com/github/copilot-cli/releases/download/v1.0.96/github-copilot-1.0.96-linux-x64.tgz",
+    "https://github.com/github/copilot-cli/blob/6bf6e8df26da5409e0b4dd779528900770e86edc/README.md",
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "known_gap",
-  "note": "Path-only characterization: the pinned v1.0.101 changelog documents COPILOT_HOME replacing ~/.copilot, but Telltale does not read it. As in home-process-log, static inspection of the earlier v1.0.96 runtime (SHA256 e6c9513e7dcff38e424c247a8ae7b5b8a283e93973b77eb31fba9ef769f1c95b) does not qualify the default-level accumulated-output format for either version. The copied Telltale fixture is not upstream output. Relocated discovery and supported promotion require authoritative format/default-level evidence and successful discovery plus acquisition; do not infer events.jsonl or session-store.db schemas. No live capture was performed.",
+  "note": "Path-only exclusion characterization. COPILOT_HOME and the logs location come from the official configuration-directory reference (documentation, not serialization code); the pinned README only names ~/.copilot. An isolated v1.0.117 Linux run wrote default logs to the relocated home without the historical adapter's frames, and this case stages a synthetic legacy-format log under the modern process-log location. Relocated process-log discovery and supported promotion require authoritative format/default-level evidence and successful discovery plus acquisition; do not infer events.jsonl or session-store.db schemas from this case.",
   "discover": {
     "client": "copilot",
     "files": {
-      "custom-copilot/logs/process-2026-10-13T00-00-00-1234.log": {
+      "custom-copilot/logs/process-2026-11-30-1234.log": {
         "fixture": "tests/fixtures/session_stores/copilot/process-fixture.log"
       }
     },

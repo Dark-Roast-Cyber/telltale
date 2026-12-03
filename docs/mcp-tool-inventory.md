@@ -21,7 +21,9 @@ The usage summary counts calls, not records: `tool_call_count` and each
 `call_count` count the attributed calls, and `unattributed_tool_calls` counts
 the session's other tool calls, including unnamed calls and calls in records
 that were quarantined or had replaced values. A native record that holds
-several calls counts each of them.
+several calls counts each of them. Only calls an adapter accounts as native
+tool requests are counted: Copilot session-event requests made by a child
+agent are excluded.
 
 The supported Rust inventory facade remains `telltale_core::inventory`.
 `collect_mcp_inventory` accepts explicit files or fixed-root paths without a
@@ -40,7 +42,16 @@ inference.
 | OpenCode | `.config/opencode/opencode.json` | supported | Reads common JSON MCP server objects when present. |
 | OpenClaw | `.openclaw/config.json` | supported | Reads common JSON MCP server objects when present. |
 | Qwen CLI | `.qwen/settings.json` | supported | Reads common JSON MCP server objects when present. |
-| GitHub Copilot | Copilot MCP configuration | not yet supported | Telltale currently supports Copilot process-log activity, but not static MCP config inventory. |
+| GitHub Copilot | `~/.copilot/mcp-config.json` or `$COPILOT_HOME/mcp-config.json`; trusted workspace `.mcp.json` and `.github/mcp.json` | not inventoried | The CLI supports JSONC and workspace trust and precedence, which the static reader does not reproduce. |
+
+Isolated Linux runs of Copilot CLI 1.0.117 loaded a local stdio echo server
+from the relocated user `mcp-config.json` in both JSON and JSONC (comments and
+a trailing comma). With `--trust-folder`, a workspace `.mcp.json` loaded
+instead of a co-located `.github/mcp.json`; the latter loaded when alone.
+All used the top-level `mcpServers` object. A bounded inventory follow-up can
+begin with fixed-root and explicit-file JSONC inputs, then verify parent
+directory and trust behavior before adding workspace discovery. Plugins,
+per-session overrides, built-ins and OAuth remain outside that scope.
 
 ## Open Source Enumeration Reference
 

@@ -19,6 +19,8 @@ pub enum PathRoot {
 pub enum SourcePattern {
     Extension(&'static str),
     ExactFile(&'static str),
+    /// An exact file name directly inside each immediate child directory.
+    NestedFile(&'static str),
     FileNameContains(&'static str),
 }
 

@@ -4,6 +4,16 @@
 
 ---
 
+## Unreleased
+
+- Copilot CLI: new source `copilot.session_events` reads version-1
+  `session-state/<session-id>/events.jsonl` under `~/.copilot` or an absolute
+  `COPILOT_HOME`, mapping main-agent messages and tool requests with results
+  correlated by call ID; child-agent and unsupported records are quarantined.
+  The project-local `copilot.process_log` reader is unchanged. Bounded live
+  runs of CLI 1.0.117 were read on Linux and macOS; genuine Windows sessions
+  have not been exercised.
+
 ## 0.8.1 — prepared stable (not tagged or published)
 
 ### Changes since 0.8.0

@@ -358,7 +358,7 @@ Chains may key off categories or exact rule names (`correlation.categories` or `
 Not all agent sources expose the same fields. Detection and analyst review context
 should account for source-level gaps documented in [agent-capability-profiles.md](agent-capability-profiles.md). Key constraints:
 
-- **User intent context** is unavailable for Copilot process logs. Rules that read `message.user_text` or `message.assistant_text` are capability-indeterminate for Copilot, including rules that also read other fields. They are not silently skipped.
+- **User intent context** (`message.user_text`, `message.assistant_text`) is partial for `copilot.session_events`: only main-agent original message text is mapped, and transformed text, attachments, and quarantined user-role messages are absent. It is unavailable for `copilot.process_log`, where rules that read these fields are capability-indeterminate, including rules that also read other fields. They are not silently skipped.
 - **Model/provider attribution** is weaker for Copilot and Claude. Cross-session correlation by model/provider is unreliable for these sources.
 - **`call_id` linking** is source-dependent. Missing IDs are not fabricated.
 - **`is_error`** is used only when the source attests it.

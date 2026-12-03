@@ -595,6 +595,13 @@ fn uc001_source_cases() -> Vec<Uc001SourceCase> {
             "session_stores/copilot/process-fixture.log",
         ),
         (
+            C::Copilot,
+            "copilot.session_events",
+            K::Jsonl,
+            "session_stores/copilot/session-state/10000000-0000-4000-8000-000000000002/events.jsonl",
+            "session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl",
+        ),
+        (
             C::Pi,
             "pi.sessions",
             K::Jsonl,
@@ -611,7 +618,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
         session::{CanonicalSourceInput, evaluate_source},
     };
     use telltale_schema::{
-        clients::{ClientId, SourceKind},
+        clients::SourceKind,
         observation::{
             CapabilityAvailability, CapabilityId, CorrelationId, JsonValue, ObservationBody,
             ObservationStage, ObservedAt,
@@ -636,7 +643,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
         .iter()
         .map(|case| (case.0, case.1, case.2))
         .collect::<BTreeSet<_>>();
-    if expected.len() != 10 || represented != expected || cases.len() != represented.len() {
+    if expected.len() != 11 || represented != expected || cases.len() != represented.len() {
         return Err(format!(
             "UC-001 exact identity coverage: expected {expected:?}, represented {represented:?}"
         ));
@@ -737,7 +744,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
             if evaluation.sessions().is_empty() {
                 return Err(format!("{context}: no evaluated sessions"));
             }
-            if is_positive && client == ClientId::Copilot {
+            if is_positive && source_id == "copilot.process_log" {
                 let attack_session = "copilot-uc001-tool-result";
                 let intended_attack = observations.iter().all(|observation| {
                     observation.session_id().is_some_and(|session| session.value() == attack_session)
@@ -864,7 +871,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
 #[test]
 fn uc001_fixture_conformance_covers_every_supported_source_identity() {
     check_uc001_source_coverage(&uc001_source_cases(), &repo_root().join("tests/fixtures"))
-        .expect("all ten exact identities need attack and observed benign UC-001 conformance");
+        .expect("all exact identities need attack and observed benign UC-001 conformance");
 }
 
 #[test]

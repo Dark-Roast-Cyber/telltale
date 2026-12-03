@@ -1,0 +1,26 @@
+{
+  "description": "Discover and acquire Copilot CLI session events under an absolute COPILOT_HOME.",
+  "harness": "copilot-cli",
+  "upstream": [
+    "https://github.com/github/copilot-cli/blob/6bf6e8df26da5409e0b4dd779528900770e86edc/README.md",
+    "https://github.com/github/copilot-cli/releases/tag/v1.0.117",
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
+  ],
+  "status": "supported",
+  "note": "No upstream source code publishes the events.jsonl serialization. The record shapes follow the genuine offline Copilot CLI v1.0.117 run and bundled schema cited by session-events-default; the COPILOT_HOME relocation comes from the official configuration-directory reference (documentation) and a credential-free Linux run that wrote the event stream to its relocated home. This case exercises the relocated location with synthetic records; the scanner adds it to the normal root in environment mode.",
+  "discover": {
+    "client": "copilot",
+    "env": {
+      "COPILOT_HOME": "{home}/custom-copilot"
+    },
+    "files": {
+      "custom-copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl": {
+        "fixture": "tests/fixtures/session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 9
+  }
+}

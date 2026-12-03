@@ -108,14 +108,32 @@ runtime. Caller-supplied record evaluation was removed; use the
 
 ### GitHub Copilot
 
+#### Session events
+
+Source: `copilot.session_events` (JSONL).
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| User and assistant messages | Partial | Main-agent original text is mapped. Transformed text and attachments are excluded; agent-authored and source-tagged user-role messages are quarantined. |
+| Tool calls and results | Partial | Assistant requests correlate with `tool.execution_complete` by native call ID; start records are checked against the request name. Status and text are retained; denial is not execution evidence. Structured results are absent. |
+| Model, provider, agent | Partial | The adapter identifies Copilot and accounts for the selected model at start and resume. Evidence-bearing child-agent records are quarantined, and child-agent bookkeeping is counted but ignored; provider attribution is not mapped. |
+| Workspace | Absent | The session header can hold a working directory; the adapter does not project it. |
+| Timestamp and session ID | Partial | The session header supplies the ID. Valid source timestamps are retained. |
+| Process ID and exit code | Absent | Not reported. |
+| Call ID and error state | Partial | Native call IDs and reported status are preserved. |
+
+The canonical adapter reports ToolCall and UserContext **Supported** and
+ToolExecution **Unknown**. System and reasoning content is not mapped.
+
+#### Process logs
+
 Source: `copilot.process_log`.
 
 The capabilities below describe the existing accumulated-output process-log
-adapter, not every current Copilot CLI log. The current v1.0.101 pin's default-level
-record format remains unqualified; the historical v1.0.96 runtime assessment does
-not qualify it. Home and `COPILOT_HOME` discovery remain disabled and their
-upstream cases remain known gaps. `events.jsonl` and `session-store.db` are not
-acquired. See [qualification evidence](session-sources.md#copilot-cli-qualification-gap).
+adapter. Copilot 1.0.117 default process logs do not contain the adapter's
+expected records in the sampled Linux sessions. Process logs under `~/.copilot`
+or `COPILOT_HOME` are not discovered. See
+[qualification evidence](session-sources.md#copilot-cli-qualification-gap).
 
 | Capability | Status | Notes |
 | --- | --- | --- |
@@ -158,7 +176,7 @@ values for Pi. The frozen `ActionRecordV1` schema predates the client.
 
 ## Cross-source implications
 
-- Copilot detections cannot rely on user-context matching.
+- Copilot process-log detections cannot rely on user-context matching; session events can supply it.
 - Model/provider attribution is weaker for Copilot and Claude Code.
 - Workspace correlation is available only from some Codex and Copilot records.
 - Error-based detection remains limited by each source's canonical evidence.

@@ -290,6 +290,29 @@ cases:
       expected_contributions: []
     tags: [source_conformance, characterization]
 
+  - id: SC-COPILOT-002
+    description: Copilot session-event benign source conformance
+    input:
+      kind: source_fixture
+      fixture: tests/fixtures/session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl
+      client: copilot
+      source_id: copilot.session_events
+      source_kind: jsonl
+    eventfulness: routine
+    disposition: benign
+    expected_security_review: not_scored
+    label_rationale: Reading public documentation and calling a local echo tool are routine; this fixture verifies source identity and visibility rather than scoring efficacy.
+    expected_visibility:
+      required_record_kinds: [user_message, assistant_message, tool_call, tool_result]
+      optional_fields: [timestamp, tool_name, arguments, content, user_intent]
+      unavailable_fields: [pid, parent_pid]
+    expected_detection:
+      rule_expectations: []
+      exact_rule_set: true
+      expected_score: 0
+      expected_contributions: []
+    tags: [source_conformance, characterization]
+
   - id: SC-OPENCLAW-001
     description: OpenClaw agent benign source conformance
     input:

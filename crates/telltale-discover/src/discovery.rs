@@ -174,6 +174,11 @@ fn bounded_paths(
     let Some(node) = crate::anchored::Node::open(path, anchors)? else {
         return Ok(());
     };
+    let depth = if matches!(def.pattern, SourcePattern::NestedFile(_)) {
+        2
+    } else {
+        depth
+    };
     bounded_node(
         &node,
         path,
@@ -216,6 +221,9 @@ fn bounded_node(
             match def.pattern {
                 SourcePattern::Extension(ext) => path.extension().is_some_and(|v| v == ext),
                 SourcePattern::ExactFile(name) => path.file_name().is_some_and(|v| v == name),
+                SourcePattern::NestedFile(name) => {
+                    depth == 0 && path.file_name().is_some_and(|v| v == name)
+                }
                 SourcePattern::FileNameContains(needle) => path
                     .file_name()
                     .and_then(|v| v.to_str())
@@ -227,6 +235,9 @@ fn bounded_node(
         }
     } else if node.kind == Kind::Directory {
         if depth == 0 {
+            if matches!(def.pattern, SourcePattern::NestedFile(_)) {
+                return Ok(());
+            }
             return Err(BoundedDiscoveryError::LimitExceeded);
         }
         // Enumeration and every child lookup remain relative to the opened
@@ -468,7 +479,10 @@ fn source_watch_roots(
             if search_root.is_dir() {
                 Some(search_root)
             } else if search_root.is_file()
-                || matches!(source_def.pattern, SourcePattern::ExactFile(_))
+                || matches!(
+                    source_def.pattern,
+                    SourcePattern::ExactFile(_) | SourcePattern::NestedFile(_)
+                )
             {
                 search_root
                     .parent()
@@ -510,7 +524,7 @@ fn discover_source(
                 _ => {}
             }
             sources.extend(
-                walk_files(&directory, false, context, mode)?
+                walk_files(&directory, 1, context, mode)?
                     .into_iter()
                     .filter(|entry| entry.file_type().is_file())
                     .map(|entry| entry.into_path())
@@ -1206,6 +1220,19 @@ fn discover_matching_paths(
         SourcePattern::ExactFile(file_name) => {
             files_named(root, file_name, recursive, context, mode)
         }
+        SourcePattern::NestedFile(file_name) => {
+            let mut paths: Vec<_> = walk_files(root, 2, context, mode)?
+                .into_iter()
+                .filter(|entry| {
+                    entry.depth() == 2
+                        && entry.file_type().is_file()
+                        && entry.file_name() == file_name
+                })
+                .map(walkdir::DirEntry::into_path)
+                .collect();
+            paths.sort_unstable();
+            Ok(paths)
+        }
         SourcePattern::FileNameContains(needle) => {
             files_with_name_containing(root, needle, recursive, context, mode)
         }
@@ -1290,7 +1317,7 @@ fn files_with_extension(
     context: &DiscoveryContext<'_>,
     mode: DiscoveryMode,
 ) -> Result<Vec<PathBuf>, DiscoveryError> {
-    let mut paths: Vec<PathBuf> = walk_files(root, recursive, context, mode)?
+    let mut paths: Vec<PathBuf> = walk_files(root, walk_depth(recursive), context, mode)?
         .into_iter()
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.path().to_path_buf())
@@ -1323,7 +1350,7 @@ fn files_named(
         Err(_) => return Ok(Vec::new()),
     }
 
-    let mut paths: Vec<PathBuf> = walk_files(root, recursive, context, mode)?
+    let mut paths: Vec<PathBuf> = walk_files(root, walk_depth(recursive), context, mode)?
         .into_iter()
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.path().to_path_buf())
@@ -1340,7 +1367,7 @@ fn files_with_name_containing(
     context: &DiscoveryContext<'_>,
     mode: DiscoveryMode,
 ) -> Result<Vec<PathBuf>, DiscoveryError> {
-    let mut paths: Vec<PathBuf> = walk_files(root, recursive, context, mode)?
+    let mut paths: Vec<PathBuf> = walk_files(root, walk_depth(recursive), context, mode)?
         .into_iter()
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| entry.path().to_path_buf())
@@ -1354,9 +1381,13 @@ fn files_with_name_containing(
     Ok(paths)
 }
 
+fn walk_depth(recursive: bool) -> usize {
+    if recursive { usize::MAX } else { 1 }
+}
+
 fn walk_files(
     root: &Path,
-    recursive: bool,
+    max_depth: usize,
     context: &DiscoveryContext<'_>,
     mode: DiscoveryMode,
 ) -> Result<Vec<walkdir::DirEntry>, DiscoveryError> {
@@ -1368,12 +1399,9 @@ fn walk_files(
         Err(_) => return Ok(Vec::new()),
     }
 
-    let walker = if recursive {
-        WalkDir::new(root)
-    } else {
-        WalkDir::new(root).max_depth(1)
-    };
-    collect_walk_entries(walker, mode, || context.traversal_error())
+    collect_walk_entries(WalkDir::new(root).max_depth(max_depth), mode, || {
+        context.traversal_error()
+    })
 }
 
 fn path_exists(

@@ -294,7 +294,8 @@ struct WatchCommandArgs {
 #[derive(ClapArgs)]
 struct ScanExecutionArgs {
     /// Root containing supported local session stores. The default "."
-    /// resolves stores from HOME, CODEX_HOME, XDG_DATA_HOME and OPENCODE_DB.
+    /// resolves the home directory, supported source relocation variables
+    /// (such as CODEX_HOME and COPILOT_HOME), XDG_DATA_HOME and OPENCODE_DB.
     /// Any other root is searched as a home directory and ignores those
     /// variables.
     #[arg(long, default_value = ".")]

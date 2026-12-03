@@ -10,10 +10,10 @@ fn full(root: Option<&Path>) -> SessionRecordOptions {
     value
 }
 
-/// The case's body with its secret-bearing prompt (or Copilot command)
+/// The case's body with its secret-bearing prompt (or legacy Copilot command)
 /// replaced by [`long_text`].
 fn long_body(case: &Case) -> String {
-    let prompt = if case.client == ClientId::Copilot {
+    let prompt = if case.source_id == "copilot.process_log" {
         format!("deploy {}", secret())
     } else {
         format!("deploy with token {}", secret())
@@ -41,7 +41,7 @@ fn every_identity_returns_whole_redacted_text() {
                 read(&source, &full(root)).unwrap_or_else(|code| panic!("{label}: read: {code}"));
             assert_eq!(kinds(&page), case.expected, "{label}: kinds");
             assert!(!page.has_more(), "{label}: has_more");
-            if case.client == ClientId::Copilot {
+            if case.source_id == "copilot.process_log" {
                 // The prompt is a tool argument there; see
                 // `long_tool_arguments_are_whole_or_marked`.
                 assert!(page.records()[0].truncated(), "{label}: unmarked");
@@ -87,10 +87,10 @@ fn every_identity_returns_whole_redacted_text() {
 #[test]
 fn crlf_sources_and_text_read_like_lf() {
     for case in cases() {
-        let copilot = case.client == ClientId::Copilot;
-        // A line break inside the prompt, as the store escapes it. Copilot
-        // keeps its short command: a long one is a bounded tool argument.
-        let body = if copilot {
+        let process_log = case.source_id == "copilot.process_log";
+        // A line break inside the prompt, as the store escapes it. Process
+        // logs keep the short command: a long one is a bounded tool argument.
+        let body = if process_log {
             case.body.clone()
         } else {
             long_body(&case).replace("word 1,", "word 1,\\r\\nnext line")
@@ -111,7 +111,7 @@ fn crlf_sources_and_text_read_like_lf() {
         .unwrap_or_else(|code| panic!("{}: crlf read: {code}", case.id));
         assert_eq!(page, lf, "{}: CRLF store differs", case.id);
         assert!(!page.records().is_empty(), "{}: records", case.id);
-        if copilot {
+        if process_log {
             continue;
         }
         let record = long_record(&page, case.id);
@@ -348,7 +348,7 @@ fn values_the_source_read_left_out_mark_the_record_truncated() {
 #[test]
 fn long_tool_arguments_are_whole_or_marked() {
     for case in cases() {
-        let (from, to) = if case.client == ClientId::Copilot {
+        let (from, to) = if case.source_id == "copilot.process_log" {
             (format!("deploy {}", secret()), long_text(case.id))
         } else {
             ("echo synthetic".to_owned(), long_text(case.id))

@@ -189,6 +189,27 @@
       "source_id": "copilot.process_log"
     },
     {
+      "client": "copilot",
+      "client_display_name": "GitHub Copilot",
+      "fixture_relative_path": "copilot/session-state",
+      "kind": "jsonl",
+      "pattern": {
+        "nested_file": "events.jsonl"
+      },
+      "project_relative_path": null,
+      "recursive": true,
+      "relative_path": ".copilot/session-state",
+      "relocations": [
+        {
+          "expands_home": false,
+          "relative_path": "session-state",
+          "variable": "COPILOT_HOME"
+        }
+      ],
+      "root": "home",
+      "source_id": "copilot.session_events"
+    },
+    {
       "client": "pi",
       "client_display_name": "Pi",
       "fixture_relative_path": "pi/sessions",

@@ -1,0 +1,534 @@
+use serde_json::json;
+use telltale_schema::{
+    clients::{ClientId, SourceKind},
+    source::Source,
+};
+
+use super::*;
+use crate::acquisition::{AccountingCoverage, AcquisitionOptions, acquire_source};
+
+fn read(events: &[Value]) -> Result<crate::acquisition::AcquisitionBatch, AcquisitionError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arbitrary-filename.jsonl");
+    let text = events
+        .iter()
+        .map(|event| format!("{event}\n"))
+        .collect::<String>();
+    std::fs::write(&path, text).unwrap();
+    acquire_source(
+        &Source {
+            client: ClientId::Copilot,
+            source_id: SESSION_EVENTS_ID.into(),
+            kind: SourceKind::Jsonl,
+            path,
+        },
+        AcquisitionOptions::new(ObservedAt::new("2026-11-30T14:00:00Z").unwrap()),
+    )
+}
+
+fn event(id: &str, kind: &str, data: Value) -> Value {
+    json!({"id": id, "type": kind, "data": data, "timestamp":"2026-11-30T12:00:00Z"})
+}
+
+fn header() -> Value {
+    event(
+        "start",
+        "session.start",
+        json!({"sessionId":"native-session","version":1}),
+    )
+}
+
+#[test]
+fn discovery_and_bounded_read_require_the_session_file_layout() {
+    use crate::acquisition::{DirectReadLimits, acquire_source_bounded};
+    use crate::discovery::{discover_sources, discover_sources_bounded};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(".copilot/session-state");
+    let path = root.join("directory-is-not-the-session-id/events.jsonl");
+    let deeper = path.parent().unwrap().join("files/events.jsonl");
+    std::fs::create_dir_all(deeper.parent().unwrap()).unwrap();
+    let content = format!(
+        "{}\n{}\n",
+        header(),
+        event("message", "user.message", json!({"content":"Hello."}))
+    );
+    for candidate in [&path, &deeper, &root.join("events.jsonl")] {
+        std::fs::write(candidate, &content).unwrap();
+    }
+    let discovered = discover_sources(dir.path()).unwrap();
+    let bounded = discover_sources_bounded(dir.path(), ClientId::Copilot, 64).unwrap();
+    assert_eq!(discovered, bounded);
+    assert_eq!(bounded.len(), 1);
+    assert_eq!(bounded[0].path, path);
+    assert_eq!(bounded[0].source_id, SESSION_EVENTS_ID);
+    let batch = acquire_source_bounded(
+        dir.path(),
+        &bounded[0],
+        AcquisitionOptions::new(ObservedAt::new("2026-11-30T14:00:00Z").unwrap()),
+        DirectReadLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(batch.observations.len(), 1);
+    assert_eq!(
+        batch.observations[0].session_id().unwrap().value(),
+        "native-session"
+    );
+}
+
+#[test]
+fn main_agent_context_requests_and_results_are_distinct() {
+    let batch = read(&[
+        header(),
+        event("user", "user.message", json!({"content":"original","transformedContent":"ignored"})),
+        event("assistant", "assistant.message", json!({
+            "content":"I can check that.",
+            "toolRequests":[
+                {"toolCallId":"call-view","name":"view","type":"function","arguments":{"path":"README.md"}},
+                {"toolCallId":"call-mcp","name":"docs-echo","type":"function","arguments":{"text":"hello"},"mcpServerName":"docs","mcpToolName":"echo"}
+            ]
+        })),
+        event("start-mcp", "tool.execution_start", json!({"toolCallId":"call-mcp","toolName":"docs-echo"})),
+        event("start-view", "tool.execution_start", json!({"toolCallId":"call-view","toolName":"view"})),
+        event("done-mcp", "tool.execution_complete", json!({"toolCallId":"call-mcp","success":false,"error":{"code":"denied"}})),
+        event("done-view", "tool.execution_complete", json!({"toolCallId":"call-view","success":true,"result":{"content":"read me","detailedContent":"ignored"}})),
+    ]).unwrap();
+    let observations = &batch.observations;
+    assert_eq!(
+        observations
+            .iter()
+            .map(|item| item.stage())
+            .collect::<Vec<_>>(),
+        [
+            ObservationStage::MessageObserved,
+            ObservationStage::MessageObserved,
+            ObservationStage::ToolRequested,
+            ObservationStage::ToolRequested,
+            ObservationStage::ToolResultReturned,
+            ObservationStage::ToolResultReturned
+        ]
+    );
+    assert!(observations.iter().all(|observation| {
+        observation.session_id().unwrap().value() == "native-session"
+            && observation.source().adapter_id() == SESSION_EVENTS_ID
+            && observation
+                .capability_context()
+                .unwrap()
+                .resolve(CapabilityId::UserContext)
+                == CapabilityAvailability::Supported
+            && observation
+                .capability_context()
+                .unwrap()
+                .resolve(CapabilityId::ToolExecution)
+                == CapabilityAvailability::Unknown
+    }));
+    assert_eq!(observations[2].source().native_id(), Some("assistant"));
+    assert_ne!(
+        observations[2].observation_id(),
+        observations[3].observation_id()
+    );
+    let ObservationBody::Message(user) = observations[0].body() else {
+        panic!("user message")
+    };
+    assert_eq!(user.content(), Some(&JsonValue::string("original")));
+    let ObservationBody::Tool(view) = observations[2].body() else {
+        panic!("view request")
+    };
+    assert_eq!(view.operation().unwrap().read_paths(), ["README.md"]);
+    let ObservationBody::Tool(denied) = observations[4].body() else {
+        panic!("denied MCP result")
+    };
+    assert_eq!(denied.name(), Some("mcp__docs__echo"));
+    assert_eq!(denied.reported_status(), Some(ToolStatus::Denied));
+    assert!(denied.result().is_none());
+    let ObservationBody::Tool(result) = observations[5].body() else {
+        panic!("view result")
+    };
+    assert_eq!(result.result(), Some(&JsonValue::string("read me")));
+    assert_eq!(
+        observations[2].correlation().call_id(),
+        observations[5].correlation().call_id()
+    );
+    assert_eq!(
+        observations[3].correlation().call_id(),
+        observations[4].correlation().call_id()
+    );
+    assert_eq!(
+        batch.accounting.coverage,
+        AccountingCoverage::CompleteSource
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.native_units, 7);
+    // One event holds both requests: it counts once as a tool-call record,
+    // and each request counts as a call under its own name.
+    assert_eq!(counts.record_counts.tool_call, 1);
+    assert_eq!(counts.tool_calls, 2);
+    assert_eq!(counts.record_counts.tool_result, 2);
+    assert_eq!(counts.tool_usage["view"].count, 1);
+    assert_eq!(counts.tool_usage["mcp__docs__echo"].count, 1);
+    assert_eq!(batch.accounting.tool_table.unclassified_tool_calls, 0);
+    assert!(batch.quarantined.is_empty());
+}
+
+#[test]
+fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
+    let mut child = event(
+        "child",
+        "user.message",
+        json!({"content":"delegated model prompt"}),
+    );
+    child["agentId"] = json!("child-agent");
+    let batch = read(&[
+        header(),
+        child,
+        event("future", "future.event", json!({"content":"unrecognized text"})),
+        event("orphan", "tool.execution_complete", json!({"toolCallId":"unseen","success":true})),
+        event("user", "user.message", json!({"content":"genuine prompt"})),
+        event("assistant", "assistant.message", json!({
+            "content":"",
+            "toolRequests":[{"toolCallId":"dup","name":"view","type":"function","arguments":{"path":"README.md"}},
+                            {"toolCallId":"dup","name":"view","type":"function","arguments":{"path":"other-file"}}]
+        })),
+        event("ambiguous-result", "tool.execution_complete", json!({"toolCallId":"dup","success":true})),
+        event("agent-prompt", "user.message", json!({"agentAuthored":true,"content":"automated kickoff"})),
+        event("injected-skill", "user.message", json!({"source":"skill-pdf","content":"injected skill text"})),
+        event("user", "user.message", json!({"content":"same event id, different body"})),
+    ]).unwrap();
+    assert_eq!(batch.observations.len(), 2);
+    assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+    assert_eq!(
+        batch.accounting.sessions[0]
+            .counts
+            .record_counts
+            .user_message,
+        2
+    );
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.code))
+            .collect::<Vec<_>>(),
+        [
+            (1, "unsupported_copilot_subagent_event"),
+            (2, "unknown_discriminator"),
+            (3, "unlinked_copilot_tool_result"),
+            (5, "duplicate_copilot_tool_call"),
+            (6, "unlinked_copilot_tool_result"),
+            (7, "unsupported_copilot_user_origin"),
+            (8, "unsupported_copilot_user_origin"),
+            (9, "invalid_copilot_event")
+        ]
+    );
+    // The duplicate request stays in the call total but adds no usage.
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.tool_calls, 2);
+    assert_eq!(counts.tool_usage["view"].count, 1);
+}
+
+#[test]
+fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
+    let batch = read(&[
+        header(),
+        event("assistant", "assistant.message", json!({
+            "content":"",
+            "toolRequests":[
+                {"toolCallId":"call-a","name":"docs-a","type":"function","arguments":{},"mcpServerName":"docs","mcpToolName":"a"},
+                {"toolCallId":"call-bad","name":"view\u{7}","type":"function","arguments":{"path":"README.md"}},
+                {"toolCallId":"call-b","name":"docs-b","type":"function","arguments":{},"mcpServerName":"docs","mcpToolName":"b"}
+            ]
+        })),
+    ])
+    .unwrap();
+    assert_eq!(
+        batch
+            .observations
+            .iter()
+            .map(|observation| observation.correlation().call_id().unwrap().value())
+            .collect::<Vec<_>>(),
+        ["call-a", "call-b"]
+    );
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.native_id.as_str(), unit.code))
+            .collect::<Vec<_>>(),
+        [(1, "assistant", "invalid_native_contribution")]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    // Every requested call stays in the per-call total, so attributed MCP
+    // calls never exceed it and the rejected call remains unattributed.
+    assert_eq!(counts.tool_calls, 3);
+    assert_eq!(
+        counts
+            .tool_usage
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["mcp__docs__a", "mcp__docs__b"]
+    );
+}
+
+#[test]
+fn a_start_naming_another_tool_leaves_the_later_completion_unlinked() {
+    let batch = read(&[
+        header(),
+        event("assistant", "assistant.message", json!({
+            "content":"",
+            "toolRequests":[{"toolCallId":"call-view","name":"view","type":"function","arguments":{"path":"README.md"}}]
+        })),
+        event("start", "tool.execution_start", json!({"toolCallId":"call-view","toolName":"bash"})),
+        event("done", "tool.execution_complete", json!({"toolCallId":"call-view","success":true,"result":{"content":"read me"}})),
+    ])
+    .unwrap();
+    assert_eq!(
+        batch
+            .observations
+            .iter()
+            .map(|observation| observation.stage())
+            .collect::<Vec<_>>(),
+        [ObservationStage::ToolRequested]
+    );
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.code))
+            .collect::<Vec<_>>(),
+        [
+            (2, "unlinked_copilot_tool_start"),
+            (3, "unlinked_copilot_tool_result")
+        ]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.tool_calls, 1);
+    assert_eq!(counts.tool_usage["view"].count, 1);
+}
+
+#[test]
+fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_correlates() {
+    let batch = read(&[
+        header(),
+        event("assistant", "assistant.message", json!({
+            "content":"",
+            "toolRequests":[{"toolCallId":"call-mcp","name":"docs-echo","type":"function",
+                "arguments":{"text":"n".repeat(5_000)},"mcpServerName":"docs","mcpToolName":"echo"}]
+        })),
+        event("done", "tool.execution_complete", json!({"toolCallId":"call-mcp","success":true,"result":{"content":"echoed"}})),
+    ])
+    .unwrap();
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(
+        batch
+            .bounded
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.native_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "assistant")]
+    );
+    let [request, result] = batch.observations.as_slice() else {
+        panic!("a request and its result")
+    };
+    assert_eq!(request.stage(), ObservationStage::ToolRequested);
+    assert_eq!(result.stage(), ObservationStage::ToolResultReturned);
+    assert_eq!(
+        request.correlation().call_id(),
+        result.correlation().call_id()
+    );
+    let ObservationBody::Tool(tool) = result.body() else {
+        panic!("tool result")
+    };
+    assert_eq!(tool.name(), Some("mcp__docs__echo"));
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    // The call stays in the per-call total, so MCP usage reports it as
+    // unattributed rather than as a configured tool's call.
+    assert_eq!(counts.tool_calls, 1);
+    assert!(counts.tool_usage.is_empty());
+}
+
+#[test]
+fn malformed_requests_cost_one_diagnostic_per_event_and_no_evidence() {
+    // Requests are counted, never retained: each malformed one only adds to
+    // the call total, and the event reports one quarantined unit.
+    let requests = vec![json!({"name":"view"}); 200];
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": requests}),
+        ),
+    ])
+    .unwrap();
+    assert!(batch.observations.is_empty());
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.code))
+            .collect::<Vec<_>>(),
+        [(1, "invalid_copilot_tool_request")]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    assert_eq!(counts.tool_calls, 200);
+    assert!(counts.tool_usage.is_empty());
+}
+
+fn quarantine_codes(batch: &crate::acquisition::AcquisitionBatch) -> Vec<(u64, &'static str)> {
+    batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect()
+}
+
+fn stages(batch: &crate::acquisition::AcquisitionBatch) -> Vec<ObservationStage> {
+    batch
+        .observations
+        .iter()
+        .map(|observation| observation.stage())
+        .collect()
+}
+
+fn view_request(id: &str) -> Value {
+    json!({"toolCallId": id, "name":"view", "type":"function", "arguments":{"path":"README.md"}})
+}
+
+#[test]
+fn non_string_assistant_content_is_quarantined_without_dropping_its_requests() {
+    let batch = read(&[
+        header(),
+        event("plain", "assistant.message", json!({"content": 42})),
+        event(
+            "with-request",
+            "assistant.message",
+            json!({"content": ["not text"], "toolRequests": [view_request("call-view")]}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [
+            (1, "invalid_copilot_message"),
+            (2, "invalid_copilot_message")
+        ]
+    );
+    // No message is projected; the request in the same event still is.
+    assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
+}
+
+#[test]
+fn non_string_result_content_keeps_the_typed_status_without_text() {
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": [view_request("call-view")]}),
+        ),
+        event(
+            "done",
+            "tool.execution_complete",
+            json!({"toolCallId":"call-view","success":true,"result":{"content":{"structured":"withheld"}}}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [(2, "unsupported_copilot_result_content")]
+    );
+    let [request, result] = batch.observations.as_slice() else {
+        panic!("a request and its result")
+    };
+    assert_eq!(
+        request.correlation().call_id(),
+        result.correlation().call_id()
+    );
+    let ObservationBody::Tool(tool) = result.body() else {
+        panic!("tool result")
+    };
+    assert_eq!(tool.reported_status(), Some(ToolStatus::Succeeded));
+    assert!(tool.result().is_none());
+    assert!(!result.fact_metadata().contains_key("tool.result"));
+}
+
+#[test]
+fn a_completion_without_a_boolean_success_projects_no_result() {
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": [view_request("call-view")]}),
+        ),
+        event(
+            "done",
+            "tool.execution_complete",
+            json!({"toolCallId":"call-view","success":"true","result":{"content":"read me"}}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [(2, "invalid_copilot_tool_result")]
+    );
+    assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
+}
+
+#[test]
+fn a_null_agent_id_is_main_agent_evidence() {
+    let mut user = event("user", "user.message", json!({"content":"genuine prompt"}));
+    user["agentId"] = Value::Null;
+    let mut assistant = event(
+        "assistant",
+        "assistant.message",
+        json!({"content":"", "toolRequests": [view_request("call-view")]}),
+    );
+    assistant["agentId"] = Value::Null;
+    let batch = read(&[header(), user, assistant]).unwrap();
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(
+        stages(&batch),
+        [
+            ObservationStage::MessageObserved,
+            ObservationStage::ToolRequested
+        ]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.user_message, 1);
+    assert_eq!(counts.tool_calls, 1);
+    assert_eq!(counts.tool_usage["view"].count, 1);
+}
+
+#[test]
+fn absent_wrong_version_and_conflicting_session_headers_fail_closed() {
+    assert_eq!(
+        read(&[]).err(),
+        Some(AcquisitionError::UnsupportedSourceSchema)
+    );
+    assert_eq!(
+        read(&[event(
+            "header",
+            "session.start",
+            json!({"sessionId":"different","version":2})
+        )])
+        .err(),
+        Some(AcquisitionError::UnsupportedSourceSchema)
+    );
+    assert_eq!(
+        read(&[event("header", "session.start", json!({"version":1}))]).err(),
+        Some(AcquisitionError::InvalidAttestation)
+    );
+    assert_eq!(
+        read(&[
+            header(),
+            event("resume", "session.resume", json!({"sessionId":"foreign"}))
+        ])
+        .err(),
+        Some(AcquisitionError::ConflictingSessionOwnership)
+    );
+}

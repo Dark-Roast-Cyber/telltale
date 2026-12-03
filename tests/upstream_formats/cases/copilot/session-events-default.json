@@ -1,0 +1,25 @@
+{
+  "description": "Discover and acquire the version-1 Copilot CLI session-state event stream under a synthetic default home.",
+  "harness": "copilot-cli",
+  "upstream": [
+    "https://github.com/github/copilot-cli/blob/6bf6e8df26da5409e0b4dd779528900770e86edc/README.md",
+    "https://github.com/github/copilot-cli/releases/tag/v1.0.117",
+    "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
+  ],
+  "status": "supported",
+  "note": "No upstream source code publishes the events.jsonl serialization. The synthetic fixture follows the main-agent user, assistant, parallel request/start and result shapes retained by a genuine offline Copilot CLI v1.0.117 Linux run and the runtime-bundled schemas/session-events.schema.json of that release; the pinned README and the configuration-directory reference (documentation) give only the ~/.copilot location. Neither the filename nor the containing directory supplies the session ID. Lookalikes at the root and in a session's files directory are not candidate sources.",
+  "discover": {
+    "client": "copilot",
+    "files": {
+      ".copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl": {
+        "fixture": "tests/fixtures/session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl"
+      },
+      ".copilot/session-state/10000000-0000-4000-8000-000000000001/files/events.jsonl": {"text":"unrelated file"},
+      ".copilot/session-state/events.jsonl": {"text":"unrelated file"}
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "min_records": 9
+  }
+}
