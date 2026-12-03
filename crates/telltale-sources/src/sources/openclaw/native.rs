@@ -152,8 +152,9 @@ impl OpenClawNativeRecord {
 
     /// One name per tool call of this unit, in the order projection emits
     /// them: its `tool_use` blocks, or without blocks the record's own tool
-    /// when it is a `tool_call` or `tool` record, then its `tool_calls`
-    /// entries. A unit with none of these reports its own tool.
+    /// when it is a `tool_call` record or a `tool` record with a request,
+    /// then its `tool_calls` entries. A unit with none of these reports its
+    /// own tool.
     pub(crate) fn accounting_tool_names(&self) -> Vec<Option<&str>> {
         let mut names = match &self.blocks {
             Some(blocks) => blocks
@@ -163,7 +164,10 @@ impl OpenClawNativeRecord {
                     _ => None,
                 })
                 .collect(),
-            None if matches!(self.discriminator.as_deref(), Some("tool_call" | "tool")) => {
+            None if self.discriminator.as_deref() == Some("tool_call")
+                || (self.discriminator.as_deref() == Some("tool")
+                    && (self.tool.name.is_some() || self.tool.arguments_present)) =>
+            {
                 vec![self.tool.name.as_deref()]
             }
             None => Vec::new(),

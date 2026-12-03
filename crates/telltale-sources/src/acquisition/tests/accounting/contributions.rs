@@ -412,6 +412,18 @@ fn record_tool_names_follow_projection_order() {
             json!({"type":"tool_call","name":"envelope_tool","arguments":{},"tool_calls":listed}),
             &["envelope_tool", "alpha_listed"][..],
         ),
+        (
+            ClientId::OpenClaw,
+            "session_id",
+            json!({"type":"tool","output":"done","tool_calls":listed}),
+            &["alpha_listed"][..],
+        ),
+        (
+            ClientId::Qwen,
+            "sessionId",
+            json!({"type":"tool","output":"done","tool_calls":listed}),
+            &["alpha_listed"][..],
+        ),
     ] {
         let mut record = record;
         record[session_key] = json!("s");
