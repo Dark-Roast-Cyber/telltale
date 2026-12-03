@@ -5,7 +5,7 @@ use crate::acquisition::MAX_CONTRIBUTION_KEYS;
 fn tool_usage_is_bounded_checked_and_private() {
     let mut builder = AccountingBuilder::default();
     builder
-        .record(Some("s"), &Ok(SessionMetadata::default()), &[])
+        .record(Some("s"), &Ok(SessionMetadata::default()), &[], 0)
         .unwrap();
     builder
         .tool_usage(Some("s"), RecordKind::ToolCall, Some("private-tool"), None)
@@ -61,7 +61,7 @@ fn contribution_capacity_is_source_wide_including_unscoped() {
     for index in 0..MAX_CONTRIBUTION_KEYS {
         let session = format!("s-{}", index % 2);
         builder
-            .record(Some(&session), &Ok(SessionMetadata::default()), &[])
+            .record(Some(&session), &Ok(SessionMetadata::default()), &[], 0)
             .unwrap();
         builder
             .contribute(
@@ -74,7 +74,7 @@ fn contribution_capacity_is_source_wide_including_unscoped() {
             .unwrap();
     }
     builder
-        .record(None, &Ok(SessionMetadata::default()), &[])
+        .record(None, &Ok(SessionMetadata::default()), &[], 0)
         .unwrap();
     assert_eq!(
         builder.contribute(None, RecordKind::ToolCall, Some("synthetic"), None, []),
@@ -91,7 +91,7 @@ fn overflow_and_capacity_fail_without_private_diagnostics() {
         ..Default::default()
     };
     assert_eq!(
-        counts.add_unit(&[]),
+        counts.add_unit(&[], 0),
         Err(AcquisitionError::AccountingOverflow)
     );
     let mut counts = RecordCounts {
@@ -109,11 +109,17 @@ fn overflow_and_capacity_fail_without_private_diagnostics() {
                 Some(&format!("synthetic-{index}")),
                 &Ok(SessionMetadata::default()),
                 &[],
+                0,
             )
             .unwrap();
     }
     assert_eq!(
-        builder.record(Some("private-marker"), &Ok(SessionMetadata::default()), &[]),
+        builder.record(
+            Some("private-marker"),
+            &Ok(SessionMetadata::default()),
+            &[],
+            0
+        ),
         Err(AcquisitionError::AttestationCapacity)
     );
 }

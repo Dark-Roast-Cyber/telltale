@@ -403,6 +403,11 @@ fn contributions_count_requests_not_returned_payloads() {
     assert_eq!(contributions.tool_calls.get("bash"), Some(&2));
     assert_eq!(contributions.tool_calls.get("read"), Some(&1));
     assert_eq!(contributions.tool_calls.get("shell"), Some(&1));
+    // Session-message rows are classified once per call, so the per-call
+    // total equals the tool-call record count.
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.tool_calls, 4);
+    assert_eq!(counts.record_counts.tool_call, 4);
 
     // The contribution bound still applies to request input: the row is
     // quarantined with the bound's code instead of being counted.

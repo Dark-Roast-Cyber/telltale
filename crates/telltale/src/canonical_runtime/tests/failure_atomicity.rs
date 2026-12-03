@@ -105,6 +105,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
     let mut accounting = SourceAccounting::default();
     let mut counts = telltale_sources::acquisition::NativeCounts::default();
     counts.record_counts.tool_call = 1;
+    counts.tool_calls = 1;
     counts.tool_usage.insert(
         "lookup".into(),
         ToolUsage {

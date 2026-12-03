@@ -496,7 +496,13 @@ as without diagnostics.
 
 Common event types include:
 
-- `activity`: redacted per-session activity summaries.
+- `activity`: redacted per-session activity summaries. Each one is a
+  cumulative summary of its session, emitted again when the session changes,
+  so do not sum `record_counts` across a session's activity events. The
+  `tool_call` entry of `record_counts` counts native records that request a
+  tool: a record holding several calls counts once, while `tool_names` and the
+  baseline name every call. OpenCode session-message rows are the exception:
+  they count once per call.
 - `activity` with `check_name=install_inventory`: metadata-only installed-agent
   inventory collected on a cadence. Evidence records agent, confidence, and
   `kind:name` signals. Path material stays inside the hashed agent JSON, not

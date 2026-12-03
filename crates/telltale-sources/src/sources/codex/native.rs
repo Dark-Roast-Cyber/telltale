@@ -1154,13 +1154,24 @@ impl CodexNativeRecord {
         )
     }
 
-    pub(crate) fn accounting_tool_name(&self) -> Option<&str> {
-        self.tool.name.as_deref().or_else(|| {
-            self.blocks.as_ref()?.iter().find_map(|block| match block {
-                CodexContentBlock::ToolUse { name, .. } => name.as_deref(),
+    /// One name per tool call of this unit, in source order: each `tool_use`
+    /// content block, as projection emits them, or else the record's own
+    /// tool.
+    pub(crate) fn accounting_tool_names(&self) -> Vec<Option<&str>> {
+        let names = self
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|block| match block {
+                CodexContentBlock::ToolUse { name, .. } => Some(name.as_deref()),
                 _ => None,
             })
-        })
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            vec![self.tool.name.as_deref()]
+        } else {
+            names
+        }
     }
 
     pub(crate) fn contribution_strings(&self) -> &[String] {

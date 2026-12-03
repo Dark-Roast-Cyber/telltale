@@ -20,6 +20,28 @@
   `compression::decode_zstd` decodes one zstd frame up to an output limit with
   the pure-Rust `ruzstd` decoder (0.9.1 or later, which fixes
   RUSTSEC-2026-0344), verifying frame checksums.
+- Activity accounting names every tool call in a native record that holds
+  several (Claude, Codex content blocks, Pi, OpenClaw and Qwen). Before, only
+  the first call's name reached `tool_names` and the baseline, so a tool that
+  always followed another in the same record was never learned. Detection
+  rules were not affected. `record_counts.tool_call` still counts the record
+  once, and its paths and hosts still count once. Operator impact: after
+  upgrading, tools that were hidden behind a first call can appear as new to
+  the baseline once, so a one-time `baseline.deviation` is possible.
+  Accounted names also follow what projection emits: a record's content
+  blocks come before its envelope tool name (Codex, OpenClaw, Qwen) or its
+  `tool_calls` entries (OpenClaw, Qwen), which can make one more tool new to
+  the baseline. Calls without a name each count as `unknown`.
+- MCP usage summaries count `unattributed_tool_calls` per call. A session
+  with a record holding two calls to configured MCP tools no longer fails
+  activity processing, and a record mixing MCP and other calls reports each
+  other call as unattributed.
+- A record whose tool-call time is rejected for accounting is quarantined as
+  `invalid_native_contribution` instead of failing the whole source.
+- OpenClaw JSONL and Qwen: a record whose tool-call name or request input is
+  rejected for accounting is quarantined by itself as
+  `invalid_native_contribution`, as Claude, Codex and Pi already did, instead
+  of failing the whole source. The rest of the source is still read.
 
 ## 0.8.0 — published stable (2026-12-01)
 

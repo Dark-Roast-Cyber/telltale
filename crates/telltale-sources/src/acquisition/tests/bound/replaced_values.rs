@@ -396,20 +396,20 @@ fn replaced_values_keep_the_contribution_label_checks() {
             "{}\n",
             json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":{"note":value}})
         );
-        // A per-record adapter quarantines the call; a whole-source adapter
-        // fails the source, with or without a replaced value.
-        assert_eq!(
-            outcome(ClientId::Claude, "claude.projects", claude),
-            "ok observations=0 quarantined=[\"invalid_native_contribution\"] bounded=0",
-            "{}",
-            value.len()
-        );
-        assert_eq!(
-            outcome(ClientId::Qwen, "qwen.projects", qwen),
-            "error invalid_native_contribution",
-            "{}",
-            value.len()
-        );
+        // Per-record and whole-source adapters alike quarantine the call by
+        // itself, with or without a replaced value, and report none of its
+        // values as replaced.
+        for (client, source_id, input) in [
+            (ClientId::Claude, "claude.projects", claude),
+            (ClientId::Qwen, "qwen.projects", qwen),
+        ] {
+            assert_eq!(
+                outcome(client, source_id, input),
+                "ok observations=0 quarantined=[\"invalid_native_contribution\"] bounded=0",
+                "{client:?} {}",
+                value.len()
+            );
+        }
     }
 }
 
