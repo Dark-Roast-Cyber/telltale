@@ -311,7 +311,9 @@ is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
-same file is identified by envelope `agentId` and quarantined, not acquired.
+same file is identified by envelope `agentId`. Its evidence-bearing records
+are quarantined, not acquired; its bookkeeping records, like the main agent's,
+are counted and ignored.
 
 Accounting covers main-agent requests only. An assistant event holding
 several requests counts once as a tool-call record, and each request counts

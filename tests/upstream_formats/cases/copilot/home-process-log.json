@@ -6,7 +6,7 @@
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "known_gap",
-  "note": "Default v1.0.117 Linux process logs contained neither historical adapter frame. This discovery exclusion case stages a synthetic legacy-format log at the modern default location.",
+  "note": "Path-only exclusion characterization. No upstream source defines the process-log format: the pinned README only names ~/.copilot, and the official configuration-directory reference (documentation, not serialization code) gives the logs location. Default v1.0.117 Linux process logs from an isolated live capture contained neither historical adapter frame, and this case stages a synthetic legacy-format log at the modern default location. Home discovery and supported promotion remain blocked on authoritative format/default-level evidence and successful discovery plus acquisition.",
   "discover": {
     "client": "copilot",
     "files": {

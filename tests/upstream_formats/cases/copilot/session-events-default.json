@@ -7,7 +7,7 @@
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "supported",
-  "note": "The synthetic fixture follows the main-agent user, assistant, parallel request/start and result shapes retained by a genuine offline Copilot CLI v1.0.117 Linux run. Neither the filename nor the containing directory supplies the session ID. Lookalikes at the root and in a session's files directory are not candidate sources.",
+  "note": "No upstream source code publishes the events.jsonl serialization. The synthetic fixture follows the main-agent user, assistant, parallel request/start and result shapes retained by a genuine offline Copilot CLI v1.0.117 Linux run and the runtime-bundled schemas/session-events.schema.json of that release; the pinned README and the configuration-directory reference (documentation) give only the ~/.copilot location. Neither the filename nor the containing directory supplies the session ID. Lookalikes at the root and in a session's files directory are not candidate sources.",
   "discover": {
     "client": "copilot",
     "files": {

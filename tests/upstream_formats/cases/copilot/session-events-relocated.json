@@ -7,7 +7,7 @@
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "supported",
-  "note": "The CLI wrote the event stream to its relocated home during a credential-free Linux run. This case exercises the same location with synthetic records; the scanner adds it to the normal root in environment mode.",
+  "note": "No upstream source code publishes the events.jsonl serialization. The record shapes follow the genuine offline Copilot CLI v1.0.117 run and bundled schema cited by session-events-default; the COPILOT_HOME relocation comes from the official configuration-directory reference (documentation) and a credential-free Linux run that wrote the event stream to its relocated home. This case exercises the relocated location with synthetic records; the scanner adds it to the normal root in environment mode.",
   "discover": {
     "client": "copilot",
     "env": {

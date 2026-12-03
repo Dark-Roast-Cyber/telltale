@@ -643,7 +643,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
         .iter()
         .map(|case| (case.0, case.1, case.2))
         .collect::<BTreeSet<_>>();
-    if represented != expected || cases.len() != represented.len() {
+    if expected.len() != 11 || represented != expected || cases.len() != represented.len() {
         return Err(format!(
             "UC-001 exact identity coverage: expected {expected:?}, represented {represented:?}"
         ));

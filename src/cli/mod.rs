@@ -294,9 +294,10 @@ struct WatchCommandArgs {
 #[derive(ClapArgs)]
 struct ScanExecutionArgs {
     /// Root containing supported local session stores. The default "."
-    /// resolves the home directory and supported source relocation variables
-    /// (such as CODEX_HOME and COPILOT_HOME).
-    /// Any other root is searched as a home directory and ignores relocation variables.
+    /// resolves the home directory, supported source relocation variables
+    /// (such as CODEX_HOME and COPILOT_HOME), XDG_DATA_HOME and OPENCODE_DB.
+    /// Any other root is searched as a home directory and ignores those
+    /// variables.
     #[arg(long, default_value = ".")]
     root: PathBuf,
 

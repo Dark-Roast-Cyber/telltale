@@ -6,7 +6,7 @@
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
   "status": "known_gap",
-  "note": "An isolated v1.0.117 Linux run wrote default logs to the relocated home without the historical adapter's frames. This exclusion test stages a synthetic legacy-format log under the modern process-log location.",
+  "note": "Path-only exclusion characterization. COPILOT_HOME and the logs location come from the official configuration-directory reference (documentation, not serialization code); the pinned README only names ~/.copilot. An isolated v1.0.117 Linux run wrote default logs to the relocated home without the historical adapter's frames, and this case stages a synthetic legacy-format log under the modern process-log location. Relocated process-log discovery and supported promotion require authoritative format/default-level evidence and successful discovery plus acquisition; do not infer events.jsonl or session-store.db schemas from this case.",
   "discover": {
     "client": "copilot",
     "files": {

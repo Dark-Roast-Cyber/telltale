@@ -220,6 +220,10 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
             (9, "invalid_copilot_event")
         ]
     );
+    // The duplicate request stays in the call total but adds no usage.
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.tool_calls, 2);
+    assert_eq!(counts.tool_usage["view"].count, 1);
 }
 
 #[test]
@@ -342,6 +346,35 @@ fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_corr
     // The call stays in the per-call total, so MCP usage reports it as
     // unattributed rather than as a configured tool's call.
     assert_eq!(counts.tool_calls, 1);
+    assert!(counts.tool_usage.is_empty());
+}
+
+#[test]
+fn malformed_requests_cost_one_diagnostic_per_event_and_no_evidence() {
+    // Requests are counted, never retained: each malformed one only adds to
+    // the call total, and the event reports one quarantined unit.
+    let requests = vec![json!({"name":"view"}); 200];
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": requests}),
+        ),
+    ])
+    .unwrap();
+    assert!(batch.observations.is_empty());
+    assert_eq!(
+        batch
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, unit.code))
+            .collect::<Vec<_>>(),
+        [(1, "invalid_copilot_tool_request")]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    assert_eq!(counts.tool_calls, 200);
     assert!(counts.tool_usage.is_empty());
 }
 

@@ -130,6 +130,7 @@ fn copilot_session_events_use_shared_detection_and_action_records() {
             .any(|record| record.stage == ObservationStage::ToolRequested)
     );
     let records_v2 = scan.action_records_v2();
+    assert_eq!(records.len(), scan.action_findings.len());
     assert_eq!(records.len(), records_v2.len());
     for ((record, record_v2), finding) in records.iter().zip(&records_v2).zip(&scan.action_findings)
     {

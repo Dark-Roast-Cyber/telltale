@@ -119,7 +119,7 @@ tests in `telltale-detect`. These checks are conformance, not scenario efficacy.
 The canonical runtime and every `Pipeline` scan method use this Detection v2 path.
 
 Source-conformance cases are normally `not_scored` unless the fixture is also an
-independent efficacy scenario. The denominator is all ten identities in the
+independent efficacy scenario. The denominator is all eleven identities in the
 public source registry; the candidate set is empty. Registering a source without
 fixture representation fails the coverage check.
 

@@ -115,8 +115,8 @@ Source: `copilot.session_events` (JSONL).
 | Capability | Status | Notes |
 | --- | --- | --- |
 | User and assistant messages | Partial | Main-agent original text is mapped. Transformed text and attachments are excluded; agent-authored and source-tagged user-role messages are quarantined. |
-| Tool calls and results | Partial | Assistant requests correlate with `tool.execution_complete` by native call ID; start records are deduplicated. Status and text are retained; denial is not execution evidence. Structured results are absent. |
-| Model, provider, agent | Partial | The adapter identifies Copilot and accounts for the selected model at start and resume. Child-agent records are quarantined; provider attribution is not mapped. |
+| Tool calls and results | Partial | Assistant requests correlate with `tool.execution_complete` by native call ID; start records are checked against the request name. Status and text are retained; denial is not execution evidence. Structured results are absent. |
+| Model, provider, agent | Partial | The adapter identifies Copilot and accounts for the selected model at start and resume. Evidence-bearing child-agent records are quarantined, and child-agent bookkeeping is counted but ignored; provider attribution is not mapped. |
 | Workspace | Absent | The session header can hold a working directory; the adapter does not project it. |
 | Timestamp and session ID | Partial | The session header supplies the ID. Valid source timestamps are retained. |
 | Process ID and exit code | Absent | Not reported. |

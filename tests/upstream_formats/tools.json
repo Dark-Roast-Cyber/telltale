@@ -523,7 +523,7 @@
   "copilot-cli": {
     "evidence": "documentation",
     "complete": false,
-    "scope": "Partial list: v1.0.117 Linux bundled session-events schema and controlled native captures show the shell, read, patch and delegation envelopes. The built-in tool list depends on the model and mode.",
+    "scope": "Partial list. The tool source is not published: the only reference is the pinned v1.0.117 release, whose runtime archive bundles schemas/session-events.schema.json; that schema and controlled offline captures of that release show the shell, read, patch and delegation envelopes. No published reference names the built-in tools, and the list depends on the model and mode.",
     "references": ["https://github.com/github/copilot-cli/releases/tag/v1.0.117"],
     "tools": [
       {"name": "bash", "kind": "shell", "operands": {"command": ["command"]}},

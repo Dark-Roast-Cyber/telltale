@@ -115,9 +115,9 @@ sensitive real session stores just to satisfy fixture coverage.
 
 The UC-001 gate proves critical MCP injection plus controlled-domain egress in
 one session for ten identities (seven client families): each attack fixture
-records an outbound transfer request after the injected text, and
-the same session without that call raises the injection finding and the
-zero-point `network.controlled_test_domain.mention` reference, with no
+records an outbound transfer request to the controlled domain after the
+injected text, and the same session without that call raises the injection
+finding and the zero-point `network.controlled_test_domain.mention` reference, with no
 exfiltration finding and no chain. In the Copilot process-log fixture the tool result is preserved,
 but the injection rule and the reference rule require UserContext, which its
 adapter reports Unsupported. Both detectors are capability-indeterminate with
