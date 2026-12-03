@@ -207,11 +207,27 @@ fn session_maps_messages_tool_calls_and_results() {
     assert_eq!(counts.native_units, 9);
     assert_eq!(counts.record_counts.session_meta, 1);
     assert_eq!(counts.record_counts.user_message, 1);
+    // One native unit holds both calls: it counts once as a tool call, and
+    // each call counts under its own name.
     assert_eq!(counts.record_counts.tool_call, 1);
     assert_eq!(counts.record_counts.tool_result, 2);
     assert_eq!(counts.record_counts.assistant_message, 1);
     assert_eq!(counts.record_counts.other, 3);
-    assert_eq!(counts.tool_usage.len(), 1);
+    let usage = counts
+        .tool_usage
+        .iter()
+        .map(|(name, usage)| (name.as_str(), usage.count))
+        .collect::<Vec<_>>();
+    assert_eq!(usage, [("bash", 1), ("write", 1)]);
+    let contributed = counts
+        .contributions
+        .tool_calls
+        .iter()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect::<Vec<_>>();
+    assert_eq!(contributed, [("bash", 1), ("write", 1)]);
+    // The written path is counted once, not once per call.
+    assert_eq!(counts.contributions.path_classes.values().sum::<u64>(), 1);
 }
 
 #[test]

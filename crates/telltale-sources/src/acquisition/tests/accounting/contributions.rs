@@ -83,6 +83,177 @@ fn codex_generic_tool_accounting_distinguishes_requests_from_results() {
     }
 }
 
+/// One native record holding two calls counts once as a tool call, each call
+/// counts under its own name, and the record's path and host count once.
+#[test]
+fn a_record_with_two_calls_counts_each_call_by_name() {
+    use serde_json::json;
+    use telltale_schema::activity_facts::PathClass;
+    let blocks = json!([
+        {"type":"tool_use","id":"call-1","name":"ls","input":{"path":"/tmp/synthetic"}},
+        {"type":"tool_use","id":"call-2","name":"read","input":{"url":"https://synthetic.example/notes"}}
+    ]);
+    for (client, source_id, record) in [
+        (
+            ClientId::Claude,
+            "claude.projects",
+            json!({"type":"assistant","session_id":"s","content":blocks}),
+        ),
+        // Codex rollouts write one call per item, but the reader also takes
+        // content blocks, and projects each block as a call.
+        (
+            ClientId::Codex,
+            "codex.sessions",
+            json!({"type":"assistant","session_id":"s","content":blocks}),
+        ),
+        (
+            ClientId::OpenClaw,
+            "openclaw.agents",
+            json!({"type":"assistant","session_id":"s","content":blocks}),
+        ),
+        (
+            ClientId::OpenClaw,
+            "openclaw.agents",
+            json!({"type":"assistant","session_id":"s","tool_calls":[
+                {"id":"call-1","name":"ls","arguments":{"path":"/tmp/synthetic"}},
+                {"id":"call-2","name":"read","arguments":{"url":"https://synthetic.example/notes"}}]}),
+        ),
+        (
+            ClientId::Qwen,
+            "qwen.projects",
+            json!({"type":"assistant","sessionId":"s","content":blocks}),
+        ),
+    ] {
+        let label = format!("{client:?} {record}");
+        let directory = tempdir().unwrap();
+        let source = Source {
+            client,
+            source_id: source_id.into(),
+            kind: SourceKind::Jsonl,
+            path: directory.path().join("synthetic.jsonl"),
+        };
+        std::fs::write(&source.path, record.to_string()).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        assert!(batch.quarantined.is_empty(), "{label}");
+        let counts = &batch.accounting.sessions[0].counts;
+        assert_eq!(counts.record_counts.tool_call, 1, "{label}");
+        let usage = counts
+            .tool_usage
+            .iter()
+            .map(|(name, usage)| (name.as_str(), usage.count))
+            .collect::<Vec<_>>();
+        assert_eq!(usage, [("ls", 1), ("read", 1)], "{label}");
+        let contributed = counts
+            .contributions
+            .tool_calls
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect::<Vec<_>>();
+        assert_eq!(contributed, [("ls", 1), ("read", 1)], "{label}");
+        let paths = counts
+            .contributions
+            .path_classes
+            .iter()
+            .map(|(class, count)| (*class, *count))
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [(PathClass::Temp, 1)], "{label}");
+        let hosts = counts
+            .contributions
+            .network_hosts
+            .iter()
+            .map(|(host, count)| (host.as_str(), *count))
+            .collect::<Vec<_>>();
+        assert_eq!(hosts, [("synthetic.example", 1)], "{label}");
+    }
+}
+
+/// A rejected label on any call quarantines the whole record before shared
+/// accounting changes, as one on its first call does.
+#[test]
+fn a_rejected_later_call_name_quarantines_the_record() {
+    let directory = tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".into(),
+        kind: SourceKind::Jsonl,
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    let record = serde_json::json!({"type":"assistant","session_id":"s","content":[
+        {"type":"tool_use","id":"call-1","name":"ls","input":{}},
+        {"type":"tool_use","id":"call-2","name":"read\u{7}","input":{}}]});
+    std::fs::write(&source.path, record.to_string()).unwrap();
+    let batch = acquire_source(&source, options()).unwrap();
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
+    let counts = &batch.accounting.sessions[0].counts;
+    assert!(counts.tool_usage.is_empty());
+    assert!(counts.contributions.tool_calls.is_empty());
+}
+
+/// OpenClaw and Qwen sessions are projected as a whole, yet a rejected label
+/// on any call of a record quarantines that record alone: the source is still
+/// read, and its other records are counted and evaluated.
+#[test]
+fn a_rejected_call_name_quarantines_one_openclaw_or_qwen_record() {
+    use serde_json::json;
+    for (client, source_id, session_key) in [
+        (ClientId::OpenClaw, "openclaw.agents", "session_id"),
+        (ClientId::Qwen, "qwen.projects", "sessionId"),
+    ] {
+        for names in [["ls", "read\u{7}"], ["read\u{7}", "ls"]] {
+            let label = format!("{client:?} {names:?}");
+            let directory = tempdir().unwrap();
+            let source = Source {
+                client,
+                source_id: source_id.into(),
+                kind: SourceKind::Jsonl,
+                path: directory.path().join("synthetic.jsonl"),
+            };
+            let mut rejected = json!({"type":"assistant","content":[
+                {"type":"tool_use","id":"call-1","name":names[0],"input":{}},
+                {"type":"tool_use","id":"call-2","name":names[1],"input":{}}]});
+            rejected[session_key] = json!("s");
+            let mut accepted = json!({"type":"tool_call","call_id":"call-3","name":"write",
+                "arguments":{"path":"/tmp/synthetic"}});
+            accepted[session_key] = json!("s");
+            std::fs::write(&source.path, format!("{rejected}\n{accepted}\n")).unwrap();
+            let batch = acquire_source(&source, options()).unwrap();
+            assert_eq!(batch.quarantined.len(), 1, "{label}");
+            assert_eq!(
+                batch.quarantined[0].code, "invalid_native_contribution",
+                "{label}"
+            );
+            assert_eq!(batch.quarantined[0].source_sequence, 0, "{label}");
+            assert_eq!(
+                batch.accounting.coverage,
+                AccountingCoverage::PartialSource,
+                "{label}"
+            );
+            let sequences = batch
+                .observations
+                .iter()
+                .map(|observation| observation.source().source_sequence())
+                .collect::<Vec<_>>();
+            assert_eq!(sequences, [Some(1)], "{label}");
+            let counts = &batch.accounting.sessions[0].counts;
+            assert_eq!(counts.record_counts.tool_call, 2, "{label}");
+            let usage = counts
+                .tool_usage
+                .iter()
+                .map(|(name, usage)| (name.as_str(), usage.count))
+                .collect::<Vec<_>>();
+            assert_eq!(usage, [("write", 1)], "{label}");
+            let contributed = counts
+                .contributions
+                .tool_calls
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            assert_eq!(contributed, ["write"], "{label}");
+        }
+    }
+}
+
 #[test]
 fn discarded_native_sibling_retains_semantic_contributions() {
     use telltale_schema::activity_facts::PathClass;

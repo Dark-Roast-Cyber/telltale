@@ -157,17 +157,25 @@ impl QwenNativeRecord {
         )
     }
 
-    pub(crate) fn accounting_tool_name(&self) -> Option<&str> {
-        self.tool_calls
+    /// One name per tool call of this unit, in the order projection emits
+    /// them: `tool_use` blocks, then `tool_calls` entries. A unit with
+    /// neither reports its own tool.
+    pub(crate) fn accounting_tool_names(&self) -> Vec<Option<&str>> {
+        let names = self
+            .blocks
             .iter()
-            .find_map(|tool| tool.name.as_deref())
-            .or(self.tool.name.as_deref())
-            .or_else(|| {
-                self.blocks.as_ref()?.iter().find_map(|block| match block {
-                    QwenContentBlock::ToolUse { name, .. } => name.as_deref(),
-                    _ => None,
-                })
+            .flatten()
+            .filter_map(|block| match block {
+                QwenContentBlock::ToolUse { name, .. } => Some(name.as_deref()),
+                _ => None,
             })
+            .chain(self.tool_calls.iter().map(|tool| tool.name.as_deref()))
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            vec![self.tool.name.as_deref()]
+        } else {
+            names
+        }
     }
 
     pub(crate) fn contribution_strings(&self) -> &[String] {

@@ -134,6 +134,9 @@ pub(crate) fn session_identity<'a>(
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.
+/// `tool_call` counts native units that request a tool, so a record holding
+/// several calls counts once; `ToolUsage` and contributions name each call.
+/// OpenCode session-message rows are classified once per call they hold.
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct RecordCounts {
     pub user_message: u64,

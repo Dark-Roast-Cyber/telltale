@@ -93,6 +93,59 @@ fn agent_store_rows_map_as_pi_entries_under_the_openclaw_identity() {
 }
 
 #[test]
+fn a_row_with_two_calls_counts_once_and_names_each_call() {
+    let (_directory, source) = fixture(&rows(
+        SESSION,
+        vec![
+            header(SESSION),
+            entry(
+                "e1",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-1","name":"ls",
+                        "arguments":{"path":"/tmp/synthetic"}},
+                    {"type":"toolCall","id":"call-2","name":"read",
+                        "arguments":{"path":"https://synthetic.example/notes"}}],
+                    "timestamp":2}),
+            ),
+        ],
+    ));
+    let batch = acquire_source(&source, options()).unwrap();
+    assert!(batch.quarantined.is_empty(), "{:?}", batch.quarantined);
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 1);
+    let usage = counts
+        .tool_usage
+        .iter()
+        .map(|(name, usage)| (name.as_str(), usage.count))
+        .collect::<Vec<_>>();
+    assert_eq!(usage, [("ls", 1), ("read", 1)]);
+    let contributed = counts
+        .contributions
+        .tool_calls
+        .iter()
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect::<Vec<_>>();
+    assert_eq!(contributed, [("ls", 1), ("read", 1)]);
+    // The row's path and host are counted once, not once per call.
+    assert_eq!(
+        counts
+            .contributions
+            .path_classes
+            .iter()
+            .map(|(class, count)| (*class, *count))
+            .collect::<Vec<_>>(),
+        [(telltale_schema::activity_facts::PathClass::Temp, 1)]
+    );
+    let hosts = counts
+        .contributions
+        .network_hosts
+        .iter()
+        .map(|(host, count)| (host.as_str(), *count))
+        .collect::<Vec<_>>();
+    assert_eq!(hosts, [("synthetic.example", 1)]);
+}
+
+#[test]
 fn sessions_in_one_store_keep_their_own_ownership() {
     let other = "0b5d6c1e-0000-7000-8000-000000000002";
     let mut store = rows(
