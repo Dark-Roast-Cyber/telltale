@@ -11,6 +11,9 @@ format.
   The 0.8 line replaces Rule v1 with Rule v2; see the
   [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from 0.7.x, and
   the [0.7 migration guide](migrations/0.7.0.md) before upgrading from 0.6.x.
+- The workspace is prepared at stable `0.8.1`, a patch release that is not yet
+  tagged or published and requires its own exact-source qualification.
+  `v0.8.0` stays the current stable until `v0.8.1` is published.
 - The 0.8 candidates were `v0.8.0-rc.1` and `v0.8.0-rc.2`; the final 0.7.0
   prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
@@ -198,7 +201,7 @@ availability immediately before publication, then publish in the gate's order,
 waiting after each until it resolves from the index without a local patch.
 After all seven are available, remove every local `patch.crates-io` override and
 confirm the clean consumers and CLI installation using only pinned
-`=0.8.0` registry dependencies while that remains the workspace package
+`=0.8.1` registry dependencies while that remains the workspace package
 version. Advance that pin with each reviewed lockstep package version. Do not
 declare publication complete before those unpatched checks pass, and do not
 publish credentials or local release state.
