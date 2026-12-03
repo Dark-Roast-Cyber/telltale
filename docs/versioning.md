@@ -7,13 +7,17 @@ format.
 
 ## Current Series
 
-- `v0.8.0` is the current stable GitHub Release; `v0.7.5` is the previous stable.
+- `v0.8.1` is the current stable GitHub Release; `v0.8.0` is the previous stable.
   The 0.8 line replaces Rule v1 with Rule v2; see the
   [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from 0.7.x, and
   the [0.7 migration guide](migrations/0.7.0.md) before upgrading from 0.6.x.
-- The workspace is prepared at stable `0.8.1`, a patch release that is not yet
-  tagged or published and requires its own exact-source qualification.
-  `v0.8.0` stays the current stable until `v0.8.1` is published.
+- `v0.8.1` is a patch release tagged at
+  `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. For verification results
+  and open qualification gates, see the
+  [v0.8.1 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1)
+  and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357).
+  Git `main` keeps package version `0.8.1` but also carries unreleased changes,
+  such as the Copilot session-events source, that are not in the `v0.8.1` tag.
 - The 0.8 candidates were `v0.8.0-rc.1` and `v0.8.0-rc.2`; the final 0.7.0
   prerelease was `v0.7.0-rc.4`. Each release's source SHA, artifacts
   and qualification results are recorded on its
