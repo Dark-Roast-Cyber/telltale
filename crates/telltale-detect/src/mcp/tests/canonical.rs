@@ -118,6 +118,60 @@ fn emits_mcp_usage_event_for_attributed_tool_calls() {
     assert_eq!(usage["unattributed_tool_calls"], 1);
 }
 
+/// The MCP summary of a Claude session whose records each hold the given
+/// calls, with `list_issues` and `create_issue` declared by one server.
+fn multi_call_summary(records: &[&[&str]]) -> serde_json::Value {
+    let temp = tempdir().unwrap();
+    fs::write(
+        temp.path().join(".mcp.json"),
+        r#"{"mcpServers":{"github":{"command":"npx",
+            "tools":[{"name":"list_issues"},{"name":"create_issue"}]}}}"#,
+    )
+    .unwrap();
+    let session_path = temp.path().join("session.jsonl");
+    let lines = records
+        .iter()
+        .enumerate()
+        .map(|(index, names)| {
+            let blocks = names
+                .iter()
+                .map(|name| {
+                    serde_json::json!({"type":"tool_use","id":format!("toolu-{index}-{name}"),
+                        "name":name,"input":{}})
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"type":"assistant","sessionId":"session-multi",
+                "message":{"role":"assistant","content":blocks}})
+            .to_string()
+        })
+        .collect::<Vec<_>>();
+    fs::write(&session_path, lines.join("\n")).unwrap();
+    let source = source(ClientId::Claude, "claude.projects", session_path);
+    let accounting = acquire_accounting(&source);
+    let servers = discover_mcp_inventory_servers(temp.path());
+    let events = project(&source, &accounting, &servers);
+    assert_eq!(events.len(), 1);
+    summary(&events[0])
+}
+
+/// One record holding two calls to configured MCP tools attributes both
+/// calls and leaves none unattributed.
+#[test]
+fn a_record_with_two_mcp_calls_attributes_both() {
+    let usage = multi_call_summary(&[&["list_issues", "create_issue"]]);
+    assert_eq!(usage["tool_call_count"], 2);
+    assert_eq!(usage["unattributed_tool_calls"], 0);
+}
+
+/// Unattributed calls are counted per call, not per record, when a record
+/// mixes MCP and other tools.
+#[test]
+fn partial_attribution_counts_every_unattributed_call() {
+    let usage = multi_call_summary(&[&["list_issues", "view"], &["view", "edit"]]);
+    assert_eq!(usage["tool_call_count"], 1);
+    assert_eq!(usage["unattributed_tool_calls"], 3);
+}
+
 #[test]
 fn skips_mcp_usage_when_no_declared_tools_match() {
     let temp = tempdir().unwrap();

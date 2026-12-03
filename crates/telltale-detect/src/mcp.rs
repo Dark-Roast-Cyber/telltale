@@ -72,8 +72,7 @@ pub fn project_mcp_usage(
         session.unattributed_tool_calls = u32::try_from(
             facts
                 .counts
-                .record_counts
-                .tool_call
+                .tool_calls
                 .checked_sub(attributed)
                 .ok_or(RiskAccountingError::Overflow)?,
         )

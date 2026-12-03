@@ -634,6 +634,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let canonical =
@@ -696,6 +697,7 @@ fn acquire_source_impl(
                     record.effective_session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let projection = project_codex_native_records(
@@ -742,6 +744,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let observations = project_openclaw_native_records(
@@ -780,6 +783,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let observations = project_qwen_native_records(
@@ -826,6 +830,7 @@ fn acquire_source_impl(
                     record.session_id.as_deref(),
                     &record.attestation,
                     &[record.accounting_kind()],
+                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
             let projection =
@@ -888,6 +893,7 @@ fn acquire_source_impl(
                             source_session_id.as_deref(),
                             &Ok(SessionMetadata::default()),
                             &[RecordKind::SessionMeta],
+                            0,
                         )?;
                     }
                     CopilotNativeEvent::AccumulatedOutputItem {
@@ -899,6 +905,7 @@ fn acquire_source_impl(
                             canonical_session_id.as_deref(),
                             &item.attestation,
                             item.record_kinds(),
+                            kind_tool_calls(item.record_kinds()),
                         )?;
                     }
                     CopilotNativeEvent::SessionCompleted
@@ -1104,7 +1111,12 @@ pub fn acquire_opencode_sqlite(
             OpenCodeNativeExtraction::Legacy(extraction) => {
                 for record in &extraction.records {
                     let facts = record.accounting();
-                    accounting.record(facts.session_id, facts.attestation, &[facts.kind])?;
+                    accounting.record(
+                        facts.session_id,
+                        facts.attestation,
+                        &[facts.kind],
+                        kind_tool_calls(&[facts.kind]),
+                    )?;
                 }
                 let observations =
                     project_opencode_native_records(&extraction.records, &options.observed_at)
@@ -1288,7 +1300,13 @@ pub fn acquire_opencode_sqlite(
                 let mut collector = CanonicalCollector::default();
                 for (record, tools, outcome) in window {
                     let session = record.session_id.as_deref();
-                    accounting.record(session, &record.attestation, &record.accounting_kinds())?;
+                    let kinds = record.accounting_kinds();
+                    accounting.record(
+                        session,
+                        &record.attestation,
+                        &kinds,
+                        kind_tool_calls(&kinds),
+                    )?;
                     match outcome {
                         Ok((observations, replaced)) => {
                             let activity = if replaced.is_empty() { &tools[..] } else { &[] };
@@ -1400,6 +1418,24 @@ fn account_activity(
     Ok(())
 }
 
+/// The calls a native unit requests: one per named or unnamed call of a
+/// tool-call unit, none for any other unit.
+fn unit_tool_calls(kind: RecordKind, tool_names: &[Option<&str>]) -> u64 {
+    if kind == RecordKind::ToolCall {
+        tool_names.len() as u64
+    } else {
+        0
+    }
+}
+
+/// The calls a unit classified once per call it holds requests.
+fn kind_tool_calls(kinds: &[RecordKind]) -> u64 {
+    kinds
+        .iter()
+        .filter(|kind| **kind == RecordKind::ToolCall)
+        .count() as u64
+}
+
 /// Records excluded from evaluation, by source sequence, with the quarantine
 /// code and bound reported for each.
 type Excluded = std::collections::BTreeMap<u64, (&'static str, Option<CanonicalBoundContext>)>;
@@ -1419,7 +1455,7 @@ struct NativeUnit<'a, F> {
 }
 
 /// Accounts one native record after every record was counted and projection
-/// passed. A record already excluded, or whose names or request strings are
+/// passed. A record already excluded, or whose names, time or request strings are
 /// rejected, is quarantined by itself and the source keeps reading. Checking
 /// the record alone first means a rejected token never half-counts it. A
 /// record with replaced values keeps its label checks but contributes no
@@ -1435,7 +1471,10 @@ fn account_unit<F: FnOnce() -> String>(
     if unit.kind == RecordKind::ToolCall
         && !excluded.contains_key(&sequence)
         && let Err(error) = check_unit_contribution(
+            accounting,
+            unit.session_id,
             &unit.tool_names,
+            unit.timestamp,
             unit.texts
                 .iter()
                 .map(String::as_str)
@@ -1487,17 +1526,21 @@ fn without_excluded(
         .collect()
 }
 
-/// The checks shared accounting makes of one tool-call unit's names and
-/// request strings, made alone so a rejected token quarantines the unit
+/// The checks shared accounting makes of one tool-call unit's names, time
+/// and request strings, made alone so a rejected token quarantines the unit
 /// instead of half-counting it.
 fn check_unit_contribution<'a>(
+    accounting: &AccountingBuilder,
+    session: Option<&str>,
     tool_names: &[Option<&str>],
+    timestamp: Option<&str>,
     texts: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), AcquisitionError> {
     let mut facts = ActivityContributions::default();
     let mut keys = 0;
     let mut texts = Some(texts);
     for &tool_name in tool_names {
+        accounting.check_tool_usage(session, RecordKind::ToolCall, tool_name, timestamp)?;
         facts.observe(
             tool_name,
             None,

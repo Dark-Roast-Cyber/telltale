@@ -151,24 +151,28 @@ impl OpenClawNativeRecord {
     }
 
     /// One name per tool call of this unit, in the order projection emits
-    /// them: `tool_use` blocks, then `tool_calls` entries. A unit with
-    /// neither reports its own tool.
+    /// them: its `tool_use` blocks, or without blocks the record's own tool
+    /// when it is a `tool_call` or `tool` record, then its `tool_calls`
+    /// entries. A unit with none of these reports its own tool.
     pub(crate) fn accounting_tool_names(&self) -> Vec<Option<&str>> {
-        let names = self
-            .blocks
-            .iter()
-            .flatten()
-            .filter_map(|block| match block {
-                OpenClawContentBlock::ToolUse { name, .. } => Some(name.as_deref()),
-                _ => None,
-            })
-            .chain(self.tool_calls.iter().map(|tool| tool.name.as_deref()))
-            .collect::<Vec<_>>();
+        let mut names = match &self.blocks {
+            Some(blocks) => blocks
+                .iter()
+                .filter_map(|block| match block {
+                    OpenClawContentBlock::ToolUse { name, .. } => Some(name.as_deref()),
+                    _ => None,
+                })
+                .collect(),
+            None if matches!(self.discriminator.as_deref(), Some("tool_call" | "tool")) => {
+                vec![self.tool.name.as_deref()]
+            }
+            None => Vec::new(),
+        };
+        names.extend(self.tool_calls.iter().map(|tool| tool.name.as_deref()));
         if names.is_empty() {
-            vec![self.tool.name.as_deref()]
-        } else {
-            names
+            names.push(self.tool.name.as_deref());
         }
+        names
     }
 
     pub(crate) fn contribution_strings(&self) -> &[String] {

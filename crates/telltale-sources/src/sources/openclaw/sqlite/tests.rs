@@ -145,6 +145,53 @@ fn a_row_with_two_calls_counts_once_and_names_each_call() {
     assert_eq!(hosts, [("synthetic.example", 1)]);
 }
 
+/// A rejected name on a row's later call quarantines that row alone; the
+/// store's other rows are still read.
+#[test]
+fn a_rejected_later_call_name_quarantines_one_row() {
+    let (_directory, source) = fixture(&rows(
+        SESSION,
+        vec![
+            header(SESSION),
+            entry(
+                "e1",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-1","name":"ls","arguments":{}},
+                    {"type":"toolCall","id":"call-2","name":"read\u{7}","arguments":{}}],
+                    "timestamp":2}),
+            ),
+            entry(
+                "e2",
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-3","name":"exec","arguments":{"command":"true"}}],
+                    "timestamp":3}),
+            ),
+        ],
+    ));
+    let batch = acquire_source(&source, options()).unwrap();
+    assert_eq!(batch.quarantined.len(), 1);
+    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
+    assert_eq!(batch.quarantined[0].source_sequence, 1);
+    assert!(!batch.observations.is_empty());
+    assert!(
+        batch
+            .observations
+            .iter()
+            .all(|observation| observation.source().source_sequence() == Some(2))
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.tool_call, 2);
+    assert_eq!(counts.tool_calls, 3);
+    assert_eq!(
+        counts
+            .tool_usage
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["exec"]
+    );
+}
+
 #[test]
 fn sessions_in_one_store_keep_their_own_ownership() {
     let other = "0b5d6c1e-0000-7000-8000-000000000002";
