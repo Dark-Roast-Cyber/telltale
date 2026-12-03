@@ -1,6 +1,6 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.1` is prepared stable source only (not tagged or published); `v0.8.0` remains the current stable release until it is. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.7.5` is the previous stable. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1) is the current stable release, published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. Unreleased changes on Git `main` (such as the Copilot session-events source) are not in the `v0.8.1` tag. `v0.8.0` is the previous stable, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
@@ -14,7 +14,7 @@
   runs of CLI 1.0.117 were read on Linux and macOS; genuine Windows sessions
   have not been exercised.
 
-## 0.8.1 — prepared stable (not tagged or published)
+## 0.8.1 — published stable (2026-12-03)
 
 ### Changes since 0.8.0
 

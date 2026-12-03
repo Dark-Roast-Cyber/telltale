@@ -25,8 +25,11 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This table classifies the surface on Git `main`, the 0.8 line, published as
-v0.8.0. The previous stable, v0.7.5, has a smaller surface; see
+This table classifies the surface on Git `main`, the 0.8 line. Stable v0.8.1
+adds the Unstable `telltale_sources::compression` module to v0.8.0.
+For differences between `main` and the published release, see the
+[changelog](../CHANGELOG.md).
+The last 0.7 stable, v0.7.5, has a smaller surface; see
 [What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
@@ -76,14 +79,14 @@ multiply linked files.
 
 ### What published 0.7.5 has
 
-Published v0.7.5, the previous stable release, has the 0.7 facade: detailed
+Published v0.7.5, the last 0.7 stable release, has the 0.7 facade: detailed
 scans and resume tokens, `SourceScan` without `bounded_units()` or
 `action_records_v2()`, `ActionFinding` without `destination_facts()`,
 `ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
 compatibility and unstable entries above except `rule_resolution`. Its Rust
 API names a rule compile error `RuleV1CompileError`.
 
-New on `main` for 0.8, and not in any published release:
+New in 0.8 (published v0.8.0 and v0.8.1), and not in v0.7.5:
 
 - `SourceScan::bounded_units()`, `SourceScan::action_records_v2()`,
   `ActionRecordV2`, and `ActionFinding::destination_facts()` with
