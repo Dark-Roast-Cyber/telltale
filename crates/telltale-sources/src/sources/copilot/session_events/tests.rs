@@ -252,9 +252,9 @@ fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
         batch
             .quarantined
             .iter()
-            .map(|unit| (unit.source_sequence, unit.native_id.as_str()))
+            .map(|unit| (unit.source_sequence, unit.native_id.as_str(), unit.code))
             .collect::<Vec<_>>(),
-        [(1, "assistant")]
+        [(1, "assistant", "invalid_native_contribution")]
     );
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.record_counts.tool_call, 1);
@@ -376,6 +376,132 @@ fn malformed_requests_cost_one_diagnostic_per_event_and_no_evidence() {
     assert_eq!(counts.record_counts.tool_call, 1);
     assert_eq!(counts.tool_calls, 200);
     assert!(counts.tool_usage.is_empty());
+}
+
+fn quarantine_codes(batch: &crate::acquisition::AcquisitionBatch) -> Vec<(u64, &'static str)> {
+    batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, unit.code))
+        .collect()
+}
+
+fn stages(batch: &crate::acquisition::AcquisitionBatch) -> Vec<ObservationStage> {
+    batch
+        .observations
+        .iter()
+        .map(|observation| observation.stage())
+        .collect()
+}
+
+fn view_request(id: &str) -> Value {
+    json!({"toolCallId": id, "name":"view", "type":"function", "arguments":{"path":"README.md"}})
+}
+
+#[test]
+fn non_string_assistant_content_is_quarantined_without_dropping_its_requests() {
+    let batch = read(&[
+        header(),
+        event("plain", "assistant.message", json!({"content": 42})),
+        event(
+            "with-request",
+            "assistant.message",
+            json!({"content": ["not text"], "toolRequests": [view_request("call-view")]}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [
+            (1, "invalid_copilot_message"),
+            (2, "invalid_copilot_message")
+        ]
+    );
+    // No message is projected; the request in the same event still is.
+    assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
+}
+
+#[test]
+fn non_string_result_content_keeps_the_typed_status_without_text() {
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": [view_request("call-view")]}),
+        ),
+        event(
+            "done",
+            "tool.execution_complete",
+            json!({"toolCallId":"call-view","success":true,"result":{"content":{"structured":"withheld"}}}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [(2, "unsupported_copilot_result_content")]
+    );
+    let [request, result] = batch.observations.as_slice() else {
+        panic!("a request and its result")
+    };
+    assert_eq!(
+        request.correlation().call_id(),
+        result.correlation().call_id()
+    );
+    let ObservationBody::Tool(tool) = result.body() else {
+        panic!("tool result")
+    };
+    assert_eq!(tool.reported_status(), Some(ToolStatus::Succeeded));
+    assert!(tool.result().is_none());
+    assert!(!result.fact_metadata().contains_key("tool.result"));
+}
+
+#[test]
+fn a_completion_without_a_boolean_success_projects_no_result() {
+    let batch = read(&[
+        header(),
+        event(
+            "assistant",
+            "assistant.message",
+            json!({"content":"", "toolRequests": [view_request("call-view")]}),
+        ),
+        event(
+            "done",
+            "tool.execution_complete",
+            json!({"toolCallId":"call-view","success":"true","result":{"content":"read me"}}),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        quarantine_codes(&batch),
+        [(2, "invalid_copilot_tool_result")]
+    );
+    assert_eq!(stages(&batch), [ObservationStage::ToolRequested]);
+}
+
+#[test]
+fn a_null_agent_id_is_main_agent_evidence() {
+    let mut user = event("user", "user.message", json!({"content":"genuine prompt"}));
+    user["agentId"] = Value::Null;
+    let mut assistant = event(
+        "assistant",
+        "assistant.message",
+        json!({"content":"", "toolRequests": [view_request("call-view")]}),
+    );
+    assistant["agentId"] = Value::Null;
+    let batch = read(&[header(), user, assistant]).unwrap();
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(
+        stages(&batch),
+        [
+            ObservationStage::MessageObserved,
+            ObservationStage::ToolRequested
+        ]
+    );
+    let counts = &batch.accounting.sessions[0].counts;
+    assert_eq!(counts.record_counts.user_message, 1);
+    assert_eq!(counts.tool_calls, 1);
+    assert_eq!(counts.tool_usage["view"].count, 1);
 }
 
 #[test]
