@@ -460,6 +460,76 @@ fn risk_threshold_errors_escape_settings_file_names() {
 }
 
 #[test]
+fn scan_max_source_bytes_is_unset_unless_a_file_sets_it_within_the_read_limit() {
+    let defaults = resolve(&[], &env(&[]), &CliSettings::default()).expect("defaults");
+    assert_eq!(defaults.scan_max_source_bytes(), None);
+    assert_eq!(
+        defaults.to_json()["scan.max_source_bytes"],
+        serde_json::json!({"value": null, "default": null, "origin": "default", "source": null})
+    );
+
+    let temp = tempdir().expect("tempdir");
+    for value in [1_u64, 134_217_728] {
+        let file = write(
+            temp.path(),
+            "settings.yaml",
+            &format!("version: 1\nscan: {{max_source_bytes: {value}}}\n"),
+        );
+        let settings = resolve(
+            std::slice::from_ref(&file),
+            &env(&[]),
+            &CliSettings::default(),
+        )
+        .expect("limit within range");
+        assert_eq!(settings.scan_max_source_bytes(), Some(value));
+        assert_eq!(
+            origin(&settings, "scan.max_source_bytes"),
+            ("settings_file".to_string(), path_hash(&file).into())
+        );
+    }
+
+    // Admission is a settings-file choice only; no variable sets it.
+    let settings = resolve(
+        &[],
+        &env(&[("TELLTALE_SCAN_MAX_SOURCE_BYTES", "1")]),
+        &CliSettings::default(),
+    )
+    .expect("unrelated variable");
+    assert_eq!(settings.scan_max_source_bytes(), None);
+}
+
+#[test]
+fn scan_max_source_bytes_outside_its_range_fails_naming_its_origin() {
+    let temp = tempdir().expect("tempdir");
+    for value in ["0", "134217729"] {
+        let file = write(
+            temp.path(),
+            "50-admission.yaml",
+            &format!("version: 1\nscan: {{max_source_bytes: {value}}}\n"),
+        );
+        let error = resolve(&[file], &env(&[]), &CliSettings::default())
+            .expect_err("limit out of range")
+            .to_string();
+        assert_eq!(
+            error,
+            format!(
+                "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
+                 expected 1 to 134217728 bytes, or unset for no admission limit"
+            )
+        );
+    }
+    let file = write(
+        temp.path(),
+        "settings.yaml",
+        "version: 1\nscan: {max_source_bytes: -1}\n",
+    );
+    let error = resolve(&[file], &env(&[]), &CliSettings::default())
+        .expect_err("negative limit")
+        .to_string();
+    assert!(error.contains("invalid settings file"), "{error}");
+}
+
+#[test]
 fn equal_risk_thresholds_remain_valid() {
     let temp = tempdir().expect("tempdir");
     let file = write(
@@ -482,7 +552,7 @@ fn invalid_documents_fail_before_activation() {
         ),
         (
             "version: 1\nscan: {interval_seconds: 1}\n",
-            "unknown field `scan`",
+            "unknown field `interval_seconds`",
         ),
         ("version: 1\nlog_rotation: {keep: -1}\n", "expected usize"),
     ] {

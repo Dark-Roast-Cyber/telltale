@@ -10013,6 +10013,313 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
     assert_eq!(summaries[1]["detection_flow"]["emitted_detection_count"], 1);
 }
 
+/// Two Codex sessions, each with one detection; only the larger one is over
+/// the size of the original fixture. Returns (large path, small size, large size).
+fn admission_store(root: &Path, large_store: &str) -> (std::path::PathBuf, u64, u64) {
+    let sessions = root.join("codex/sessions/2026/04");
+    fs::create_dir_all(&sessions).expect("codex sessions dir");
+    let fixture = include_str!(
+        "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
+    );
+    let small = sessions.join("b-small.jsonl");
+    fs::write(&small, fixture).expect("small session");
+    let large_dir = root.join("codex").join(large_store);
+    fs::create_dir_all(&large_dir).expect("large session dir");
+    let large = large_dir.join("a-large.jsonl");
+    fs::write(
+        &large,
+        format!("{}{}", fixture.replace("uc001", "uc002"), "\n".repeat(100)),
+    )
+    .expect("large session");
+    let size = |path: &Path| fs::metadata(path).expect("session size").len();
+    let large_size = size(&large);
+    (large, size(&small), large_size)
+}
+
+fn admission_settings(config_root: &Path, max_source_bytes: Option<u64>) {
+    let dir = config_root.join("settings.d");
+    fs::create_dir_all(&dir).expect("settings dir");
+    let path = dir.join("50-admission.yaml");
+    match max_source_bytes {
+        Some(bytes) => fs::write(
+            &path,
+            format!("version: 1\nscan: {{max_source_bytes: {bytes}}}\n"),
+        )
+        .expect("settings file"),
+        None => fs::remove_file(&path).expect("remove admission settings"),
+    }
+}
+
+/// `scan.max_source_bytes` defers a JSONL source over the limit before it is
+/// read, reports that without counting it as a parse failure, leaves its
+/// state alone, and a later scan without the limit reads it whole.
+#[test]
+fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let (_, small_bytes, large_bytes) = admission_store(&root, "archived_sessions");
+    let config_root = temp.path().join("config");
+    fs::create_dir_all(&config_root).expect("config root");
+    let log_path = temp.path().join("events.jsonl");
+    let state_path = temp.path().join("state.json");
+    let scan = |extra: &[&str], success| {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .env_clear()
+            .env("HOME", temp.path())
+            .args([
+                "scan",
+                "--once",
+                "--allow-fixtures",
+                "--emit-activity",
+                "--install-inventory-disabled",
+                "--fail-on-source-errors",
+                "--client",
+                "codex",
+                "--config-dir",
+            ])
+            .arg(&config_root)
+            .arg("--root")
+            .arg(&root)
+            .arg("--log-path")
+            .arg(&log_path)
+            .arg("--state-path")
+            .arg(&state_path)
+            .args(extra)
+            .output()
+            .expect("run telltale scan");
+        assert_eq!(
+            output.status.success(),
+            success,
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("a-large"), "summary names a path");
+        serde_json::from_str::<Value>(&stdout).expect("scan summary")
+    };
+    let events = || {
+        fs::read_to_string(&log_path)
+            .expect("event log")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
+            .collect::<Vec<_>>()
+    };
+    let contributions = || {
+        serde_json::from_slice::<Value>(&fs::read(&state_path).expect("state")).expect("state json")
+            ["baseline_source_contributions"]
+            .clone()
+    };
+    // A current source exactly at the limit is admitted; the larger archived
+    // source uses the same whole-file reader and is deferred.
+    admission_settings(&config_root, Some(small_bytes));
+    let limited = scan(&[], true);
+    let processing = &limited["source_processing"];
+    assert_eq!(processing["selected_source_count"], 2);
+    assert_eq!(processing["parse_success_source_count"], 1);
+    assert_eq!(processing["parse_error_source_count"], 0);
+    assert_eq!(processing["failures"], serde_json::json!([]));
+    assert_eq!(
+        processing["admission"],
+        serde_json::json!({
+            "max_source_bytes": small_bytes,
+            "deferred_source_count": 1,
+            "deferred_reason": "source_size_over_limit",
+            "deferred_bytes": large_bytes,
+            "largest_deferred_bytes": large_bytes,
+        })
+    );
+    assert_eq!(processing["selected_source_coverage"], "partial");
+    let codes = warning_codes(&limited);
+    assert!(
+        codes.contains(&"source_admission_deferred".to_string()),
+        "{codes:?}"
+    );
+    assert_eq!(limited["detection_flow"]["emitted_detection_count"], 1);
+    let admitted_contributions = contributions();
+    assert_eq!(
+        admitted_contributions
+            .as_object()
+            .expect("contributions")
+            .len(),
+        1
+    );
+
+    // Every source deferred: not an outage, not a suspicious zero, and the
+    // counts form keeps the admission section.
+    admission_settings(&config_root, Some(small_bytes - 1));
+    let deferred = scan(&["--summary", "counts"], true);
+    let processing = &deferred["source_processing"];
+    assert_eq!(processing["selected_source_count"], 2);
+    assert_eq!(processing["parse_success_source_count"], 0);
+    assert_eq!(processing["parse_error_source_count"], 0);
+    assert_eq!(processing["admission"]["deferred_source_count"], 2);
+    assert_eq!(
+        processing["admission"]["deferred_bytes"],
+        small_bytes + large_bytes
+    );
+    let codes = warning_codes(&deferred);
+    for absent in [
+        "all_selected_sources_parse_failed_or_empty",
+        "selected_sources_produced_no_records",
+    ] {
+        assert!(!codes.contains(&absent.to_string()), "{codes:?}");
+    }
+    assert_eq!(deferred["detection_flow"]["emitted_detection_count"], 0);
+    assert_eq!(contributions(), admitted_contributions);
+
+    // Without the limit both are read whole: the deferred source's detection
+    // is emitted now, and the other is deduplicated as usual.
+    admission_settings(&config_root, None);
+    let readmitted = scan(&[], true);
+    let processing = &readmitted["source_processing"];
+    assert!(processing.get("admission").is_none());
+    assert_eq!(processing["parse_success_source_count"], 2);
+    assert_eq!(processing["selected_source_coverage"], "complete");
+    assert_eq!(readmitted["detection_flow"]["emitted_detection_count"], 1);
+    assert_eq!(
+        readmitted["detection_flow"]["state_deduplicated_detection_count"],
+        1
+    );
+    assert_eq!(contributions().as_object().expect("contributions").len(), 2);
+    assert!(events().iter().all(|event| {
+        event["event_type"] != "scanner_error" && event["event_type"] != "operational_alert"
+    }));
+
+    // One attempted file fails, but the deferred file's status is unknown.
+    // The source error remains visible and makes --fail-on-source-errors fail.
+    admission_settings(&config_root, Some(small_bytes));
+    fs::write(
+        root.join("codex/sessions/2026/04/b-small.jsonl"),
+        "invalid JSON\n",
+    )
+    .expect("malformed session");
+    let mixed = scan(&[], false);
+    assert_eq!(mixed["source_processing"]["parse_error_source_count"], 1);
+    assert_eq!(
+        mixed["source_processing"]["admission"]["deferred_source_count"],
+        1
+    );
+    let events = events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event_type"] == "scanner_error")
+    );
+    assert!(!events.iter().any(|event| {
+        event["event_type"] == "operational_alert"
+            && event["evidence"][0]["redacted_value"] == "source_parse_outage"
+    }));
+}
+
+/// `watch` applies the same limit to its full and targeted scans, keeps a
+/// deferred source in its index, and reads it once a change brings it under
+/// the limit.
+#[test]
+fn watch_admission_limit_defers_then_readmits_a_changed_source() {
+    let _watch_guard = watch_process_guard();
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let (large, small_bytes, _) = admission_store(&root, "sessions/2026/04");
+    let config_root = temp.path().join("config");
+    admission_settings(&config_root, Some(small_bytes));
+    let log_path = temp.path().join("events.jsonl");
+    let state_path = temp.path().join("state.json");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .env("HOME", temp.path())
+        .args([
+            "watch",
+            "--initial-scan",
+            "--allow-fixtures",
+            "--install-inventory-disabled",
+            "--client",
+            "codex",
+            "--iterations",
+            "1",
+            "--debounce-ms",
+            "100",
+            "--min-scan-interval-ms",
+            "0",
+            "--config-dir",
+        ])
+        .arg(&config_root)
+        .arg("--root")
+        .arg(&root)
+        .arg("--log-path")
+        .arg(&log_path)
+        .arg("--state-path")
+        .arg(&state_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn telltale watch");
+    let mut stdout = child.stdout.take().expect("watch stdout");
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let (ready, stderr_reader) = watch_ready_line(&mut child);
+    if ready.recv_timeout(Duration::from_secs(60)).is_err() {
+        fail_watch(&mut child, "watch did not report readiness");
+    }
+
+    // Remove only the trailing blank lines. The complete session remains
+    // readable throughout the change, even if watch scans immediately.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)
+        .expect("open deferred session")
+        .set_len(small_bytes)
+        .expect("shrink deferred session");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().expect("poll watch").is_none() {
+        if Instant::now() > deadline {
+            fail_watch(&mut child, "watch did not exit after one triggered scan");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let status = child.wait().expect("watch status");
+    let stderr = stderr_reader.join().expect("join stderr reader");
+    assert!(status.success(), "stderr: {stderr:?}");
+    let stdout = stdout_reader
+        .join()
+        .expect("join stdout reader")
+        .expect("read stdout");
+    let summaries = String::from_utf8_lossy(&stdout)
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str::<Value>(line).expect("summary json"))
+        .collect::<Vec<_>>();
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
+
+    let initial = &summaries[0]["source_processing"];
+    assert_eq!(initial["selected_source_count"], 2);
+    assert_eq!(initial["parse_success_source_count"], 1);
+    assert_eq!(initial["admission"]["deferred_source_count"], 1);
+    assert_eq!(summaries[0]["detection_flow"]["emitted_detection_count"], 1);
+
+    let changed = &summaries[1];
+    assert_eq!(
+        changed["source_processing"]["admission"]["deferred_source_count"],
+        0
+    );
+    let expected_parses = match changed["source_discovery"]["basis"].as_str() {
+        Some("watch_source_index_snapshot") => 1,
+        Some("current_full_scan") if cfg!(windows) => 2,
+        other => panic!("unexpected watch discovery basis: {other:?}"),
+    };
+    assert_eq!(
+        changed["source_processing"]["parse_success_source_count"],
+        expected_parses
+    );
+    assert_eq!(
+        changed["source_processing"]["selected_source_coverage"],
+        "complete"
+    );
+    assert_eq!(changed["detection_flow"]["emitted_detection_count"], 1);
+}
+
 #[test]
 fn zero_iterations_are_rejected_before_any_output() {
     let temp = tempdir().expect("tempdir");

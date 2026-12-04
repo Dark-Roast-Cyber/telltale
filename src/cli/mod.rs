@@ -813,6 +813,7 @@ impl PreparedScanExecution {
             health_heartbeat_interval_seconds: self.settings.health_heartbeat_interval_seconds(),
             process_chain: self.settings.process_chain.value,
             operational_alerts: self.settings.operational_alerts(),
+            max_source_bytes: self.settings.scan_max_source_bytes(),
             summary: self.summary,
             runtime,
             effective_configuration: &self.effective_configuration,

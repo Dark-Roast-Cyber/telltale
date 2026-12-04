@@ -21,6 +21,13 @@
   default (`Profile`) keeps the previous explicit profile root. The existing
   scope is retained on upgrade; `-WithScheduledTask` still enables the task.
   To change scope, uninstall without `-PurgeData` and reinstall.
+- `scan` and `watch` can defer JSONL session files above an operator-selected
+  size with [`scan.max_source_bytes`](docs/install.md#source-admission) in
+  `settings.d`. Unset adds no cap. A deferral leaves source progress and exit
+  status unchanged and reports partial coverage in the scan summary. This
+  setting checks file size; it does not bound memory use. Once a file fits,
+  a new scan can read it; use `watch --initial-scan` to check unchanged files
+  at startup.
 
 ## 0.8.1 — published stable (2026-12-03)
 

@@ -360,8 +360,13 @@ Copilot process logs keep the floors.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
 - Memory is not bounded by these limits. Peak RSS was about 15 times the source
-  size: 939 MiB for one 64 MiB source. Size the host for that per source
-  scanned at once, or scan large sources one at a time.
+  size on one synthetic workload (939 MiB for a 64 MiB source); peak memory
+  varies with record count and projected text. Measure representative sources
+  and budget for concurrent scans, or schedule large sources one at a time.
+  Standalone `scan` and `watch` can defer JSONL
+  sources over a configured file size
+  ([`scan.max_source_bytes`](install.md#source-admission)). Embedders can
+  choose which sources they pass to the pipeline.
 - A session's Event 3 detection event must still serialize within 1 MiB
   (`EVENT3_MAX_INPUT_BYTES`). It carries two evidence items per retained match.
   When they do not fit, the event keeps every timeline anchor and the evidence

@@ -140,11 +140,16 @@ fn documented_settings_file_sets_every_key_to_its_default() {
     );
     let shown: Value = serde_json::from_slice(&output.stdout).expect("config show json");
     for (key, entry) in shown["settings"].as_object().expect("settings") {
-        // A path with no default value is documented as a commented line.
+        // A setting with no default value is documented as a commented line.
         if entry["default"].is_null() {
             let leaf = key.rsplit('.').next().unwrap();
+            let placeholder = if key == "scan.max_source_bytes" {
+                "bytes"
+            } else {
+                "path"
+            };
             assert!(
-                block.contains(&format!("# {leaf}: <path>")),
+                block.contains(&format!("# {leaf}: <{placeholder}>")),
                 "{key} is undocumented"
             );
             continue;
@@ -420,6 +425,58 @@ fn config_show_explains_files_environment_and_defaults() {
         "default"
     );
     assert_eq!(without_files["settings"]["rules.community"]["value"], true);
+}
+
+#[test]
+fn an_out_of_range_admission_limit_fails_scan_and_watch_before_output() {
+    let temp = tempdir().expect("tempdir");
+    let stores = temp.path().join("session_stores");
+    codex_store(&stores);
+    let config_root = temp.path().join("config");
+    let log_path = temp.path().join("events.jsonl");
+    let state_path = temp.path().join("state.json");
+    for value in ["0", "134217729"] {
+        settings_file(
+            &config_root,
+            "50-admission.yaml",
+            &format!("version: 1\nscan: {{max_source_bytes: {value}}}\n"),
+        );
+        for command in [
+            vec!["config", "validate"],
+            vec!["scan", "--once", "--allow-fixtures"],
+            vec!["watch", "--iterations", "1", "--allow-fixtures"],
+        ] {
+            let output = telltale(temp.path())
+                .args(&command)
+                .arg("--config-dir")
+                .arg(&config_root)
+                .args(if command[0] == "config" {
+                    vec![]
+                } else {
+                    vec![
+                        "--root".into(),
+                        stores.clone().into_os_string(),
+                        "--log-path".into(),
+                        log_path.clone().into_os_string(),
+                        "--state-path".into(),
+                        state_path.clone().into_os_string(),
+                    ]
+                })
+                .output()
+                .expect("run telltale");
+            assert!(!output.status.success(), "{command:?} accepted {value}");
+            assert!(output.stdout.is_empty(), "{command:?} wrote stdout");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr).trim_end(),
+                format!(
+                    "invalid scan.max_source_bytes: {value} (settings file 50-admission.yaml); \
+                     expected 1 to 134217728 bytes, or unset for no admission limit"
+                ),
+                "{command:?}"
+            );
+            assert!(!log_path.exists() && !state_path.exists(), "{command:?}");
+        }
+    }
 }
 
 #[test]
