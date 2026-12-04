@@ -334,18 +334,11 @@ fn is_retryable_status(status: u16) -> bool {
     status == 429 || (500..600).contains(&status)
 }
 
-/// Group per-event payload segments into request bodies of at most
-/// `max_bytes`, joining segments with newlines (and a trailing newline, as the
-/// Elasticsearch bulk API requires and Splunk HEC tolerates). A single
-/// oversized segment is sent alone rather than split.
-pub fn chunk_segments(segments: &[Vec<u8>], max_bytes: usize) -> Vec<Vec<u8>> {
-    chunk_segment_ranges(segments, max_bytes)
-        .into_iter()
-        .map(|range| join_segments(&segments[range]))
-        .collect()
-}
-
-/// The segment index ranges `chunk_segments` groups into each request body.
+/// Group per-event payload segments, in order, into the index ranges of request
+/// bodies of at most `max_bytes` once joined by [`join_segments`] (each segment
+/// counts its trailing newline, as the Elasticsearch bulk API requires and
+/// Splunk HEC tolerates). A single oversized segment is sent alone rather than
+/// split.
 pub(crate) fn chunk_segment_ranges(
     segments: &[Vec<u8>],
     max_bytes: usize,

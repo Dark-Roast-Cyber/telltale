@@ -431,6 +431,51 @@ fn splunk_hec_http_sink_posts_batched_envelopes_to_collector() {
 }
 
 #[test]
+fn hec_sends_capped_batches_in_order_and_returns_later_failure() {
+    use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
+    let (url, server) = mock_responses(vec![
+        (200, r#"{"code":0}"#.into()),
+        (400, "TT_PRIVATE_RESPONSE".into()),
+    ]);
+    // A 1-byte cap sends every envelope alone.
+    let sink = SplunkHecHttpSink::new(url, "synthetic-token".into(), SplunkHecConfig::default())
+        .with_transport_warning(
+            Duration::from_secs(2),
+            crate::sink::http::RetryConfig::default(),
+            &crate::sink::http::TlsOptions::default(),
+            1,
+            false,
+        )
+        .unwrap();
+    let events: Vec<_> = ["2026-05-18T02:00:00Z", "2026-05-18T02:00:01Z"]
+        .into_iter()
+        .map(|timestamp| {
+            let mut event = make_health_event();
+            event.timestamp = timestamp.to_string();
+            event
+        })
+        .collect();
+
+    let error = sink.emit(&events).unwrap_err();
+    let requests = server.join().unwrap();
+    let delivery = error.downcast_ref::<DeliveryError>().unwrap();
+    assert_eq!(
+        delivery.class,
+        DeliveryErrorClass::HttpStatus { status: 400 }
+    );
+    for (request, time) in requests.iter().zip([1_779_069_600.0, 1_779_069_601.0]) {
+        let body = std::str::from_utf8(request)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap()
+            .1;
+        let envelope: serde_json::Value =
+            serde_json::from_str(body.strip_suffix('\n').unwrap()).unwrap();
+        assert_eq!(envelope["time"], time);
+    }
+}
+
+#[test]
 fn splunk_hec_non_success_error_excludes_response_body() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("mock hec listener");
     let addr = listener.local_addr().expect("mock hec addr");

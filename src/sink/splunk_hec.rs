@@ -7,7 +7,9 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::event::{EmittableEvent, Event, parse_event_timestamp};
-use crate::sink::http::{HttpClient, HttpResponse, RetryConfig, TlsOptions, chunk_segments};
+use crate::sink::http::{
+    HttpClient, HttpResponse, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments,
+};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
 const DEFAULT_HEC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -134,8 +136,8 @@ impl EventSink for SplunkHecHttpSink {
             ("Authorization", auth.as_str()),
             ("X-Splunk-Request-Channel", self.request_channel.as_str()),
         ];
-        for chunk in chunk_segments(&segments, self.max_batch_bytes) {
-            self.post(&headers, &chunk)?;
+        for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
+            self.post(&headers, &join_segments(&segments[range]))?;
         }
         Ok(())
     }
