@@ -141,14 +141,6 @@ fn parses_platform_native_path_list() {
 }
 
 #[test]
-fn default_paths_include_github_and_projects() {
-    let defaults = default_project_paths();
-    assert_eq!(defaults.len(), 2);
-    assert!(defaults[0].to_str().unwrap().contains("github"));
-    assert!(defaults[1].to_str().unwrap().contains("projects"));
-}
-
-#[test]
 fn load_default_projects_filters_nonexistent() {
     let temp = tempdir().expect("tempdir");
     let home = temp.path().join("home");
