@@ -352,9 +352,9 @@ package-verify:
 release-artifact-manifest:
 	@RELEASE_ARTIFACT_DIR="$(RELEASE_ARTIFACT_DIR)" python3 scripts/release-artifact-manifest
 
-## Run focused public documentation boundary checks
+## Run every release and public documentation boundary check in the CLI test target
 release-public-docs-check:
-	cargo test $(CARGO_LOCKED) --quiet public_docs_
+	cargo test $(CARGO_LOCKED) --quiet --test cli release_public_boundary::
 
 ## Run fixture-safe release smoke checks
 release-fixture-smoke:

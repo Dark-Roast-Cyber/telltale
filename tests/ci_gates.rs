@@ -384,7 +384,10 @@ fn standalone_scripts_and_make_gates_keep_exact_focused_tests() {
         "",
     );
     success(&output);
-    assert_eq!(calls, ["test --locked --quiet public_docs_"]);
+    assert_eq!(
+        calls,
+        ["test --locked --quiet --test cli release_public_boundary::"]
+    );
 }
 
 #[test]
