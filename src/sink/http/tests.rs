@@ -3,7 +3,9 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::Duration;
 
-use super::{HttpClient, RetryConfig, TlsOptions, chunk_segments, is_retryable_status};
+use super::{
+    HttpClient, RetryConfig, TlsOptions, chunk_segment_ranges, is_retryable_status, join_segments,
+};
 use crate::sink::test_support::read_mock_request;
 
 /// Mock HTTP server answering each connection with the next status in
@@ -255,23 +257,21 @@ fn missing_ca_file_fails_client_construction() {
 }
 
 #[test]
-fn chunk_segments_respects_byte_cap() {
+fn chunk_ranges_cap_joined_bodies_including_trailing_newlines() {
     let segments = vec![vec![b'a'; 10], vec![b'b'; 10], vec![b'c'; 10]];
-    // Cap fits one 10-byte segment plus newline per chunk.
-    let chunks = chunk_segments(&segments, 15);
-    assert_eq!(chunks.len(), 3);
-    assert!(chunks.iter().all(|chunk| chunk.ends_with(b"\n")));
+    // Two joined segments take exactly 22 bytes: the cap includes each newline.
+    assert_eq!(chunk_segment_ranges(&segments, 22), [0..2, 2..3]);
+    assert_eq!(chunk_segment_ranges(&segments, 21), [0..1, 1..2, 2..3]);
+    let body = join_segments(&segments[0..2]);
+    assert_eq!(body.len(), 22);
+    assert_eq!(body, [&[b'a'; 10][..], b"\n", &[b'b'; 10], b"\n"].concat());
 
-    // A large cap keeps everything in one newline-joined chunk.
-    let chunks = chunk_segments(&segments, 1024);
-    assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0].len(), 33);
-
-    // An oversized single segment is sent alone, not split.
-    let oversized = vec![vec![b'x'; 100]];
-    let chunks = chunk_segments(&oversized, 15);
-    assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0].len(), 101);
+    // An oversized single segment is sent alone, not split, and nothing is
+    // grouped with it.
+    let mixed = vec![vec![b'x'; 100], vec![b'y'; 1]];
+    assert_eq!(chunk_segment_ranges(&mixed, 15), [0..1, 1..2]);
+    assert_eq!(join_segments(&mixed[0..1]).len(), 101);
+    assert!(chunk_segment_ranges(&[], 15).is_empty());
 }
 
 #[test]
