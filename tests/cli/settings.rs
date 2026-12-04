@@ -143,8 +143,13 @@ fn documented_settings_file_sets_every_key_to_its_default() {
         // A setting with no default value is documented as a commented line.
         if entry["default"].is_null() {
             let leaf = key.rsplit('.').next().unwrap();
+            let placeholder = if key == "scan.max_source_bytes" {
+                "bytes"
+            } else {
+                "path"
+            };
             assert!(
-                block.contains(&format!("# {leaf}: <")),
+                block.contains(&format!("# {leaf}: <{placeholder}>")),
                 "{key} is undocumented"
             );
             continue;

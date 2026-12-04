@@ -22,9 +22,10 @@
   scope is retained on upgrade; `-WithScheduledTask` still enables the task.
   To change scope, uninstall without `-PurgeData` and reinstall.
 - `scan` and `watch` can defer JSONL session files above an operator-selected
-  size with `scan.max_source_bytes` in `settings.d`. Unset adds no cap.
-  A deferral leaves source progress unchanged and reports partial coverage in
-  the scan summary.
+  size with [`scan.max_source_bytes`](docs/install.md#source-admission) in
+  `settings.d`. Unset adds no cap. A deferral leaves source progress and exit
+  status unchanged and reports partial coverage in the scan summary. This
+  setting checks file size; it does not bound memory use.
 
 ## 0.8.1 — published stable (2026-12-03)
 

@@ -10062,7 +10062,7 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
     fs::create_dir_all(&config_root).expect("config root");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
-    let scan = |extra: &[&str]| {
+    let scan = |extra: &[&str], success| {
         let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
             .env_clear()
             .env("HOME", temp.path())
@@ -10087,10 +10087,9 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
             .args(extra)
             .output()
             .expect("run telltale scan");
-        // Deferral is not a source failure: exit 0 even with
-        // --fail-on-source-errors.
-        assert!(
+        assert_eq!(
             output.status.success(),
+            success,
             "stderr: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -10113,7 +10112,7 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
     // A current source exactly at the limit is admitted; the larger archived
     // source uses the same whole-file reader and is deferred.
     admission_settings(&config_root, Some(small_bytes));
-    let limited = scan(&[]);
+    let limited = scan(&[], true);
     let processing = &limited["source_processing"];
     assert_eq!(processing["selected_source_count"], 2);
     assert_eq!(processing["parse_success_source_count"], 1);
@@ -10148,7 +10147,7 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
     // Every source deferred: not an outage, not a suspicious zero, and the
     // counts form keeps the admission section.
     admission_settings(&config_root, Some(small_bytes - 1));
-    let deferred = scan(&["--summary", "counts"]);
+    let deferred = scan(&["--summary", "counts"], true);
     let processing = &deferred["source_processing"];
     assert_eq!(processing["selected_source_count"], 2);
     assert_eq!(processing["parse_success_source_count"], 0);
@@ -10171,7 +10170,7 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
     // Without the limit both are read whole: the deferred source's detection
     // is emitted now, and the other is deduplicated as usual.
     admission_settings(&config_root, None);
-    let readmitted = scan(&[]);
+    let readmitted = scan(&[], true);
     let processing = &readmitted["source_processing"];
     assert!(processing.get("admission").is_none());
     assert_eq!(processing["parse_success_source_count"], 2);
@@ -10184,6 +10183,31 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
     assert_eq!(contributions().as_object().expect("contributions").len(), 2);
     assert!(events().iter().all(|event| {
         event["event_type"] != "scanner_error" && event["event_type"] != "operational_alert"
+    }));
+
+    // One attempted file fails, but the deferred file's status is unknown.
+    // The source error remains visible and makes --fail-on-source-errors fail.
+    admission_settings(&config_root, Some(small_bytes));
+    fs::write(
+        root.join("codex/sessions/2026/04/b-small.jsonl"),
+        "invalid JSON\n",
+    )
+    .expect("malformed session");
+    let mixed = scan(&[], false);
+    assert_eq!(mixed["source_processing"]["parse_error_source_count"], 1);
+    assert_eq!(
+        mixed["source_processing"]["admission"]["deferred_source_count"],
+        1
+    );
+    let events = events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event_type"] == "scanner_error")
+    );
+    assert!(!events.iter().any(|event| {
+        event["event_type"] == "operational_alert"
+            && event["evidence"][0]["redacted_value"] == "source_parse_outage"
     }));
 }
 

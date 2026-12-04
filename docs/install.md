@@ -888,8 +888,10 @@ Set `scan.max_source_bytes` in `settings.d` to defer large JSONL session
 files. Unset, the default, adds no limit. `scan` and `watch` check each file's
 size just before acquiring it. A deferred file still counts as discovered,
 but adds no detections or baseline data and does not advance ingestion
-progress. A later scan can read it whole once it fits, for example after a
-file change or a restart with a higher limit.
+progress. Once the file fits, `scan --once` or `watch --initial-scan` can read
+it. A file change that brings it within the limit also lets `watch` read it
+on the next triggered scan. Restarting `watch` with a higher limit does not
+by itself trigger a scan of an unchanged file.
 
 Use the stdout [scan summary](telemetry-output.md#scan-diagnostics) to
 monitor `source_processing.admission.deferred_source_count`. A deferral

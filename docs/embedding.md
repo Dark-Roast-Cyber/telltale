@@ -362,7 +362,8 @@ Copilot process logs keep the floors.
 - Memory is not bounded by these limits. Peak RSS was about 15 times the source
   size on one synthetic workload (939 MiB for a 64 MiB source); peak memory
   varies with record count and projected text. Measure representative sources
-  when setting host budgets. Standalone `scan` and `watch` can defer JSONL
+  and budget for concurrent scans, or schedule large sources one at a time.
+  Standalone `scan` and `watch` can defer JSONL
   sources over a configured file size
   ([`scan.max_source_bytes`](install.md#source-admission)). Embedders can
   choose which sources they pass to the pipeline.

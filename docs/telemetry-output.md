@@ -310,8 +310,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   `deferred_reason` and `largest_deferred_bytes` are null. A deferred source counts in
   `selected_source_count` and in none of the parse counts, `failures` or
   scanner errors, makes `selected_source_coverage` `partial`, and adds the
-  `source_admission_deferred` warning. Without the setting there is no
-  `admission` key.
+  `source_admission_deferred` warning. A full scan with deferred sources
+  cannot establish a new client-wide parse outage for their client.
+  Without the setting there is no `admission` key.
 - `detection_flow` reports effective detection candidates before state
   deduplication, matched rule-ID references, allowlist-marked candidates,
   state-deduplicated candidates, and emitted detections. Effective candidates

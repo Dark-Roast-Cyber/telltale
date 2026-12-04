@@ -442,12 +442,14 @@ fn run_scan_with_recorder(
     recorder.enter(ScanPhase::SourceProcessing);
     let mut source_admission =
         admission::AdmissionAccounting::new(config.execution.max_source_bytes);
+    let mut deferred_clients = BTreeSet::new();
     // Sources in selection order, less any deferred just before acquisition.
     let mut admitted = Vec::with_capacity(sources.len());
     let mut processed_sources = Vec::with_capacity(sources.len());
     for source in &sources {
         if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
             source_admission.defer(bytes);
+            deferred_clients.insert(source.client);
             continue;
         }
         admitted.push(source);
@@ -479,8 +481,8 @@ fn run_scan_with_recorder(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
-    // Targeted scans see only changed sources. Full scans track outages
-    // among sources actually attempted; deferral is neither success nor failure.
+    // Targeted scans see only changed sources. Deferral is neither success
+    // nor failure; the outage decision also needs the deferred client set.
     let parse_outcomes = if targeted {
         Vec::new()
     } else {
@@ -650,7 +652,9 @@ fn run_scan_with_recorder(
     for &(client, selected_sources, all_failed) in &parse_outcomes {
         if !all_failed {
             state.clear_source_outage(client.as_str());
-        } else if state.enter_source_outage(client.as_str()) || config.backfill {
+        } else if !deferred_clients.contains(&client)
+            && (state.enter_source_outage(client.as_str()) || config.backfill)
+        {
             outage_alerts.push(source_parse_outage_alert(client, selected_sources));
         }
     }
