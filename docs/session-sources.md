@@ -109,6 +109,11 @@ source's `relocations`:
   searched as a home directory with the default layout; when a selected
   client's variable is set, the scan summary reports the
   `session_store_environment_ignored` diagnostic warning.
+- The Windows installer's default scheduled task passes an explicit profile
+  root. A task created with `-ScheduledDiscovery Environment` uses `--root .`,
+  so its scanner process is the task process and it reads the variables Task
+  Scheduler gives that process, not those of the installing shell; see the
+  [Scheduled Task example](install.md#windows-scheduled-task-example).
 - Relocation is additive. The default root stays searched, and every set
   variable is searched, even one the harness would rank below another,
   because sessions written before a change remain where they were.

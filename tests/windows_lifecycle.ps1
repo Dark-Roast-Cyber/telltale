@@ -491,7 +491,8 @@ try {
     Assert-True ($taskXml.Task.Settings.Enabled -ceq 'true') 'enabled task export can be registered again without disabling execution'
     Assert-True ($taskXml.Task.Principals.Principal.UserId -ceq $script:TTSid -and $taskXml.Task.Principals.Principal.RunLevel -ceq 'LeastPrivilege') 'current-user least-privilege task'
     Assert-True ($taskXml.Task.Triggers.LogonTrigger.Repetition.Interval -ceq 'PT30M' -and $taskXml.Task.Actions.Exec.Arguments.Contains('"')) 'template cadence and quoting'
-    Assert-True ($taskXml.Task.Actions.Exec.Arguments.StartsWith('scan --once --emit-activity --summary counts ')) 'task prints only summary counts'
+    $profileArguments = 'scan --once --emit-activity --summary counts --root "' + [Environment]::GetFolderPath('UserProfile') + '" --state-path "' + (Join-Path $layout.DataDirectory 'State\telltale-state.json') + '" --log-path "' + (Join-Path $layout.DataDirectory 'Logs\telltale-events.jsonl') + '"'
+    Assert-True ($taskXml.Task.Actions.Exec.Arguments -ceq $profileArguments) 'task opt-in without a discovery scope keeps the exact Profile arguments'
     & $installer @layout -DevelopmentBinary $binary
     Assert-True ((Get-TTTask).Enabled) 'repeat preserves managed schedule'
     (Get-TTTask).Enabled = $false
@@ -516,6 +517,65 @@ try {
     Assert-Fails { & $installer @collision -DevelopmentBinary $binary -WithScheduledTask } 'task name collision'
     Assert-True ((Get-TTTask).Xml -ceq $saved) 'collision leaves existing task untouched'
     [TelltaleLifecycleTests.Folder]::Current = $null
+
+    # A discovery scope is selected only when a new managed task is created.
+    $layout = New-TestLayout 'task-discovery'
+    $before = Get-TreeDigest $temp
+    Assert-Fails { & $installer @layout -DevelopmentBinary $binary -ScheduledDiscovery Environment } 'discovery scope without task opt-in is rejected'
+    Assert-Fails { & $installer @layout -DevelopmentBinary $binary -WithScheduledTask -ScheduledDiscovery Explicit } 'unknown discovery scope is rejected'
+    $preview = @(& $installer @layout -DevelopmentBinary $binary -WithScheduledTask -ScheduledDiscovery Environment -WhatIf) -join "`n"
+    Assert-True ((Get-TreeDigest $temp) -ceq $before -and $null -eq (Get-TTTask)) 'rejected and previewed discovery scopes change no files or task'
+    Assert-True ($preview.Contains('scheduled discovery=Environment')) 'preview names the requested scope'
+    $discoveryState = Join-Path $layout.DataDirectory 'State\telltale-state.json'
+    $discoveryLog = Join-Path $layout.DataDirectory 'Logs\telltale-events.jsonl'
+    $environmentArguments = 'scan --once --emit-activity --summary counts --root . --state-path "' + $discoveryState + '" --log-path "' + $discoveryLog + '"'
+    & $installer @layout -DevelopmentBinary $binary -WithScheduledTask -ScheduledDiscovery Environment
+    [xml]$taskXml = (Get-TTTask).Xml
+    $exec = $taskXml.Task.Actions.Exec
+    $principal = $taskXml.Task.Principals.Principal
+    Assert-True ((Get-TTTask).Enabled -and $exec.Arguments -ceq $environmentArguments) 'new Environment task runs the normal --root . scan with installer state and log'
+    Assert-True ($exec.Command -ceq (Join-Path $layout.InstallDirectory 'telltale.exe') -and $exec.WorkingDirectory -ceq $layout.InstallDirectory -and
+        $principal.UserId -ceq $script:TTSid -and $principal.LogonType -ceq 'InteractiveToken' -and $principal.RunLevel -ceq 'LeastPrivilege') 'Environment task keeps executable, working directory, account and privilege'
+    $environmentXml = (Get-TTTask).Xml
+    Assert-True ((Get-TTReceipt $layout.InstallDirectory $layout.DataDirectory).task_xml -ceq $environmentXml) 'receipt owns the exact Environment declaration'
+    $installerLines = [IO.File]::ReadAllLines($installer)
+    $scopeRefusalLines = @(for ($index = 0; $index -lt $installerLines.Length; $index++) { if ($installerLines[$index].Contains('its discovery scope was not changed')) { $index + 1 } })
+    Assert-True ($scopeRefusalLines.Count -eq 1) 'installer has exactly one existing-task scope refusal'
+    $refuseScope = {
+        param([string]$Scope, [bool]$Enabled)
+        $installBefore = Get-TreeDigest $layout.InstallDirectory
+        $dataBefore = Get-TreeDigest $layout.DataDirectory
+        $taskBefore = (Get-TTTask).Xml
+        $refusal = $null
+        try { & $installer @layout -DevelopmentBinary $variant -WithScheduledTask -ScheduledDiscovery $Scope | Out-Null } catch { $refusal = $_ }
+        Assert-True ($null -ne $refusal -and $refusal.InvocationInfo.ScriptLineNumber -eq $scopeRefusalLines[0] -and
+            [string]::Equals($refusal.InvocationInfo.ScriptName, $installer, [StringComparison]::OrdinalIgnoreCase)) "explicit $Scope on an existing managed task is refused by the scope check"
+        Assert-True ((Get-TreeDigest $layout.InstallDirectory) -ceq $installBefore -and (Get-TreeDigest $layout.DataDirectory) -ceq $dataBefore -and
+            (Get-TTTask).Xml -ceq $taskBefore -and (Get-TTTask).Enabled -eq $Enabled) "refused explicit $Scope changes no executable, receipt, data or task"
+    }
+    & $refuseScope 'Environment' $true
+    & $refuseScope 'Profile' $true
+    & $installer @layout -DevelopmentBinary $variant
+    $upgraded = Get-TTReceipt $layout.InstallDirectory $layout.DataDirectory
+    Assert-True ($upgraded.binary_sha256 -ceq (Get-TTHash $variant) -and (Get-TTTask).Enabled -and (Get-TTTask).Xml -ceq $environmentXml) 'upgrade without a scope preserves the enabled Environment declaration'
+    & $installer @layout -DevelopmentBinary $binary -WithScheduledTask
+    Assert-True ((Get-TTTask).Enabled -and (Get-TTTask).Xml -ceq $environmentXml) 'task opt-in without a scope preserves an existing Environment declaration'
+    (Get-TTTask).Enabled = $false
+    & $installer @layout -DevelopmentBinary $variant
+    [xml]$taskXml = (Get-TTTask).Xml
+    Assert-True (-not (Get-TTTask).Enabled -and $taskXml.Task.Actions.Exec.Arguments -ceq $environmentArguments) 'upgrade preserves a disabled Environment task and its scope'
+    & $refuseScope 'Profile' $false
+    & $installer @layout -DevelopmentBinary $variant -WithScheduledTask
+    [xml]$taskXml = (Get-TTTask).Xml
+    Assert-True ((Get-TTTask).Enabled -and $taskXml.Task.Actions.Exec.Arguments -ceq $environmentArguments) 'explicit task opt-in re-enables an existing task without changing scope'
+    # Changing scope is an explicit uninstall that retains data, then a new task.
+    & $uninstaller @layout -Confirm:$false
+    Assert-True ($null -eq (Get-TTTask) -and (Test-Path -LiteralPath (Join-Path $layout.DataDirectory 'data-receipt.json'))) 'uninstall without purge removes the task and keeps data ownership'
+    & $installer @layout -DevelopmentBinary $binary -WithScheduledTask -ScheduledDiscovery Profile
+    [xml]$taskXml = (Get-TTTask).Xml
+    $profileArguments = 'scan --once --emit-activity --summary counts --root "' + [Environment]::GetFolderPath('UserProfile') + '" --state-path "' + $discoveryState + '" --log-path "' + $discoveryLog + '"'
+    Assert-True ((Get-TTTask).Enabled -and $taskXml.Task.Actions.Exec.Arguments -ceq $profileArguments) 'explicit Profile on a new task matches the default Profile arguments'
+    & $uninstaller @layout -Confirm:$false
 
     $missing = New-TestLayout 'missing-release'
     $global:TTReleaseProbeCalls = @()
@@ -1124,6 +1184,18 @@ try {
 if ($TestScheduledTask) {
     if ($env:GITHUB_ACTIONS -cne 'true') { throw 'Live Task Scheduler testing is restricted to the disposable CI runner.' }
     $script:testScheduler = 'native-disposable-runner'
+    function Restore-SyntheticTaskDeclaration([string]$SavedXml, [string]$TestXml) {
+        $task = Get-TTTask
+        if ($null -eq $task) { throw 'Synthetic task disappeared; restoration refused.' }
+        $savedHash = Get-TTTextHash $SavedXml
+        $currentHash = Get-TTTextHash $task.Xml
+        if ($currentHash -ceq $savedHash) { return }
+        if (-not $TestXml -or $currentHash -cne (Get-TTTextHash $TestXml)) {
+            throw 'Scheduled task changed outside the test; restoration refused.'
+        }
+        $restored = Set-TTTask $SavedXml
+        Assert-True ((Get-TTTextHash $restored) -ceq $savedHash) 'original managed task declaration restored'
+    }
     function Set-SyntheticRuntimeOwner($Layout) {
         # Only fresh outputs of this runner's synthetic scan may be normalized.
         # First prove that group ownership still blocks purge without mutation.
@@ -1161,6 +1233,7 @@ if ($TestScheduledTask) {
     $script:testScenario = 'live-scheduler-and-path'
     $script:testLayout = $layout
     $savedXml = $null
+    $testTaskXml = $null
     $savedXdg = $env:XDG_CONFIG_HOME
     $env:XDG_CONFIG_HOME = Join-Path $liveTemp 'synthetic-xdg'
     $configRoot = Get-TTPath (Join-Path $env:XDG_CONFIG_HOME 'telltale')
@@ -1184,8 +1257,9 @@ if ($TestScheduledTask) {
         $state = Join-Path $layout.DataDirectory 'State/telltale-state.json'
         $log = Join-Path $layout.DataDirectory 'Logs/telltale-events.jsonl'
         $syntheticXml.Task.Actions.Exec.Arguments = 'scan --once --allow-fixtures --install-inventory-disabled --no-local-config --root "{0}" --state-path "{1}" --log-path "{2}"' -f $fixtureRoot, $state, $log
-        Set-TTTask $syntheticXml.OuterXml | Out-Null
-        $task = Get-TTTask
+        Assert-TTTask $receipt | Out-Null
+        $testTaskXml = Set-TTTask $syntheticXml.OuterXml
+        $task = Assert-TTTask @{ task_xml = $testTaskXml }
         $instance = $task.Run($null)
         for ($attempt = 0; $attempt -lt 120 -and -not (Test-Path -LiteralPath $log); $attempt++) { Start-Sleep -Milliseconds 500 }
         for ($attempt = 0; $attempt -lt 120 -and $task.State -eq 4; $attempt++) { Start-Sleep -Milliseconds 500 }
@@ -1193,8 +1267,7 @@ if ($TestScheduledTask) {
         $events = @([IO.File]::ReadAllLines($log) | ForEach-Object { $_ | ConvertFrom-Json })
         Assert-True (@($events | Where-Object { $_.event_type -ceq 'detection' -and $_.session_id -ceq 'uc001-positive' -and $_.schema_version -ceq '3.0' }).Count -eq 1) 'scheduled expected Event 3.0 detection'
         Invoke-TTNative $Python @((Join-Path $root 'scripts/validate-event-jsonl'), '--schema', (Join-Path $root 'schemas/event.schema.json'), '--events', $log) | Out-Null
-        $restored = Set-TTTask $savedXml
-        Assert-True ((Get-TTTextHash $restored) -ceq (Get-TTTextHash $savedXml)) 'original managed task declaration restored'
+        Restore-SyntheticTaskDeclaration $savedXml $testTaskXml
         Assert-TTFile $state
         Set-SyntheticRuntimeOwner $layout
         & $uninstaller @layout -PurgeData -Confirm:$false
@@ -1205,6 +1278,133 @@ if ($TestScheduledTask) {
         & $uninstaller @layout -PurgeData -PurgeConfiguration -Confirm:$false
         Assert-True (-not (Test-Path -LiteralPath $configFile)) 'separate configuration purge consent'
         Assert-True ($null -eq (Get-TTTask) -and -not @((Get-TTUserPath) -split ';' | Where-Object { $_ -ceq $layout.InstallDirectory }).Count) 'live task and owned PATH removed'
+
+        # Environment scope under the real Task Scheduler token. A controlled dispatch
+        # replaces only the action: it runs the exact installed arguments plus guards
+        # confining discovery to synthetic Codex stores, with a fixture-specific child
+        # process environment. Registry environment and real stores are never touched,
+        # so this does not show which persistent variables a task process inherits.
+        $savedXml = $null
+        $testTaskXml = $null
+        $environmentRoot = Join-Path $liveTemp 'environment'
+        $layout = @{ InstallDirectory = (Join-Path $environmentRoot 'Application With Spaces'); DataDirectory = (Join-Path $environmentRoot 'Runtime Data') }
+        $script:testScenario = 'live-scheduler-environment-discovery'
+        $script:testLayout = $layout
+        $syntheticHome = Join-Path $liveTemp 'synthetic-home'
+        $relocatedCodex = Join-Path $liveTemp 'relocated Codex home'
+        foreach ($store in @(@($relocatedCodex, 'uc001-positive.jsonl'), @((Join-Path $syntheticHome '.codex'), 'uc001-negative-normal-mcp.jsonl'))) {
+            $storeDirectory = Join-Path $store[0] 'sessions\2026\04'
+            [IO.Directory]::CreateDirectory($storeDirectory) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $root "tests/fixtures/session_stores/codex/sessions/2026/04/$($store[1])") -Destination $storeDirectory
+        }
+        & $installer @layout -DevelopmentBinary $binary -WithScheduledTask -ScheduledDiscovery Environment
+        $receipt = Get-TTReceipt $layout.InstallDirectory $layout.DataDirectory
+        $savedXml = $receipt.task_xml
+        [xml]$environmentXml = $savedXml
+        $environmentLog = Join-Path $layout.DataDirectory 'Logs\telltale-events.jsonl'
+        $installedArguments = $environmentXml.Task.Actions.Exec.Arguments
+        Assert-True ((Get-TTTask).Enabled -and $installedArguments -ceq ('scan --once --emit-activity --summary counts --root . --state-path "{0}" --log-path "{1}"' -f (Join-Path $layout.DataDirectory 'State\telltale-state.json'), $environmentLog)) 'native Environment task registered with the normal --root . scan'
+        $dispatch = Join-Path $liveTemp 'scheduler-dispatch'
+        New-TTDirectory $dispatch
+        $dispatchScript = Join-Path $dispatch 'dispatch.ps1'
+        [IO.File]::WriteAllText($dispatchScript, @'
+param([string]$Control)
+$ErrorActionPreference = 'Stop'
+$request = [IO.File]::ReadAllText($Control) | ConvertFrom-Json
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$self = [Diagnostics.Process]::GetCurrentProcess()
+$result = [ordered]@{
+    sid = $identity.User.Value
+    interactive_group = @($identity.Groups | Where-Object { $_.Value -ceq 'S-1-5-4' }).Count -eq 1
+    batch_group = @($identity.Groups | Where-Object { $_.Value -ceq 'S-1-5-3' }).Count -eq 1
+    session_id = $self.SessionId
+    working_directory = [Environment]::CurrentDirectory
+    runs = @()
+}
+$code = 0
+foreach ($run in $request.runs) {
+    # Only the child receives the fixture environment; this process and the registry are unchanged.
+    $start = [Diagnostics.ProcessStartInfo]::new($request.binary, $run.arguments)
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = [Environment]::CurrentDirectory
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.EnvironmentVariables.Clear()
+    foreach ($property in $request.environment.PSObject.Properties) { $start.EnvironmentVariables[$property.Name] = [string]$property.Value }
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stderr = $child.StandardError.ReadToEndAsync()
+        $stdout = $child.StandardOutput.ReadToEnd()
+        $child.WaitForExit()
+        $result.runs += [ordered]@{ name = $run.name; exit_code = $child.ExitCode; stdout = $stdout; stderr = $stderr.Result }
+        if ($child.ExitCode -ne 0 -and $code -eq 0) { $code = $child.ExitCode }
+    } finally { $child.Dispose() }
+}
+$partial = $request.result + '.partial'
+[IO.File]::WriteAllText($partial, ($result | ConvertTo-Json -Depth 6))
+[IO.File]::Move($partial, $request.result)
+exit $code
+'@)
+        $guards = ' --client codex --install-inventory-disabled --no-local-config'
+        $controlLog = Join-Path $dispatch 'explicit-root-events.jsonl'
+        $resultPath = Join-Path $dispatch 'result.json'
+        $controlPath = Join-Path $dispatch 'control.json'
+        [IO.File]::WriteAllText($controlPath, ([ordered]@{
+            binary = Join-Path $layout.InstallDirectory 'telltale.exe'; result = $resultPath
+            environment = [ordered]@{
+                SystemRoot = $env:SystemRoot
+                TEMP = $dispatch; TMP = $dispatch
+                CODEX_HOME = $relocatedCodex
+                HOME = $syntheticHome; USERPROFILE = $syntheticHome
+                APPDATA = $syntheticHome; LOCALAPPDATA = $syntheticHome; XDG_DATA_HOME = $syntheticHome
+            }
+            runs = @(
+                [ordered]@{ name = 'environment'; arguments = $installedArguments + $guards },
+                [ordered]@{ name = 'explicit-root'; arguments = ('scan --once --emit-activity --summary counts --root "{0}" --state-path "{1}" --log-path "{2}"' -f $syntheticHome, (Join-Path $dispatch 'explicit-root-state.json'), $controlLog) + $guards }
+            )
+        } | ConvertTo-Json -Depth 6))
+        $dispatchEngine = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' })
+        [xml]$dispatchXml = $savedXml
+        $dispatchXml.Task.Actions.Exec.Command = $dispatchEngine
+        $dispatchXml.Task.Actions.Exec.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Control "{1}"' -f $dispatchScript, $controlPath
+        Assert-TTTask $receipt | Out-Null
+        $testTaskXml = Set-TTTask $dispatchXml.OuterXml
+        $task = Assert-TTTask @{ task_xml = $testTaskXml }
+        $task.Run($null) | Out-Null
+        for ($attempt = 0; $attempt -lt 240 -and -not (Test-Path -LiteralPath $resultPath); $attempt++) { Start-Sleep -Milliseconds 500 }
+        for ($attempt = 0; $attempt -lt 120 -and $task.State -eq 4; $attempt++) { Start-Sleep -Milliseconds 500 }
+        Assert-True ($task.State -ne 4 -and (Test-Path -LiteralPath $resultPath)) "real scheduled Environment dispatch completed with a result (task result $($task.LastTaskResult))"
+        $dispatched = [IO.File]::ReadAllText($resultPath) | ConvertFrom-Json
+        $exitCodes = @($dispatched.runs | ForEach-Object { "$($_.name)=$($_.exit_code)" }) -join ', '
+        Assert-True ($task.LastTaskResult -eq 0 -and $dispatched.runs.Count -eq 2) "real scheduled Environment dispatch exited 0 (task result $($task.LastTaskResult); child results $exitCodes)"
+        Assert-True ($dispatched.sid -ceq $script:TTSid -and $dispatched.working_directory.TrimEnd('\') -ieq $layout.InstallDirectory) 'scheduled process ran as the installing user in the task working directory'
+        $runs = @{}
+        foreach ($run in @($dispatched.runs)) { $runs[$run.name] = $run }
+        foreach ($name in @('environment', 'explicit-root')) {
+            $summary = $runs[$name].stdout | ConvertFrom-Json
+            $warnings = @($summary.diagnostic_warnings | ForEach-Object { $_.code })
+            $ignored = $warnings -ccontains 'session_store_environment_ignored'
+            Assert-True ($runs[$name].exit_code -eq 0 -and $summary.source_discovery.checked_status -ceq 'succeeded' -and -not $summary.source_discovery.best_effort_fallback_used -and
+                $summary.source_processing.selected_source_count -eq 1) "scheduled $name scan selected exactly one synthetic source"
+            Assert-True ($ignored -eq ($name -ceq 'explicit-root')) "scheduled $name scan reports relocated-store coverage as expected"
+            $runLog = if ($name -ceq 'environment') { $environmentLog } else { $controlLog }
+            $sessions = @([IO.File]::ReadAllLines($runLog) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.event_type -cin @('activity', 'detection') } | ForEach-Object { $_.session_id } | Select-Object -Unique)
+            $expectedSession = if ($name -ceq 'environment') { 'uc001-positive' } else { 'uc001-negative-normal-mcp' }
+            Assert-True ($sessions.Count -eq 1 -and $sessions[0] -ceq $expectedSession) "scheduled $name scan read only its expected synthetic store"
+            Invoke-TTNative $Python @((Join-Path $root 'scripts/validate-event-jsonl'), '--schema', (Join-Path $root 'schemas/event.schema.json'), '--events', $runLog) | Out-Null
+        }
+        Assert-True (@([IO.File]::ReadAllLines($environmentLog) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.event_type -ceq 'detection' -and $_.session_id -ceq 'uc001-positive' }).Count -eq 1) 'scheduled Environment scan detected the relocated synthetic session'
+        $environmentSummary = $runs['environment'].stdout | ConvertFrom-Json
+        $explicitRootSummary = $runs['explicit-root'].stdout | ConvertFrom-Json
+        Write-Host ('Windows lifecycle scheduled Environment evidence: ' + (@{
+            sid_matches = $dispatched.sid -ceq $script:TTSid; interactive_group = $dispatched.interactive_group; batch_group = $dispatched.batch_group; session_id = $dispatched.session_id
+            relocated_store_source_count = $environmentSummary.source_processing.selected_source_count
+            explicit_root_ignored_relocation = @($explicitRootSummary.diagnostic_warnings | ForEach-Object { $_.code }) -ccontains 'session_store_environment_ignored'
+            limitation = 'child environment set by the test dispatch; persistent user environment visibility not established'
+        } | ConvertTo-Json -Compress))
+        Restore-SyntheticTaskDeclaration $savedXml $testTaskXml
+        & $uninstaller @layout -Confirm:$false
+        Assert-True ($null -eq (Get-TTTask)) 'native Environment task removed'
         $canonical = @{ InstallDirectory = (Join-Path $script:TTLocal 'Programs\Telltale'); DataDirectory = (Join-Path $script:TTLocal 'Telltale') }
         if ((Test-Path -LiteralPath $canonical.InstallDirectory) -or (Test-Path -LiteralPath $canonical.DataDirectory)) { throw 'Canonical CI installation collision; no existing installation will be touched.' }
         $script:testScenario = 'canonical-disposable-runner-lifecycle'
@@ -1246,8 +1446,7 @@ if ($TestScheduledTask) {
         $liveTaskCleanupFailed = $false
         try {
             if ($savedXml -and $null -ne (Get-TTTask)) {
-                # Only this test owns the exact saved receipt and its synthetic variant.
-                Set-TTTask $savedXml | Out-Null
+                Restore-SyntheticTaskDeclaration $savedXml $testTaskXml
                 & $uninstaller @layout -Confirm:$false
             }
         } catch {

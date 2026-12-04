@@ -282,6 +282,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 # Optional, separately selected changes:
 .\scripts\install-telltale.ps1 -AddToPath
 .\scripts\install-telltale.ps1 -WithScheduledTask
+# Or choose environment-resolved discovery when creating the task:
+.\scripts\install-telltale.ps1 -WithScheduledTask -ScheduledDiscovery Environment
 # Approved published prerelease; no fallback to stable or main:
 .\scripts\install-telltale.ps1 -ReleaseTag v0.7.0-rc.4
 ```
@@ -353,8 +355,43 @@ paths and quotes scan-root/state/log arguments. The task runs
 Scheduler does not keep the summary it prints. Registration starts disabled;
 enablement follows committed binary replacement. No service, SYSTEM identity,
 password, daemon or MSI is created. Existing tasks must match the exact receipt;
-conflicting or modified tasks are retained and block changes. Opting in authorizes
-scans of supported agent stores under the user's profile at logon.
+conflicting or modified tasks are retained and block changes.
+
+`-ScheduledDiscovery` selects the discovery scope of a new task. It requires
+`-WithScheduledTask`:
+
+| Scope | Task arguments | Discovers |
+| --- | --- | --- |
+| `Profile` (default) | `--root "<user profile>"` | Default agent-store locations under the user profile. Relocation variables such as `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `OPENCODE_DB` are ignored, and default project roots are not scanned. |
+| `Environment` | `--root .`, as an ordinary `telltale scan --once` | [Environment-resolved discovery](session-sources.md#relocation-variables), using variables visible to the task process. [Project roots](session-sources.md#project-roots) from `TELLTALE_PROJECT_CONFIG`, or the defaults `~/github` and `~/projects`, are searched for project-local sources. |
+
+In `Environment` scope, a variable set only in the installing shell is not
+passed to the scheduled scan. `CODEX_HOME` replaces the default Codex root,
+and `HOME` takes precedence over `USERPROFILE` for home-relative stores.
+Fixed user MCP configuration paths such as `.claude.json` are resolved
+relative to the task's install directory, so profile-level MCP inventory and
+attribution can be absent. Workspace `.mcp.json` under project roots is still
+discovered.
+
+Both scopes use the same executable, state and log paths, account, privilege
+level and working directory. Opting in authorizes scans of the stores the
+selected scope discovers at logon and every 30 minutes. The scope applies only
+to this installer-managed `TelltaleScan`; it does not change the CLI default, a
+separately deployed task or an embedding host's discovery.
+
+The scope is fixed when the task is created. Omit `-ScheduledDiscovery` on
+reinstall to keep the existing scope. A plain reinstall preserves whether the
+task is enabled; explicitly passing `-WithScheduledTask` enables it. Passing
+`-ScheduledDiscovery` while the managed task exists is refused, even when it
+names the current scope. To change scope, run
+`.\scripts\uninstall-telltale.ps1` without `-PurgeData`, which keeps logs and
+state, then reinstall with `-WithScheduledTask -ScheduledDiscovery <scope>`.
+`-WhatIf` reports the requested scope without inspecting an existing task.
+
+Windows CI exercises the installed scan arguments under the task principal and
+working directory, using a test dispatcher that supplies a synthetic Codex
+store and environment. This does not establish which persistent variables a
+task process inherits on a given host.
 
 Executable copying and metadata writes use scratch files outside the installation,
 then atomically rename complete files into place. Retry recovers journaled changes.

@@ -290,7 +290,7 @@ function Remove-TTTask($Task) {
     $service.GetFolder('\').DeleteTask('TelltaleScan', 0)
 }
 
-function New-TTTaskXml([string]$Install, [string]$Data, [string]$Id) {
+function New-TTTaskXml([string]$Install, [string]$Data, [string]$Id, [string]$Discovery) {
     [xml]$xml = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../config/examples/telltale-scan-task.xml'))
     # RegisterTask accepts a UTF-16 COM BSTR. The UTF-8 file declaration must
     # describe that transport or the native scheduler rejects the document.
@@ -299,10 +299,16 @@ function New-TTTaskXml([string]$Install, [string]$Data, [string]$Id) {
     $xml.Task.Triggers.LogonTrigger.UserId = $script:TTSid
     $xml.Task.Principals.Principal.UserId = $script:TTSid
     $xml.Task.Actions.Exec.Command = [string](Join-Path $Install 'telltale.exe')
-    $scanRoot = [Environment]::GetFolderPath('UserProfile')
-    # Windows path validation forbids embedded quotes/control characters.
-    Get-TTPath $scanRoot | Out-Null
-    $xml.Task.Actions.Exec.Arguments = 'scan --once --emit-activity --summary counts --root "{0}" --state-path "{1}" --log-path "{2}"' -f $scanRoot, (Join-Path $Data 'State\telltale-state.json'), (Join-Path $Data 'Logs\telltale-events.jsonl')
+    if ($Discovery -eq 'Profile') {
+        $scanRoot = [Environment]::GetFolderPath('UserProfile')
+        # Windows path validation forbids embedded quotes/control characters.
+        Get-TTPath $scanRoot | Out-Null
+        $rootArgument = '--root "{0}"' -f $scanRoot
+    } elseif ($Discovery -eq 'Environment') {
+        # The scanner's own environment-resolved discovery, read from the task process.
+        $rootArgument = '--root .'
+    } else { throw 'Unknown scheduled discovery scope.' }
+    $xml.Task.Actions.Exec.Arguments = 'scan --once --emit-activity --summary counts {0} --state-path "{1}" --log-path "{2}"' -f $rootArgument, (Join-Path $Data 'State\telltale-state.json'), (Join-Path $Data 'Logs\telltale-events.jsonl')
     $xml.Task.Actions.Exec.WorkingDirectory = [string]$Install
     # Registration is disabled; enabling follows committed binary + receipt.
     $xml.Task.Settings.Enabled = 'false'
