@@ -687,10 +687,12 @@ the file, holds a permanent sidecar lock across
 rotation and append, flushes and synchronizes the file before returning, and
 therefore before scanner state commit. Empty batches return before lock,
 rotation, or file creation. A trailing partial record is refused
-rather than silently concatenated or discarded; repair or replace that file
-before retrying. On Unix, file creation and rotation also sync the parent
-directory. On Windows, writable file handles are flushed and renames use
-write-through semantics; parent-directory durability is not asserted.
+rather than silently concatenated or discarded. Without durable delivery,
+repair or replace the file before retrying. With durable delivery, preserve the
+generation and follow the recovery boundary below. On Unix, file creation and
+rotation also sync the parent directory. On Windows, writable file handles are
+flushed and renames use write-through semantics; parent-directory durability is
+not asserted.
 
 ## Delivery Guarantees
 
@@ -726,18 +728,22 @@ schema version is unchanged. A binary-only downgrade is not supported once these
 classes have been written. Best-effort sinks have no outbox migration.
 
 Before upgrading a durable deployment, stop all scanners, dispatchers, and
-schedules and take a verified, coordinated snapshot of the old binary,
+schedules and take a verified backup of the old binary,
 configuration, scanner state, canonical JSONL with rotations, and outbox with
 its SQLite/coordination sidecars. See the inventory and quiescing guidance in
-[controlled deployment](controlled-deployment.md#back-up-and-quiesce). For
-rollback, stop writers again, quarantine the complete post-upgrade state set,
-and restore the matching pre-upgrade snapshot together with the old binary;
-never mix a newer outbox or scanner cursor with the restored set. Retain the
-quarantined data for explicit reconciliation of post-snapshot events; restoring
-the snapshot alone does not deliver those events, and replay can duplicate
-already accepted events. Without a verified pre-upgrade snapshot, keep the
-compatible binary and repair forward. There is no outbox downgrade conversion:
-do not rename error classes, delete rows, or silently reset the queue.
+[controlled deployment](controlled-deployment.md#back-up-and-quiesce).
+The durable outbox records each present JSONL generation's file identity.
+A restore that creates new generation files is refused even if the paths
+and bytes match. In v0.8.0 and v0.8.1 this reports
+`durable JSONL generation metadata contains a missing present generation`.
+A copied backup is evidence for reconciliation, not a resumable durable set.
+
+There is no supported restore procedure for an earlier durable snapshot.
+If recovery is needed, preserve the complete live set and use a compatible
+binary to repair forward. Do not replace a JSONL generation, mix an outbox
+and scanner cursor from different snapshots, rename error classes, delete rows,
+or silently reset the queue. Reconcile post-backup events explicitly; replay can
+deliver already accepted events again.
 
 Remote-only output is valid but has no built-in persistent replay. After retry
 exhaustion, or process exit/restart while the endpoint is unavailable, events
