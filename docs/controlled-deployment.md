@@ -137,6 +137,11 @@ record.
 
 ## Back up and quiesce
 
+For durable delivery, the copies below preserve evidence for reconciliation.
+They are not a resumable outbox and journal set. Read the
+[durable rollback boundary](telemetry-output.md#delivery-guarantees) before
+upgrading.
+
 Set paths for the approved target; do not infer them. This example is for the
 current-user installer. Managed system installations need equivalent approved
 paths and are not handled by this installer. First inspect the effective unit,
