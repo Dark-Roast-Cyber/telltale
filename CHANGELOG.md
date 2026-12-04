@@ -13,6 +13,14 @@
   The project-local `copilot.process_log` reader is unchanged. Bounded live
   runs of CLI 1.0.117 were read on Linux and macOS; genuine Windows sessions
   have not been exercised.
+- Windows installer: `-WithScheduledTask -ScheduledDiscovery Environment`
+  creates `TelltaleScan` with `--root .`, so the scheduled scan uses the same
+  environment-resolved discovery as an ordinary `telltale scan --once`, read
+  from the task process environment. Fixed user MCP configuration paths then
+  resolve against the task working directory rather than the profile. The
+  default (`Profile`) keeps the previous explicit profile root. The existing
+  scope is retained on upgrade; `-WithScheduledTask` still enables the task.
+  To change scope, uninstall without `-PurgeData` and reinstall.
 
 ## 0.8.1 — published stable (2026-12-03)
 

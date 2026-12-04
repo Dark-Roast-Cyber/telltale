@@ -6,7 +6,9 @@ param(
     [string]$InstallDirectory = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Telltale'),
     [string]$DataDirectory = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Telltale'),
     [switch]$WithScheduledTask,
-    [switch]$AddToPath
+    [switch]$AddToPath,
+    [ValidateSet('Profile', 'Environment')]
+    [string]$ScheduledDiscovery
 )
 . (Join-Path $PSScriptRoot 'windows-lifecycle.ps1')
 Add-Type -AssemblyName System.IO.Compression
@@ -17,8 +19,16 @@ $data = Get-TTPath $DataDirectory
 Assert-TTDirectories $install $data
 if ($ReleaseTag -and $ReleaseTag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.(0|[1-9][0-9]*))?$') { throw 'Invalid explicit release tag.' }
 if ($ReleaseTag -and $DevelopmentBinary) { throw 'DevelopmentBinary cannot be combined with ReleaseTag.' }
+# A discovery scope is chosen only when a new managed task is created. Without
+# the parameter, a new task keeps the Profile declaration and an existing task is preserved.
+$discoveryRequested = $PSBoundParameters.ContainsKey('ScheduledDiscovery')
+if ($discoveryRequested -and -not $WithScheduledTask) { throw 'ScheduledDiscovery requires WithScheduledTask.' }
+$taskDiscovery = if ($discoveryRequested) { $ScheduledDiscovery } else { 'Profile' }
 if ($WhatIfPreference) {
-    Write-Output "Would verify selected source, then install to $install; task opt-in=$WithScheduledTask; PATH opt-in=$AddToPath."
+    $discoveryPlan = if (-not $WithScheduledTask) { 'not requested' }
+        elseif ($discoveryRequested) { "$taskDiscovery (requested; applies only if no managed task exists, an existing managed task refuses it)" }
+        else { 'Profile (default for a new task; an existing managed task keeps its declaration)' }
+    Write-Output "Would verify selected source, then install to $install; task opt-in=$WithScheduledTask; scheduled discovery=$discoveryPlan; PATH opt-in=$AddToPath. No existing task was inspected and nothing was changed."
     return
 }
 
@@ -91,6 +101,10 @@ try {
     $previous = Get-TTReceipt $install $data
     if ($null -ne $previous -and $previous.PSObject.Properties['uninstalling'] -and $previous.uninstalling) { throw 'Complete the interrupted uninstall before installing.' }
     $task = Assert-TTTask $previous
+    if ($null -ne $task -and $discoveryRequested) {
+        # Never infer or migrate an existing declaration's scope.
+        throw 'The installer-managed TelltaleScan task already exists; its discovery scope was not changed. Omit ScheduledDiscovery to upgrade and keep it, or to choose another scope uninstall without PurgeData and reinstall with WithScheduledTask and ScheduledDiscovery.'
+    }
     $taskWasEnabled = $null -ne $task -and $task.Enabled
     if ($null -eq $task -and $null -ne $previous) { $previous.task_xml = $null }
     $binary = Join-Path $install 'telltale.exe'
@@ -125,7 +139,7 @@ try {
         if ($WithScheduledTask -and $null -eq $task) {
             # Persist the expected declaration before registration. A crash in the tiny
             # registration/receipt gap fails closed on an unknown task rather than adopting it.
-            $next.task_xml = New-TTTaskXml $install $data $id
+            $next.task_xml = New-TTTaskXml $install $data $id $taskDiscovery
             Write-TTJson $journalPath $journal
             $next.task_xml = Set-TTTask $next.task_xml -CreateOnly
             Write-TTJson $journalPath $journal
