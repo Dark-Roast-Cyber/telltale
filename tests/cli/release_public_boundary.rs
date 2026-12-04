@@ -666,7 +666,7 @@ fn release_crate_manifest_excludes_host_only_release_material() {
         .find("cargo fmt --all --check")
         .expect("release-preflight should still run format checks");
     let public_docs_pos = preflight_stdout
-        .find("cargo test --locked --quiet public_docs_")
+        .find("cargo test --locked --quiet --test cli release_public_boundary::")
         .expect("release-preflight should run focused public boundary checks");
     let package_verify_pos = preflight_stdout
         .find("scripts/package-verify")
@@ -3504,11 +3504,18 @@ fn release_gh_calls(root: &Path) -> Vec<Vec<String>> {
 
 #[cfg(unix)]
 #[test]
-fn release_public_docs_check_runs_focused_boundary_tests() {
+fn release_public_docs_check_runs_entire_boundary_module() {
     let stdout = release_public_docs_check_dry_run_stdout();
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        ["cargo test --locked --quiet --test cli release_public_boundary::"],
+        "release-public-docs-check must run the whole release_public_boundary module, \
+         not a test-name prefix that can miss boundary tests"
+    );
     assert!(
-        stdout.contains("cargo test --locked --quiet public_docs_"),
-        "release-public-docs-check must run consolidated public-docs tests with a prefix filter: {stdout}"
+        module_path!().ends_with("::release_public_boundary"),
+        "the Makefile filter must name this module: {}",
+        module_path!()
     );
 }
 

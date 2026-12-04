@@ -173,6 +173,17 @@ events:
 The canonical service already passes `--emit-activity`, which
 `baseline_deviation_scoring` needs. Check the result with `telltale config show`.
 
+The user unit declares `PrivateTmp=true`, and the installer checks that
+systemd reports `PrivateTmp=yes`. That confirms the declared setting, not
+actual isolation: a user-level systemd manager needs an unprivileged user
+namespace to give a service its own `/tmp`. On one stock Ubuntu 24.04.5 cloud
+guest, the default AppArmor restriction
+(`kernel.apparmor_restrict_unprivileged_userns=1`) prevented the namespace setup
+needed for isolation. A test user service with the scan service's settings
+reported `PrivateTmp=yes`, but its marker was visible in the login session's
+`/tmp`. Where the host prevents that namespace setup, treat the scan service's
+`/tmp` as shared with your session; this is not a reason to relax that policy.
+
 The installer does not create system users, configure SIEM shippers, or require
 root. For managed Linux deployments with the `system` path profile, use the
 examples in `config/examples/` and the manual systemd setup below.
