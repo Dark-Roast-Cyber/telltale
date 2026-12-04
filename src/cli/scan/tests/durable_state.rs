@@ -92,6 +92,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
             health_heartbeat_interval_seconds: None,
             process_chain: true,
             operational_alerts: Default::default(),
+            max_source_bytes: None,
             summary: SummaryForm::Full,
             runtime: &runtime,
             effective_configuration: &effective_configuration,

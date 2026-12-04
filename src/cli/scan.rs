@@ -48,6 +48,7 @@ const OPENCODE_SQLITE_PART_TABLE: &str = "part";
 /// never resumes, regress-checks or skips `session_message` history.
 const OPENCODE_SQLITE_SESSION_MESSAGE_TABLE: &str = "session_message";
 
+mod admission;
 mod canonical;
 mod diagnostics;
 mod discovery;
@@ -94,6 +95,9 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) health_heartbeat_interval_seconds: Option<u64>,
     pub(crate) process_chain: bool,
     pub(crate) operational_alerts: OperationalAlertConfig,
+    /// `scan.max_source_bytes`: defer whole-file JSONL sources over this
+    /// observed size (`admission`). `None` admits every source.
+    pub(crate) max_source_bytes: Option<u64>,
     pub(crate) summary: SummaryForm,
     pub(crate) runtime: &'a serde_json::Value,
     pub(crate) effective_configuration: &'a serde_json::Value,
@@ -436,44 +440,52 @@ fn run_scan_with_recorder(
         Default::default()
     };
     recorder.enter(ScanPhase::SourceProcessing);
-    let processed_sources = sources
-        .iter()
-        .map(|source| {
-            canonical::process_canonical_source(
-                source,
-                &state,
-                canonical::CanonicalProcessingOptions {
-                    mcp_servers: &mcp_scan.servers,
-                    dry_run: config.execution.dry_run,
-                    backfill: config.backfill,
-                    history: config.history,
-                    baseline_deviation: BaselineDeviationConfig {
-                        enabled: config.execution.emit_activity
-                            && config.execution.baseline_deviation_scoring,
-                        ..BaselineDeviationConfig::default()
-                    },
-                    pre_policy_rules: pre_policy_rules
-                        .as_ref()
-                        .and_then(|rules| rules.as_ref().ok())
-                        .map(std::sync::Arc::as_ref),
+    let mut source_admission =
+        admission::AdmissionAccounting::new(config.execution.max_source_bytes);
+    // Sources in selection order, less any deferred just before acquisition.
+    let mut admitted = Vec::with_capacity(sources.len());
+    let mut processed_sources = Vec::with_capacity(sources.len());
+    for source in &sources {
+        if let Some(bytes) = admission::deferred_size(source, config.execution.max_source_bytes) {
+            source_admission.defer(bytes);
+            continue;
+        }
+        admitted.push(source);
+        processed_sources.push(canonical::process_canonical_source(
+            source,
+            &state,
+            canonical::CanonicalProcessingOptions {
+                mcp_servers: &mcp_scan.servers,
+                dry_run: config.execution.dry_run,
+                backfill: config.backfill,
+                history: config.history,
+                baseline_deviation: BaselineDeviationConfig {
+                    enabled: config.execution.emit_activity
+                        && config.execution.baseline_deviation_scoring,
+                    ..BaselineDeviationConfig::default()
                 },
-                observed_at.clone(),
-                &rules,
-                process_chain_rules
+                pre_policy_rules: pre_policy_rules
                     .as_ref()
-                    .map(|rules| (rules, &process_config)),
-            )
-        })
-        .collect::<Vec<_>>();
+                    .and_then(|rules| rules.as_ref().ok())
+                    .map(std::sync::Arc::as_ref),
+            },
+            observed_at.clone(),
+            &rules,
+            process_chain_rules
+                .as_ref()
+                .map(|rules| (rules, &process_config)),
+        ));
+    }
     recorder.enter(ScanPhase::DetectionAssembly);
-    let source_processing = source_processing_accounting(&processed_sources)?;
-    // Targeted scans see only changed sources, so only a full scan can say a
-    // client lost every source.
+    let mut source_processing = source_processing_accounting(&processed_sources)?;
+    source_processing.record_admission(source_admission);
+    // Targeted scans see only changed sources. Full scans track outages
+    // among sources actually attempted; deferral is neither success nor failure.
     let parse_outcomes = if targeted {
         Vec::new()
     } else {
         client_parse_outcomes(
-            sources
+            admitted
                 .iter()
                 .zip(&processed_sources)
                 .map(|(source, result)| (source.client, result.accounting.is_empty())),
@@ -487,7 +499,7 @@ fn run_scan_with_recorder(
     let mut activities = Vec::new();
     let mut detections = Vec::new();
     let mut rebuild = config.rebuild_baselines;
-    for (source, result) in sources.iter().zip(processed_sources) {
+    for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
             config.backfill,
@@ -1499,6 +1511,9 @@ struct SourceProcessingAccounting {
     /// One entry per unit, field and bound: coordinates only, never content;
     /// every entry of up to the same number of units as quarantined units.
     bounded_value_units: Vec<serde_json::Value>,
+    /// Selected sources deferred by `scan.max_source_bytes`; counted in
+    /// `selected_source_count` but in none of the parse counts.
+    admission: admission::AdmissionAccounting,
 }
 
 /// Quarantined units listed in one summary; the count is always complete.
@@ -2165,10 +2180,22 @@ fn compute_policy_match_accounting(
 }
 
 impl SourceProcessingAccounting {
+    /// Sources deferred before acquisition were selected but not processed.
+    fn record_admission(&mut self, admission: admission::AdmissionAccounting) {
+        self.selected_source_count += admission.deferred_source_count;
+        self.admission = admission;
+    }
+
+    /// Selected sources that were not deferred and so were processed.
+    fn admitted_source_count(&self) -> usize {
+        self.selected_source_count - self.admission.deferred_source_count
+    }
+
     fn selected_source_coverage(&self) -> &'static str {
         if self.selected_source_count == 0 {
             "no_sources"
-        } else if self.parse_error_source_count > 0
+        } else if self.admission.deferred_source_count > 0
+            || self.parse_error_source_count > 0
             || self.quarantined_unit_count > 0
             || self.bounded_value_unit_count > 0
             || self.incomplete_window_source_count > 0
@@ -2196,7 +2223,7 @@ impl SourceProcessingAccounting {
                 })
             })
             .collect();
-        serde_json::json!({
+        let mut json = serde_json::json!({
             "selected_source_count": self.selected_source_count,
             "parse_success_source_count": self.parse_success_source_count,
             "empty_source_count": self.empty_source_count,
@@ -2217,7 +2244,11 @@ impl SourceProcessingAccounting {
             "bounded_value_units": self.bounded_value_units,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
-        })
+        });
+        if let Some(admission) = self.admission.json() {
+            json["admission"] = admission;
+        }
+        json
     }
 }
 
@@ -2276,6 +2307,13 @@ fn diagnostic_warnings(
             "source_processing",
         ));
     }
+    if source_processing.admission.deferred_source_count > 0 {
+        warnings.push(diagnostic_warning(
+            "source_admission_deferred",
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
     if source_processing.selected_source_coverage() == "partial" {
         warnings.push(diagnostic_warning(
             "source_coverage_partial",
@@ -2285,6 +2323,8 @@ fn diagnostic_warnings(
     }
 
     let selected = source_processing.selected_source_count;
+    // A deferred source produced no records by policy, not by surprise.
+    let admitted = source_processing.admitted_source_count();
     let records = source_processing.parsed_record_count;
     if selected == 0 {
         warnings.push(diagnostic_warning(
@@ -2293,14 +2333,14 @@ fn diagnostic_warnings(
             "source_selection",
         ));
     }
-    if selected > 0 && records == 0 {
+    if admitted > 0 && records == 0 {
         warnings.push(diagnostic_warning(
             "selected_sources_produced_no_records",
             "suspicious_zero",
             "source_processing",
         ));
     }
-    if selected > 0 && source_processing.parse_success_source_count == 0 {
+    if admitted > 0 && source_processing.parse_success_source_count == 0 {
         warnings.push(diagnostic_warning(
             "all_selected_sources_parse_failed_or_empty",
             "suspicious_zero",

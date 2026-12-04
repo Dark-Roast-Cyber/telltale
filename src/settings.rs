@@ -22,6 +22,10 @@ use crate::sink::RotationConfig;
 const SUPPORTED_SETTINGS_VERSION: u32 = 1;
 /// Settings files are small; a larger file is rejected before it is parsed.
 const MAX_SETTINGS_FILE_BYTES: u64 = 64 * 1024;
+/// The largest `scan.max_source_bytes`: the production JSONL read limit, which
+/// transcript reads share. A source above it already fails acquisition.
+const MAX_SCAN_SOURCE_BYTES: u64 =
+    telltale_sources::acquisition::MAX_TRANSCRIPT_SOURCE_BYTES as u64;
 
 /// An environment value that does not parse. The message names only the
 /// variable, so it is safe wherever errors must stay bounded.
@@ -49,6 +53,26 @@ pub(crate) enum Origin {
     File(PathBuf),
     Environment(&'static str),
     Cli(&'static str),
+}
+
+impl Origin {
+    /// Where a value came from, for an error message. The binary bounds
+    /// diagnostics and redacts full paths there, so a file appears by its
+    /// basename, escaped: a writable config root can choose any name, and it
+    /// must not carry terminal control or bidirectional text.
+    fn describe(&self) -> String {
+        match self {
+            Origin::Default => "default".to_string(),
+            Origin::File(path) => format!(
+                "settings file {}",
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .escape_default()
+            ),
+            Origin::Environment(name) | Origin::Cli(name) => name.to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -174,6 +198,7 @@ pub(crate) struct Settings {
     pub(crate) baseline_deviation_scoring: Setting<bool>,
     pub(crate) watch_debounce_ms: Setting<u64>,
     pub(crate) watch_min_scan_interval_ms: Setting<u64>,
+    scan_max_source_bytes: Setting<Option<u64>>,
     diagnostics_scan_phases: Setting<bool>,
     diagnostics_process_resources: Setting<bool>,
     diagnostics_path: Setting<Option<PathBuf>>,
@@ -208,6 +233,7 @@ impl Default for Settings {
             baseline_deviation_scoring: Setting::new(false),
             watch_debounce_ms: Setting::new(500),
             watch_min_scan_interval_ms: Setting::new(10_000),
+            scan_max_source_bytes: Setting::new(None),
             diagnostics_scan_phases: Setting::new(false),
             diagnostics_process_resources: Setting::new(false),
             diagnostics_path: Setting::new(None),
@@ -238,6 +264,8 @@ struct SettingsDocument {
     events: EventsSection,
     #[serde(default)]
     watch: WatchSection,
+    #[serde(default)]
+    scan: ScanSection,
     #[serde(default)]
     diagnostics: DiagnosticsSection,
     #[cfg(feature = "hooks")]
@@ -307,6 +335,12 @@ struct EventsSection {
 struct WatchSection {
     debounce_ms: Option<u64>,
     min_scan_interval_ms: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanSection {
+    max_source_bytes: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -417,6 +451,7 @@ fn resolve_observing_files(
     settings.apply_environment(env)?;
     settings.apply_cli(cli);
     settings.check_risk_threshold_order()?;
+    settings.check_scan_max_source_bytes()?;
     Ok(settings)
 }
 
@@ -456,6 +491,8 @@ impl Settings {
             .set(document.watch.debounce_ms, origin());
         self.watch_min_scan_interval_ms
             .set(document.watch.min_scan_interval_ms, origin());
+        self.scan_max_source_bytes
+            .set(document.scan.max_source_bytes.map(Some), origin());
         self.diagnostics_scan_phases
             .set(document.diagnostics.scan_phases, origin());
         self.diagnostics_process_resources
@@ -587,26 +624,26 @@ impl Settings {
             return Ok(());
         };
         let describe = |(name, setting): (&str, &Setting<u32>)| {
-            let origin = match &setting.origin {
-                Origin::Default => "default".to_string(),
-                // A writable config root can choose any name; escape it so
-                // it cannot carry terminal control or bidirectional text.
-                Origin::File(path) => format!(
-                    "settings file {}",
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .escape_default()
-                ),
-                Origin::Environment(name) | Origin::Cli(name) => name.to_string(),
-            };
-            format!("{name}={} ({origin})", setting.value)
+            format!("{name}={} ({})", setting.value, setting.origin.describe())
         };
         Err(format!(
             "invalid risk thresholds: {} is above {}; expected low <= medium <= high <= critical",
             describe(pair[0]),
             describe(pair[1]),
         ))
+    }
+
+    /// An admission limit of zero would defer every source, and one above the
+    /// read limit could never defer one that acquisition would accept.
+    fn check_scan_max_source_bytes(&self) -> Result<(), String> {
+        let setting = &self.scan_max_source_bytes;
+        match setting.value {
+            Some(bytes) if bytes == 0 || bytes > MAX_SCAN_SOURCE_BYTES => Err(format!(
+                "invalid scan.max_source_bytes: {bytes} ({}); expected 1 to {MAX_SCAN_SOURCE_BYTES} bytes, or unset for no admission limit",
+                setting.origin.describe()
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn files(&self) -> &[PathBuf] {
@@ -655,6 +692,12 @@ impl Settings {
         }
     }
 
+    /// The size above which `scan` and `watch` defer a whole-file JSONL
+    /// source, or `None` for no admission limit (the default).
+    pub(crate) fn scan_max_source_bytes(&self) -> Option<u64> {
+        self.scan_max_source_bytes.value
+    }
+
     /// The configured diagnostics file, or `None` for the default location.
     pub(crate) fn diagnostics_path(&self) -> Option<&Path> {
         self.diagnostics_path.value.as_deref()
@@ -683,6 +726,7 @@ impl Settings {
             "events.health_heartbeat_interval_seconds": entry(&self.health_heartbeat_interval_seconds),
             "watch.debounce_ms": entry(&self.watch_debounce_ms),
             "watch.min_scan_interval_ms": entry(&self.watch_min_scan_interval_ms),
+            "scan.max_source_bytes": entry(&self.scan_max_source_bytes),
             "diagnostics.scan_phases": entry(&self.diagnostics_scan_phases),
             "diagnostics.process_resources": entry(&self.diagnostics_process_resources),
             "diagnostics.path": path_entry(&self.diagnostics_path),

@@ -789,6 +789,8 @@ events:
 watch:
   debounce_ms: 500                   # watch --debounce-ms
   min_scan_interval_ms: 10000        # watch --min-scan-interval-ms
+# scan:                              # scan and watch; see Source admission below
+  # max_source_bytes: <bytes>        # 1 to 134217728; unset adds no limit
 diagnostics:                         # opt-in scan records; see docs/telemetry-output.md
   scan_phases: false                 # TELLTALE_DIAGNOSTICS_SCAN_PHASES, scan --diagnostics scan-phases
   process_resources: false           # TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES, scan --diagnostics process-resources
@@ -879,6 +881,29 @@ honor user files runs with `--config-dir /etc/telltale` (root-owned) and sets
 variables and flags in its service unit. Scan summaries record each setting's
 origin and source, so a SIEM can alert when a value comes from an unexpected
 file or variable.
+
+#### Source admission
+
+Set `scan.max_source_bytes` in `settings.d` to defer large JSONL session
+files. Unset, the default, adds no limit. `scan` and `watch` check each file's
+size just before acquiring it. A deferred file still counts as discovered,
+but adds no detections or baseline data and does not advance ingestion
+progress. A later scan can read it whole once it fits, for example after a
+file change or a restart with a higher limit.
+
+Use the stdout [scan summary](telemetry-output.md#scan-diagnostics) to
+monitor `source_processing.admission.deferred_source_count`. A deferral
+reports `source_admission_deferred` and `partial` coverage there. It does
+not produce a deferral event or trigger `--fail-on-source-errors`. A source
+that stays over the limit stays out of detection.
+
+The range is 1 to 134217728 bytes (128 MiB); remove the key from the settings
+files to remove the limit. It covers whole-file JSONL sessions, including
+archived and headless Codex sessions. SQLite and Copilot process logs keep
+their existing handling. This is a file-size check, not a memory ceiling:
+the file may grow after the check, and [memory use](embedding.md#source-size)
+depends on its content. A file whose size cannot be observed follows normal
+acquisition and error reporting.
 
 ## Project-Local Session Stores
 

@@ -301,6 +301,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   while later-stage failures without acquisition details have null acquisition
   and bound fields. Event 3.0 scanner error codes are unchanged. Existing parse counters retain their meaning:
   `parse_error_source_count` includes any source-processing rejection.
+  With [`scan.max_source_bytes`](install.md#source-admission) set,
+  `admission` reports `{max_source_bytes, deferred_source_count,
+  deferred_reason, deferred_bytes, largest_deferred_bytes}`: sources skipped
+  before acquisition because their observed file size was over the limit, with
+  `deferred_reason` `source_size_over_limit` and the summed and largest
+  observed sizes in bytes. With none deferred, `deferred_bytes` is 0 and
+  `deferred_reason` and `largest_deferred_bytes` are null. A deferred source counts in
+  `selected_source_count` and in none of the parse counts, `failures` or
+  scanner errors, makes `selected_source_coverage` `partial`, and adds the
+  `source_admission_deferred` warning. Without the setting there is no
+  `admission` key.
 - `detection_flow` reports effective detection candidates before state
   deduplication, matched rule-ID references, allowlist-marked candidates,
   state-deduplicated candidates, and emitted detections. Effective candidates
@@ -339,11 +350,16 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, and `source_parse_error_observed`. Suspicious
+  `source_discovery_degraded`, and `source_parse_error_observed`.
+  `source_admission_deferred` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports that the admission limit deferred a
+  source; it does not change the exit status, even with
+  `--fail-on-source-errors`. Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,
   `all_selected_sources_parse_failed_or_empty`, `no_tool_records_observed`,
-  and `no_effective_detection_candidates`. `Ok([])` is a parse success;
+  and `no_effective_detection_candidates`; the record and parse-failure
+  zeros consider only sources that were not deferred. `Ok([])` is a parse success;
   empty sources do not imply parse failure when another source is productive,
   and repeated state-deduplicated positives do not imply zero candidates.
   These are observations only: they are not health verdicts, security alerts,
