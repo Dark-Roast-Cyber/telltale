@@ -10264,23 +10264,18 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
         fail_watch(&mut child, "watch did not report readiness");
     }
 
-    // The same session, now exactly at the limit.
-    let fixture = include_str!(
-        "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-    )
-    .replace("uc001", "uc002");
-    fs::write(&large, &fixture).expect("shrink deferred session");
+    // Remove only the trailing blank lines. The complete session remains
+    // readable throughout the change, even if watch scans immediately.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&large)
+        .expect("open deferred session")
+        .set_len(small_bytes)
+        .expect("shrink deferred session");
     let deadline = Instant::now() + Duration::from_secs(60);
-    #[cfg(not(target_os = "linux"))]
-    let mut next_trigger = Instant::now() + Duration::from_millis(250);
     while child.try_wait().expect("poll watch").is_none() {
         if Instant::now() > deadline {
             fail_watch(&mut child, "watch did not exit after one triggered scan");
-        }
-        #[cfg(not(target_os = "linux"))]
-        if Instant::now() >= next_trigger {
-            fs::write(&large, &fixture).expect("retry watched change");
-            next_trigger = Instant::now() + Duration::from_millis(250);
         }
         thread::sleep(Duration::from_millis(50));
     }
