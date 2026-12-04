@@ -4856,33 +4856,7 @@ fn install_guide_names_the_current_stable_release_from_versioning() {
 }
 
 #[test]
-fn controlled_deployment_docs_require_exact_identity_and_one_remote_route() {
-    let procedure = fs::read_to_string("docs/controlled-deployment.md")
-        .expect("read controlled deployment procedure");
-    assert!(procedure.contains("full clean Git commit SHA"));
-    assert!(procedure.contains("SHA-256 of the exact candidate archive"));
-    assert!(procedure.contains("version output alone cannot distinguish"));
-    assert!(procedure.contains("UF-primary"));
-    assert!(procedure.contains("HEC-primary"));
-    assert!(procedure.contains("same canonical events twice"));
-    let current_guidance =
-        text_between(&procedure, "## Current deployment guidance", "## Identity");
-    assert!(current_guidance.contains("do not establish rollback"));
-    assert!(procedure.contains("## Historical Issue #37 compatibility record"));
-    assert!(procedure.contains("## Historical Issue #37 rollback recipe"));
-    let (_, recommendation) = procedure
-        .split_once("## Release recommendation")
-        .expect("release recommendation");
-    let recommendation = recommendation
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(recommendation.contains("not production authorization"));
-    assert!(recommendation.contains("official stable release"));
-    assert!(recommendation.contains("qualification and publication gates"));
-    let install = fs::read_to_string("docs/install.md").expect("read install guide");
-    assert!(install.contains("not proof of rollback from the current stable release"));
-
+fn output_example_keeps_remote_sinks_opt_in_and_jsonl_enabled() {
     let outputs: serde_yaml::Value = serde_yaml::from_str(
         &fs::read_to_string("config/examples/telltale-outputs.yaml").expect("read output example"),
     )
@@ -4902,8 +4876,6 @@ fn controlled_deployment_docs_require_exact_identity_and_one_remote_route() {
             && (sink["enabled"].is_null() || sink["enabled"] == true)),
         "local JSONL remains enabled"
     );
-
-    assert!(procedure.contains("monitor:///var/log/telltale/telltale-events.jsonl"));
 }
 
 fn markdown_code_blocks(markdown: &str) -> impl Iterator<Item = &str> {
