@@ -47,8 +47,9 @@ format.
 - `telltale` is the sole runtime executable and `telltale-*` is the canonical
   release asset naming. Runtime paths use `telltale-events.jsonl` and
   `telltale-state.json`; runtime configuration uses `TELLTALE_*` names only.
-  Unknown inherited non-canonical variables are ignored, while explicit state
-  and historical-event migration commands preserve source data and file semantics.
+  Unknown inherited non-canonical variables are ignored. Current builds
+  do not provide migration commands. See the
+  [state and journal contract](migration-contract.md) for handling older files.
 - `1.0.0` waits until the public CLI, embedding APIs, event contract, and
   configuration behavior are stable enough for explicit compatibility promises.
 

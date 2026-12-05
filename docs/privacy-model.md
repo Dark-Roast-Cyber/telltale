@@ -342,7 +342,7 @@ Durable delivery reuses `check_serialized_event_markers()` for every durable out
 | --- | --- | --- |
 | Source file path | SHA-256 (`path_hash()`) | Always, for `source_path_hash` and evidence |
 | Evidence original value | SHA-256 (`evidence_hash()`) | When the constructor sets `evidence[].hash`. Scanner-error, operational-alert, correlation, and some detection evidence omit it. |
-| Baseline network host label | SHA-256 with `sha256:` prefix | Persisted native scanner state stores hashed host identities; legacy raw labels are accepted only by the explicit state migration command and are hashed in its canonical output |
+| Baseline network host label | SHA-256 with `sha256:` prefix | Current scanner state requires hashed host identities and rejects raw labels. See the [scanner state contract](migration-contract.md#scanner-state) for older files. |
 | Unsafe session ID | SHA-256 of the `session-id:v1` domain-separated input | `terminal_session_id()` preserves only bounded credential-free IDs and hashes all other source-provided IDs |
 | Event ID | SHA-256 | In correlation events for cross-reference |
 | Non-canonical MITRE technique value | SHA-256 with `mitre:` prefix | Terminal Event serialization |
