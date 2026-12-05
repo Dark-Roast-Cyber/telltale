@@ -255,6 +255,7 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
             session_risk_summaries_for_scan(emit, &activities, &detections).expect("summaries");
         select_source_events(
             state,
+            &mut ScanSourceFingerprints::default(),
             false,
             activities,
             detections,

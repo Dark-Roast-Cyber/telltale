@@ -34,7 +34,7 @@ use crate::rules::{
 use crate::scoring::load_thresholds;
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
-use crate::state::{ScanState, SqliteIngestionCursor, StateLock, source_fingerprint};
+use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::PolicyMatchAccounting;
 use telltale_detect::v2::activity::BaselineReplacement;
@@ -501,6 +501,7 @@ fn run_scan_with_recorder(
     let mut activities = Vec::new();
     let mut detections = Vec::new();
     let mut rebuild = config.rebuild_baselines;
+    let mut source_fingerprints = ScanSourceFingerprints::default();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -527,7 +528,7 @@ fn run_scan_with_recorder(
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
             state.record_baseline_source_contribution(
                 source,
-                source_fingerprint(source),
+                source_fingerprints.get(source),
                 summaries,
             )?;
             rebuild = true;
@@ -637,6 +638,7 @@ fn run_scan_with_recorder(
     let routine_evidence_rules = routine_evidence_rule_ids(&rule_set);
     let selected = select_source_events(
         &mut state,
+        &mut source_fingerprints,
         config.backfill,
         activities,
         detections,
@@ -1106,9 +1108,10 @@ fn routine_evidence_rule_ids(rule_set: &CompiledRuleSet) -> BTreeSet<String> {
 }
 
 /// Select in emission order, recording fingerprints only in the in-memory state.
-/// Backfill bypasses both deduplication and fingerprint recording.
+/// Backfill bypasses deduplication, fingerprint recording and source sampling.
 fn select_source_events(
     state: &mut ScanState,
+    source_fingerprints: &mut ScanSourceFingerprints,
     backfill: bool,
     activities: Vec<(Source, Event)>,
     detections: Vec<(Source, Event)>,
@@ -1124,14 +1127,24 @@ fn select_source_events(
         scanner_error_emitted: false,
     };
     for (source, activity) in activities {
-        if backfill || state.should_emit(&source, &activity, routine_evidence_rules) {
+        if backfill
+            || state.should_emit(
+                source_fingerprints.get(&source),
+                &activity,
+                routine_evidence_rules,
+            )
+        {
             selected.events.push(activity);
         }
     }
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
-        let should_emit =
-            backfill || state.should_emit(&source, &detection, routine_evidence_rules);
+        let should_emit = backfill
+            || state.should_emit(
+                source_fingerprints.get(&source),
+                &detection,
+                routine_evidence_rules,
+            );
         if is_detection {
             if should_emit {
                 selected.emitted_detection_count += 1;
@@ -1145,7 +1158,9 @@ fn select_source_events(
         }
     }
     for (source, summary) in session_risk_summaries {
-        if backfill || state.should_emit_session_risk_summary(&source, &summary) {
+        if backfill
+            || state.should_emit_session_risk_summary(source_fingerprints.get(&source), &summary)
+        {
             selected.events.push(summary);
         }
     }

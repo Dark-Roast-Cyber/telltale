@@ -25,6 +25,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
     let mut state = ScanState::default();
     let first = select_source_events(
         &mut state,
+        &mut ScanSourceFingerprints::default(),
         false,
         activities.clone(),
         detections.clone(),
@@ -51,6 +52,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
     let recorded_state = state.canonical_bytes().unwrap();
     let repeated = select_source_events(
         &mut state,
+        &mut ScanSourceFingerprints::default(),
         false,
         activities.clone(),
         detections.clone(),
@@ -67,6 +69,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
         let before = state.canonical_bytes().unwrap();
         let backfill = select_source_events(
             &mut state,
+            &mut ScanSourceFingerprints::default(),
             true,
             activities.clone(),
             detections.clone(),
@@ -79,6 +82,56 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
         assert!(backfill.scanner_error_emitted);
         assert_eq!(state.canonical_bytes().unwrap(), before);
     }
+}
+
+#[test]
+fn source_event_selection_records_the_scan_sample_and_next_scan_resamples() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Codex,
+        kind: SourceKind::Jsonl,
+        source_id: "synthetic-selection".to_string(),
+        path: dir.path().join("synthetic-selection.jsonl"),
+    };
+    fs::write(&source.path, "first\n").unwrap();
+    let error = scanner_error_event(&source, &AcquisitionError::SourceRead);
+    let event = |kind: &str| {
+        let mut event = error.clone();
+        event.event_type = kind.to_string();
+        vec![(source.clone(), event)]
+    };
+    let select = |state: &mut ScanState, scan: &mut ScanSourceFingerprints| {
+        select_source_events(
+            state,
+            scan,
+            false,
+            event("activity"),
+            event("detection"),
+            event("session_risk_summary"),
+            &BTreeSet::new(),
+        )
+    };
+
+    // Baseline accounting sampled the source before the append.
+    let mut scan = ScanSourceFingerprints::default();
+    let sampled = scan.get(&source);
+    fs::write(&source.path, "first\nsecond\n").unwrap();
+    let mut state = ScanState::default();
+    assert_eq!(select(&mut state, &mut scan).events.len(), 3);
+    assert_eq!(state.seen_source_fingerprints, BTreeSet::from([sampled]));
+
+    let mut next = ScanState::default();
+    assert_eq!(
+        select(&mut next, &mut ScanSourceFingerprints::default())
+            .events
+            .len(),
+        3
+    );
+    assert_eq!(next.seen_source_fingerprints.len(), 1);
+    assert_ne!(
+        next.seen_source_fingerprints,
+        state.seen_source_fingerprints
+    );
 }
 
 #[test]
@@ -128,6 +181,7 @@ fn second_shell_occurrence_does_not_reemit_until_download_or_api_key_evidence() 
     let selected = |state: &mut ScanState, event: Event| {
         select_source_events(
             state,
+            &mut ScanSourceFingerprints::default(),
             false,
             Vec::new(),
             vec![(source.clone(), event)],

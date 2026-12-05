@@ -130,10 +130,10 @@ telltale:
         .unwrap();
         assert!(matches!(event.severity.as_str(), "informational" | "low"));
         let mut state = ScanState::default();
-        assert!(state.should_emit(&source, &event, &routine));
+        assert!(state.should_emit(crate::state::source_fingerprint(&source), &event, &routine));
         event.evidence[0].redacted_value = "synthetic-two".into();
         assert_eq!(
-            state.should_emit(&source, &event, &routine),
+            state.should_emit(crate::state::source_fingerprint(&source), &event, &routine),
             rule != Some("synthetic.low"),
             "{rule:?}"
         );
