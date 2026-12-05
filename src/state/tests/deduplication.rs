@@ -15,16 +15,18 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
     let mut expected = Sha256::new();
     expected.update(source.path.to_string_lossy().as_bytes());
     let path_hash = hex::encode(expected.clone().finalize());
-    expected.update(bytes);
-    assert_eq!(
-        super::super::source_fingerprint(&source),
-        hex::encode(expected.finalize())
-    );
+    expected.update(&bytes);
+    let valid_hash = hex::encode(expected.finalize());
+    assert_eq!(super::super::source_fingerprint(&source), valid_hash);
     std::fs::File::create(&source.path)
         .unwrap()
         .set_len(128 * 1024 * 1024 + 1)
         .unwrap();
-    assert_eq!(super::super::source_fingerprint(&source), path_hash);
+    let mut scan = ScanSourceFingerprints::default();
+    assert_eq!(scan.get(&source), path_hash);
+    // An oversized file must not cache the path-only fallback.
+    std::fs::write(&source.path, bytes).unwrap();
+    assert_eq!(scan.get(&source), valid_hash);
 }
 
 #[test]
