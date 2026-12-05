@@ -723,9 +723,10 @@ the package loads with the binary's defaults. Before replacing a deployed
 package, also validate with all the configuration roots the deployment reads,
 substituting a staged copy of the root you plan to change. Keep the previous
 package outside the loaded roots. Replace the installed YAML by renaming a
-temporary file in the same directory, then check the effective ID, version
-and SHA-256. An installed community package keeps taking precedence after a
-Telltale upgrade, even if the new embedded version is newer. Remove the
+temporary file in the same directory whose name does not end in `.yaml` or
+`.yml`, then check the effective ID, version and SHA-256. An installed
+community package keeps taking precedence after a Telltale upgrade, even if
+the new embedded version is newer. Remove the
 installed file when you intend to return to the embedded version. See how
 [watch picks up config changes](#optional-watch-mode) and how to
 [stage changes for Hooks](hooks/README.md#updating-configuration-in-place).
