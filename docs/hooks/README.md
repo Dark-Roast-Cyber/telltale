@@ -76,7 +76,7 @@ trusted folder, and Codex CLI a project's only in a trusted project.
 | --- | --- | --- |
 | Claude Code | `~/.claude/settings.json`; `.claude/settings.json` | Managed settings with `allowManagedHooksOnly` |
 | Copilot CLI | `~/.copilot/hooks/telltale-hooks.json`; `.github/hooks/telltale-hooks.json` | `/etc/github-copilot/policy.d/telltale-hooks.json` |
-| Codex CLI | `$CODEX_HOME/hooks.json`, trusted once; `.codex/hooks.json` in a trusted project | Managed hooks in `requirements.toml` with `allow_managed_hooks_only` |
+| Codex CLI | `$CODEX_HOME/hooks.json`; `.codex/hooks.json` in a trusted project. Review and trust the handlers in either scope. | Managed hooks in `requirements.toml` with `allow_managed_hooks_only` |
 | OpenCode v2, Pi | A wrapper installed by hand, experimental: [OpenCode](harnesses/opencode.md#install-the-pilot), [Pi](harnesses/pi.md#install-the-extension) | OpenCode managed configuration; none recorded for Pi |
 
 The managed forms come from each harness's documentation or source, and none
@@ -145,11 +145,12 @@ Save that file as `${CODEX_HOME:-$HOME/.codex}/hooks.json` when there is
 none. When there is one, append the generated entries to the same events in
 it rather than replacing it: writing over it removes its other hooks, and
 Codex keys trust by file, event and position, so moving an existing handler
-un-trusts it. Then start `codex` once interactively and choose "Trust all and
-continue": Codex never runs an untrusted user hook. Trust is per handler:
-changing a handler un-trusts it and the call then runs unchecked, while
-reformatting the file does not, and replacing the binary at a trusted path
-keeps trust. Codex
+un-trusts it. Start `codex` interactively and use `/hooks` to review and trust
+the intended handlers. Choose "Trust all and continue" only if you have
+reviewed every pending handler. Codex skips untrusted user and project hooks.
+Trust is per handler: changing a handler un-trusts it and the call then runs
+unchecked, while reformatting the file does not, and replacing the binary at
+a trusted path keeps trust. Codex
 cannot ask from a hook, so every `ask` is returned as a deny that tells the
 model to ask the user ([how an ask reaches the user](#how-an-ask-reaches-the-user)). Codex fails open
 on every hook failure and has no fail-closed option (`settings --fail-closed`
@@ -327,7 +328,9 @@ unchecked.
      if you merged them into another file.
    - Codex CLI: the handlers in `hooks.json` whose command runs
      `telltale hooks codex-cli hook`, and `rules/telltale-hooks.rules` if you
-     saved the exec-policy rules there.
+     saved the exec-policy rules there. If removal shifts other handlers
+     within the same event, review and trust those handlers again in `/hooks`
+     before starting a headless run.
    - OpenCode, Pi: the `telltale.js` wrapper you created.
    - A managed copy: through whatever deployed it.
 2. Run `telltale hooks status` again, from each project and with the
