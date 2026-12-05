@@ -3,6 +3,7 @@
 //! with its validation and atomic save.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
@@ -136,9 +137,11 @@ impl ScanState {
         parse_native_state(bytes)
     }
 
+    /// `source_fingerprint` is the event source's fingerprint for this scan
+    /// (see [`ScanSourceFingerprints`]).
     pub fn should_emit(
         &mut self,
-        source: &Source,
+        source_fingerprint: String,
         event: &Event,
         routine_evidence_rules: &BTreeSet<String>,
     ) -> bool {
@@ -149,9 +152,8 @@ impl ScanState {
         // Detections use a posture fingerprint plus evidence not known to be
         // routine low-severity activity.
         if event.event_type == "session_risk_summary" {
-            return self.should_emit_session_risk_summary(source, event);
+            return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
-        let source_fingerprint = source_fingerprint(source);
         if event.event_type == "detection" {
             let posture =
                 detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
@@ -183,9 +185,12 @@ impl ScanState {
     /// Records a `session_risk_summary` fingerprint that ignores evidence and
     /// event time. Backfill callers must skip this, as they do for
     /// [`Self::should_emit`].
-    pub fn should_emit_session_risk_summary(&mut self, source: &Source, event: &Event) -> bool {
+    pub fn should_emit_session_risk_summary(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+    ) -> bool {
         debug_assert_eq!(event.event_type, "session_risk_summary");
-        let source_fingerprint = source_fingerprint(source);
         let posture = session_risk_summary_fingerprint(event, &source_fingerprint);
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
@@ -1015,21 +1020,75 @@ fn source_instance_id(source: &Source) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Source fingerprints sampled for one scan, so every use of a source in that
+/// scan (baseline accounting and each candidate event) shares one content read
+/// instead of rehashing up to 128 MiB per use.
+///
+/// The sample is an independent post-acquisition read, not a digest of the
+/// bytes acquisition parsed. Under a concurrent append or replacement, the
+/// scan's later uses keep its first complete sample and the next scan takes a
+/// fresh one; create one value per scan and never persist it. Only a content
+/// hash read to end of file is reused. A path-only fallback (unreadable,
+/// non-regular, oversized, or outgrown file) is recomputed on every use, and
+/// SQLite metadata fingerprints stay per use.
+///
+/// Reuse is keyed by kind and the exact path spelling, which the digest
+/// hashes. `Path` equality ignores `.` components and repeated separators.
+#[derive(Debug, Default)]
+pub(crate) struct ScanSourceFingerprints {
+    content: BTreeMap<(SourceKind, OsString), String>,
+}
+
+impl ScanSourceFingerprints {
+    pub(crate) fn get(&mut self, source: &Source) -> String {
+        if source.kind == SourceKind::Sqlite {
+            return sqlite_source_fingerprint(source);
+        }
+        let key = (source.kind, source.path.as_os_str().to_owned());
+        if let Some(fingerprint) = self.content.get(&key) {
+            return fingerprint.clone();
+        }
+        match content_source_fingerprint(source) {
+            Some(fingerprint) => {
+                self.content.insert(key, fingerprint.clone());
+                fingerprint
+            }
+            None => hex::encode(source_path_hasher(source).finalize()),
+        }
+    }
+}
+
+/// A single unshared sample, as one scan's first use would take it.
+#[cfg(test)]
 pub fn source_fingerprint(source: &Source) -> String {
+    ScanSourceFingerprints::default().get(source)
+}
+
+fn source_path_hasher(source: &Source) -> Sha256 {
     let mut hasher = Sha256::new();
     hasher.update(source.path.to_string_lossy().as_bytes());
-    if source.kind == SourceKind::Sqlite {
-        if let Ok(metadata) = fs::metadata(&source.path) {
-            hasher.update(metadata.len().to_le_bytes());
-            if let Ok(modified) = metadata.modified()
-                && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                hasher.update(duration.as_secs().to_le_bytes());
-                hasher.update(duration.subsec_nanos().to_le_bytes());
-            }
+    hasher
+}
+
+fn sqlite_source_fingerprint(source: &Source) -> String {
+    let mut hasher = source_path_hasher(source);
+    if let Ok(metadata) = fs::metadata(&source.path) {
+        hasher.update(metadata.len().to_le_bytes());
+        if let Ok(modified) = metadata.modified()
+            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            hasher.update(duration.as_secs().to_le_bytes());
+            hasher.update(duration.subsec_nanos().to_le_bytes());
         }
-        return hex::encode(hasher.finalize());
     }
+    hex::encode(hasher.finalize())
+}
+
+/// The path and complete content digest, or `None` when the source is not a
+/// readable regular file within the bound through end of file.
+fn content_source_fingerprint(source: &Source) -> Option<String> {
+    use std::io::Read;
+    const MAX_FINGERPRINT_BYTES: usize = 128 * 1024 * 1024;
     // Acquisition owns validity and progress. Fingerprinting must not reread a
     // rejected source into an unbounded allocation (including scanner errors).
     let mut options = fs::OpenOptions::new();
@@ -1039,34 +1098,28 @@ pub fn source_fingerprint(source: &Source) -> String {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    if let Ok(mut file) = options.open(&source.path)
-        && let Ok(metadata) = file.metadata()
-        && metadata.is_file()
-        && metadata.len() <= 128 * 1024 * 1024
-    {
-        use std::io::Read;
-        let mut candidate = hasher.clone();
-        let mut buffer = [0; 8192];
-        let mut total = 0usize;
-        loop {
-            match file.read(&mut buffer) {
-                Ok(0) => {
-                    hasher = candidate;
-                    break;
+    let mut file = options.open(&source.path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FINGERPRINT_BYTES as u64 {
+        return None;
+    }
+    let mut hasher = source_path_hasher(source);
+    let mut buffer = [0; 8192];
+    let mut total = 0usize;
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Some(hex::encode(hasher.finalize())),
+            Ok(count) => {
+                total += count;
+                if total > MAX_FINGERPRINT_BYTES {
+                    return None;
                 }
-                Ok(count) => {
-                    total += count;
-                    if total > 128 * 1024 * 1024 {
-                        break;
-                    }
-                    candidate.update(&buffer[..count]);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                hasher.update(&buffer[..count]);
             }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
         }
     }
-    hex::encode(hasher.finalize())
 }
 
 /// Kept among the detection fingerprints, so outage tracking needs no state
