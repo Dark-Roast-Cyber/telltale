@@ -64,6 +64,27 @@ manual plugin install and deliberately leaves outcomes unknown. The
 [Pi extension](harnesses/pi.md#install-the-extension) works the same way and
 has no real-harness evidence yet.
 
+## Where to install
+
+The quick starts install for one user or one project, in files the agent's
+OS user can change: that is monitoring, not a boundary against the agent.
+The runs behind [Status](#status) used user-level files (Claude Code also a
+`--settings` file). Copilot CLI reads a repository's hook file only in a
+trusted folder, and Codex CLI a project's only in a trusted project.
+
+| Harness | User or project install | Managed install, not qualified |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json`; `.claude/settings.json` | Managed settings with `allowManagedHooksOnly` |
+| Copilot CLI | `~/.copilot/hooks/telltale-hooks.json`; `.github/hooks/telltale-hooks.json` | `/etc/github-copilot/policy.d/telltale-hooks.json` |
+| Codex CLI | `$CODEX_HOME/hooks.json`, trusted once; `.codex/hooks.json` in a trusted project | Managed hooks in `requirements.toml` with `allow_managed_hooks_only` |
+| OpenCode v2, Pi | A wrapper installed by hand, experimental: [OpenCode](harnesses/opencode.md#install-the-pilot), [Pi](harnesses/pi.md#install-the-extension) | OpenCode managed configuration; none recorded for Pi |
+
+The managed forms come from each harness's documentation or source, and none
+has been run with Telltale: nothing here shows that a user or project change
+cannot turn one off. Telltale prints these files and never writes them.
+After installing,
+[check that the harness runs the hook](#check-that-the-harness-runs-the-hook).
+
 ## Quick start (Claude Code)
 
 ```bash
@@ -75,10 +96,11 @@ cargo build --release
 ```
 
 Print a settings fragment and merge its `hooks` object into
-`~/.claude/settings.json` (user), `.claude/settings.json` (project), or, for
-deployments the agent must not be able to change, managed settings with
-`allowManagedHooksOnly`. The generated command is `telltale hooks claude-code
-hook`; pass an absolute command when `telltale` is not on the harness's `PATH`:
+`~/.claude/settings.json` (user) or `.claude/settings.json` (project): add its
+entries to each event's list and keep the entries already there. Managed
+settings with `allowManagedHooksOnly` are [not qualified](#where-to-install).
+The generated command is `telltale hooks claude-code hook`; pass an absolute
+command when `telltale` is not on the harness's `PATH`:
 
 ```bash
 ./target/release/telltale hooks claude-code settings "$PWD/target/release/telltale hooks claude-code hook"
@@ -93,9 +115,11 @@ an operator's choice. Details:
 
 ## Quick start (GitHub Copilot CLI)
 
-Print the hook file and install it once, as a root-owned policy file
+Print the hook file and install it once, as
+`~/.copilot/hooks/telltale-hooks.json` (`$COPILOT_HOME/hooks/` when that is
+set) or in a trusted repository's `.github/hooks/`. A root-owned policy file
 (`/etc/github-copilot/policy.d/telltale-hooks.json`, which `disableAllHooks`
-cannot turn off) or as `~/.copilot/hooks/telltale-hooks.json`:
+cannot turn off) is the managed form, [not qualified](#where-to-install):
 
 ```bash
 ./target/release/telltale hooks copilot-cli settings "$PWD/target/release/telltale hooks copilot-cli hook" > telltale-hooks.json
@@ -114,13 +138,18 @@ Copilot and is handled as Copilot input. Details:
 ## Quick start (Codex CLI)
 
 ```bash
-./target/release/telltale hooks codex-cli settings "$PWD/target/release/telltale hooks codex-cli hook" > "${CODEX_HOME:-$HOME/.codex}/hooks.json"
+./target/release/telltale hooks codex-cli settings "$PWD/target/release/telltale hooks codex-cli hook" > telltale-codex-hooks.json
 ```
 
-Then start `codex` once interactively and choose "Trust all and continue":
-Codex never runs an untrusted user hook. Trust is per handler: changing a
-handler un-trusts it and the call then runs unchecked, while reformatting the
-file does not, and replacing the binary at a trusted path keeps trust. Codex
+Save that file as `${CODEX_HOME:-$HOME/.codex}/hooks.json` when there is
+none. When there is one, append the generated entries to the same events in
+it rather than replacing it: writing over it removes its other hooks, and
+Codex keys trust by file, event and position, so moving an existing handler
+un-trusts it. Then start `codex` once interactively and choose "Trust all and
+continue": Codex never runs an untrusted user hook. Trust is per handler:
+changing a handler un-trusts it and the call then runs unchecked, while
+reformatting the file does not, and replacing the binary at a trusted path
+keeps trust. Codex
 cannot ask from a hook, so every `ask` is returned as a deny that tells the
 model to ask the user ([how an ask reaches the user](#how-an-ask-reaches-the-user)). Codex fails open
 on every hook failure and has no fail-closed option (`settings --fail-closed`
@@ -212,6 +241,112 @@ read. On Windows the system root is `%ProgramData%\telltale`, and it is read
 only when Administrators, SYSTEM and TrustedInstaller alone can change it
 ([install.md](../install.md#windows-system-config-root)). The self-protection rules detect writes to the config roots in both
 modes, including the target of a root, folder or file that is a symlink.
+
+## Check, switch back and remove
+
+A generated hook command names the config roots and state directory it reads
+(`--user-config-dir` or `--config-dir`, and `--state-dir`); the OpenCode and
+Pi wrappers pass their `configDirs` as `--config-dir`. Give `check` and
+`status` the same switches, or they read another configuration and another
+records file.
+
+### Check that the harness runs the hook
+
+1. `telltale hooks check <switches>` loads that configuration and prints the
+   mode (`detect_only` or `enforce`) and, on its `telemetry:` line, the
+   records file. It exits 1 when the configuration does not load.
+2. `telltale hooks status <switches>`, run from the project and with the
+   harness's environment (`CODEX_HOME`, `COPILOT_HOME`), shows the harness
+   `present` in the scope you installed. That is an inventory of files: it
+   does not show that Codex trusts the handlers, that the harness trusts the
+   project, that managed settings or `disableAllHooks` leave the file out,
+   that the command's binary starts, or a hook given on the command line
+   (Claude Code `--settings`, Codex `-c`).
+3. The evidence is a decision record for a call you made. Start a new harness
+   session, have the agent run a harmless command, and read the newest
+   decision and error records in the records file:
+
+   ```bash
+   jq -c 'select(.kind == "decision" or .kind == "error") | [.recorded_at, .kind, .harness.name, .error_code, .decision.mode, .decision.verdict, .decision.returned, .decision.rule_ids]' "<records file>" | tail -n 3
+   ```
+
+   A new decision record for that call shows that the harness ran this hook
+   with these switches. Without one the check has not passed, but that alone
+   does not show the hook did not run: a hook that ran can leave only an
+   error record (for example `config_invalid`), which `status` counts, or
+   write its records to another file than the one `check` names. The last
+   decision time in `status` is written by the hook and does not identify a
+   call. With the
+   [test signatures](#testing-enforcement) on, `echo TELLTALE_TEST_DENY`
+   leaves a record with `tth.test.deny`, and `returned: false` while
+   detect-only.
+
+Check again after changing a harness file: Codex does not run a changed
+handler until it is trusted again, and OpenCode and Pi start without a
+wrapper that fails to load.
+
+### From enforce back to detect-only
+
+Change `hooks.mode: enforce` to `observe`, or remove the line, in every
+`settings.d` file of the hook's roots that says it: a later root that says
+`enforce` wins, and while the configuration does not load, any file that says
+it keeps the hook denying ([table above](#detect-only-and-enforce)). `check`
+then prints `mode: detect_only`, and the next decision record has
+`decision.mode: observe` and `returned: false`. That needs no change to the
+harness files, but some blocking stays:
+
+- A hook command generated while the configuration enforced carries
+  `--expect-enforce`. It does not override a valid `hooks.mode`, so a
+  configuration that loads and says `observe` is detect-only, but while the
+  configuration does not load (a broken file, a deleted pinned root) the hook
+  still denies tool calls. To drop it, generate the settings again and
+  replace only Telltale's entries; on Codex, replaced handlers run nothing
+  until they are trusted again.
+- What a harness does on its own does not follow `hooks.mode`
+  ([tamper prevention](#tamper-prevention)): Claude Code with `onFailure:
+  block` (`settings --fail-closed`) blocks every tool call while the hook
+  fails, Copilot CLI blocks a call whose hook command crashes, exits non-zero
+  or cannot start, the Codex exec-policy rules refuse nested launches, and an
+  OpenCode or Pi wrapper with `mode: "enforce"` denies a call when it cannot
+  reach the hook. Set the wrapper back to `mode: "detect_only"`.
+
+### Remove
+
+Switching a harness off means removing Telltale's entries from that
+harness's files. Do that before the binary ever goes: with the binary gone
+and the entries left, Copilot CLI blocks every tool call, and so do Claude
+Code with `onFailure: block` and an OpenCode or Pi wrapper in enforce mode;
+Claude Code without it, Codex CLI and a detect-only wrapper run every call
+unchecked.
+
+1. Take out only what Telltale generated, where you put it, and keep every
+   other hook and setting:
+   - Claude Code: from each event under `hooks`, the entries whose command
+     runs `telltale hooks claude-code hook`.
+   - Copilot CLI: the `telltale-hooks.json` hook file, or Telltale's entries
+     if you merged them into another file.
+   - Codex CLI: the handlers in `hooks.json` whose command runs
+     `telltale hooks codex-cli hook`, and `rules/telltale-hooks.rules` if you
+     saved the exec-policy rules there.
+   - OpenCode, Pi: the `telltale.js` wrapper you created.
+   - A managed copy: through whatever deployed it.
+2. Run `telltale hooks status` again, from each project and with the
+   harness's environment: no scope shows that harness `present` or
+   `altered`.
+3. Removing the `telltale` binary is optional and a separate step. The same
+   executable runs `telltale scan` and `watch`, every other harness's hook
+   and any service built on it, so keep it while any of them is in use.
+   Remove it only once every use and every installation's owner (a package
+   manager, a deployment tool) is accounted for, and through that owner.
+   An autostarted evaluator exits on its own once it has had no request for
+   `hooks.evaluator.idle_timeout_secs` (30 minutes by default).
+
+Switching one harness off leaves in place the config roots, which `telltale
+scan` and the other harnesses' hooks also read, the state directory with its
+session state and records, grants in `grants.d`, and the trust records Codex
+wrote in its `config.toml`. Without that harness's entries none of them acts
+on it. The records are the evidence of what the hook saw: delete them only as
+a decision of their own.
 
 ## Configuration
 
