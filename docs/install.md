@@ -636,7 +636,7 @@ running a bundled ruleset beside community and custom rule feeds:
 | Custom packages | Operator-installed `rule-packages.d/*.yaml` files | Off until installed |
 
 Community rules come from the
-[community detections repository](https://github.com/Dark-Roast-Cyber/telltale-detections),
+[Agent Detections repository](https://github.com/Dark-Roast-Cyber/agent-detections),
 which reviews each rule against independently labeled synthetic scenarios before
 it reaches a release. Use only the core rules with `--no-community-rules` on
 `scan`, `watch`, `rules`, and `config` commands, or set
@@ -695,18 +695,41 @@ characters, including a carriage return outside a CRLF line ending.
 
 To run a newer community release without waiting for a Telltale release, verify
 and install its package. An installed package with ID `telltale.community`
-replaces the embedded snapshot as a whole:
+replaces the embedded snapshot as a whole. This Linux example stages the
+published v0.2.1 package and validates it with the installed Telltale binary:
 
 ```sh
-gh release download v0.2.0 --repo Dark-Roast-Cyber/telltale-detections \
-  --pattern '*.package.yaml' --pattern SHA256SUMS
-sha256sum --check SHA256SUMS
-gh attestation verify telltale.community-0.2.0.package.yaml \
-  --repo Dark-Roast-Cyber/telltale-detections
-sudo install -D -m 0644 telltale.community-0.2.0.package.yaml \
-  /etc/telltale/rule-packages.d/telltale.community.yaml
-telltale config validate
+(
+  set -eu
+  work="$(mktemp -d)"
+  cd "$work"
+  repo=Dark-Roast-Cyber/agent-detections
+  package=telltale.community-0.2.1.package.yaml
+  gh release download v0.2.1 --repo "$repo" --pattern "$package" --pattern SHA256SUMS
+  sha256sum --check --strict SHA256SUMS
+  gh attestation verify "$package" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref refs/tags/v0.2.1 \
+    --source-digest 4460bf576491008726e2415ddfc836b2c1065031
+  mkdir -p staged-config/rule-packages.d
+  install -m 0644 "$package" staged-config/rule-packages.d/telltale.community.yaml
+  telltale config validate --config-dir "$work/staged-config"
+  printf 'Staged package and verification files: %s\n' "$work"
+)
 ```
+
+Stop if a verification or validation step fails. The isolated check confirms
+the package loads with the binary's defaults. Before replacing a deployed
+package, also validate with all the configuration roots the deployment reads,
+substituting a staged copy of the root you plan to change. Keep the previous
+package outside the loaded roots. Replace the installed YAML by renaming a
+temporary file in the same directory whose name does not end in `.yaml` or
+`.yml`, then check the effective ID, version and SHA-256. An installed
+community package keeps taking precedence after a Telltale upgrade, even if
+the new embedded version is newer. Remove the
+installed file when you intend to return to the embedded version. See how
+[watch picks up config changes](#optional-watch-mode) and how to
+[stage changes for Hooks](hooks/README.md#updating-configuration-in-place).
 
 Install a custom package the same way under its own file name. `telltale rules
 validate` and `telltale config validate` list each effective package with its ID,

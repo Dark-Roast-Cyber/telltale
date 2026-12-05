@@ -5,15 +5,22 @@ The embedded community package is content, not code: Telltale compiles it into
 the binary beside the core rules and enables it by default. Refresh it only from
 a published community release whose checksum file lists the exact package bytes.
 
-    gh release download v0.2.0 --repo Dark-Roast-Cyber/telltale-detections \\
-        --pattern '*.package.yaml' --pattern SHA256SUMS --dir "$TMPDIR/community"
-    gh attestation verify "$TMPDIR/community/telltale.community-0.2.0.package.yaml" \\
-        --repo Dark-Roast-Cyber/telltale-detections
-    python3 scripts/dev/vendor-community-rules.py \\
-        "$TMPDIR/community/telltale.community-0.2.0.package.yaml" \\
-        --sha256sums "$TMPDIR/community/SHA256SUMS"
-    cargo test --locked -p telltale-rules package
-    cargo test --locked --test cli community
+    (
+        set -eu
+        work="$(mktemp -d)"
+        repo=Dark-Roast-Cyber/agent-detections
+        package=telltale.community-0.2.1.package.yaml
+        gh release download v0.2.1 --repo "$repo" \\
+            --pattern "$package" --pattern SHA256SUMS --dir "$work"
+        gh attestation verify "$work/$package" --repo "$repo" \\
+            --signer-workflow "$repo/.github/workflows/release.yml" \\
+            --source-ref refs/tags/v0.2.1 \\
+            --source-digest 4460bf576491008726e2415ddfc836b2c1065031
+        python3 scripts/dev/vendor-community-rules.py "$work/$package" \\
+            --sha256sums "$work/SHA256SUMS"
+        cargo test --locked -p telltale-rules package
+        cargo test --locked --test cli community
+    )
 
 The CLI tests scan synthetic agent sessions and check that embedded community
 rules fire on the commands in `COMMUNITY_TRIGGERS` and spare their look-alikes;
