@@ -175,6 +175,61 @@ fn direct_message_structures_are_not_content_block_envelopes() {
 }
 
 #[test]
+fn raw_message_content_is_retained_only_for_records_without_content_blocks() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: directory.path().join("synthetic-raw-content.jsonl"),
+    };
+    let string = json!({"type":"user","sessionId":"synthetic",
+        "message":{"role":"user","content":"string turn"}});
+    let empty = json!({"type":"user","sessionId":"synthetic",
+        "message":{"role":"user","content":[]}});
+    let blocks = json!({"type":"assistant","sessionId":"synthetic",
+        "message":{"role":"assistant","content":[{"type":"text","text":"block turn"},
+            {"type":"tool_use","id":"synthetic-call","name":"Read",
+                "input":{"file_path":"src/lib.rs"}}]}});
+    let ignored = json!({"type":"assistant","sessionId":"synthetic",
+        "message":{"role":"assistant","content":[{"type":"thinking","thinking":"synthetic"}]}});
+    std::fs::write(
+        &source.path,
+        format!("{string}\n{empty}\n{blocks}\n{ignored}\n"),
+    )
+    .unwrap();
+
+    let batch = acquire_source(&source, options()).unwrap();
+    assert!(batch.quarantined.is_empty());
+    let messages = batch
+        .observations
+        .iter()
+        .filter_map(|observation| match observation.body() {
+            ObservationBody::Message(message) => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(batch.observations.len(), 4);
+    assert_eq!(messages.len(), 3);
+    assert!(messages[0].content() == Some(&JsonValue::string("string turn")));
+    assert!(messages[1].content() == Some(&JsonValue::array(Vec::new())));
+    assert!(messages[2].content().is_none());
+    assert_eq!(messages[2].content_parts().len(), 2);
+
+    // Projection reads raw content only when a record has no content blocks,
+    // so a record with blocks keeps no second copy of them.
+    let retained = super::super::native::extract_claude_native_records(&source)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.message_content)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        retained,
+        [Some(json!("string turn")), Some(json!([])), None, None]
+    );
+}
+
+#[test]
 fn tool_values_and_ignored_payloads_are_not_content_block_envelopes() {
     let directory = tempfile::tempdir().unwrap();
     let source = Source {

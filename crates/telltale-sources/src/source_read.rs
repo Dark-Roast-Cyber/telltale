@@ -135,6 +135,16 @@ pub(crate) fn read_jsonl_values_with_limits(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<Value>, usize), SourceReadError> {
+    read_jsonl_mapped_with_limits(source, access, |value, _| value)
+}
+
+/// [`read_jsonl_values_with_limits`], mapping each value with the length of
+/// its line in bytes, without the line feed (a carriage return counts).
+pub(crate) fn read_jsonl_mapped_with_limits<T>(
+    source: &Source,
+    access: crate::acquisition::SourceAccess<'_>,
+    mut map: impl FnMut(Value, usize) -> T,
+) -> Result<(Vec<T>, usize), SourceReadError> {
     use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
     match access {
         SourceAccess::Direct(DirectRead { root, limits }) => {
@@ -150,7 +160,7 @@ pub(crate) fn read_jsonl_values_with_limits(
                 if values.len() == limits.records {
                     return Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded));
                 }
-                values.push(serde_json::from_slice(line)?);
+                values.push(map(serde_json::from_slice(line)?, line.len()));
             }
             Ok((values, bytes.len()))
         }
@@ -158,16 +168,19 @@ pub(crate) fn read_jsonl_values_with_limits(
             open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
             max_bytes,
             || SourceReadError::Bounded(BoundedReadError::LimitExceeded),
+            map,
         ),
         SourceAccess::Resolved => read_production_jsonl(
             open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
             PRODUCTION_SOURCE_BYTES,
             production_limit_error,
+            map,
         ),
         SourceAccess::ByName => read_production_jsonl(
             fs::File::open(&source.path)?,
             PRODUCTION_SOURCE_BYTES,
             production_limit_error,
+            map,
         ),
     }
 }
@@ -190,11 +203,12 @@ fn production_limit_error() -> SourceReadError {
 // The native unit limit scales with the bytes read so far. A transcript read
 // may lower the source byte bound; every other bound is the production one.
 // Parsed values remain retained; this is not an allocator or process RSS budget.
-fn read_production_jsonl(
+fn read_production_jsonl<T>(
     mut reader: impl Read,
     source_bytes: usize,
     limit_error: fn() -> SourceReadError,
-) -> Result<(Vec<Value>, usize), SourceReadError> {
+    mut map: impl FnMut(Value, usize) -> T,
+) -> Result<(Vec<T>, usize), SourceReadError> {
     let mut chunk = [0u8; 8192];
     let mut record = Vec::new();
     let mut total = 0usize;
@@ -207,7 +221,7 @@ fn read_production_jsonl(
         };
         if read == 0 {
             if !record.is_empty() {
-                decode_production_record(&record, &mut values, units, limit_error)?;
+                decode_production_record(&record, &mut values, units, limit_error, &mut map)?;
             }
             return Ok((values, total));
         }
@@ -224,18 +238,19 @@ fn read_production_jsonl(
                 .ok_or_else(limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
-                decode_production_record(&record, &mut values, units, limit_error)?;
+                decode_production_record(&record, &mut values, units, limit_error, &mut map)?;
                 record.clear();
             }
         }
     }
 }
 
-fn decode_production_record(
+fn decode_production_record<T>(
     record: &[u8],
-    values: &mut Vec<Value>,
+    values: &mut Vec<T>,
     units: usize,
     limit_error: fn() -> SourceReadError,
+    map: &mut impl FnMut(Value, usize) -> T,
 ) -> Result<(), SourceReadError> {
     let line = std::str::from_utf8(record)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSONL UTF-8"))?;
@@ -245,7 +260,8 @@ fn decode_production_record(
             .checked_add(1)
             .filter(|count| *count <= units)
             .ok_or_else(limit_error)?;
-        values.push(serde_json::from_str(line)?);
+        let length = record.len() - usize::from(record.last() == Some(&b'\n'));
+        values.push(map(serde_json::from_str(line)?, length));
     }
     Ok(())
 }
