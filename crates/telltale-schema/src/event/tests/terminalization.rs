@@ -63,6 +63,98 @@ fn direct_event_serialization_drops_partial_truncated_credential_prefix() {
 }
 
 #[test]
+fn emitted_evidence_cut_at_its_field_bound_keeps_markers_whole() {
+    // A path's marker starts four bytes before each field's cut: 512 bytes
+    // for evidence, 256 for a path field.
+    let straddling = |cap: usize| {
+        let filler = "x-".repeat(256)[..cap - "[truncated]".len() - 4 - 1].to_owned();
+        let value = format!("{filler} /home/synthetic/notes.txt {}", "y-".repeat(300));
+        (value, format!("{filler} [truncated]"))
+    };
+    let (evidence_value, evidence_expected) = straddling(512);
+    let (path_value, path_expected) = straddling(256);
+    let event = activity_event(ActivityEventInput {
+        client: ClientId::Codex,
+        agent: None,
+        model: None,
+        provider: None,
+        session_id: "safe-session".to_string(),
+        source_path_hash: "source-hash".to_string(),
+        tool_name: Some("shell".to_string()),
+        tags: Vec::new(),
+        evidence: vec![
+            Evidence {
+                field: "evidence".to_string(),
+                redacted_value: evidence_value,
+                hash: None,
+                rule_id: None,
+            },
+            Evidence {
+                field: "file_path".to_string(),
+                redacted_value: path_value,
+                hash: None,
+                rule_id: None,
+            },
+        ],
+        risk_contributions: Vec::new(),
+        event_time: None,
+    })
+    .expect("activity event");
+    let bytes = serde_json::to_vec(&event).expect("direct Event serialization");
+
+    let record =
+        crate::event::consumer::Event3Record::from_json(&bytes).expect("consumer readback");
+    let emitted = record
+        .common()
+        .evidence
+        .iter()
+        .map(|item| item.redacted_value.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        emitted,
+        [evidence_expected.as_str(), path_expected.as_str()]
+    );
+
+    let mut exported: serde_json::Value = serde_json::from_slice(&bytes).expect("Event JSON");
+    let before = exported.clone();
+    sanitize_serialized_event(&mut exported);
+    assert_eq!(exported, before, "re-export changed emitted evidence");
+}
+
+#[test]
+fn historical_assignment_evidence_reexport_moves_a_reapplied_cut_outside_the_marker() {
+    // A 0.8.1 byte cut three bytes into the marker after `token=`: a fixed
+    // point of that sanitizer, so stored events can hold it.
+    let filler = "x-".repeat(256)[..491].to_owned();
+    let stored = format!("{filler} token=[re[truncated]");
+    let unsanitized = format!("AKIAPRIVATEMARKER234 {}", &stored[21..]);
+    let mut historical = serde_json::json!({
+        "schema_version": "3.0",
+        "event_type": "activity",
+        "evidence": [
+            {"field": "evidence", "redacted_value": stored},
+            {"field": "evidence", "redacted_value": unsanitized},
+        ],
+    });
+
+    sanitize_serialized_event(&mut historical);
+    assert_eq!(
+        historical["evidence"][0]["redacted_value"],
+        format!("{filler} token=[truncated]")
+    );
+    assert!(
+        !historical["evidence"][1]["redacted_value"]
+            .as_str()
+            .unwrap()
+            .contains("AKIAPRIVATEMARKER234"),
+        "unsanitized control"
+    );
+    let exported = historical.clone();
+    sanitize_serialized_event(&mut historical);
+    assert_eq!(historical, exported, "a second export changed evidence");
+}
+
+#[test]
 fn historical_recursion_drops_partial_prefix_in_known_and_unknown_nested_text() {
     let tail = "QWxhZGRpbjpvcGVuIHNlc2FtZQ==TT_PRIVACY_HISTORICAL_TAIL_25";
     let (input, retained_prefix) = truncated_tail_input(tail);

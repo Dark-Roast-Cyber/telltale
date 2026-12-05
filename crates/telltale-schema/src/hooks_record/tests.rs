@@ -184,6 +184,29 @@ fn with_array(pointer: &str, items: Vec<Value>) -> Value {
     value
 }
 
+#[test]
+fn consumer_reads_a_stored_action_whose_text_was_cut_inside_a_marker() {
+    // The 0.8.1 cut of the action record test of the same name.
+    let stored = format!("{} token=[re[truncated]", &"x-".repeat(256)[..491]);
+    let unsanitized = format!("AKIAPRIVATEMARKER234 {}", &stored[21..]);
+    let with_context = |text: &str| {
+        let mut value = record();
+        value["telltale"][0]["record"]["context"] = json!([{
+            "offset": -1, "kind": "user_message", "stage": "message_observed",
+            "occurred_at": null, "tool_name": null, "redacted_text": text
+        }]);
+        bytes(&value)
+    };
+    HooksRecordV1::from_json(&with_context(&stored))
+        .map_err(HooksRecordError::code)
+        .unwrap();
+    check_rejection(
+        &with_context(&unsanitized),
+        "invalid_action_record",
+        Semantic,
+    );
+}
+
 mod action_versions;
 mod array_bounds;
 mod envelope_consistency;

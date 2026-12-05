@@ -119,6 +119,123 @@ fn utf8_truncation_near_the_boundary_is_safe_deterministic_and_private() {
     );
 }
 
+/// The documented output bound of each context.
+fn output_cap(context: SanitizationContext) -> usize {
+    match context {
+        SanitizationContext::Diagnostic => 200,
+        SanitizationContext::Path => 256,
+        _ => 512,
+    }
+}
+
+fn event3_evidence(context: SanitizationContext, text: &str) -> String {
+    PrivacySanitizer::try_sanitize_event3_evidence(context, text, &mut |_| {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap()
+}
+
+/// Filler, a space, `source` and more text past the cap, sized so that the
+/// marker `source` redacts to (after the kept text `prefix`) starts `inside`
+/// bytes before the output cut.
+fn marker_across_cap(
+    context: SanitizationContext,
+    source: &str,
+    prefix: &str,
+    inside: usize,
+) -> String {
+    let kept = output_cap(context) - "[truncated]".len();
+    let filler = "x-"
+        .repeat(kept)
+        .chars()
+        .take(kept - inside - prefix.len() - 1)
+        .collect::<String>();
+    format!("{filler} {source} {}", "y-".repeat(300))
+}
+
+#[test]
+fn event3_evidence_cut_never_splits_a_replacement_marker() {
+    // Synthetic text and its whole redaction: a marker at the end, after any
+    // text the pass keeps.
+    let cases = [
+        ("private key", "", "[redacted-secret]"),
+        ("//?/C:/Users/example/notes.txt", "", "[redacted-url]"),
+        ("/home/synthetic/notes.txt", "", "[sensitive-path]"),
+        (
+            "https://darkroastcyber.io/mcp-lab",
+            "https://[controlled-domain]/",
+            "[redacted]",
+        ),
+        ("darkroastcyber.io", "", "[controlled-domain]"),
+        ("npm install leftpad", "", "[package-manager-command]"),
+        ("~/.bashrc", "", "[startup-target]"),
+        ("base64 -d", "", "[encoded-decoder]"),
+        (
+            "QWxhZGRpbjpvcGVuIHNlc2FtZQQWxhZGRpbjpvcGVuIHNlc2FtZQ",
+            "",
+            "[encoded-blob]",
+        ),
+    ];
+    for context in EVERY_CONTEXT {
+        for (source, prefix, marker) in cases {
+            let marker =
+                if context == SanitizationContext::Diagnostic && marker == "[sensitive-path]" {
+                    "<path>"
+                } else {
+                    marker
+                };
+            for inside in 1..marker.len() {
+                let input = marker_across_cap(context, source, prefix, inside);
+                let redacted = event3_evidence(context, &input);
+                let filler = input.split(' ').next().unwrap();
+                let case = format!("{context:?} {marker} cut {inside} bytes in");
+
+                assert_eq!(redacted, format!("{filler} {prefix}[truncated]"), "{case}");
+                assert_eq!(event3_evidence(context, &redacted), redacted, "{case}");
+                // Other text keeps the byte cut that record readers accept.
+                assert_eq!(
+                    PrivacySanitizer::sanitize(context, &input),
+                    format!("{filler} {prefix}{}[truncated]", &marker[..inside]),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn event3_evidence_cut_never_splits_the_input_bound_marker() {
+    // The input bound's marker ends the text, so it crosses the output cap
+    // only within its last few bytes.
+    for inside in 1..5 {
+        let filler = "x-".repeat(256)[..485 - inside].to_owned();
+        let input = format!("{filler} {} {}", "Q".repeat(3_500), "z-".repeat(100));
+        assert!(input.len() > MAX_INPUT_BYTES);
+
+        assert_eq!(
+            event3_evidence(SanitizationContext::Evidence, &input),
+            format!("{filler} [encoded-blob] [truncated]"),
+            "{inside}"
+        );
+    }
+}
+
+#[test]
+fn event3_evidence_cuts_other_bracketed_text_at_the_byte_bound() {
+    let input = marker_across_cap(SanitizationContext::Evidence, "list[0123456789]", "list", 5);
+    let filler = input.split(' ').next().unwrap();
+    let expected = format!("{filler} list[0123[truncated]");
+
+    assert_eq!(
+        event3_evidence(SanitizationContext::Evidence, &input),
+        expected
+    );
+    assert_eq!(
+        PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input),
+        expected
+    );
+}
+
 #[test]
 fn long_benign_input_preserves_a_useful_safe_prefix() {
     let input = format!("safe-prefix {}", "ordinary-safe-word ".repeat(1_000));

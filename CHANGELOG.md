@@ -28,6 +28,12 @@
   setting checks file size; it does not bound memory use. Once a file fits,
   a new scan can read it; use `watch --initial-scan` to check unchanged files
   at startup.
+- Event 3.0 evidence cut at its output bound no longer ends in part of a
+  replacement marker (`[redacted-u[truncated]`): a cut inside a marker moves
+  to the marker's start, before the `[truncated]` suffix. Other Event 3.0
+  fields and action and hooks record text keep the existing cut. The Event 3.0
+  shape is unchanged. Evidence that was cut inside a marker changes, so
+  affected sessions can emit once after upgrade.
 
 ## 0.8.1 — published stable (2026-12-03)
 
