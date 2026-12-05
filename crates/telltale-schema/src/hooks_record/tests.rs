@@ -186,9 +186,14 @@ fn with_array(pointer: &str, items: Vec<Value>) -> Value {
 
 #[test]
 fn consumer_reads_a_stored_action_whose_text_was_cut_inside_a_marker() {
-    // The 0.8.1 cut of the action record test of the same name.
-    let stored = format!("{} token=[re[truncated]", &"x-".repeat(256)[..491]);
-    let unsanitized = format!("AKIAPRIVATEMARKER234 {}", &stored[21..]);
+    // Match the v1/v2 `consumer_reads_stored_text_cut_inside_a_marker` fixture:
+    // at the 512-byte cap, the older byte cut kept only `[re` of the marker.
+    let tail = " token=[re[truncated]";
+    let filler = &"x-".repeat(256)[..512 - tail.len()];
+    let stored = format!("{filler}{tail}");
+    // Replace filler bytes so the control fails the privacy check, not the cap.
+    let marker = "AKIAPRIVATEMARKER234";
+    let unsanitized = format!("{marker} {}{tail}", &filler[marker.len() + 1..]);
     let with_context = |text: &str| {
         let mut value = record();
         value["telltale"][0]["record"]["context"] = json!([{

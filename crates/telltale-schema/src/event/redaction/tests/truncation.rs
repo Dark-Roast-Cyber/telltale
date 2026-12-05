@@ -205,16 +205,26 @@ fn event3_evidence_cut_never_splits_a_replacement_marker() {
 
 #[test]
 fn event3_evidence_cut_never_splits_the_input_bound_marker() {
-    // The input bound's marker ends the text, so it crosses the output cap
-    // only within its last few bytes.
+    let blob_prefix = " [encoded-blob] ";
+    let before_suffix = output_cap(SanitizationContext::Evidence) - "[truncated]".len();
     for inside in 1..5 {
-        let filler = "x-".repeat(256)[..485 - inside].to_owned();
+        let filler = "x-".repeat(256)[..before_suffix - blob_prefix.len() - inside].to_owned();
         let input = format!("{filler} {} {}", "Q".repeat(3_500), "z-".repeat(100));
         assert!(input.len() > MAX_INPUT_BYTES);
 
+        // The blob marker fits. The old byte cut splits the following
+        // input-bound marker, so this case distinguishes the two cuts.
+        assert_eq!(
+            PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input),
+            format!(
+                "{filler}{blob_prefix}{}[truncated]",
+                &"[truncated-tail]"[..inside]
+            ),
+            "{inside}"
+        );
         assert_eq!(
             event3_evidence(SanitizationContext::Evidence, &input),
-            format!("{filler} [encoded-blob] [truncated]"),
+            format!("{filler}{blob_prefix}[truncated]"),
             "{inside}"
         );
     }
