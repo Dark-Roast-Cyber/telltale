@@ -336,3 +336,24 @@ fn published_schema_matches_the_embedded_copy() {
         );
     }
 }
+
+#[test]
+fn consumer_reads_stored_text_cut_inside_a_marker() {
+    // The 0.8.1 cut of the v1 test of the same name.
+    let stored = format!("{} token=[re[truncated]", &"x-".repeat(256)[..491]);
+    let unsanitized = format!("AKIAPRIVATEMARKER234 {}", &stored[21..]);
+    for pointer in ["/context/0/redacted_text", "/evidence/0/redacted_value"] {
+        let mut wire_value = golden();
+        *wire_value.pointer_mut(pointer).unwrap() = json!(stored);
+        ActionRecordV2::from_json(&wire(&wire_value))
+            .map_err(|error| error.code())
+            .unwrap();
+
+        *wire_value.pointer_mut(pointer).unwrap() = json!(unsanitized);
+        assert_rejected(
+            &wire(&wire_value),
+            ActionRecordErrorCategory::Semantic,
+            "unredacted_text",
+        );
+    }
+}

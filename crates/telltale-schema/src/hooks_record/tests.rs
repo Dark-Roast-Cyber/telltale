@@ -184,6 +184,34 @@ fn with_array(pointer: &str, items: Vec<Value>) -> Value {
     value
 }
 
+#[test]
+fn consumer_reads_a_stored_action_whose_text_was_cut_inside_a_marker() {
+    // Match the v1/v2 `consumer_reads_stored_text_cut_inside_a_marker` fixture:
+    // at the 512-byte cap, the older byte cut kept only `[re` of the marker.
+    let tail = " token=[re[truncated]";
+    let filler = &"x-".repeat(256)[..512 - tail.len()];
+    let stored = format!("{filler}{tail}");
+    // Replace filler bytes so the control fails the privacy check, not the cap.
+    let marker = "AKIAPRIVATEMARKER234";
+    let unsanitized = format!("{marker} {}{tail}", &filler[marker.len() + 1..]);
+    let with_context = |text: &str| {
+        let mut value = record();
+        value["telltale"][0]["record"]["context"] = json!([{
+            "offset": -1, "kind": "user_message", "stage": "message_observed",
+            "occurred_at": null, "tool_name": null, "redacted_text": text
+        }]);
+        bytes(&value)
+    };
+    HooksRecordV1::from_json(&with_context(&stored))
+        .map_err(HooksRecordError::code)
+        .unwrap();
+    check_rejection(
+        &with_context(&unsanitized),
+        "invalid_action_record",
+        Semantic,
+    );
+}
+
 mod action_versions;
 mod array_bounds;
 mod envelope_consistency;

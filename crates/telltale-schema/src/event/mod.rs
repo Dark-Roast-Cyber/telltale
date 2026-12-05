@@ -2090,7 +2090,12 @@ fn terminal_evidence(mut evidence: Evidence) -> Evidence {
         } else {
             SanitizationContext::Evidence
         };
-        evidence.redacted_value = PrivacySanitizer::sanitize(context, &evidence.redacted_value);
+        evidence.redacted_value = PrivacySanitizer::try_sanitize_event3_evidence(
+            context,
+            &evidence.redacted_value,
+            &mut |_| Ok::<_, std::convert::Infallible>(()),
+        )
+        .unwrap_or_else(|never| match never {});
     }
     evidence.field = terminal_identifier("evidence-field", &evidence.field);
     evidence.hash = evidence.hash.as_deref().map(terminal_evidence_hash);
