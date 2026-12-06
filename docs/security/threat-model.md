@@ -69,9 +69,16 @@ security claims.
 
 ## Security properties and residuals
 
-Telltale does not run an embedded rules HTTP server, loopback listener, or
-resident rules service, and it does not actively block agent actions. Rule
-files are ordinary local configuration. Operators edit them on disk and load
+Telltale does not run an embedded rules HTTP server or a rule-editing
+listener. Standalone scan and watch observe agent activity. Optional
+[Hooks enforcement](../hooks/README.md#detect-only-and-enforce) can restrict
+actions in supported harnesses. In either Hooks mode, the long-lived evaluator
+is enabled by default on Linux, macOS, and Windows. It uses a user-private
+Unix socket or a Windows named pipe that rejects remote clients, with no
+network listener. See the [Hooks threat model](hooks-threat-model.md).
+Outbound HTTP delivery to configured sinks is separate.
+
+Rule files are ordinary local configuration. Operators edit them on disk and load
 them through scan, watch, and the offline `rules` commands (`list`,
 `validate`, `test`, `coverage`, and `export-default`). There is no save API
 and no replacement listener. Offline rule loading retains full YAML support,
