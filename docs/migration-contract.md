@@ -3,8 +3,7 @@
 This version does not provide `telltale migrate state` or `telltale migrate
 events`. There is no shim and no in-place rewrite. Published v0.7.0 and v0.7.1 retain
 both commands. Use that binary for explicit state migration, then select the
-destination before scanning with a later build. This is not a
-claim that a newer release is published or fully qualified.
+destination before scanning with a later build.
 
 `migrate state` on published v0.7.0 writes current native state. It can accept
 the known unversioned state shape and native 1.0 state whose nested baseline
@@ -67,9 +66,10 @@ failures preserve state. See the
 Native state requires every serialized field. It does not accept omitted
 `source_instance_id` fields or omitted optional inventory `path_hash` values.
 
-The `<path>.migration.json` suffix remains reserved. State, log, sidecar, and
-that companion name must not overlap, including when the file does not exist.
-This version does not write the companion. Enabled local JSONL rotation also
+The `<state path>.migration.json` companion and its lock sidecar remain
+reserved, including when the files do not exist. Current builds do not write
+the companion; the reservation prevents scanner outputs from overwriting
+these retained state-migration files. Enabled local JSONL rotation also
 reserves its `<stem>-*<extension>` namespace. Normal scans validate these
 relationships before processing. Dry-run scans do not create a state parent
 or lock.

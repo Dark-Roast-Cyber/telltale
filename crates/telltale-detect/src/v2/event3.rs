@@ -486,7 +486,7 @@ fn evidence(
     rule_id: &str,
     budget: &mut super::session::RetentionBudget,
 ) -> Result<Evidence, ProcessingError> {
-    let redacted_value = telltale_schema::event::PrivacySanitizer::try_sanitize(
+    let redacted_value = telltale_schema::event::PrivacySanitizer::try_sanitize_event3_evidence(
         telltale_schema::event::SanitizationContext::Evidence,
         value,
         &mut |bytes| budget.charge(bytes),

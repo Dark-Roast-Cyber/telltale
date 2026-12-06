@@ -77,8 +77,12 @@ Subagent calls add `agent_id` and `agent_type`. `permission_mode` is
 ### Install
 
 ```bash
-telltale hooks codex-cli settings > "${CODEX_HOME:-$HOME/.codex}/hooks.json"
+telltale hooks codex-cli settings > telltale-codex-hooks.json
 ```
+
+Do not redirect it over an existing `$CODEX_HOME/hooks.json`: that removes its
+other hooks. Merge as in step 1 below, appending to each event, because moving
+a trusted handler orphans its trust record.
 
 When a user config root (`$XDG_CONFIG_HOME/telltale`, else `~/.config/telltale`)
 exists, `settings` appends `--user-config-dir '<root>'` to the hook command, so the

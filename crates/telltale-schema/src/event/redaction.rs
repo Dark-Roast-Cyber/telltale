@@ -24,6 +24,23 @@ const REDACTED_SECRET: &str = "[redacted-secret]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
 const DIAGNOSTIC_PATH: &str = "<path>";
+/// Every marker the sanitizer writes in place of text. An Event 3 evidence
+/// cut never keeps part of one. None holds `[` or `<` after its first byte.
+const REPLACEMENT_MARKERS: [&str; 13] = [
+    REDACTED_SECRET,
+    REDACTED_URL,
+    SENSITIVE_PATH,
+    DIAGNOSTIC_PATH,
+    "[redacted]",
+    "[controlled-domain]",
+    "[package-manager-command]",
+    "[startup-target]",
+    "[encoded-decoder]",
+    "[encoded-blob]",
+    "[nested-url]",
+    TRUNCATED_TAIL_MARKER,
+    TRUNCATED_SUFFIX,
+];
 
 static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -228,6 +245,39 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
+        let normalized = Self::try_sanitize_uncut(context, text, charge)?;
+        Ok(truncate_utf8_bytes(
+            &normalized,
+            max_output_bytes(context),
+            TRUNCATED_SUFFIX,
+        ))
+    }
+
+    /// [`Self::try_sanitize`] for an Event 3 evidence value, with the same
+    /// work and charges, except that a cut inside a replacement marker moves
+    /// to the marker's start. Other text keeps the byte cut: action and hooks
+    /// record readers accept only text the sanitizer leaves unchanged, so
+    /// changing that cut would reject records they already accepted.
+    #[doc(hidden)]
+    pub fn try_sanitize_event3_evidence<E>(
+        context: SanitizationContext,
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
+        let normalized = Self::try_sanitize_uncut(context, text, charge)?;
+        Ok(truncate_outside_markers(
+            &normalized,
+            max_output_bytes(context),
+        ))
+    }
+
+    /// Sanitized text before the output cut, with every charge of
+    /// [`Self::try_sanitize`].
+    fn try_sanitize_uncut<E>(
+        context: SanitizationContext,
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
         charge(text.len().min(MAX_INPUT_BYTES))?;
         let bounded = bounded_input(text);
         charge(bounded.text.len())?;
@@ -249,11 +299,7 @@ impl PrivacySanitizer {
                 .join(" ")
         };
         charge(normalized.len())?;
-        Ok(truncate_utf8_bytes(
-            &normalized,
-            max_output_bytes(context),
-            TRUNCATED_SUFFIX,
-        ))
+        Ok(normalized)
     }
 }
 
@@ -1876,7 +1922,12 @@ fn excerpt_window(
 }
 
 pub(crate) fn redact_error_message(text: &str) -> String {
-    PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, text)
+    PrivacySanitizer::try_sanitize_event3_evidence(
+        SanitizationContext::Diagnostic,
+        text,
+        &mut |_| Ok::<_, std::convert::Infallible>(()),
+    )
+    .expect("infallible privacy charge")
 }
 
 /// A synthetic value that must not appear in serialized event bytes.
@@ -4087,6 +4138,35 @@ fn truncate_utf8_bytes(text: &str, maximum: usize, suffix: &str) -> String {
         end -= 1;
     }
     format!("{}{suffix}", &text[..end])
+}
+
+/// Redacted text cut to `maximum` bytes with the truncation suffix, like
+/// [`truncate_utf8_bytes`], except that a cut inside a replacement marker
+/// moves to the marker's start.
+fn truncate_outside_markers(text: &str, maximum: usize) -> String {
+    if text.len() <= maximum || TRUNCATED_SUFFIX.len() >= maximum {
+        return truncate_utf8_bytes(text, maximum, TRUNCATED_SUFFIX);
+    }
+    let end = before_split_marker(
+        text,
+        floor_char_boundary(text, maximum - TRUNCATED_SUFFIX.len()),
+    );
+    format!("{}{TRUNCATED_SUFFIX}", &text[..end])
+}
+
+/// `end`, or the start of the replacement marker it falls strictly inside.
+/// Such a marker starts at the last `[` or `<` before `end`.
+fn before_split_marker(text: &str, end: usize) -> usize {
+    match text[..end].rfind(['[', '<']) {
+        Some(open)
+            if REPLACEMENT_MARKERS
+                .iter()
+                .any(|marker| text[open..].starts_with(marker) && open + marker.len() > end) =>
+        {
+            open
+        }
+        _ => end,
+    }
 }
 
 struct BoundedInput {

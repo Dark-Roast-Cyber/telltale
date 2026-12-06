@@ -519,7 +519,8 @@ fn aggregate_detector_session(
                     } else {
                         continue;
                     };
-                    let redacted_value = PrivacySanitizer::try_sanitize(
+                    // Event 3 detection evidence only (`event3::project_event3`).
+                    let redacted_value = PrivacySanitizer::try_sanitize_event3_evidence(
                         SanitizationContext::Evidence,
                         value,
                         &mut |bytes| budget.charge(bytes),

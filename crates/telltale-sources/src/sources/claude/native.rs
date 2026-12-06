@@ -51,6 +51,9 @@ pub(crate) struct ClaudeNativeRecord {
     pub(crate) discriminator: Option<String>,
     pub(crate) is_bookkeeping: bool,
     pub(crate) role: Option<String>,
+    /// Raw message content for `build_message_body` when `blocks` is `None`
+    /// or empty. Nonempty block arrays, including ignored-only arrays, keep
+    /// no second raw copy.
     pub(crate) message_content: Option<Value>,
     pub(crate) blocks: Option<Vec<ClaudeContentBlock>>,
     /// Source strings scanned for tool-call activity contributions. Empty unless
@@ -70,7 +73,10 @@ pub(crate) fn extract_claude_native_records_with_limits(
     source: &Source,
     access: SourceAccess<'_>,
 ) -> Result<(Vec<ClaudeNativeRecord>, usize), SourceReadError> {
-    let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
+    let (values, bytes) =
+        crate::source_read::read_jsonl_mapped_with_limits(source, access, |value, line| {
+            (value, line)
+        })?;
     let mut records = Vec::with_capacity(values.len());
     // Spilled results share the source's byte budget with the transcript.
     let mut spill_budget = match access {
@@ -80,7 +86,9 @@ pub(crate) fn extract_claude_native_records_with_limits(
     }
     .saturating_sub(bytes);
 
-    for (source_sequence, value) in values.into_iter().enumerate() {
+    let mut extracted = ParsedValueRun::default();
+    for (source_sequence, (value, line_bytes)) in values.into_iter().enumerate() {
+        extracted.make_room(line_bytes);
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -145,7 +153,7 @@ pub(crate) fn extract_claude_native_records_with_limits(
             discriminator: discriminator.map(ToOwned::to_owned),
             is_bookkeeping: is_claude_bookkeeping(envelope, discriminator),
             role: nested_string_field(&value, "role"),
-            message_content: conversational
+            message_content: (conversational && blocks.as_ref().is_none_or(Vec::is_empty))
                 .then(|| claude_message_content(&value))
                 .flatten(),
             contribution_strings: if is_tool_call {
@@ -156,9 +164,49 @@ pub(crate) fn extract_claude_native_records_with_limits(
             blocks,
         };
         records.push(native);
+        extracted.keep(value, line_bytes);
     }
 
     Ok((records, bytes))
+}
+
+// On dense Claude scans with glibc, releasing values in runs was faster than
+// releasing each value immediately; releasing the whole source raised peak
+// RSS. The budget is small because records built during a run cannot reuse
+// its parsed memory, and it is an input proxy, not a heap bound: a value can
+// be many times its line.
+pub(super) const PARSED_VALUE_DROP_RUN: usize = 1024;
+pub(super) const PARSED_VALUE_DROP_BYTES: usize = 256 * 1024;
+
+/// Parsed values whose records are built, released together. While a record
+/// is built, the run and its line stay within both limits, except that a line
+/// over the byte budget is built with the run empty and then dropped.
+#[derive(Default)]
+pub(super) struct ParsedValueRun {
+    pub(super) values: Vec<Value>,
+    pub(super) bytes: usize,
+}
+
+impl ParsedValueRun {
+    /// Before a line's record is built: release the run if it is full or the
+    /// line would take it over the byte budget.
+    pub(super) fn make_room(&mut self, line_bytes: usize) {
+        if self.values.len() == PARSED_VALUE_DROP_RUN
+            || self.bytes.saturating_add(line_bytes) > PARSED_VALUE_DROP_BYTES
+        {
+            self.values.clear();
+            self.bytes = 0;
+        }
+    }
+
+    /// After the record is built: keep the value for the run, or drop it now
+    /// if its line alone is over the byte budget.
+    pub(super) fn keep(&mut self, value: Value, line_bytes: usize) {
+        if line_bytes <= PARSED_VALUE_DROP_BYTES {
+            self.values.push(value);
+            self.bytes += line_bytes;
+        }
+    }
 }
 
 impl ClaudeNativeRecord {

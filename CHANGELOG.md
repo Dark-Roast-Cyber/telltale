@@ -28,6 +28,12 @@
   setting checks file size; it does not bound memory use. Once a file fits,
   a new scan can read it; use `watch --initial-scan` to check unchanged files
   at startup.
+- Event 3.0 evidence, including scanner-error evidence, no longer ends in a
+  partial replacement marker when truncated. A cut inside a marker moves to
+  the marker's start, before the `[truncated]` suffix. Other Event 3.0 fields
+  and action and hooks record text keep the existing cut. The Event 3.0 shape
+  is unchanged. When affected sources are re-evaluated after upgrading, the
+  changed evidence can cause an event to be emitted once more.
 - `scan` and `watch` share a session file's successful content fingerprint
   for the rest of the scan, instead of rereading the file for baseline
   accounting and again for every candidate event. A failed fingerprint read

@@ -176,3 +176,51 @@ fn quoted_ordinary_output_reserves_reached_assignment_work_and_redacts_secrets()
         "quadratic key attempts still fail before unbounded work"
     );
 }
+
+#[test]
+fn event3_evidence_entry_charges_exactly_as_try_sanitize() {
+    for text in [
+        format!("needle {}%", "ordinary ".repeat(368)),
+        "https%3a%2f%2fexample.invalid%2f%3ftoken%3dSYNTHETIC".to_owned(),
+        // Cut inside a marker, where only the final cut differs.
+        format!(
+            "{} /home/synthetic/notes.txt {}",
+            "x-".repeat(243),
+            "y-".repeat(300)
+        ),
+        "x".repeat(4_000),
+    ] {
+        let mut shared = Vec::new();
+        PrivacySanitizer::try_sanitize(SanitizationContext::Evidence, &text, &mut |bytes| {
+            shared.push(bytes);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        let mut event3 = Vec::new();
+        PrivacySanitizer::try_sanitize_event3_evidence(
+            SanitizationContext::Evidence,
+            &text,
+            &mut |bytes| {
+                event3.push(bytes);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(event3, shared);
+
+        let limit = shared.iter().sum::<usize>() / 2;
+        let mut used = 0usize;
+        let mut over = |bytes: usize| {
+            used += bytes;
+            if used > limit { Err("budget") } else { Ok(()) }
+        };
+        assert_eq!(
+            PrivacySanitizer::try_sanitize_event3_evidence(
+                SanitizationContext::Evidence,
+                &text,
+                &mut over
+            ),
+            Err("budget")
+        );
+    }
+}
