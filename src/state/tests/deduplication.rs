@@ -15,16 +15,98 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
     let mut expected = Sha256::new();
     expected.update(source.path.to_string_lossy().as_bytes());
     let path_hash = hex::encode(expected.clone().finalize());
-    expected.update(bytes);
-    assert_eq!(
-        super::super::source_fingerprint(&source),
-        hex::encode(expected.finalize())
-    );
+    expected.update(&bytes);
+    let valid_hash = hex::encode(expected.finalize());
+    assert_eq!(super::super::source_fingerprint(&source), valid_hash);
     std::fs::File::create(&source.path)
         .unwrap()
         .set_len(128 * 1024 * 1024 + 1)
         .unwrap();
-    assert_eq!(super::super::source_fingerprint(&source), path_hash);
+    let mut scan = ScanSourceFingerprints::default();
+    assert_eq!(scan.get(&source), path_hash);
+    // An oversized file must not cache the path-only fallback.
+    std::fs::write(&source.path, bytes).unwrap();
+    assert_eq!(scan.get(&source), valid_hash);
+}
+
+#[test]
+fn scan_fingerprints_reuse_only_a_complete_sample_within_one_scan() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Codex,
+        kind: SourceKind::Jsonl,
+        source_id: "codex.sessions".into(),
+        path: dir.path().join("synthetic.jsonl"),
+    };
+    let digest = |bytes: &[u8]| {
+        let mut hasher = Sha256::new();
+        hasher.update(source.path.to_string_lossy().as_bytes());
+        hasher.update(bytes);
+        hex::encode(hasher.finalize())
+    };
+    let path_only = digest(b"");
+
+    // A failed sample falls back to the path and is retried on the next use.
+    let mut scan = ScanSourceFingerprints::default();
+    assert_eq!(scan.get(&source), path_only);
+    std::fs::write(&source.path, b"first\n").unwrap();
+    assert_eq!(scan.get(&source), digest(b"first\n"));
+
+    // The scan keeps its first complete sample through append and replacement.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&source.path)
+        .unwrap()
+        .write_all(b"second\n")
+        .unwrap();
+    assert_eq!(scan.get(&source), digest(b"first\n"));
+    let replacement = dir.path().join("replacement.jsonl");
+    std::fs::write(&replacement, b"replaced\n").unwrap();
+    std::fs::rename(&replacement, &source.path).unwrap();
+    assert_eq!(scan.get(&source), digest(b"first\n"));
+
+    // An independent scan samples afresh; identity includes path and kind.
+    assert_eq!(
+        ScanSourceFingerprints::default().get(&source),
+        digest(b"replaced\n")
+    );
+    let archived = Source {
+        kind: SourceKind::ArchivedJsonl,
+        ..source.clone()
+    };
+    assert_eq!(scan.get(&archived), digest(b"replaced\n"));
+    let other = Source {
+        path: dir.path().join("other.jsonl"),
+        ..source.clone()
+    };
+    std::fs::write(&other.path, b"first\n").unwrap();
+    assert_ne!(scan.get(&other), digest(b"first\n"));
+
+    // Path equality ignores `.`; the digest hashes the exact spelling.
+    let alias = Source {
+        path: dir.path().join(".").join("synthetic.jsonl"),
+        ..source.clone()
+    };
+    assert_eq!(alias.path, source.path);
+    let mut aliased = ScanSourceFingerprints::default();
+    assert_eq!(aliased.get(&source), source_fingerprint(&source));
+    assert_eq!(aliased.get(&alias), source_fingerprint(&alias));
+    assert_ne!(aliased.get(&alias), aliased.get(&source));
+
+    // SQLite metadata fingerprints are never reused.
+    let sqlite = Source {
+        client: ClientId::OpenCode,
+        kind: SourceKind::Sqlite,
+        source_id: "opencode.db".into(),
+        path: dir.path().join("synthetic.db"),
+    };
+    std::fs::write(&sqlite.path, b"one").unwrap();
+    let sampled = scan.get(&sqlite);
+    std::fs::write(&sqlite.path, b"longer").unwrap();
+    assert_ne!(scan.get(&sqlite), sampled);
+    assert_eq!(scan.get(&sqlite), source_fingerprint(&sqlite));
 }
 
 #[test]
@@ -75,16 +157,20 @@ fn emission_fingerprints_preserve_classification_changes_and_migrate_exact_legac
                 &source_fingerprint(&source),
             ));
         assert!(
-            !state.should_emit(&source, &event, &BTreeSet::new()),
+            !state.should_emit(source_fingerprint(&source), &event, &BTreeSet::new()),
             "{kind}: legacy replay"
         );
         // Reloaded state has learned the new key, not just a transient suppression.
         let mut state =
             ScanState::validate_native_bytes(&state.canonical_bytes().unwrap()).unwrap();
-        assert!(!state.should_emit(&source, &event, &BTreeSet::new()));
+        assert!(!state.should_emit(source_fingerprint(&source), &event, &BTreeSet::new()));
         let mut still_unchanged =
             ScanState::validate_native_bytes(&state.canonical_bytes().unwrap()).unwrap();
-        assert!(!still_unchanged.should_emit(&source, &historical_evidence, &BTreeSet::new()));
+        assert!(!still_unchanged.should_emit(
+            source_fingerprint(&source),
+            &historical_evidence,
+            &BTreeSet::new()
+        ));
         for field in [
             "detection_classes",
             "signal_types",
@@ -100,16 +186,16 @@ fn emission_fingerprints_preserve_classification_changes_and_migrate_exact_legac
                 _ => changed.atlas_tags.push("atlas:AML.T0000".into()),
             }
             assert!(
-                state.should_emit(&source, &changed, &BTreeSet::new()),
+                state.should_emit(source_fingerprint(&source), &changed, &BTreeSet::new()),
                 "{kind}: {field}"
             );
-            assert!(!state.should_emit(&source, &changed, &BTreeSet::new()));
+            assert!(!state.should_emit(source_fingerprint(&source), &changed, &BTreeSet::new()));
         }
         let mut changed = event.clone();
         changed.evidence[0].redacted_value = "synthetic-two".into();
         changed.timestamp = "2026-05-02T00:00:00Z".into();
         assert_eq!(
-            state.should_emit(&source, &changed, &BTreeSet::new()),
+            state.should_emit(source_fingerprint(&source), &changed, &BTreeSet::new()),
             kind == "detection"
         );
     }
@@ -154,8 +240,8 @@ fn suppresses_duplicate_detections_for_same_source_content() {
 
     let mut state = ScanState::default();
     let no_medium_rules = BTreeSet::new();
-    assert!(state.should_emit(&source, &event, &no_medium_rules));
-    assert!(!state.should_emit(&source, &event, &no_medium_rules));
+    assert!(state.should_emit(source_fingerprint(&source), &event, &no_medium_rules));
+    assert!(!state.should_emit(source_fingerprint(&source), &event, &no_medium_rules));
     assert_eq!(state.seen_source_fingerprints.len(), 1);
     assert_eq!(state.seen_detection_fingerprints.len(), 1);
     assert_eq!(

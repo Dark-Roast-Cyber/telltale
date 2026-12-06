@@ -34,6 +34,15 @@
   and action and hooks record text keep the existing cut. The Event 3.0 shape
   is unchanged. When affected sources are re-evaluated after upgrading, the
   changed evidence can cause an event to be emitted once more.
+- `scan` and `watch` share a session file's successful content fingerprint
+  for the rest of the scan, instead of rereading the file for baseline
+  accounting and again for every candidate event. A failed fingerprint read
+  is still retried on its next use. On a synthetic 64 MiB Claude session with
+  26 candidate events, bytes read by an unchanged scan process fell from about
+  1.8 GiB to 128 MiB (excluding the scan's hash of its own executable; not
+  disk I/O). A content-backed file that changes during a scan keeps that
+  scan's first complete sample; the next scan samples it again. SQLite still
+  samples file metadata on each use. State format is unchanged.
 
 ## 0.8.1 — published stable (2026-12-03)
 

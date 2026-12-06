@@ -25,7 +25,11 @@ fn process_correlation_state_ignores_only_proven_projection_links() {
         .find(|event| event.signal_types == ["correlation"])
         .unwrap();
     let mut state = ScanState::default();
-    assert!(state.should_emit(&source, &event, &Default::default()));
+    assert!(state.should_emit(
+        crate::state::source_fingerprint(&source),
+        &event,
+        &Default::default()
+    ));
     let link = event
         .evidence
         .iter_mut()
@@ -34,7 +38,11 @@ fn process_correlation_state_ignores_only_proven_projection_links() {
     link.redacted_value = "fresh-projection-ids".into();
     link.hash = Some(crate::event::evidence_hash("fresh-projection-ids"));
     event.observed_at = "2026-09-20T00:00:00Z".into();
-    assert!(!state.should_emit(&source, &event, &Default::default()));
+    assert!(!state.should_emit(
+        crate::state::source_fingerprint(&source),
+        &event,
+        &Default::default()
+    ));
 
     let step = event
         .evidence
@@ -45,13 +53,21 @@ fn process_correlation_state_ignores_only_proven_projection_links() {
     step.hash = Some(crate::event::evidence_hash(
         "synthetic changed supporting step",
     ));
-    assert!(state.should_emit(&source, &event, &Default::default()));
+    assert!(state.should_emit(
+        crate::state::source_fingerprint(&source),
+        &event,
+        &Default::default()
+    ));
 
     // Without canonical support, changing a link can be new evidence.
     event
         .evidence
         .retain(|item| item.field != "canonical_observation_id");
-    assert!(state.should_emit(&source, &event, &Default::default()));
+    assert!(state.should_emit(
+        crate::state::source_fingerprint(&source),
+        &event,
+        &Default::default()
+    ));
     let link = event
         .evidence
         .iter_mut()
@@ -59,7 +75,11 @@ fn process_correlation_state_ignores_only_proven_projection_links() {
         .unwrap();
     link.redacted_value = "unproven-new-evidence".into();
     link.hash = Some(crate::event::evidence_hash("unproven-new-evidence"));
-    assert!(state.should_emit(&source, &event, &Default::default()));
+    assert!(state.should_emit(
+        crate::state::source_fingerprint(&source),
+        &event,
+        &Default::default()
+    ));
 }
 
 /// The command is data in a synthetic session file; nothing runs it.

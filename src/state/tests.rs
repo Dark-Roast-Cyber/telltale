@@ -12,8 +12,8 @@ use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
 use super::{
-    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanState, baseline_snapshot_id,
-    detection_fingerprint, source_fingerprint, state_field_names,
+    BASELINE_STATE_VERSION, STATE_SCHEMA_VERSION, ScanSourceFingerprints, ScanState,
+    baseline_snapshot_id, detection_fingerprint, source_fingerprint, state_field_names,
 };
 
 #[test]
