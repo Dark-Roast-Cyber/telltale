@@ -563,3 +563,29 @@ fn all_stages() -> Vec<ObservationStage> {
     }
     all
 }
+
+#[test]
+fn consumer_reads_stored_text_cut_inside_a_marker() {
+    // 0.8.1 cuts this text three bytes into the marker after `token=`, a
+    // fixed point of its sanitizer, so stored records hold it. The producer
+    // still emits that text, so 0.8.1 consumers read new records too.
+    let filler = "x-".repeat(256)[..491].to_owned();
+    let stored = format!("{filler} token=[re[truncated]");
+    let source = format!("{filler} token=synthetic-value {}", "y-".repeat(300));
+    assert_eq!(redact_sensitive_text(&source), stored);
+    let unsanitized = format!("AKIAPRIVATEMARKER234 {}", &stored[21..]);
+    let base = serde_json::to_value(record()).unwrap();
+    for pointer in ["/context/0/redacted_text", "/evidence/0/redacted_value"] {
+        for (text, expected) in [(&stored, Ok(())), (&unsanitized, Err("unredacted_text"))] {
+            let mut wire = base.clone();
+            *wire.pointer_mut(pointer).unwrap() = json!(text);
+            assert_eq!(
+                ActionRecordV1::from_json(&bytes(&wire))
+                    .map(|_| ())
+                    .map_err(|error| error.code()),
+                expected,
+                "{pointer}"
+            );
+        }
+    }
+}

@@ -127,6 +127,28 @@ fn scanner_error_event_preserves_redacted_state_fingerprint_input() {
 }
 
 #[test]
+fn scanner_error_evidence_keeps_the_diagnostic_marker_whole() {
+    let source = crate::source::Source {
+        client: ClientId::OpenCode,
+        kind: crate::clients::SourceKind::Sqlite,
+        source_id: "opencode.sqlite".to_string(),
+        path: "/synthetic/opencode.db".into(),
+    };
+    // The 200-byte diagnostic cap would cut through the path marker.
+    let prefix = format!("{}failed at ", "scan ".repeat(35));
+    let error = format!("{prefix}/home/synthetic/session.db while reading a session source");
+    let event = scanner_error_event(&source, &error);
+    let bytes = serde_json::to_vec(&event).expect("serialize scanner error");
+    let record =
+        crate::event::consumer::Event3Record::from_json(&bytes).expect("read scanner error");
+
+    assert_eq!(
+        record.common().evidence[0].redacted_value,
+        format!("{prefix}[truncated]")
+    );
+}
+
+#[test]
 fn operational_alert_event_has_correct_shape() {
     let event = operational_alert_event(OperationalAlertInput {
         alert_type: "scanner_error_threshold_exceeded".to_string(),
