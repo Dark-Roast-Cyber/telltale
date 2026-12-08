@@ -43,6 +43,8 @@
   disk I/O). A content-backed file that changes during a scan keeps that
   scan's first complete sample; the next scan samples it again. SQLite still
   samples file metadata on each use. State format is unchanged.
+- Dependencies: `serde_json` now requires 1.0.157 or later, which fixes
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
 
 ## 0.8.1 — published stable (2026-12-03)
 
