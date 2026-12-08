@@ -14,8 +14,16 @@ use crate::file_lock::safe_path_info;
 use crate::state::{
     ScanState, SqliteIngestionCursor, StateLock, sqlite_ingestion_cursor_key_for_instance,
 };
+use telltale_sources::acquisition::{RESUMABLE_SOURCES, ResumeDescriptor};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// The resumable source whose cursors this command lists and resets. Its
+/// output names one client and source, so a second resumable source needs a
+/// per-source output first.
+fn cursor_source() -> &'static ResumeDescriptor {
+    RESUMABLE_SOURCES[0]
+}
 
 #[derive(Subcommand)]
 pub(super) enum CursorCommand {
@@ -67,10 +75,11 @@ fn run_with_output(command: CursorCommand, output: &mut impl Write) -> Result<()
     match command {
         CursorCommand::List { state_path } => {
             let (lock, state) = load(&state_path)?;
+            let source = cursor_source();
             let cursors = state
                 .sqlite_ingestion_cursors
                 .values()
-                .filter(|cursor| cursor.client == "opencode")
+                .filter(|cursor| cursor.client == source.client().as_str())
                 .map(|cursor| {
                     Ok(CursorInspection {
                         source_instance_id: &cursor.source_instance_id,
@@ -85,8 +94,8 @@ fn run_with_output(command: CursorCommand, output: &mut impl Write) -> Result<()
                 .collect::<Result<Vec<_>>>()?;
             let bytes = result_bytes(serde_json::json!({
                 "operation": "cursor_list",
-                "client": "opencode",
-                "source_id": "opencode.sqlite",
+                "client": source.client().as_str(),
+                "source_id": source.source_id(),
                 "cursors": cursors,
             }))?;
             lock.verify().map_err(|_| "cursor_state_changed")?;
@@ -100,9 +109,10 @@ fn run_with_output(command: CursorCommand, output: &mut impl Write) -> Result<()
             accept_history_gap,
             abandon_incomplete_drain,
         } => {
+            let source = cursor_source();
             if !is_canonical_sha256_hex(&source_instance_id)
                 || !is_canonical_sha256_hex(&expect_cursor)
-                || !matches!(table.as_str(), "part" | "session_message")
+                || !source.streams().contains(&table.as_str())
             {
                 return Err("cursor_selection_invalid".into());
             }
@@ -111,8 +121,8 @@ fn run_with_output(command: CursorCommand, output: &mut impl Write) -> Result<()
             }
             let (lock, mut state) = load(&state_path)?;
             let key = sqlite_ingestion_cursor_key_for_instance(
-                "opencode",
-                "opencode.sqlite",
+                source.client().as_str(),
+                source.source_id(),
                 &source_instance_id,
                 &table,
             );
@@ -165,17 +175,20 @@ fn load(path: &Path) -> Result<(StateLock, ScanState)> {
         return Err("cursor_state_missing".into());
     }
     let state = ScanState::load_snapshot(path).map_err(|_| "cursor_state_invalid")?;
+    let source = cursor_source();
+    let (client, source_id) = (source.client().as_str(), source.source_id());
+    let key_prefix = format!("{client}\u{1f}{source_id}\u{1f}");
     for (key, cursor) in &state.sqlite_ingestion_cursors {
-        if cursor.client != "opencode"
-            && cursor.source_id != "opencode.sqlite"
-            && !key.starts_with("opencode\u{1f}opencode.sqlite\u{1f}")
+        // Any coordinate naming this source is validated whole, so a mixed
+        // binding is rejected rather than skipped.
+        if cursor.client != client && cursor.source_id != source_id && !key.starts_with(&key_prefix)
         {
             continue;
         }
-        if cursor.client != "opencode"
-            || cursor.source_id != "opencode.sqlite"
+        if cursor.client != client
+            || cursor.source_id != source_id
             || !is_canonical_sha256_hex(&cursor.source_instance_id)
-            || !matches!(cursor.table.as_str(), "part" | "session_message")
+            || !source.streams().contains(&cursor.table.as_str())
             || key
                 != &sqlite_ingestion_cursor_key_for_instance(
                     &cursor.client,

@@ -394,35 +394,38 @@ fn reordered_inputs_have_identical_replay_stable_event3_semantics() {
     assert_eq!(semantics(&first.events), semantics(&second.events));
 }
 
-#[cfg(feature = "hook-journal")]
-fn stamped_observation(source_id: &str) -> CanonicalObservationV2 {
+/// A benign user message stamped with any provenance. Its text matches
+/// `plan`'s atomic rule, so an accepted identity shows a real detection.
+fn stamped_observation(
+    adapter_type: &str,
+    source_id: &str,
+    native_id: &str,
+) -> CanonicalObservationV2 {
     CanonicalObservationV2::builder(
         ObservationBody::Message(
-            MessageObservation::new(MessageRole::User)
-                .with_content(JsonValue::string("ordinary synthetic text")),
+            MessageObservation::new(MessageRole::User).with_content(JsonValue::string("needle")),
         ),
         ObservationStage::MessageObserved,
         ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
         SourceProvenance::new(
             IngestionMode::SessionStore,
-            ClientId::HOOK_JOURNAL_ADAPTER_TYPE,
+            adapter_type,
             source_id,
             Fidelity::FullNative,
         )
         .unwrap()
-        .with_native_id("one")
+        .with_native_id(native_id)
         .unwrap(),
     )
     .sequence(1)
     .session_id(CorrelationId::source_reported("session").unwrap())
-    .fact_metadata(
-        "message.role",
-        FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap(),
+    .fact_metadata("message.role", metadata())
+    .fact_metadata("message.content", metadata())
+    .capability_context(
+        CapabilityContext::new()
+            .with_override(CapabilityId::UserContext, CapabilityAvailability::Supported),
     )
-    .fact_metadata(
-        "message.content",
-        FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap(),
-    )
+    .occurred_at(SourceTimestamp::new("2026-09-17T00:00:00Z").unwrap())
     .build()
     .unwrap()
 }

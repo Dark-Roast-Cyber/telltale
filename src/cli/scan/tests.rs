@@ -10,6 +10,7 @@ use super::discovery::ProjectConfigurationAccounting;
 use super::*;
 use crate::install_inventory::InstallInventorySnapshot;
 use crate::sink::{EventSink, LocalJsonlSink, RotationConfig};
+use telltale_schema::clients::SourceKind;
 
 fn opencode_test_source() -> Source {
     Source {

@@ -1,4 +1,5 @@
-//! Polls metadata of admitted OpenCode databases and their WAL for watch,
+//! Polls metadata of admitted store-file databases (exact native sources with
+//! a store-file layout, today OpenCode's) and their WAL for watch,
 //! because filesystem notifications (notably macOS FSEvents) can miss commits
 //! to an open WAL.
 
@@ -9,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use telltale_schema::clients::{ClientId, SourceKind};
+use telltale_schema::clients::SourceKind;
 use telltale_schema::source::Source;
 
 use super::{ScanTargets, sqlite_sidecar_path};
@@ -66,7 +67,7 @@ fn snapshot(path: &Path) -> (Stamp, Stamp) {
     (stamp(path), stamp(&sqlite_sidecar_path(path, "-wal")))
 }
 
-/// FSEvents can omit commits to an open WAL. Sample only admitted OpenCode files,
+/// FSEvents can omit commits to an open WAL. Sample only admitted store files,
 /// at most 64 database/WAL pairs per second, round-robin. Never enumerate parents.
 pub(super) struct SqliteMetadataWatch {
     targets: BTreeMap<PathBuf, Option<(Stamp, Stamp)>>,
@@ -91,9 +92,8 @@ impl SqliteMetadataWatch {
         self.targets = sources
             .values()
             .filter(|source| {
-                source.client == ClientId::OpenCode
-                    && source.source_id == "opencode.sqlite"
-                    && source.kind == SourceKind::Sqlite
+                source.kind == SourceKind::Sqlite
+                    && telltale_sources::discovery::is_store_file_source(source)
             })
             .map(|source| {
                 let path = source.path.clone();

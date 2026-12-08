@@ -14,7 +14,7 @@ use crate::source_read::SourceReadError;
 use std::fmt;
 use std::path::Path;
 
-use telltale_schema::clients::{ClientId, SourceKind};
+use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
     ObservedAt, SourceScale,
@@ -339,6 +339,149 @@ impl Default for OpenCodeSqliteReadOptions {
             message_window_bytes: None,
         }
     }
+}
+
+/// One cursor stream position of a resumable source: a monotone checkpoint
+/// and, for an unfinished window, the raw cut it continues strictly after,
+/// which may be below the checkpoint. An older drain carries no cut and
+/// replays the stream's overlap instead.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct ResumePosition {
+    pub stream: &'static str,
+    pub checkpoint: i64,
+    pub draining: bool,
+    pub continue_after: Option<i64>,
+}
+
+/// Read controls for one acquisition of a resumable source, opaque to
+/// callers. Its adapter builds it from stored positions and interprets it;
+/// callers only schedule windows through its methods.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct SourceRead(pub(crate) OpenCodeSqliteReadOptions);
+
+impl SourceRead {
+    /// The controls this read carries, for inspection only; a read is built
+    /// by its adapter's [`ResumeDescriptor`].
+    #[doc(hidden)]
+    pub fn options(self) -> OpenCodeSqliteReadOptions {
+        self.0
+    }
+}
+
+/// A source whose progress resumes from stored positions: its exact identity,
+/// its cursor streams (one of them read in bounded windows), and its
+/// adapter's read construction and token position codec. Callers keep state,
+/// locking, staging, delivery and window scheduling.
+pub struct ResumeDescriptor {
+    source: NativeSource,
+    kind: SourceKind,
+    streams: &'static [&'static str],
+    windowed_stream: &'static str,
+    bootstrap: fn() -> SourceRead,
+    history: fn() -> SourceRead,
+    resume: fn(&[ResumePosition]) -> SourceRead,
+    encode: fn(ResumePosition) -> String,
+    decode: fn(&str) -> Option<ResumePosition>,
+}
+
+/// Every resumable source.
+pub const RESUMABLE_SOURCES: &[&ResumeDescriptor] =
+    &[&crate::sources::opencode::resume::DESCRIPTOR];
+
+/// The resumable source with exactly this client, source ID and kind.
+pub fn resume_descriptor(source: &Source) -> Option<&'static ResumeDescriptor> {
+    RESUMABLE_SOURCES
+        .iter()
+        .copied()
+        .find(|descriptor| descriptor.matches(source))
+}
+
+impl ResumeDescriptor {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) const fn new(
+        source: NativeSource,
+        kind: SourceKind,
+        streams: &'static [&'static str],
+        windowed_stream: &'static str,
+        bootstrap: fn() -> SourceRead,
+        history: fn() -> SourceRead,
+        resume: fn(&[ResumePosition]) -> SourceRead,
+        encode: fn(ResumePosition) -> String,
+        decode: fn(&str) -> Option<ResumePosition>,
+    ) -> Self {
+        Self {
+            source,
+            kind,
+            streams,
+            windowed_stream,
+            bootstrap,
+            history,
+            resume,
+            encode,
+            decode,
+        }
+    }
+
+    fn matches(&self, source: &Source) -> bool {
+        source.client == self.source.client()
+            && source.kind == self.kind
+            && source.source_id == self.source.source_id()
+    }
+
+    pub fn client(&self) -> ClientId {
+        self.source.client()
+    }
+
+    pub fn source_id(&self) -> &'static str {
+        self.source.source_id()
+    }
+
+    /// Cursor stream names, as stored in scanner state.
+    pub fn streams(&self) -> &'static [&'static str] {
+        self.streams
+    }
+
+    /// The stream read in bounded windows, whose cut may continue below its
+    /// checkpoint.
+    pub fn windowed_stream(&self) -> &'static str {
+        self.windowed_stream
+    }
+
+    /// The bounded bootstrap read, for a source without stored positions.
+    pub fn bootstrap(&self) -> SourceRead {
+        (self.bootstrap)()
+    }
+
+    /// A forensic read of the windowed stream from its earliest entry.
+    pub fn history(&self) -> SourceRead {
+        (self.history)()
+    }
+
+    /// The read resuming stored positions. Each applies only to its own
+    /// stream, and a missing stream reads its bounded bootstrap selection.
+    pub fn resume(&self, positions: &[ResumePosition]) -> SourceRead {
+        (self.resume)(positions)
+    }
+
+    /// The position text of a resume token.
+    pub fn encode(&self, position: ResumePosition) -> String {
+        (self.encode)(position)
+    }
+
+    /// Parse canonical position text; anything else is `None`.
+    pub fn decode(&self, text: &str) -> Option<ResumePosition> {
+        (self.decode)(text)
+    }
+}
+
+/// Acquire a resumable source with explicit read controls. Identity and kind
+/// are checked as [`acquire_opencode_sqlite`] checks them.
+pub fn acquire_resumable(
+    source: &Source,
+    options: AcquisitionOptions,
+    read: SourceRead,
+) -> Result<AcquisitionBatch, AcquisitionError> {
+    acquire_opencode_sqlite(source, options, read.0)
 }
 
 #[derive(Clone)]

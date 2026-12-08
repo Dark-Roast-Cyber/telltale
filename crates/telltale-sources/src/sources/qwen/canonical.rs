@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
@@ -638,8 +639,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, QwenCanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        "qwen",
-        "qwen.projects",
+        NativeSource::QWEN_PROJECTS.adapter_type(),
+        NativeSource::QWEN_PROJECTS.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);

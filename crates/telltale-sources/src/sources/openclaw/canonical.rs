@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, ContentPart,
     ContentPartKind, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
@@ -620,8 +621,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, OpenClawCanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        "openclaw",
-        "openclaw.agents",
+        NativeSource::OPENCLAW_AGENTS.adapter_type(),
+        NativeSource::OPENCLAW_AGENTS.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);

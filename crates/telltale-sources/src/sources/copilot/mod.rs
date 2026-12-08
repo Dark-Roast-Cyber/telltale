@@ -5,7 +5,7 @@
 //! Both readers are crate-private and reached through the acquisition router.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
 mod install;
@@ -15,11 +15,11 @@ pub(crate) mod tools;
 
 pub(crate) use install::INSTALL;
 
-pub(crate) const SESSION_EVENTS_ID: &str = "copilot.session_events";
+pub(crate) const SESSION_EVENTS_ID: &str = NativeSource::COPILOT_SESSION_EVENTS.source_id();
 
 pub(crate) const SOURCES: &[ClientSourceDef] = &[
     ClientSourceDef {
-        id: "copilot.process_log",
+        id: NativeSource::COPILOT_PROCESS_LOG.source_id(),
         kind: SourceKind::CopilotProcessLog,
         root: PathRoot::ProjectLocal,
         relative_path: "logs/copilot",

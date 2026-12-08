@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, ContentPart,
     ContentPartKind, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
@@ -39,7 +40,10 @@ impl ClaudeCanonicalOptions {
         Self {
             observed_at,
             scale: telltale_schema::observation::SourceScale::FLOOR,
-            adapter: ("claude_code", "claude.projects"),
+            adapter: (
+                NativeSource::CLAUDE_PROJECTS.adapter_type(),
+                NativeSource::CLAUDE_PROJECTS.source_id(),
+            ),
             tools: super::tools::TOOLS,
             value_bounds: ValueBounds::Replace,
         }

@@ -105,7 +105,7 @@ fn filters_fixture_watch_roots_by_client() {
 fn resolves_linux_roots_from_context() {
     let context = RootResolutionContext {
         home: PathBuf::from("/home/tester"),
-        codex_home: Some(PathBuf::from("/srv/codex")),
+        replaced_roots: vec![(PathRoot::CodexHome, PathBuf::from("/srv/codex"))],
         data_home: Some(PathBuf::from("/xdg/data")),
     };
 
@@ -128,7 +128,7 @@ fn resolves_macos_default_roots_from_context() {
     let home = PathBuf::from("/Users/tester");
     let context = RootResolutionContext {
         home: home.clone(),
-        codex_home: None,
+        replaced_roots: Vec::new(),
         data_home: Some(default_data_home(HostPlatform::MacOs, &home)),
     };
 
@@ -147,7 +147,7 @@ fn resolves_windows_default_roots_from_context() {
     let home = PathBuf::from(r#"C:\Users\tester"#);
     let context = RootResolutionContext {
         home: home.clone(),
-        codex_home: None,
+        replaced_roots: Vec::new(),
         data_home: Some(default_data_home(HostPlatform::Windows, &home)),
     };
 
@@ -168,7 +168,7 @@ fn discovers_windows_codex_source_candidates() {
     let codex_home = home.join(".codex");
     let context = RootResolutionContext {
         home: home.clone(),
-        codex_home: None,
+        replaced_roots: Vec::new(),
         data_home: Some(home.join("AppData/Local")),
     };
 
@@ -234,7 +234,7 @@ fn resolves_confirmed_macos_source_candidates() {
     let home = PathBuf::from("/Users/tester");
     let context = RootResolutionContext {
         home: home.clone(),
-        codex_home: None,
+        replaced_roots: Vec::new(),
         data_home: Some(default_data_home(HostPlatform::MacOs, &home)),
     };
 

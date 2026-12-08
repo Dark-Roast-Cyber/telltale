@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, CorrelationId,
     CorrelationIds, FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue,
@@ -473,8 +474,8 @@ impl Context<'_> {
     ) -> Result<ObservationBuilder, OpenCodeCanonicalError> {
         let source = SourceProvenance::new(
             IngestionMode::SessionStore,
-            "opencode",
-            "opencode.sqlite",
+            NativeSource::OPENCODE_SQLITE.adapter_type(),
+            NativeSource::OPENCODE_SQLITE.source_id(),
             Fidelity::PartialStructured,
         )?
         .with_source_sequence(self.record.seq)

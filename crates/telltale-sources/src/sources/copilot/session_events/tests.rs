@@ -6,6 +6,7 @@ use telltale_schema::{
 
 use super::*;
 use crate::acquisition::{AccountingCoverage, AcquisitionOptions, acquire_source};
+use crate::sources::copilot::SESSION_EVENTS_ID;
 
 fn read(events: &[Value]) -> Result<crate::acquisition::AcquisitionBatch, AcquisitionError> {
     let dir = tempfile::tempdir().unwrap();
