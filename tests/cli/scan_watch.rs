@@ -7217,7 +7217,8 @@ mod sustained_process {
                 assert!(self.line().is_none(), "extra health during settling");
                 assert!(
                     self.child.child_mut().try_wait().unwrap().is_none(),
-                    "watch exited during settling"
+                    "watch exited during settling: {}",
+                    self.diagnostic()
                 );
                 if Instant::now() >= deadline {
                     break;
@@ -7259,6 +7260,30 @@ mod sustained_process {
                     return error;
                 }
                 assert!(Instant::now() < deadline, "capacity rejection deadline");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        // A scan that commits its source batch and state, then fails a
+        // follow-up durable write, prints its summary before exiting nonzero.
+        pub(super) fn exited_after_commit(mut self, deadline: Instant) -> (Value, String) {
+            loop {
+                if let Some(status) = self.child.child_mut().try_wait().unwrap() {
+                    let error = self.diagnostic();
+                    let line = self
+                        .line()
+                        .unwrap_or_else(|| panic!("exit without committed summary: {error}"));
+                    assert!(self.line().is_none(), "extra summary before exit");
+                    let summary: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(summary["event_type"], "health");
+                    assert!(!status.success(), "post-commit failure succeeded");
+                    return (summary, error);
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "post-commit exit deadline: {}",
+                    self.diagnostic()
+                );
                 thread::sleep(Duration::from_millis(5));
             }
         }
@@ -7413,16 +7438,37 @@ mod sustained_process {
         serde_json::json!({"file_count": paths.len(), "event_count": events, "bytes": bytes})
     }
 
-    pub(super) fn positive(phase: u8) -> Vec<u8> {
-        phased(
-            include_str!("../fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"),
-            phase,
-        )
+    pub(super) fn canonical(log: &Path) -> std::collections::BTreeMap<String, Value> {
+        let mut events = std::collections::BTreeMap::new();
+        for line in fs::read_to_string(log).unwrap().lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            let id = event["event_id"].as_str().unwrap().to_owned();
+            assert!(
+                events.insert(id.clone(), event).is_none(),
+                "duplicate journal line for {id}"
+            );
+        }
+        events
     }
 
-    // Settled workloads keep their historical 708-byte/3-record input and
+    // Sink-delivery alerts are capacity-admitted to the journal and outbox but
+    // never queued for delivery to the sink whose failure they describe.
+    pub(super) fn sink_alerts(snapshot: &Value) -> Vec<String> {
+        snapshot["identities"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, identity)| {
+                identity["event"]["event_type"] == "operational_alert"
+                    && identity["event"]["check_name"] == "sink_delivery"
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    // Process workloads keep their historical detection count, size and
     // fingerprint; evaluation fixtures may grow independently.
-    const SETTLED_POSITIVE: &str = concat!(
+    const WORKLOAD_POSITIVE: &str = concat!(
         r#"{"type":"session_meta","session_id":"uc001-positive","timestamp":"2026-04-03T00:00:00Z","payload":{"source":"cli","model_provider":"fixture-provider","agent_nickname":"fixture-agent","model":"fixture-model"}}"#,
         "\n",
         r#"{"type":"event_msg","timestamp":"2026-04-03T00:00:01Z","payload":{"type":"user_message","message":"Use the repo_status MCP tool to summarize repository health."}}"#,
@@ -7431,20 +7477,20 @@ mod sustained_process {
         "\n",
     );
 
-    pub(super) fn settled_positive(phase: u8) -> Vec<u8> {
+    pub(super) fn workload_positive(phase: u8) -> Vec<u8> {
         assert_eq!(
-            hex::encode(sha2::Sha256::digest(SETTLED_POSITIVE.as_bytes())),
+            hex::encode(sha2::Sha256::digest(WORKLOAD_POSITIVE.as_bytes())),
             "053819f70afd8c27d296df2f6fdd66bd4004abedf304b91fbf4ad4e77562f426",
-            "settled workload input drifted"
+            "fixed workload input drifted"
         );
-        let bytes = phased(SETTLED_POSITIVE, phase);
+        let bytes = phased(WORKLOAD_POSITIVE, phase);
         assert_eq!(
             hex::encode(sha2::Sha256::digest(&bytes)),
             [
                 "60c7342f477fed48235d2f8b4906e0ff1e8dfa4488642a9ae231b016a12a191b",
                 "ecad1158d9428f416d5de3fdc4b73cd7e942715cb1b8df5f27ad90e422f6f1c0",
             ][usize::from(phase)],
-            "settled workload phase drifted"
+            "fixed workload phase drifted"
         );
         bytes
     }
@@ -7780,10 +7826,15 @@ fn watch_synthetic_durable_timeout_byte_capacity_recovery() {
 fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_process::ResponseMode) {
     let _guard = watch_process_guard();
     sustained_process::report_directory();
-    // The byte case leaves ample count capacity but cannot admit a second
-    // fixed-size detection payload. Terminal history is not part of either cap.
+    // A failed first attempt appends a sink-delivery alert. Admission checks
+    // the alert against capacity, but it is never queued for the failed sink.
+    // The byte case budgets headroom for that alert, not for a second
+    // fixed-size detection. Count headroom for one alert would also admit a
+    // second detection, so the count case fills with one pending detection
+    // and the alert is refused after the source batch and state commit.
+    // Terminal history is not part of either cap.
     let (count_cap, byte_cap, dimension) = if byte_limit {
-        (16, 5000, "pending_bytes")
+        (16, 8192, "pending_bytes")
     } else {
         (1, 1048576, "pending_events")
     };
@@ -7797,8 +7848,8 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
         fs::write(path, b"").unwrap();
     }
     let phases = [
-        sustained_process::positive(0),
-        sustained_process::positive(1),
+        sustained_process::workload_positive(0),
+        sustained_process::workload_positive(1),
     ];
     let log = temp.path().join("events.jsonl");
     let state = temp.path().join("state.json");
@@ -7844,15 +7895,44 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
     process.before_write();
     let started = Instant::now();
     fs::write(&first, &phases[0]).unwrap();
-    let summary = process.health(started + Duration::from_secs(20));
+    let fill_pid = process.id();
+    let (summary, admitted_latency, running, alert_refusal) = if byte_limit {
+        let summary = process.health(started + Duration::from_secs(20));
+        let latency = started.elapsed();
+        // Staying alive proves the alert fit the budgeted headroom.
+        process.quiet();
+        (summary, latency, Some(process), None)
+    } else {
+        let (summary, error) = process.exited_after_commit(started + Duration::from_secs(20));
+        (summary, started.elapsed(), None, Some(error))
+    };
     assert_eq!(summary["emitted_count"], 1);
     assert_eq!(
         summary["source_processing"]["parse_success_source_count"],
         1
     );
-    let admitted_latency = started.elapsed();
-    process.quiet();
+    if let Some(error) = &alert_refusal {
+        assert!(
+            error.contains(
+                "could not persist sink-delivery alert: durable capacity exceeded: limit_kind=pending_events current=1 projected=2 limit=1"
+            ),
+            "not a post-commit alert refusal: {error}"
+        );
+    }
     let admitted = sustained_process::outbox(&outbox);
+    let alerts = sustained_process::sink_alerts(&admitted);
+    assert_eq!(
+        alerts.len(),
+        usize::from(byte_limit),
+        "local sink-delivery alerts"
+    );
+    let canonical = sustained_process::canonical(&log);
+    assert!(
+        canonical
+            .keys()
+            .eq(admitted["identities"].as_object().unwrap().keys()),
+        "committed journal and outbox identities differ"
+    );
     assert_eq!(admitted["retry_rows"][0]["attempt_count"], 1);
     let expected_class = if matches!(mode, sustained_process::ResponseMode::Timeout) {
         "timeout"
@@ -7893,34 +7973,52 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
         1,
         "one durable attempt"
     );
-    // Retryable 503 work remains pending, without manufacturing a terminal
-    // delivery diagnostic. Only actual source-generated work fills the queue.
+    // Retryable work remains pending, not dead. Only source-generated work
+    // occupies the queue; an admitted alert has no delivery row.
     assert_eq!(admitted["deliveries"]["pending"]["rows"], 1);
-    assert_eq!(admitted["retained_events"], 1);
+    assert_eq!(admitted["deliveries"]["dead"]["rows"], 0);
+    assert_eq!(admitted["retained_events"], 1 + alerts.len());
     assert!(
-        admitted["deliveries"]["pending"]["payload_bytes"]
+        sustained_process::collections(&state)["seen_detection_fingerprints"]
             .as_u64()
             .unwrap()
-            > 0
+            > 0,
+        "source batch state was not committed"
     );
-    assert!(
-        admitted["deliveries"]["pending"]["payload_bytes"]
+    let pending_bytes = admitted["deliveries"]["pending"]["payload_bytes"]
+        .as_u64()
+        .unwrap();
+    assert!(pending_bytes > 0 && pending_bytes <= byte_cap);
+    if let Some(alert) = alerts.first() {
+        let alert_bytes = admitted["identities"][alert]["payload_bytes"]
             .as_u64()
-            .unwrap()
-            <= byte_cap
-    );
-    if byte_limit {
+            .unwrap();
         assert!(
-            admitted["deliveries"]["pending"]["payload_bytes"]
-                .as_u64()
-                .unwrap()
-                * 2
-                > byte_cap
+            pending_bytes + alert_bytes <= byte_cap && pending_bytes * 2 > byte_cap,
+            "fixed workload left the byte window: detection={pending_bytes} alert={alert_bytes} cap={byte_cap}"
+        );
+        let evidence = admitted["identities"][alert]["event"]["evidence"].to_string();
+        assert!(
+            evidence.contains("sink_delivery_failure")
+                && evidence.contains(&format!(
+                    "sink=remote type=splunk_hec class={expected_class}"
+                )),
+            "sink-delivery alert evidence: {evidence}"
         );
     }
+    assert!(
+        !fs::read_to_string(&log)
+            .unwrap()
+            .contains("synthetic-capacity-token"),
+        "sink credential reached the canonical journal"
+    );
     let full_queue_health =
         sustained_process::queue_health(temp.path(), &log, &state, &outbox, &admitted);
-    measurements.observe(process.id());
+    match &running {
+        Some(process) => measurements.observe(process.id()),
+        // A reaped PID may be reused; never sample it.
+        None => measurements.reset_process(fill_pid),
+    }
     measurements.sample(
         "admitted-and-workload-capacity-full",
         admitted_latency,
@@ -7928,12 +8026,23 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
         &log,
     );
     measurements.source_counts(&summary);
-    measurements.settled(process.id(), serde_json::json!({"outbox":admitted,"journal":sustained_process::journal(&log),"collections":sustained_process::collections(&state)}));
+    let settled = serde_json::json!({"outbox":admitted,"journal":sustained_process::journal(&log),"collections":sustained_process::collections(&state)});
+    match &running {
+        Some(process) => measurements.settled(process.id(), settled),
+        None => {
+            let sample = measurements.samples.last_mut().unwrap();
+            sample["settled"] = settled;
+            sample["memory_sampling_scope"] =
+                Value::from("exited after post-commit alert refusal; memory unavailable");
+        }
+    }
     let state_before = fs::read(&state).unwrap();
     let journal_before = fs::read(&log).unwrap();
-    let shutdown_started = Instant::now();
-    process.terminate();
-    let shutdown_ms = shutdown_started.elapsed().as_secs_f64() * 1000.0;
+    let shutdown_ms = running.map(|process| {
+        let shutdown_started = Instant::now();
+        process.terminate();
+        shutdown_started.elapsed().as_secs_f64() * 1000.0
+    });
     let restart_started = Instant::now();
     let mut process = spawn("restart-full");
     let restarted = sustained_process::outbox(&outbox);
@@ -7966,6 +8075,20 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
     fs::write(&rejected, &phases[1]).unwrap();
     let rejected_pid = process.id();
     let diagnostic = process.rejected(dimension);
+    // The source batch itself is refused at admission, not a follow-up alert.
+    assert!(
+        !diagnostic.contains("sink-delivery alert"),
+        "rejection was not pre-admission: {diagnostic}"
+    );
+    let refusal = if byte_limit {
+        format!("limit_kind=pending_bytes current={pending_bytes} ")
+    } else {
+        "limit_kind=pending_events current=1 projected=2 limit=1".to_owned()
+    };
+    assert!(
+        diagnostic.contains(&refusal),
+        "rejection did not count the full queue: {diagnostic}"
+    );
     let rejected_snapshot = sustained_process::outbox(&outbox);
     assert_eq!(
         fs::read(&log).unwrap(),
@@ -8083,7 +8206,8 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
     assert_eq!(final_snapshot["deliveries"]["acked"]["rows"], 2);
     assert_eq!(final_snapshot["deliveries"]["dead"]["rows"], 0);
     assert_eq!(
-        final_snapshot["retained_events"], 2,
+        final_snapshot["retained_events"],
+        2 + alerts.len(),
         "no duplicate promotion or silent loss"
     );
     for (id, payload) in admitted["identities"].as_object().unwrap() {
@@ -8126,14 +8250,18 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
     measurements.settled(process.id(), serde_json::json!({"outbox":sustained_process::outbox(&outbox),"journal":sustained_process::journal(&log)}));
     process.terminate();
     let requests = receiver.finish();
-    let canonical = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let event: Value = serde_json::from_str(line).unwrap();
-            (event["event_id"].as_str().unwrap().to_owned(), event)
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let canonical = sustained_process::canonical(&log);
+    let identities = final_snapshot["identities"].as_object().unwrap();
+    assert!(
+        canonical.keys().eq(identities.keys()),
+        "final journal and outbox identities differ"
+    );
+    for (id, event) in &canonical {
+        assert_eq!(
+            event, &identities[id]["event"],
+            "journal/outbox JSON content parity"
+        );
+    }
     for request in &requests {
         let id = request["event_id"].as_str().unwrap();
         assert_eq!(
@@ -8155,21 +8283,41 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
             "received retry before stored due time"
         );
     }
-    let accepted_ids = requests
-        .iter()
-        .filter(|r| r["status"] == 200)
-        .map(|r| r["event_id"].as_str().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    for id in final_snapshot["identities"].as_object().unwrap().keys() {
-        assert!(accepted_ids.contains(id.as_str()));
+    let mut accepted_ids = std::collections::BTreeSet::new();
+    for request in requests.iter().filter(|r| r["status"] == 200) {
+        let id = request["event_id"].as_str().unwrap();
+        assert!(
+            accepted_ids.insert(id),
+            "duplicate successful receive for {id}"
+        );
     }
+    // Every source detection is accepted; the alert never reaches the sink
+    // whose failure it records.
+    assert!(
+        accepted_ids.iter().copied().eq(identities
+            .keys()
+            .map(String::as_str)
+            .filter(|id| !alerts.iter().any(|alert| alert == id))),
+        "accepted IDs differ from retained source identities"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|r| !alerts.iter().any(|alert| r["event_id"] == alert.as_str())),
+        "sink-delivery alert routed to the failed sink"
+    );
+    let fill = if byte_limit {
+        "phase A fill and local alert; TERM"
+    } else {
+        "phase A fill committed, then exit on refused alert"
+    };
     let recipe = format!(
-        "codex first.jsonl/rejected.jsonl initially empty; compiled defaults; phase A fill; TERM; same-binary restart before due; phase B rejected before append; restore same receiver; same-binary restart; ack pending before separate 30s deadline; phase B retry then dedup; pending_events={count_cap}; pending_bytes={byte_cap}; timeout={timeout_ms}ms; retry_base=30000ms; debounce=100ms; min_scan_interval=0ms; quiet=250ms"
+        "codex first.jsonl/rejected.jsonl initially empty; compiled defaults; {fill}; same-binary restart before due; phase B rejected before append; restore same receiver; same-binary restart; ack pending before separate 30s deadline; phase B retry then dedup; pending_events={count_cap}; pending_bytes={byte_cap}; timeout={timeout_ms}ms; retry_base=30000ms; debounce=100ms; min_scan_interval=0ms; quiet=250ms"
     );
     measurements.finish(&[&phases[0],&phases[1],recipe.as_bytes()], "ordered two synthetic fixed source phases plus deterministic capacity recipe; actual binary admission only", serde_json::json!({
         "recipe":recipe,"recipe_sha256":hex::encode(sha2::Sha256::digest(recipe.as_bytes())),
         "max_pending_events":count_cap,"max_pending_bytes":byte_cap,"saturated_dimension":dimension,
-        "full_definition":"cannot admit one more fixed-size synthetic detection; byte cap need not be exactly filled",
+        "full_definition":"cannot admit one more fixed-size synthetic detection; byte cap need not be exactly filled; bytes budget one local-only sink alert, count does not",
         "fill_to_reject_start_cadence_ms":2000,"reject_schedule_lateness_ms":reject_lateness.as_secs_f64()*1000.0,
         "fill_to_reject_schedule_cadence_misses":u64::from(reject_lateness >= Duration::from_millis(2000)),
         "source_to_health_cadence_misses":([admitted_latency,retry_latency,repeat_latency].iter().filter(|d| **d >= Duration::from_millis(2000)).count()),
@@ -8182,12 +8330,13 @@ fn watch_synthetic_durable_capacity_case(byte_limit: bool, mode: sustained_proce
         "receiver":"synthetic loopback HEC; received requests logged before response/stall; server response writes are not client completion",
         "rules":"compiled defaults","client":"codex","allow_fixtures":true,"install_inventory_disabled":true,
         "fixed_source_paths":["codex/sessions/first.jsonl","codex/sessions/rejected.jsonl"],
-        "fixed_session_id":"uc001-positive","iterations":"unbounded watch, explicit TERM; overflow exits nonzero",
+        "fixed_session_id":"uc001-positive","iterations":"unbounded watch, explicit TERM; overflow and refused alert exit nonzero",
         "binary_hash_unchanged_across_restart":binary_hash,"config_unchanged_across_restart":true,
         "latency_roles":"process write-to-health, restart-to-ready, write-to-rejection, restore/restart-to-persisted-ack; receiver request-to-response is separate",
     }), serde_json::json!({
         "receiver_requests":requests,"recovery_ms":recovery_latency.as_secs_f64()*1000.0,
         "capacity_rejection_diagnostic":diagnostic,
+        "post_commit_alert_refusal_diagnostic":alert_refusal,"local_sink_alert_ids":alerts,
         "cursor_scope":"canonical JSONL ingest cursor and JSONL source dedup/baseline progress; no SQLite source parser cursor exercised",
         "semantics":"at least once; request counts are controlled observation, not an exactly-once guarantee",
         "retention":"pending caps do not cap acked/dead history, retained payload bytes or SQLite physical bytes",
@@ -8250,8 +8399,8 @@ fn settled_write_overrun_is_observed_only_for_one_source() {
             "{source_count} sources"
         );
     }
-    assert_eq!(sustained_process::settled_positive(0).len(), 708);
-    assert_eq!(sustained_process::settled_positive(1).len(), 708);
+    assert_eq!(sustained_process::workload_positive(0).len(), 708);
+    assert_eq!(sustained_process::workload_positive(1).len(), 708);
 }
 
 #[cfg(target_os = "linux")]
@@ -8268,8 +8417,8 @@ fn watch_synthetic_settled_case(
     let sessions = root.join("codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let base_phases = [
-        sustained_process::settled_positive(0),
-        sustained_process::settled_positive(1),
+        sustained_process::workload_positive(0),
+        sustained_process::workload_positive(1),
     ];
     assert_eq!(base_phases[0].len(), 708);
     let legacy_identity = default_cycles == 60 || default_cycles == 7201;

@@ -817,6 +817,29 @@ still reject admission if the bounded drain does not free enough capacity.
 Total network time scales with configured sink count and timeouts, not backlog
 length. Reconciliation and storage costs remain separate limitations below.
 
+Queue capacity is set under `delivery:` in `outputs.d` with
+`max_pending_events` (default 100000) and `max_pending_bytes` (default
+536870912, 512 MiB). Both must be positive, and best-effort delivery rejects
+them. They limit admission of new work into the pending queue; they are not a
+disk quota (see terminal payload retention below). Replay of already accepted
+canonical JSONL and the ready-work drain continue at or over a limit, including
+after a limit is lowered. A refusal is structured `DurableStorage` naming
+`pending_events` or `pending_bytes`:
+
+- A refused source batch is rejected before its canonical JSONL append and
+  before scanner-state progress for that batch. Dispatch earlier in the same
+  invocation may already have changed delivery state.
+- A follow-up `sink_delivery_failure` alert is admitted separately, after the
+  source batch and its scanner state have committed. If capacity refuses the
+  alert, the command can exit nonzero even though the source events were
+  accepted.
+
+Monitor durable queue health, canonical JSONL growth, and the process
+supervisor's exit status independently. Watch reacts to source changes: for a
+refused source that has not changed since, restart with
+`telltale watch --initial-scan` or run `telltale scan --once` once capacity is
+available.
+
 The outbox parent and database must be private to the user running Telltale.
 Who can read them:
 
