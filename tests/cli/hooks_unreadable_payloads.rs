@@ -392,6 +392,27 @@ fn a_damaged_pre_tool_use_is_answered_on_stdout() {
     }
 }
 
+/// A tool input nested through serde_json's `RawValue` token
+/// (RUSTSEC-2026-0650) is a damaged payload like any other: answered on
+/// stdout, never a stack overflow, whose exit status Claude Code and Codex
+/// would not treat as a block.
+#[test]
+fn a_raw_value_token_nesting_is_answered_on_stdout() {
+    let payload = format!(
+        r#"{{"session_id":"s","cwd":"/w","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"ls","lookup":{}}}}}"#,
+        super::raw_value_token_nesting(400)
+    );
+    for (entry_point, nested) in [
+        ("claude-code", true),
+        ("codex-cli", true),
+        ("copilot-cli", false),
+    ] {
+        let (code, stdout) = hook(entry_point, ON_ERROR_DENY, payload.as_bytes());
+        assert_eq!(code, 0, "{entry_point}");
+        assert_eq!(decision(&stdout, nested), "deny", "{entry_point}");
+    }
+}
+
 /// A `PreToolUse` that parses but has no `tool_name`, or no tool input at
 /// all. Codex runs the call on exit 1, so with `on_error` allow or ask a
 /// missing name used to be a silent fail-open; a missing input was evaluated

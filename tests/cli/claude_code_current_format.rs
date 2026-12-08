@@ -315,6 +315,101 @@ fn current_claude_code_transcript_is_parsed_and_detected() {
     }
 }
 
+/// A tool input nested through serde_json's `RawValue` token
+/// (RUSTSEC-2026-0650) is one unreadable line, never a stack overflow: the
+/// scan completes, reports that session file as a parse error, and still
+/// evaluates the other session.
+#[test]
+fn a_raw_value_token_nesting_is_a_parse_error_not_an_abort() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let ordinary = root.join(".claude/projects/C--Users-synthetic-repo");
+    let nested = root.join(".claude/projects/C--Users-synthetic-nested");
+    fs::create_dir_all(&ordinary).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        ordinary.join(format!("{SESSION}.jsonl")),
+        transcript().join("\n") + "\n",
+    )
+    .unwrap();
+    let nested_session = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+    let line = serde_json::json!({
+        "type": "assistant",
+        "uuid": "n1",
+        "sessionId": nested_session,
+        "timestamp": "2026-10-14T19:50:00.000Z",
+        "message": {"role": "assistant", "model": "claude-synthetic", "content": [
+            {"type": "tool_use", "id": "toolu_nested", "name": "mcp__synthetic__lookup", "input": "INPUT"}
+        ]},
+    })
+    .to_string()
+    .replace(r#""INPUT""#, &raw_value_token_nesting(400));
+    fs::write(nested.join(format!("{nested_session}.jsonl")), line + "\n").unwrap();
+    let rules = temp.path().join("rules.yaml");
+    fs::write(&rules, RULES).unwrap();
+    let log = temp.path().join("events.jsonl");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .current_dir(temp.path())
+        .args([
+            "scan",
+            "--once",
+            "--client",
+            "claude",
+            "--no-local-config",
+            "--install-inventory-disabled",
+            "--no-default-rules",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--rules")
+        .arg(&rules)
+        .arg("--log-path")
+        .arg(&log)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{:?}: {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let processing = &summary["source_processing"];
+    assert_eq!(processing["parse_success_source_count"], 1, "{summary}");
+    assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+
+    let events = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event_type"] == "detection" && event["session_id"] == SESSION),
+        "the other session is still evaluated"
+    );
+    let failed_sources = events
+        .iter()
+        .filter(|event| {
+            event["event_type"] == "scanner_error"
+                && event["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|evidence| {
+                        evidence["field"] == "error"
+                            && evidence["redacted_value"] == "canonical_acquisition_failed"
+                    })
+        })
+        .count();
+    assert_eq!(failed_sources, 1, "{events:?}");
+}
+
 /// One source with both a quarantined unit and a call with a replaced value
 /// reports both lists, and only the stronger `scanner_error`: quarantine.
 #[test]
