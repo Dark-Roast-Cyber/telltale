@@ -9,7 +9,7 @@
 //! `source_read`, not here.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
 mod install;
@@ -22,7 +22,7 @@ pub(crate) use install::INSTALL;
 
 pub(crate) const SOURCES: &[ClientSourceDef] = &[
     ClientSourceDef {
-        id: "openclaw.agents",
+        id: NativeSource::OPENCLAW_AGENTS.source_id(),
         kind: SourceKind::Jsonl,
         root: PathRoot::Home,
         relative_path: ".openclaw/agents",
@@ -35,7 +35,7 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
     // agents/<agentId>/agent/openclaw-agent.sqlite (docs/concepts/session.md
     // and src/agents/agent-scope-config.ts#L585-L587 at b8952d47).
     ClientSourceDef {
-        id: "openclaw.sqlite",
+        id: NativeSource::OPENCLAW_SQLITE.source_id(),
         kind: SourceKind::Sqlite,
         root: PathRoot::Home,
         relative_path: ".openclaw/agents",

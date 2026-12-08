@@ -1,5 +1,6 @@
-//! `ClientId` and `SourceKind`. A source's identity is the exact
-//! `(ClientId, source_id)` pair; `SourceKind` is container metadata and never
+//! `ClientId`, `NativeSource` and `SourceKind`. A source's identity is the
+//! exact `(ClientId, source_id)` pair; `NativeSource` lists the native pairs
+//! and their adapter types. `SourceKind` is container metadata and never
 //! selects how a source is parsed.
 
 /// Declares `ClientId` from one list of variants and names, so `ALL`,
@@ -72,6 +73,79 @@ impl ClientId {
     }
 }
 
+/// A native session source: an exact `(ClientId, source_id)` pair and the
+/// adapter type stamped on every observation mapped from it. [`Self::ALL`] is
+/// the authoritative list; only this module constructs one. A client's hook
+/// journal is not a native source (see [`ClientId::HOOK_JOURNAL_ADAPTER_TYPE`]).
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub struct NativeSource {
+    client: ClientId,
+    source_id: &'static str,
+    adapter_type: &'static str,
+}
+
+impl NativeSource {
+    pub const CODEX_SESSIONS: Self = Self::new(ClientId::Codex, "codex.sessions", "codex");
+    pub const CODEX_ARCHIVED_SESSIONS: Self =
+        Self::new(ClientId::Codex, "codex.archived_sessions", "codex");
+    pub const CODEX_HEADLESS_SESSIONS: Self =
+        Self::new(ClientId::Codex, "codex.headless_sessions", "codex");
+    pub const CLAUDE_PROJECTS: Self = Self::new(ClientId::Claude, "claude.projects", "claude_code");
+    pub const OPENCLAW_AGENTS: Self = Self::new(ClientId::OpenClaw, "openclaw.agents", "openclaw");
+    pub const OPENCLAW_SQLITE: Self = Self::new(ClientId::OpenClaw, "openclaw.sqlite", "openclaw");
+    pub const QWEN_PROJECTS: Self = Self::new(ClientId::Qwen, "qwen.projects", "qwen");
+    pub const OPENCODE_SQLITE: Self = Self::new(ClientId::OpenCode, "opencode.sqlite", "opencode");
+    pub const COPILOT_PROCESS_LOG: Self =
+        Self::new(ClientId::Copilot, "copilot.process_log", "copilot");
+    pub const COPILOT_SESSION_EVENTS: Self =
+        Self::new(ClientId::Copilot, "copilot.session_events", "copilot");
+    pub const PI_SESSIONS: Self = Self::new(ClientId::Pi, "pi.sessions", "pi");
+
+    /// Every native source, in source-registry order.
+    pub const ALL: &'static [Self] = &[
+        Self::CODEX_SESSIONS,
+        Self::CODEX_ARCHIVED_SESSIONS,
+        Self::CODEX_HEADLESS_SESSIONS,
+        Self::CLAUDE_PROJECTS,
+        Self::OPENCLAW_AGENTS,
+        Self::OPENCLAW_SQLITE,
+        Self::QWEN_PROJECTS,
+        Self::OPENCODE_SQLITE,
+        Self::COPILOT_PROCESS_LOG,
+        Self::COPILOT_SESSION_EVENTS,
+        Self::PI_SESSIONS,
+    ];
+
+    const fn new(client: ClientId, source_id: &'static str, adapter_type: &'static str) -> Self {
+        Self {
+            client,
+            source_id,
+            adapter_type,
+        }
+    }
+
+    /// The native source with exactly this identity (case-sensitive, no
+    /// aliases), if there is one.
+    pub fn lookup(client: ClientId, source_id: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|source| source.client == client && source.source_id == source_id)
+    }
+
+    pub const fn client(self) -> ClientId {
+        self.client
+    }
+
+    pub const fn source_id(self) -> &'static str {
+        self.source_id
+    }
+
+    pub const fn adapter_type(self) -> &'static str {
+        self.adapter_type
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 pub enum SourceKind {
@@ -97,31 +171,4 @@ impl SourceKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ClientId;
-
-    #[test]
-    fn every_client_name_round_trips() {
-        for client in ClientId::ALL {
-            assert_eq!(ClientId::from_name(client.as_str()), Some(*client));
-        }
-        for name in ["", "Claude", "claude-code", "gemini", " codex"] {
-            assert_eq!(ClientId::from_name(name), None, "{name:?}");
-        }
-    }
-
-    /// The rule covers every client, with no table to keep in step: the hook
-    /// journal of a client is `<name>.hooks`, owned by that client alone.
-    #[test]
-    fn every_client_has_its_own_hook_journal_source_id() {
-        for client in ClientId::ALL {
-            let id = client.hook_journal_source_id();
-            assert_eq!(id, format!("{}.hooks", client.as_str()));
-            for other in ClientId::ALL {
-                assert_eq!(other.owns_hook_journal(id), other == client, "{id}");
-            }
-        }
-        assert!(!ClientId::Claude.owns_hook_journal("claude.hooks.x"));
-        assert!(!ClientId::Claude.owns_hook_journal("Claude.hooks"));
-    }
-}
+mod tests;

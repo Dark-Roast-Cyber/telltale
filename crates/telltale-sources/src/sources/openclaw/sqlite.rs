@@ -29,6 +29,7 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
@@ -40,14 +41,11 @@ use crate::source_read::{
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
 
-pub(crate) const SOURCE_ID: &str = "openclaw.sqlite";
-
 /// Entry types OpenClaw adds to Pi's session state
 /// (`session-entry-codec.ts`): a `reset` boundary and an opaque `leaf`
 /// navigation entry.
 pub(crate) const ADAPTER: PiEntryAdapter = PiEntryAdapter {
-    adapter_type: "openclaw",
-    source_id: SOURCE_ID,
+    identity: NativeSource::OPENCLAW_SQLITE,
     tools: super::tools::TOOLS,
     metadata_entry_types: &["reset", "leaf"],
 };
@@ -488,7 +486,7 @@ pub(crate) fn fixture(rows: &[(&str, i64, Value)]) -> (tempfile::TempDir, Source
     let source = Source {
         client: telltale_schema::clients::ClientId::OpenClaw,
         kind: telltale_schema::clients::SourceKind::Sqlite,
-        source_id: SOURCE_ID.to_owned(),
+        source_id: NativeSource::OPENCLAW_SQLITE.source_id().to_owned(),
         path,
     };
     (directory, source)

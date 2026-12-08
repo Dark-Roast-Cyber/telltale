@@ -5,7 +5,7 @@
 //! acquisition router. Shared reading belongs in `source_read`, not here.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
 mod install;
@@ -15,7 +15,7 @@ pub(crate) mod tools;
 pub(crate) use install::INSTALL;
 
 pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
-    id: "qwen.projects",
+    id: NativeSource::QWEN_PROJECTS.source_id(),
     kind: SourceKind::Jsonl,
     root: PathRoot::Home,
     relative_path: ".qwen/projects",

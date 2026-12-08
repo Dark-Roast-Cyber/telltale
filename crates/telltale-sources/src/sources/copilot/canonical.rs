@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     BoundedTarget, CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability,
     CapabilityContext, CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds,
@@ -364,8 +365,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, CopilotCanonicalError> {
     let source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        "copilot",
-        "copilot.process_log",
+        NativeSource::COPILOT_PROCESS_LOG.adapter_type(),
+        NativeSource::COPILOT_PROCESS_LOG.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_identity_source_sequence(session_id, ordinal)?;
