@@ -109,6 +109,9 @@ pub use telltale_sources::paths::PathProfile;
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use telltale_sources::acquisition::{
+    RESUMABLE_SOURCES, ResumeDescriptor, ResumePosition, resume_descriptor,
+};
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -263,42 +266,9 @@ pub struct SourceScan {
     resume_token: Option<ResumeToken>,
 }
 
-const RESUME_TOKEN_PREFIX: &str = "resume:v1:opencode.sqlite:";
-/// Marks an OpenCode v2 `session_message` position inside the v1 token family.
-const SESSION_MESSAGE_COORDINATE: &str = "session_message:";
-/// Older cut tokens lack the raw cut; replay their overlap on upgrade.
-const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
-/// Cut tokens carry both the monotone checkpoint and the raw continuation.
-/// Older readers reject this coordinate rather than skip unfinished overlap.
-const SESSION_MESSAGE_WINDOW_COORDINATE: &str = "session_message_window:";
-
-/// The progress coordinate a token resumes. A legacy `part` position never
-/// resumes an OpenCode v2 `session_message` store, or the reverse.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResumeCoordinate {
-    Part,
-    SessionMessage,
-    SessionMessageDrain,
-    SessionMessageWindow(i64),
-}
-
-impl ResumeCoordinate {
-    /// Positions in the same progress space, whatever the read mode.
-    fn same_schema(self, other: Self) -> bool {
-        matches!(
-            (self, other),
-            (Self::Part, Self::Part)
-                | (
-                    Self::SessionMessage
-                        | Self::SessionMessageDrain
-                        | Self::SessionMessageWindow(_),
-                    Self::SessionMessage
-                        | Self::SessionMessageDrain
-                        | Self::SessionMessageWindow(_)
-                )
-        )
-    }
-}
+/// Token family and version. The source ID of a resumable source follows,
+/// then its adapter's position text and the binding.
+const RESUME_TOKEN_VERSION: &str = "resume:v1:";
 
 /// Opaque, versioned position after a successful scan of a resumable source
 /// (`opencode.sqlite` today). It is bound to one source, carries a monotone
@@ -310,27 +280,21 @@ impl ResumeCoordinate {
 pub struct ResumeToken {
     text: String,
     binding: String,
-    coordinate: ResumeCoordinate,
-    high_water: i64,
+    source_id: &'static str,
+    position: ResumePosition,
 }
 
 impl ResumeToken {
-    fn new(binding: String, coordinate: ResumeCoordinate, high_water: i64) -> Self {
-        let position = match coordinate {
-            ResumeCoordinate::Part => high_water.to_string(),
-            ResumeCoordinate::SessionMessage => format!("{SESSION_MESSAGE_COORDINATE}{high_water}"),
-            ResumeCoordinate::SessionMessageDrain => {
-                format!("{SESSION_MESSAGE_DRAIN_COORDINATE}{high_water}")
-            }
-            ResumeCoordinate::SessionMessageWindow(cut) => {
-                format!("{SESSION_MESSAGE_WINDOW_COORDINATE}{high_water}:{cut}")
-            }
-        };
+    fn new(descriptor: &ResumeDescriptor, binding: String, position: ResumePosition) -> Self {
         Self {
-            text: format!("{RESUME_TOKEN_PREFIX}{position}:{binding}"),
+            text: format!(
+                "{RESUME_TOKEN_VERSION}{}:{}:{binding}",
+                descriptor.source_id(),
+                descriptor.encode(position)
+            ),
             binding,
-            coordinate,
-            high_water,
+            source_id: descriptor.source_id(),
+            position,
         }
     }
 
@@ -342,37 +306,18 @@ impl ResumeToken {
     /// Parse a persisted token. Unknown versions and malformed text are errors.
     pub fn parse(text: &str) -> Result<Self, ResumeTokenError> {
         let rest = text
-            .strip_prefix(RESUME_TOKEN_PREFIX)
+            .strip_prefix(RESUME_TOKEN_VERSION)
             .ok_or(ResumeTokenError)?;
-        let window = rest.starts_with(SESSION_MESSAGE_WINDOW_COORDINATE);
-        let (mut coordinate, rest) =
-            if let Some(rest) = rest.strip_prefix(SESSION_MESSAGE_WINDOW_COORDINATE) {
-                (ResumeCoordinate::SessionMessageWindow(0), rest)
-            } else if let Some(rest) = rest.strip_prefix(SESSION_MESSAGE_COORDINATE) {
-                (ResumeCoordinate::SessionMessage, rest)
-            } else if let Some(rest) = rest.strip_prefix(SESSION_MESSAGE_DRAIN_COORDINATE) {
-                (ResumeCoordinate::SessionMessageDrain, rest)
-            } else {
-                (ResumeCoordinate::Part, rest)
-            };
-        let (high_water, binding) = rest.split_once(':').ok_or(ResumeTokenError)?;
-        let high_water = high_water
-            .parse::<i64>()
-            .ok()
-            .filter(|value| *value >= 0 && high_water == value.to_string())
+        let (descriptor, rest) = RESUMABLE_SOURCES
+            .iter()
+            .find_map(|descriptor| {
+                rest.strip_prefix(descriptor.source_id())
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .map(|rest| (*descriptor, rest))
+            })
             .ok_or(ResumeTokenError)?;
-        let binding = if window {
-            let (cut_text, binding) = binding.split_once(':').ok_or(ResumeTokenError)?;
-            let cut = cut_text
-                .parse::<i64>()
-                .ok()
-                .filter(|cut| *cut <= high_water && cut_text == cut.to_string())
-                .ok_or(ResumeTokenError)?;
-            coordinate = ResumeCoordinate::SessionMessageWindow(cut);
-            binding
-        } else {
-            binding
-        };
+        let (position, binding) = rest.rsplit_once(':').ok_or(ResumeTokenError)?;
+        let position = descriptor.decode(position).ok_or(ResumeTokenError)?;
         if binding.len() != 64
             || !binding
                 .bytes()
@@ -380,7 +325,7 @@ impl ResumeToken {
         {
             return Err(ResumeTokenError);
         }
-        Ok(Self::new(binding.to_owned(), coordinate, high_water))
+        Ok(Self::new(descriptor, binding.to_owned(), position))
     }
 }
 
@@ -403,56 +348,41 @@ impl std::fmt::Display for ResumeTokenError {
 
 impl std::error::Error for ResumeTokenError {}
 
-/// The selected schema's high-water, never earlier than a token of the same
-/// coordinate. A token for the other schema does not bound the new one; when the
-/// selected schema reported nothing yet, the resumed token is returned unchanged.
+/// The selected stream's high-water, never earlier than a token of the same
+/// stream. A token for another stream does not bound the new one; when the
+/// selected stream reported nothing yet, the resumed token is returned unchanged.
 fn resume_token(
     source: &Source,
     progress: telltale_sources::acquisition::AcquisitionProgress,
-    resumed_from: Option<(ResumeCoordinate, i64)>,
+    resumed_from: Option<ResumePosition>,
 ) -> Option<ResumeToken> {
-    use telltale_sources::acquisition::AcquisitionProgress;
-    if !is_resumable(source) {
-        return None;
-    }
-    let (coordinate, high_water) = match progress {
-        AcquisitionProgress::OpenCodeSqlite {
-            part_max_time_updated,
-        } => (ResumeCoordinate::Part, part_max_time_updated),
-        AcquisitionProgress::OpenCodeSessionMessages {
-            message_max_time_updated,
-            window_complete,
-        } => (
-            if window_complete {
-                ResumeCoordinate::SessionMessage
-            } else {
-                ResumeCoordinate::SessionMessageWindow(message_max_time_updated?)
-            },
-            message_max_time_updated,
-        ),
-        AcquisitionProgress::None => return None,
+    let descriptor = resume_descriptor(source)?;
+    let stream = progress.stream()?;
+    let high_water = progress.high_water();
+    let continue_after = if progress.is_cut() {
+        Some(high_water?)
+    } else {
+        None
     };
     // Only the checkpoint is clamped. A cut's raw continuation remains in its
-    // coordinate, including when it falls inside unfinished overlap below it.
+    // position, including when it falls inside unfinished overlap below it.
     let prior = resumed_from
-        .filter(|(resumed, _)| resumed.same_schema(coordinate))
-        .map(|(_, high_water)| high_water);
+        .filter(|resumed| resumed.stream == stream)
+        .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
-        Some(high_water) => Some(ResumeToken::new(
+        Some(checkpoint) => Some(ResumeToken::new(
+            descriptor,
             resume_binding(source),
-            coordinate,
-            high_water,
+            ResumePosition {
+                stream,
+                checkpoint,
+                draining: continue_after.is_some(),
+                continue_after,
+            },
         )),
-        None => resumed_from.map(|(resumed, high_water)| {
-            ResumeToken::new(resume_binding(source), resumed, high_water)
-        }),
+        None => resumed_from
+            .map(|resumed| ResumeToken::new(descriptor, resume_binding(source), resumed)),
     }
-}
-
-fn is_resumable(source: &Source) -> bool {
-    source.client == ClientId::OpenCode
-        && source.kind == SourceKind::Sqlite
-        && source.source_id == "opencode.sqlite"
 }
 
 /// Source binding for resume tokens: length-framed client, source identity, and
@@ -614,7 +544,7 @@ impl SourceScan {
     fn from_result(
         source: Source,
         result: SourceOutcome,
-        resumed_from: Option<(ResumeCoordinate, i64)>,
+        resumed_from: Option<ResumePosition>,
     ) -> Self {
         let success = result.and_then(|mut result| {
             let occurrences = std::mem::take(&mut result.occurrences)
@@ -897,10 +827,15 @@ impl Pipeline {
             .map_err(|_| PipelineError::InvalidOptions)?;
         let resumed_from = match resume {
             None => None,
-            Some(token) if is_resumable(source) && token.binding == resume_binding(source) => {
-                Some((token.coordinate, token.high_water))
-            }
-            Some(_) => return Err(PipelineError::InvalidResumeToken),
+            Some(token) => match resume_descriptor(source) {
+                Some(descriptor)
+                    if token.source_id == descriptor.source_id()
+                        && token.binding == resume_binding(source) =>
+                {
+                    Some((descriptor, token.position))
+                }
+                _ => return Err(PipelineError::InvalidResumeToken),
+            },
         };
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
@@ -908,30 +843,16 @@ impl Pipeline {
             source,
             observed_at,
             Some(options),
-            resumed_from.map(|(coordinate, high_water)| {
-                use telltale_sources::acquisition::OpenCodeSqliteReadOptions;
-                // A token resumes only its own schema; the other schema reads its
-                // bounded bootstrap selection instead of inheriting this position.
-                match coordinate {
-                    ResumeCoordinate::Part => OpenCodeSqliteReadOptions::resume_after(high_water),
-                    ResumeCoordinate::SessionMessage | ResumeCoordinate::SessionMessageDrain => {
-                        OpenCodeSqliteReadOptions::default()
-                            .resume_session_messages_after(high_water)
-                    }
-                    ResumeCoordinate::SessionMessageWindow(cut) => {
-                        OpenCodeSqliteReadOptions::default()
-                            .resume_session_messages_after(high_water)
-                            .continue_session_messages_after(cut)
-                    }
-                }
-            }),
+            // A token resumes only its own stream; the other stream reads its
+            // bounded bootstrap selection instead of inheriting this position.
+            resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
             rules,
             process_rules,
         );
         Ok(SourceScan::from_result(
             source.clone(),
             result,
-            resumed_from,
+            resumed_from.map(|(_, position)| position),
         ))
     }
 
@@ -1004,7 +925,7 @@ impl Pipeline {
         source: &Source,
         observed_at: telltale_schema::observation::ObservedAt,
         detailed: Option<&DetailedEvaluationOptions>,
-        sqlite: Option<telltale_sources::acquisition::OpenCodeSqliteReadOptions>,
+        read: Option<telltale_sources::acquisition::SourceRead>,
         rules: &telltale_detect::v2::RuleV1CompatibilityPlan,
         process_rules: Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
     ) -> SourceOutcome {
@@ -1022,11 +943,11 @@ impl Pipeline {
             Some(options) => canonical_runtime::process_source_detailed(
                 source,
                 observed_at,
-                sqlite,
+                read,
                 context,
                 options,
             ),
-            None => canonical_runtime::process_source(source, observed_at, sqlite, context),
+            None => canonical_runtime::process_source(source, observed_at, read, context),
         }
     }
 

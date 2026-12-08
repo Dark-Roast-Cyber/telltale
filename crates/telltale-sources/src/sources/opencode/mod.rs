@@ -15,6 +15,7 @@ pub(crate) mod canonical;
 mod install;
 #[cfg(feature = "opencode-sqlite")]
 pub(crate) mod native;
+pub(crate) mod resume;
 #[cfg(feature = "opencode-sqlite")]
 pub(crate) mod session_message;
 #[cfg(feature = "opencode-sqlite")]

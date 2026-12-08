@@ -14,13 +14,12 @@ use telltale_schema::observation::{MAX_CANONICAL_RETAINED_BYTES, ObservedAt};
 #[cfg(test)]
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
 use telltale_sources::acquisition::{
-    AcquisitionProgress, BoundedUnit, OpenCodeSqliteReadOptions, QuarantinedUnit, SourceAccounting,
+    AcquisitionProgress, BoundedUnit, QuarantinedUnit, SourceAccounting, resume_descriptor,
 };
 
 use super::{
-    Event, OPENCODE_SQLITE_PART_TABLE, OPENCODE_SQLITE_SESSION_MESSAGE_TABLE, ProcessChainConfig,
-    ScanState, Source, SourceProcessingStatus, is_opencode_sqlite_source,
-    opencode_read_options_for_scan_source, should_stage_sqlite_ingestion_cursors,
+    Event, ProcessChainConfig, ScanState, Source, SourceProcessingStatus,
+    resumable_read_for_scan_source, should_stage_sqlite_ingestion_cursors,
     sqlite_progress_candidate,
 };
 
@@ -50,8 +49,9 @@ pub(super) struct CanonicalProcessingResult {
 pub(super) struct CanonicalProcessingOptions<'a> {
     pub mcp_servers: &'a [telltale_core::inventory::McpServerInventory],
     pub backfill: bool,
-    /// Forensic history: read OpenCode v2 stores from their earliest message
-    /// and drain without a window limit. Scan state is neither read nor kept.
+    /// Forensic history: read windowed streams (OpenCode v2 stores) from their
+    /// earliest entry and drain without a window limit. Scan state is neither
+    /// read nor kept.
     pub history: bool,
     pub dry_run: bool,
     pub baseline_deviation: BaselineDeviationConfig,
@@ -59,35 +59,29 @@ pub(super) struct CanonicalProcessingOptions<'a> {
 }
 
 impl CanonicalProcessingResult {
-    /// The cursor table this result's progress belongs to, and its high-water.
-    /// Eligible for staging only; this operation never mutates ScanState. Legacy
-    /// `part` and OpenCode v2 `session_message` progress stage separate cursors.
-    /// An empty completed drain retains its checkpoint but clears continuation.
+    /// The cursor stream this result's progress belongs to, and its
+    /// high-water. Eligible for staging only; this operation never mutates
+    /// ScanState. Each stream stages its own cursor. An empty completed window
+    /// retains `prior_checkpoint` (that stream's stored checkpoint) but clears
+    /// continuation.
     pub(super) fn sqlite_progress_cursor(
         &self,
         dry_run: bool,
         backfill: bool,
-        prior_message_checkpoint: Option<i64>,
+        prior_checkpoint: Option<i64>,
     ) -> Option<(&'static str, i64, bool)> {
         if !should_stage_sqlite_ingestion_cursors(dry_run, backfill) {
             return None;
         }
-        let (table, high_water, draining) = match self.progress {
-            AcquisitionProgress::None => return None,
-            AcquisitionProgress::OpenCodeSqlite {
-                part_max_time_updated,
-            } => (OPENCODE_SQLITE_PART_TABLE, part_max_time_updated, false),
-            AcquisitionProgress::OpenCodeSessionMessages {
-                message_max_time_updated,
-                window_complete,
-            } => (
-                OPENCODE_SQLITE_SESSION_MESSAGE_TABLE,
-                message_max_time_updated.or(prior_message_checkpoint.filter(|_| window_complete)),
-                !window_complete,
-            ),
-        };
+        let stream = self.progress.stream()?;
+        let draining = self.progress.is_cut();
+        let completed_window = self.progress.is_window() && !draining;
+        let high_water = self
+            .progress
+            .high_water()
+            .or(prior_checkpoint.filter(|_| completed_window));
         sqlite_progress_candidate(true, high_water, self.status)
-            .map(|value| (table, value, draining))
+            .map(|value| (stream, value, draining))
     }
 
     #[cfg(test)]
@@ -107,19 +101,20 @@ pub(super) fn process_canonical_source(
     rules: &RuleV1CompatibilityPlan,
     process: Option<(&CompiledProcessChainRules, &ProcessChainConfig)>,
 ) -> CanonicalProcessingResult {
-    let sqlite = if is_opencode_sqlite_source(source) && processing.history {
-        Some(OpenCodeSqliteReadOptions::default().session_message_history())
-    } else if is_opencode_sqlite_source(source) {
-        // Reuse scanner-owned cursor/overlap policy, including dry-run/backfill.
-        Some(opencode_read_options_for_scan_source(
-            source,
-            state,
-            processing.backfill,
-            processing.dry_run,
-        ))
-    } else {
-        None
-    };
+    let sqlite = resume_descriptor(source).map(|descriptor| {
+        if processing.history {
+            descriptor.history()
+        } else {
+            // Reuse scanner-owned cursor/overlap policy, including dry-run/backfill.
+            resumable_read_for_scan_source(
+                descriptor,
+                source,
+                state,
+                processing.backfill,
+                processing.dry_run,
+            )
+        }
+    });
     let context = SourceContext {
         mcp_servers: processing.mcp_servers,
         rules,
@@ -143,7 +138,7 @@ pub(super) fn process_canonical_source(
         .ok()
         .and_then(|result| result.message_overlap_from);
     let mut result = adapt_result(source, first);
-    // An OpenCode v2 backlog larger than one window is drained here, window
+    // A backlog larger than one window (OpenCode v2) is drained here, window
     // after window. Each next window re-reads the tail of the last one, at
     // most half of it and at most an hour before its high-water, so a
     // correlation straddling the cut is still evaluated whole; repeated
@@ -157,15 +152,12 @@ pub(super) fn process_canonical_source(
     // their position, and reports the failure.
     let mut windows = 1;
     let mut fitted = 0;
-    while let (
-        Some(options),
-        AcquisitionProgress::OpenCodeSessionMessages {
-            message_max_time_updated: Some(high_water),
-            window_complete: false,
-        },
-        None,
-    ) = (sqlite, result.progress, &result.failure)
-    {
+    while let (Some(options), true, Some(high_water), None) = (
+        sqlite,
+        result.progress.is_cut(),
+        result.progress.high_water(),
+        &result.failure,
+    ) {
         if !processing.history && windows >= MAX_DRAIN_WINDOWS_PER_SCAN {
             break;
         }
@@ -174,18 +166,14 @@ pub(super) fn process_canonical_source(
         if processing.history && windows % HISTORY_PROGRESS_WINDOWS == 0 {
             eprintln!("history: {windows} windows evaluated");
         }
-        let strict = OpenCodeSqliteReadOptions {
-            message_window_bytes: window_bytes,
-            ..options.continue_session_messages_after(high_water)
-        };
+        let strict = options
+            .continue_after(high_water)
+            .with_window_bytes(window_bytes);
         let next = match overlap_from {
             Some(from) => {
-                let overlapped = process_window(Some(OpenCodeSqliteReadOptions {
-                    message_min_time_updated: Some(
-                        from.max(high_water.saturating_sub(DRAIN_OVERLAP_MS)),
-                    ),
-                    ..strict
-                }));
+                let overlapped = process_window(Some(
+                    strict.reread_from(from.max(high_water.saturating_sub(DRAIN_OVERLAP_MS))),
+                ));
                 if advances(&overlapped, high_water) {
                     overlapped
                 } else {
@@ -261,7 +249,7 @@ pub(super) fn process_canonical_source(
     result
 }
 
-/// Cut OpenCode v2 windows drained by one routine scan; the rest continue
+/// Cut windows drained by one routine scan; the rest continue
 /// next scan. History mode drains without this limit.
 const MAX_DRAIN_WINDOWS_PER_SCAN: usize = 64;
 
@@ -288,13 +276,13 @@ fn advances(window: &Result<SourceResult, SourceFailure>, high_water: i64) -> bo
         {
             false
         }
-        Ok(result) => match result.progress {
-            AcquisitionProgress::OpenCodeSessionMessages {
-                message_max_time_updated,
-                window_complete,
-            } => window_complete || message_max_time_updated.is_some_and(|next| next > high_water),
-            _ => true,
-        },
+        Ok(result) => {
+            !result.progress.is_cut()
+                || result
+                    .progress
+                    .high_water()
+                    .is_some_and(|next| next > high_water)
+        }
         Err(_) => false,
     }
 }
