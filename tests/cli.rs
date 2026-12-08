@@ -56,6 +56,21 @@ fn event_schema_validator() -> &'static jsonschema::Validator {
     })
 }
 
+/// A JSON object nested `layers` times through serde_json's private
+/// `RawValue` token, each layer 120 arrays deep inside a string
+/// (RUSTSEC-2026-0650). A parser that restarts its depth count at each layer
+/// overflows the stack long before 400 layers, even on an 8 MiB main thread.
+fn raw_value_token_nesting(layers: usize) -> String {
+    let mut nested = "1".to_owned();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
 /// `telltale_hooks.record.v1`, as published.
 #[cfg(feature = "hooks")]
 fn hooks_record_validator() -> &'static jsonschema::Validator {
