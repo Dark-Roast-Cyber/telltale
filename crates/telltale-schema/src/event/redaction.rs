@@ -918,7 +918,7 @@ fn word_boundary_at_or_before(text: &str, limit: usize) -> usize {
 /// path component excludes. A path or encoded URL that could continue past
 /// the cut therefore never shows a component.
 fn fail_closed_prefix(window: &str) -> &str {
-    let mut end = truncated_fragment_start(window).unwrap_or(window.len());
+    let mut end = truncated_fragment_start(window, window.len()).unwrap_or(window.len());
     let run_start = window[..end]
         .char_indices()
         .rev()
@@ -4186,32 +4186,34 @@ fn bounded_input(text: &str) -> BoundedInput {
 /// If the bound cuts through a lexical fragment, discard that fragment rather
 /// than letting compaction promote an unclassified prefix into emitted text.
 fn neutralize_truncated_tail(bounded: &str) -> String {
-    let Some(fragment_start) = truncated_fragment_start(bounded) else {
+    let prefix_limit = MAX_INPUT_BYTES - TRUNCATED_TAIL_MARKER.len();
+    let Some(end) = truncated_fragment_start(bounded, prefix_limit) else {
         return bounded.to_string();
     };
-
-    let prefix_limit = MAX_INPUT_BYTES.saturating_sub(TRUNCATED_TAIL_MARKER.len());
-    let prefix = truncate_utf8_bytes(&bounded[..fragment_start], prefix_limit, "");
-    format!("{prefix}{TRUNCATED_TAIL_MARKER}")
+    format!("{}{TRUNCATED_TAIL_MARKER}", &bounded[..end])
 }
 
-/// Return the beginning of the final fragment when the cut falls inside one.
+/// For a truncated fragment, return the last whole-fragment boundary up to
+/// `limit`. Reserving room for a marker must not split a preceding fragment.
 /// Whitespace inside a quoted value is kept part of that fragment, so a
 /// truncated assignment cannot expose a suffix after its last internal space.
-fn truncated_fragment_start(text: &str) -> Option<usize> {
+fn truncated_fragment_start(text: &str, limit: usize) -> Option<usize> {
+    if text.is_empty() || text.chars().next_back().is_some_and(char::is_whitespace) {
+        return None;
+    }
+
     let mut fragment_start = 0;
     let mut scanner = FragmentScanner::default();
     for (offset, character) in text.char_indices() {
+        let end = offset + character.len_utf8();
+        if end > limit {
+            break;
+        }
         if scanner.step(character) {
-            fragment_start = offset + character.len_utf8();
+            fragment_start = end;
         }
     }
-
-    if text.is_empty() || text.chars().next_back().is_some_and(char::is_whitespace) {
-        None
-    } else {
-        Some(fragment_start)
-    }
+    Some(fragment_start)
 }
 
 /// The fragment rule shared by every cut: whitespace ends a fragment only
