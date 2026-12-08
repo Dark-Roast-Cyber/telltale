@@ -1,10 +1,33 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1) is the current stable release, published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. Unreleased changes on Git `main` (such as the Copilot session-events source) are not in the `v0.8.1` tag. `v0.8.0` is the previous stable, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.2` is prepared stable source only (not tagged or published); [`v0.8.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1) remains the current stable release until it is. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.0` is the previous stable, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.2 — prepared stable (not tagged or published)
+
+### Security
+
+- **A crafted JSON record no longer aborts the scanner or a hook
+  ([GHSA-p6x2-7w79-mwr5](https://github.com/Dark-Roast-Cyber/telltale/security/advisories/GHSA-p6x2-7w79-mwr5)).**
+  Releases 0.7.0-rc.2 through 0.8.1 built `serde_json` with its `raw_value`
+  feature at a version affected by RUSTSEC-2026-0650. One record nested
+  through serde_json's private `RawValue` token made `scan`, `watch` or a
+  `hooks` hook process overflow its stack and abort; a scan stopped before
+  writing any event or state, on every run, until the record was removed.
+  `serde_json` 1.0.157 or later is now required. The record is now an
+  unreadable line like any other: its session file is reported as a source
+  parse error and other session files are read. RUSTSEC-2026-0649, fixed by
+  the same update, is not known to affect Telltale. Embedders on an earlier
+  Telltale can require `serde_json` 1.0.157 or later in their own lockfile.
+- **Redaction at the input bound
+  ([GHSA-whm6-59fm-5q44](https://github.com/Dark-Roast-Cyber/telltale/security/advisories/GHSA-whm6-59fm-5q44)).**
+  When the 4,096-byte input bound cuts through a fragment, room for the
+  `[truncated-tail]` marker is now reserved at a whole-fragment boundary, so
+  the preceding fragment is kept whole or dropped. See the advisory for
+  impact and affected versions.
+
+### Changes since 0.8.1
 
 - Copilot CLI: new source `copilot.session_events` reads version-1
   `session-state/<session-id>/events.jsonl` under `~/.copilot` or an absolute
@@ -43,8 +66,20 @@
   disk I/O). A content-backed file that changes during a scan keeps that
   scan's first complete sample; the next scan samples it again. SQLite still
   samples file metadata on each use. State format is unchanged.
-- Dependencies: `serde_json` now requires 1.0.157 or later, which fixes
-  RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+### Compatibility and operator impact
+
+- **Event 3.0 is unchanged.** Scanner state stays version `1.0`.
+- The first scan after upgrading can report Copilot CLI sessions from
+  `session-state` that earlier versions did not read.
+- Where evidence text changed (the Event 3.0 marker cut and the input-bound
+  redaction), a re-evaluated source can emit an event once more.
+- A session file that made earlier versions abort is now reported as a
+  source parse error: a `scanner_error` event, plus an `operational_alert`
+  when none of a client's sources could be read.
+- Embedders need `serde_json` 1.0.157 or later. Supported embedding APIs and
+  the Rust 1.89 minimum are unchanged. Crates.io publication remains
+  deferred.
 
 ## 0.8.1 — published stable (2026-12-03)
 

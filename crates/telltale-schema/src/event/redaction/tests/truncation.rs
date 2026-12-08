@@ -72,6 +72,46 @@ fn truncated_quoted_assignment_tail_drops_internal_space_suffix() {
 }
 
 #[test]
+fn reserving_the_tail_marker_does_not_emit_a_partial_credential() {
+    let cases = [
+        ("vendor-token", "sk-Ab9", "cdefghijklm", " "),
+        ("access-key", "AKIAAB7", "CDEFGHJKLMNPQ", "\u{a0}"),
+    ];
+    for (case_id, fragment, remainder, separator) in cases {
+        let start = MAX_INPUT_BYTES - "[truncated-tail]".len() - fragment.len();
+        let complete = format!("{fragment}{remainder}{separator}");
+        assert!(start + complete.len() < MAX_INPUT_BYTES);
+        let input = input_with_tail_at(start, &format!("{complete}{}", "z-".repeat(20)));
+
+        for context in [
+            SanitizationContext::Evidence,
+            SanitizationContext::Diagnostic,
+            SanitizationContext::Url,
+            SanitizationContext::Path,
+            SanitizationContext::CommandResult,
+            SanitizationContext::Summary,
+            SanitizationContext::Metadata,
+        ] {
+            for redacted in [
+                PrivacySanitizer::sanitize(context, &input),
+                event3_evidence(context, &input),
+            ] {
+                assert!(
+                    !redacted.contains(fragment),
+                    "{case_id} retained a partial credential in {context:?}"
+                );
+                assert!(redacted.starts_with("safe-prefix"), "{case_id}");
+                assert!(redacted.len() <= output_cap(context), "{case_id}");
+                assert!(
+                    PrivacySanitizer::sanitize(context, &redacted) == redacted,
+                    "{case_id} is not a fixed point in {context:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn credentials_ending_before_or_at_the_input_cap_remain_classified() {
     let credential = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
     for (case_id, input_length) in [
