@@ -1,10 +1,13 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.2` is prepared stable source only (not tagged or published); [`v0.8.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1) remains the current stable release until it is. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.0` is the previous stable, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.3` is prepared stable source only (not tagged or published); [`v0.8.1`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.1) remains the current stable release until it is. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.0` is the previous stable, published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## 0.8.2 — prepared stable (not tagged or published)
+## 0.8.3 — prepared stable (not tagged or published)
+
+0.8.3 replaces `v0.8.2`, which was tagged but never released. It contains
+the changes prepared for 0.8.2 and the serde update below.
 
 ### Security
 
@@ -66,6 +69,8 @@
   disk I/O). A content-backed file that changes during a scan keeps that
   scan's first complete sample; the next scan samples it again. SQLite still
   samples file metadata on each use. State format is unchanged.
+- `serde`, `serde_core` and `serde_derive` are updated to 1.0.230 because
+  crates.io yanked 1.0.229.
 
 ### Compatibility and operator impact
 
