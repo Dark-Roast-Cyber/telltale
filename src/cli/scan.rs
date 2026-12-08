@@ -982,20 +982,8 @@ fn session_store_environment_ignored(
     clients: &[ClientId],
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> bool {
-    if root == Path::new(".") {
-        return false;
-    }
-    let selected = |client| clients.is_empty() || clients.contains(&client);
-    let set = |name| env(name).filter(|value| !value.is_empty());
-    (selected(ClientId::Codex) && set("CODEX_HOME").is_some())
-        || (selected(ClientId::OpenCode)
-            && set("OPENCODE_DB").is_some_and(|value| value != ":memory:"))
-        || telltale_sources::clients::supported_clients()
-            .iter()
-            .filter(|client| selected(client.id))
-            .flat_map(|client| client.sources)
-            .flat_map(|source| source.relocations)
-            .any(|relocation| set(relocation.variable).is_some())
+    root != Path::new(".")
+        && telltale_sources::discovery::environment_configures_sources(clients, env)
 }
 
 /// Whether this scan should emit `scanner_error_threshold_exceeded`.

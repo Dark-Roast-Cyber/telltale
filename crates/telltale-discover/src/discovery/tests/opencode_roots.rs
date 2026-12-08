@@ -1,4 +1,5 @@
 use super::*;
+use telltale_schema::source::Source;
 
 #[test]
 fn discovers_host_style_opencode_sources_from_home_root() {
@@ -119,6 +120,7 @@ fn windows_opencode_home_discovery_keeps_both_stores_and_watch_roots() {
 
 #[test]
 fn opencode_channel_names_and_xdg_controls_are_exact() {
+    let store = &crate::layout::opencode::STORE_FILES;
     for name in [
         "opencode.db",
         "opencode-stable.db",
@@ -126,7 +128,7 @@ fn opencode_channel_names_and_xdg_controls_are_exact() {
         "opencode-test_branch.1.db",
     ] {
         assert!(
-            super::super::opencode_database_name(Path::new(name)),
+            super::super::store_file_name(store, Path::new(name)),
             "{name}"
         );
     }
@@ -141,21 +143,21 @@ fn opencode_channel_names_and_xdg_controls_are_exact() {
         "unrelated.db",
     ] {
         assert!(
-            !super::super::opencode_database_name(Path::new(name)),
+            !super::super::store_file_name(store, Path::new(name)),
             "{name}"
         );
     }
     let home = Path::new("/synthetic/home");
     assert_eq!(
-        super::super::opencode_data_directory(home, None),
+        super::super::store_data_directory(store, home, None),
         home.join(".local/share/opencode")
     );
     assert_eq!(
-        super::super::opencode_data_directory(home, Some(Path::new(""))),
+        super::super::store_data_directory(store, home, Some(Path::new(""))),
         home.join(".local/share/opencode")
     );
     assert_eq!(
-        super::super::opencode_data_directory(home, Some(Path::new("/synthetic/xdg"))),
+        super::super::store_data_directory(store, home, Some(Path::new("/synthetic/xdg"))),
         Path::new("/synthetic/xdg/opencode")
     );
 }
@@ -179,7 +181,7 @@ fn opencode_channel_budget_counts_unmatched_directory_entries() {
             lookup_source("opencode.sqlite").1,
             &mut remaining,
             1,
-            true,
+            Some(&crate::layout::opencode::STORE_FILES),
             &mut Vec::new()
         ),
         Err(super::super::BoundedDiscoveryError::LimitExceeded)
@@ -218,4 +220,44 @@ fn opencode_explicit_root_retains_legacy_default_link_coordinates() {
         ),
         Err(super::super::BoundedDiscoveryError::SymlinkRoot)
     );
+}
+
+#[test]
+fn store_file_watch_selects_exact_store_file_sources_and_ignores_env_for_explicit_roots() {
+    let temp = tempdir().unwrap();
+    let watch = |clients: &[ClientId]| {
+        super::super::store_file_watch(temp.path(), clients, supported_clients()).unwrap()
+    };
+    assert_eq!(watch(&[]).clients, [ClientId::OpenCode]);
+    assert_eq!(
+        watch(&[ClientId::Codex, ClientId::OpenCode]).clients,
+        [ClientId::OpenCode]
+    );
+    let codex = watch(&[ClientId::Codex]);
+    assert_eq!(codex, super::super::StoreFileWatch::default());
+    let all = watch(&[]);
+    assert_eq!(all.override_path, None);
+    assert!(all.data_directories.is_empty());
+
+    let source = |client, source_id: &str| Source {
+        client,
+        kind: SourceKind::Sqlite,
+        source_id: source_id.into(),
+        path: temp.path().join("store.db"),
+    };
+    assert!(super::super::is_store_file_source(&source(
+        ClientId::OpenCode,
+        "opencode.sqlite"
+    )));
+    for (client, source_id) in [
+        (ClientId::Codex, "opencode.sqlite"),
+        (ClientId::OpenCode, "opencode.other"),
+        (ClientId::OpenCode, "OpenCode.sqlite"),
+        (ClientId::OpenClaw, "openclaw.sqlite"),
+    ] {
+        assert!(
+            !super::super::is_store_file_source(&source(client, source_id)),
+            "{client:?} {source_id}"
+        );
+    }
 }

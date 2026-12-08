@@ -105,6 +105,8 @@ fn sources_catalog() -> Value {
     json!({
         "generated_by": "tests/catalog.rs",
         "source_of_truth": "crates/telltale-sources/src/sources/registry.rs",
+        // Discovery policy also lives in crates/telltale-discover/src/layout.rs
+        // (adapter layouts); this note is published output and stays stable.
         "hand_maintained": "path_roots, relocations and source_specific_discovery are written by hand from crates/telltale-discover/src/discovery.rs, not generated; tests/upstream_formats discover cases check the behavior where a case exists.",
         "path_roots": {
             "home": "Explicit --root, else $HOME, else %USERPROFILE%.",

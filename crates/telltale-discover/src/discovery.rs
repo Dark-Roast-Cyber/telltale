@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::clients::{ClientDef, ClientSourceDef, PathRoot, Relocation, SourcePattern};
+use crate::layout::{self, StoreFiles};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
 
@@ -130,11 +131,12 @@ pub fn discover_sources_bounded(
             .iter()
             .filter(|def| def.root != PathRoot::ProjectLocal)
         {
-            if environment_opencode(root, *source_def, registry) {
-                bounded_opencode_paths(
+            if let Some(store) = environment_store(root, *source_def, registry) {
+                bounded_store_paths(
                     root,
                     client,
                     *source_def,
+                    store,
                     &mut remaining,
                     &mut sources,
                     registry,
@@ -149,7 +151,7 @@ pub fn discover_sources_bounded(
                     *source_def,
                     &mut remaining,
                     MAX_DEPTH,
-                    false,
+                    None,
                     &mut sources,
                 )?;
             }
@@ -168,7 +170,7 @@ fn bounded_paths(
     def: ClientSourceDef,
     remaining: &mut usize,
     depth: usize,
-    opencode_channels: bool,
+    channels: Option<&StoreFiles>,
     sources: &mut Vec<Source>,
 ) -> Result<(), BoundedDiscoveryError> {
     let Some(node) = crate::anchored::Node::open(path, anchors)? else {
@@ -180,14 +182,7 @@ fn bounded_paths(
         depth
     };
     bounded_node(
-        &node,
-        path,
-        client,
-        def,
-        remaining,
-        depth,
-        opencode_channels,
-        sources,
+        &node, path, client, def, remaining, depth, channels, sources,
     )
 }
 
@@ -199,7 +194,7 @@ fn bounded_node(
     def: ClientSourceDef,
     remaining: &mut usize,
     depth: usize,
-    opencode_channels: bool,
+    channels: Option<&StoreFiles>,
     sources: &mut Vec<Source>,
 ) -> Result<(), BoundedDiscoveryError> {
     use crate::anchored::Kind;
@@ -208,15 +203,20 @@ fn bounded_node(
     }
     *remaining -= 1;
     if node.kind == Kind::Link {
-        if opencode_channels && path.file_name().is_some_and(|name| name == "opencode.db") {
+        if let Some(store) = channels
+            && path
+                .file_name()
+                .is_some_and(|name| name == store.default_file)
+        {
             return Err(BoundedDiscoveryError::SymlinkRoot);
         }
         return Ok(());
     }
     if node.kind == Kind::File {
-        let matched = if opencode_channels {
-            path.file_name().is_some_and(|name| name != "opencode.db")
-                && opencode_database_name(path)
+        let matched = if let Some(store) = channels {
+            path.file_name()
+                .is_some_and(|name| name != store.default_file)
+                && store_file_name(store, path)
         } else {
             match def.pattern {
                 SourcePattern::Extension(ext) => path.extension().is_some_and(|v| v == ext),
@@ -261,7 +261,7 @@ fn bounded_node(
                 def,
                 remaining,
                 depth - 1,
-                opencode_channels,
+                channels,
                 sources,
             )?;
         }
@@ -457,9 +457,9 @@ fn source_watch_roots(
         .collect();
     }
 
-    if environment_opencode(root, source_def, registry) {
-        let mut directories = opencode_data_directories_for_source(root, source_def, registry);
-        if let Ok(Some(path)) = opencode_database_override(root, registry)
+    if let Some(store) = environment_store(root, source_def, registry) {
+        let mut directories = store_data_directories(root, source_def, registry);
+        if let Ok(Some(path)) = store_file_override(root, registry, store)
             && let Some(parent) = path.parent()
         {
             directories.push(parent.to_path_buf());
@@ -469,7 +469,7 @@ fn source_watch_roots(
             .into_iter()
             .filter(|directory| {
                 let mut remaining = usize::MAX;
-                inspect_opencode_path(directory, &anchors, &mut remaining, true) == Ok(true)
+                inspect_path(directory, &anchors, &mut remaining, true) == Ok(true)
             })
             .collect();
     }
@@ -503,18 +503,18 @@ fn discover_source(
     mode: DiscoveryMode,
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
-    if environment_opencode(root, source_def, registry) {
+    if let Some(store) = environment_store(root, source_def, registry) {
         let mut sources = Vec::new();
         let anchors = trust_anchors(root);
-        for directory in opencode_data_directories_for_source(root, source_def, registry) {
+        for directory in store_data_directories(root, source_def, registry) {
             let mut remaining = usize::MAX;
-            match inspect_opencode_path(&directory, &anchors, &mut remaining, true) {
+            match inspect_path(&directory, &anchors, &mut remaining, true) {
                 Ok(true) => {}
                 Err(_) if mode.is_checked() => return Err(context.traversal_error()),
                 _ => continue,
             }
             // Preserve the default's source coordinate without following a linked target.
-            let default = directory.join("opencode.db");
+            let default = directory.join(store.default_file);
             match fs::symlink_metadata(&default) {
                 Ok(metadata) if metadata.is_file() => {
                     sources.push(new_source(client, source_def, default))
@@ -529,15 +529,16 @@ fn discover_source(
                     .filter(|entry| entry.file_type().is_file())
                     .map(|entry| entry.into_path())
                     .filter(|path| {
-                        path.file_name().is_some_and(|name| name != "opencode.db")
-                            && opencode_database_name(path)
+                        path.file_name()
+                            .is_some_and(|name| name != store.default_file)
+                            && store_file_name(store, path)
                     })
                     .map(|path| new_source(client, source_def, path)),
             );
         }
-        match opencode_database_override(root, registry) {
+        match store_file_override(root, registry, store) {
             Ok(Some(path)) if path.is_file() => {
-                add_opencode_override(&mut sources, client, source_def, path)
+                add_store_override(&mut sources, client, source_def, path)
             }
             Err(_) if mode.is_checked() => return Err(context.traversal_error()),
             _ => {}
@@ -735,14 +736,15 @@ pub fn source_search_root(
 }
 
 pub fn is_fixture_root(root: &Path, registry: &[ClientDef]) -> bool {
-    // OpenCode's fixture layout is also its real data-home layout. It cannot
-    // identify synthetic data by itself; single-client fixtures can opt in with
-    // an explicit marker. Other flattened fixture paths differ from host paths.
+    // A store-file source's fixture layout is also its real data-home layout.
+    // It cannot identify synthetic data by itself; single-client fixtures can
+    // opt in with an explicit marker. Other flattened fixture paths differ
+    // from host paths.
     root.join(".telltale-fixtures").is_file()
         || registry
             .iter()
             .flat_map(|client| client.sources.iter())
-            .filter(|source_def| source_def.id != "opencode.sqlite")
+            .filter(|source_def| layout::store_files(source_def).is_none())
             .any(|source_def| source_def.fixture_path(root).exists())
 }
 
@@ -754,7 +756,7 @@ fn source_search_roots(
     if is_fixture_root(root, registry) {
         return vec![source_search_root(root, source_def, registry)];
     }
-    if source_def.id != "opencode.sqlite" {
+    let Some(store) = layout::store_files(&source_def) else {
         let default = source_search_root(root, source_def, registry);
         if root != Path::new(".") {
             return vec![default];
@@ -763,7 +765,7 @@ fn source_search_roots(
         return relocated_search_roots(default, source_def.relocations, &home, |name| {
             env::var_os(name)
         });
-    }
+    };
     let platform = current_host_platform();
     let mut context = if root == Path::new(".") {
         environment_root_context(platform, root)
@@ -771,7 +773,7 @@ fn source_search_roots(
         rooted_path_context(platform, root)
     };
     let xdg_data_home = if root == Path::new(".") {
-        env::var_os("XDG_DATA_HOME")
+        env::var_os(store.data_home_variable)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     } else {
@@ -781,13 +783,20 @@ fn source_search_roots(
         context.data_home = Some(
             xdg_data_home
                 .clone()
-                .unwrap_or_else(|| context.home.join(".local/share")),
+                .unwrap_or_else(|| context.home.join(store.data_home_default)),
         );
     }
-    let mut roots = opencode_search_roots(&context, platform, source_def, xdg_data_home.as_deref());
+    let mut roots = store_search_roots(
+        &context,
+        platform,
+        source_def,
+        store,
+        xdg_data_home.as_deref(),
+    );
     if root == Path::new(".") {
         roots.push(
-            opencode_data_directory(&context.home, xdg_data_home.as_deref()).join("opencode.db"),
+            store_data_directory(store, &context.home, xdg_data_home.as_deref())
+                .join(store.default_file),
         );
     }
     // Also accept an explicit data-home root without classifying it as fixtures.
@@ -799,18 +808,28 @@ fn source_search_roots(
     roots
 }
 
-fn environment_opencode(root: &Path, source_def: ClientSourceDef, registry: &[ClientDef]) -> bool {
-    root == Path::new(".") && source_def.id == "opencode.sqlite" && !is_fixture_root(root, registry)
+/// The store-file layout environment-resolved discovery applies to this
+/// source, if any.
+fn environment_store(
+    root: &Path,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> Option<&'static StoreFiles> {
+    if root != Path::new(".") {
+        return None;
+    }
+    layout::store_files(&source_def).filter(|_| !is_fixture_root(root, registry))
 }
 
-fn opencode_data_directory(home: &Path, xdg: Option<&Path>) -> PathBuf {
-    xdg.filter(|path| !path.as_os_str().is_empty())
+fn store_data_directory(store: &StoreFiles, home: &Path, data_home: Option<&Path>) -> PathBuf {
+    data_home
+        .filter(|path| !path.as_os_str().is_empty())
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| home.join(".local/share"))
-        .join("opencode")
+        .unwrap_or_else(|| home.join(store.data_home_default))
+        .join(store.directory)
 }
 
-fn opencode_data_directories_for_source(
+fn store_data_directories(
     root: &Path,
     def: ClientSourceDef,
     registry: &[ClientDef],
@@ -832,18 +851,19 @@ pub fn opencode_data_directories(root: &Path, registry: &[ClientDef]) -> Vec<Pat
         .iter()
         .filter(|client| client.id == ClientId::OpenCode)
         .flat_map(|client| client.sources)
-        .flat_map(|def| opencode_data_directories_for_source(root, *def, registry))
+        .flat_map(|def| store_data_directories(root, *def, registry))
         .collect()
 }
 
-fn opencode_database_name(path: &Path) -> bool {
+/// Whether `path` names the default store or a channel store.
+fn store_file_name(store: &StoreFiles, path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    name == "opencode.db"
+    name == store.default_file
         || name
-            .strip_prefix("opencode-")
-            .and_then(|name| name.strip_suffix(".db"))
+            .strip_prefix(store.channel_prefix)
+            .and_then(|name| name.strip_suffix(store.channel_suffix))
             .is_some_and(|channel| {
                 !channel.is_empty()
                     && channel
@@ -852,25 +872,26 @@ fn opencode_database_name(path: &Path) -> bool {
             })
 }
 
-fn resolved_opencode_override(
+fn resolved_store_override(
     root: &Path,
     registry: &[ClientDef],
+    store: &StoreFiles,
 ) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
     if root != Path::new(".") || is_fixture_root(root, registry) {
         return Ok(None);
     }
-    let Some(value) =
-        env::var_os("OPENCODE_DB").filter(|value| !value.is_empty() && value != ":memory:")
+    let Some(value) = env::var_os(store.override_variable)
+        .filter(|value| names_value(value, store.override_unset_values))
     else {
         return Ok(None);
     };
     let context = environment_root_context(current_host_platform(), root);
-    let xdg = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-    let path = opencode_data_directory(&context.home, xdg.as_deref()).join(value);
-    normalized_opencode_path(&path).map(Some)
+    let data_home = env::var_os(store.data_home_variable).map(PathBuf::from);
+    let path = store_data_directory(store, &context.home, data_home.as_deref()).join(value);
+    normalized_store_path(&path).map(Some)
 }
 
-fn normalized_opencode_path(path: &Path) -> Result<PathBuf, BoundedDiscoveryError> {
+fn normalized_store_path(path: &Path) -> Result<PathBuf, BoundedDiscoveryError> {
     let absolute = std::path::absolute(path).map_err(BoundedDiscoveryError::from_io)?;
     // Node path.resolve normalizes '..' lexically, without following links or expanding '~'.
     let mut resolved = PathBuf::new();
@@ -886,7 +907,7 @@ fn normalized_opencode_path(path: &Path) -> Result<PathBuf, BoundedDiscoveryErro
     Ok(resolved)
 }
 
-fn add_opencode_override(
+fn add_store_override(
     sources: &mut Vec<Source>,
     client: ClientId,
     def: ClientSourceDef,
@@ -895,13 +916,13 @@ fn add_opencode_override(
     // Retain the old default/channel coordinate when the override is its lexical alias.
     if !sources
         .iter()
-        .any(|source| normalized_opencode_path(&source.path).is_ok_and(|existing| existing == path))
+        .any(|source| normalized_store_path(&source.path).is_ok_and(|existing| existing == path))
     {
         sources.push(new_source(client, def, path));
     }
 }
 
-fn inspect_opencode_path(
+fn inspect_path(
     path: &Path,
     anchors: &[PathBuf],
     remaining: &mut usize,
@@ -938,12 +959,110 @@ pub fn opencode_database_override(
     root: &Path,
     registry: &[ClientDef],
 ) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
-    let path = resolved_opencode_override(root, registry)?;
+    store_file_override(root, registry, &layout::opencode::STORE_FILES)
+}
+
+fn store_file_override(
+    root: &Path,
+    registry: &[ClientDef],
+    store: &StoreFiles,
+) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
+    let path = resolved_store_override(root, registry, store)?;
     if let Some(path) = &path {
         let mut remaining = usize::MAX;
-        inspect_opencode_path(path, &trust_anchors(root), &mut remaining, false)?;
+        inspect_path(path, &trust_anchors(root), &mut remaining, false)?;
     }
     Ok(path)
+}
+
+/// The store-file policy watch applies for the selected clients (every client
+/// when `clients` is empty).
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
+pub struct StoreFileWatch {
+    /// Selected clients with a store-file source. Watch admits their stores
+    /// as direct children and never watches these clients' roots recursively.
+    pub clients: Vec<ClientId>,
+    /// The environment-configured store file of a selected client, as
+    /// [`opencode_database_override`] resolves it.
+    pub override_path: Option<PathBuf>,
+    /// The fixed store directories, excluding an override's parent; computed
+    /// only when an override is set.
+    pub data_directories: Vec<PathBuf>,
+}
+
+/// A selected client's store-file override failed its path checks.
+#[derive(Debug)]
+pub struct InvalidStoreOverride {
+    pub label: &'static str,
+    pub error: BoundedDiscoveryError,
+}
+
+impl fmt::Display for InvalidStoreOverride {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid {} override", self.label)
+    }
+}
+
+impl std::error::Error for InvalidStoreOverride {}
+
+fn selected_store_sources<'a>(
+    clients: &'a [ClientId],
+    registry: &'a [ClientDef],
+) -> impl Iterator<Item = (ClientId, ClientSourceDef, &'static StoreFiles)> + 'a {
+    registry
+        .iter()
+        .filter(move |client| clients.is_empty() || clients.contains(&client.id))
+        .flat_map(|client| client.sources.iter().map(move |def| (client.id, *def)))
+        .filter_map(|(client, def)| layout::store_files(&def).map(|store| (client, def, store)))
+}
+
+/// The environment-configured store file of the selected clients, checked as
+/// [`opencode_database_override`] checks it.
+pub fn store_file_override_for_clients(
+    root: &Path,
+    clients: &[ClientId],
+    registry: &[ClientDef],
+) -> Result<Option<PathBuf>, InvalidStoreOverride> {
+    for (_, _, store) in selected_store_sources(clients, registry) {
+        if let Some(path) =
+            store_file_override(root, registry, store).map_err(|error| InvalidStoreOverride {
+                label: store.label,
+                error,
+            })?
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+pub fn store_file_watch(
+    root: &Path,
+    clients: &[ClientId],
+    registry: &[ClientDef],
+) -> Result<StoreFileWatch, InvalidStoreOverride> {
+    let mut store_clients = selected_store_sources(clients, registry)
+        .map(|(client, _, _)| client)
+        .collect::<Vec<_>>();
+    store_clients.dedup();
+    let override_path = store_file_override_for_clients(root, clients, registry)?;
+    let data_directories = if override_path.is_some() {
+        selected_store_sources(clients, registry)
+            .flat_map(|(_, def, _)| store_data_directories(root, def, registry))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(StoreFileWatch {
+        clients: store_clients,
+        override_path,
+        data_directories,
+    })
+}
+
+/// Whether `source` is exactly a native source with a store-file layout.
+pub fn is_store_file_source(source: &Source) -> bool {
+    layout::is_store_file_source(source.client, &source.source_id)
 }
 
 /// Check an SQLite store and its journal sidecars (`-wal`, `-shm`,
@@ -957,14 +1076,14 @@ pub fn opencode_database_override(
 pub fn check_sqlite_store(root: &Path, path: &Path) -> Result<bool, BoundedDiscoveryError> {
     let anchors = trust_anchors(root);
     let mut remaining = usize::MAX;
-    if !inspect_opencode_path(path, &anchors, &mut remaining, false)? {
+    if !inspect_path(path, &anchors, &mut remaining, false)? {
         return Ok(false);
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_owned();
         sidecar.push(suffix);
         let mut remaining = usize::MAX;
-        inspect_opencode_path(Path::new(&sidecar), &anchors, &mut remaining, false)?;
+        inspect_path(Path::new(&sidecar), &anchors, &mut remaining, false)?;
     }
     Ok(true)
 }
@@ -1012,16 +1131,17 @@ pub fn open_resolved_file(path: &Path) -> Result<Option<fs::File>, BoundedDiscov
     crate::anchored::open_file(path, &[])
 }
 
-fn bounded_opencode_paths(
+fn bounded_store_paths(
     root: &Path,
     client: ClientId,
     def: ClientSourceDef,
+    store: &StoreFiles,
     remaining: &mut usize,
     sources: &mut Vec<Source>,
     registry: &[ClientDef],
 ) -> Result<(), BoundedDiscoveryError> {
     let anchors = trust_anchors(root);
-    for directory in opencode_data_directories_for_source(root, def, registry) {
+    for directory in store_data_directories(root, def, registry) {
         let Some(node) = crate::anchored::Node::open(&directory, &anchors)? else {
             continue;
         };
@@ -1029,8 +1149,8 @@ fn bounded_opencode_paths(
             return Err(BoundedDiscoveryError::Traversal);
         }
         // Preserve the default's exact spelling, including native Windows case aliases.
-        let default = directory.join("opencode.db");
-        if let Some(default_node) = node.child(std::ffi::OsStr::new("opencode.db"))? {
+        let default = directory.join(store.default_file);
+        if let Some(default_node) = node.child(std::ffi::OsStr::new(store.default_file))? {
             if default_node.kind == crate::anchored::Kind::Link {
                 return Err(BoundedDiscoveryError::SymlinkRoot);
             }
@@ -1044,13 +1164,22 @@ fn bounded_opencode_paths(
                 def,
                 remaining,
                 0,
-                false,
+                None,
                 sources,
             )?;
         }
-        bounded_node(&node, &directory, client, def, remaining, 1, true, sources)?;
+        bounded_node(
+            &node,
+            &directory,
+            client,
+            def,
+            remaining,
+            1,
+            Some(store),
+            sources,
+        )?;
     }
-    if let Some(path) = resolved_opencode_override(root, registry)?
+    if let Some(path) = resolved_store_override(root, registry, store)?
         && let Some(node) = crate::anchored::Node::open(&path, &anchors)?
     {
         if node.kind != crate::anchored::Kind::File {
@@ -1060,9 +1189,45 @@ fn bounded_opencode_paths(
             return Err(BoundedDiscoveryError::LimitExceeded);
         }
         *remaining -= 1;
-        add_opencode_override(sources, client, def, path);
+        add_store_override(sources, client, def, path);
     }
     Ok(())
+}
+
+/// Whether `env` sets a variable that only environment-resolved discovery
+/// (root `.`) reads for a source of a selected client (every client when
+/// `clients` is empty): a relocation, the variable that replaces the source's
+/// root, or a store-file override. A value discovery treats as unset does not
+/// count; no other value is inspected.
+pub fn environment_configures_sources(
+    registry: &[ClientDef],
+    clients: &[ClientId],
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    let set =
+        |name: &str, unset: &[&str]| env(name).is_some_and(|value| names_value(&value, unset));
+    registry
+        .iter()
+        .filter(|client| clients.is_empty() || clients.contains(&client.id))
+        .flat_map(|client| client.sources)
+        .any(|source| {
+            source
+                .relocations
+                .iter()
+                .any(|relocation| set(relocation.variable, &[]))
+                || layout::home_replacement(source.root).is_some_and(|home| set(home.variable, &[]))
+                || layout::store_files(source)
+                    .is_some_and(|store| set(store.override_variable, store.override_unset_values))
+        })
+}
+
+/// A variable value names something: it is neither empty nor one of the
+/// values the harness treats as unset.
+fn names_value(value: &std::ffi::OsStr, unset: &[&str]) -> bool {
+    !value.is_empty()
+        && !unset
+            .iter()
+            .any(|unset| value == std::ffi::OsStr::new(unset))
 }
 
 /// The default search root plus one root per set relocation variable, in
@@ -1122,10 +1287,11 @@ fn relocation_directory(
     path.is_absolute().then_some(path)
 }
 
-fn opencode_search_roots(
+fn store_search_roots(
     context: &RootResolutionContext,
     platform: HostPlatform,
     source_def: ClientSourceDef,
+    store: &StoreFiles,
     xdg_data_home: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut roots = vec![
@@ -1138,7 +1304,7 @@ fn opencode_search_roots(
         roots.push(
             context
                 .home
-                .join(".local/share")
+                .join(store.data_home_default)
                 .join(source_def.relative_path),
         );
     }
@@ -1157,7 +1323,11 @@ enum HostPlatform {
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct RootResolutionContext {
     home: PathBuf,
-    codex_home: Option<PathBuf>,
+    /// The value of each set root replacement variable, as given, by the
+    /// root it replaces (see `layout::home_replacement`). Only
+    /// environment-resolved discovery reads them, so an explicit root has
+    /// none and each replaceable root is `<root>/<home_relative>`.
+    replaced_roots: Vec<(PathRoot, PathBuf)>,
     data_home: Option<PathBuf>,
 }
 
@@ -1240,12 +1410,19 @@ fn discover_matching_paths(
 }
 
 fn resolve_path_root_from_context(context: &RootResolutionContext, path_root: PathRoot) -> PathBuf {
+    if let Some(replacement) = layout::home_replacement(path_root) {
+        return context
+            .replaced_roots
+            .iter()
+            .find(|(replaced, _)| *replaced == path_root)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| context.home.join(replacement.home_relative));
+    }
     match path_root {
         PathRoot::Home => context.home.clone(),
-        PathRoot::CodexHome => context
-            .codex_home
-            .clone()
-            .unwrap_or_else(|| context.home.join(".codex")),
+        // A replaceable root resolves only through its layout, never as
+        // another root.
+        PathRoot::CodexHome => unreachable!("{path_root:?} has a home replacement layout"),
         PathRoot::DataHome => context
             .data_home
             .clone()
@@ -1272,10 +1449,16 @@ fn environment_root_context(platform: HostPlatform, fallback_root: &Path) -> Roo
 
     RootResolutionContext {
         home: home.clone(),
-        // Codex treats an empty CODEX_HOME as unset.
-        codex_home: env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from),
+        // An empty replacement value is unset; any other is used as given,
+        // even when relative.
+        replaced_roots: layout::HOME_REPLACEMENTS
+            .iter()
+            .filter_map(|(root, replacement)| {
+                env::var_os(replacement.variable)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| (*root, PathBuf::from(value)))
+            })
+            .collect(),
         data_home: env_data_home(platform, &home),
     }
 }
@@ -1284,7 +1467,7 @@ fn rooted_path_context(platform: HostPlatform, root: &Path) -> RootResolutionCon
     let home = root.to_path_buf();
     RootResolutionContext {
         home: home.clone(),
-        codex_home: Some(home.join(".codex")),
+        replaced_roots: Vec::new(),
         data_home: Some(default_data_home(platform, &home)),
     }
 }
