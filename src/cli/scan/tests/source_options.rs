@@ -1,24 +1,25 @@
 use super::*;
 
-use telltale_sources::acquisition::{OpenCodeSqliteReadOptions, SourceRead, resume_descriptor};
+use telltale_sources::acquisition::{OpenCodeSqliteReadOptions, resume_descriptor};
 
 const PART: &str = "part";
 const SESSION_MESSAGE: &str = "session_message";
 
-/// The read a scan selects for `source`; `None` for a non-resumable source.
+/// The read controls a scan selects for `source`; `None` for a
+/// non-resumable source.
 fn scan_read(
     source: &Source,
     state: &ScanState,
     backfill: bool,
     dry_run: bool,
-) -> Option<SourceRead> {
+) -> Option<OpenCodeSqliteReadOptions> {
     resume_descriptor(source).map(|descriptor| {
-        resumable_read_for_scan_source(descriptor, source, state, backfill, dry_run)
+        resumable_read_for_scan_source(descriptor, source, state, backfill, dry_run).options()
     })
 }
 
-fn read(options: OpenCodeSqliteReadOptions) -> Option<SourceRead> {
-    Some(options.into())
+fn read(options: OpenCodeSqliteReadOptions) -> Option<OpenCodeSqliteReadOptions> {
+    Some(options)
 }
 
 #[test]

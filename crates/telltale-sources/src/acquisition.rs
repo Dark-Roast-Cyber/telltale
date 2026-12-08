@@ -359,9 +359,12 @@ pub struct ResumePosition {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct SourceRead(pub(crate) OpenCodeSqliteReadOptions);
 
-impl From<OpenCodeSqliteReadOptions> for SourceRead {
-    fn from(options: OpenCodeSqliteReadOptions) -> Self {
-        Self(options)
+impl SourceRead {
+    /// The controls this read carries, for inspection only; a read is built
+    /// by its adapter's [`ResumeDescriptor`].
+    #[doc(hidden)]
+    pub fn options(self) -> OpenCodeSqliteReadOptions {
+        self.0
     }
 }
 
