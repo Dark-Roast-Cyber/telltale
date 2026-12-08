@@ -2,6 +2,7 @@ use super::super::*;
 use crate::baseline::{BaselineKey, BaselineSummary};
 use crate::sink::{EventSink, LocalJsonlSink};
 use std::fs;
+use telltale_schema::clients::SourceKind;
 
 fn blocked_failure(sink: &str, status: u16) -> SinkFailure {
     SinkFailure {

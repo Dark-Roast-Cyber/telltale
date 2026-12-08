@@ -9,6 +9,8 @@ pub mod catalog;
 pub mod clients;
 pub mod discovery;
 pub mod inventory;
+#[doc(hidden)]
+pub mod layout;
 pub mod projects;
 pub mod record;
 

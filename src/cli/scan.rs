@@ -38,15 +38,10 @@ use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, Sta
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::PolicyMatchAccounting;
 use telltale_detect::v2::activity::BaselineReplacement;
-use telltale_schema::clients::{ClientId, SourceKind};
+use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::OpenCodeSqliteReadOptions;
-
-const OPENCODE_SQLITE_PART_TABLE: &str = "part";
-/// OpenCode v2 progress uses its own cursor key, so a legacy part watermark
-/// never resumes, regress-checks or skips `session_message` history.
-const OPENCODE_SQLITE_SESSION_MESSAGE_TABLE: &str = "session_message";
+use telltale_sources::acquisition::{ResumeDescriptor, ResumePosition, SourceRead};
 
 mod admission;
 mod canonical;
@@ -506,10 +501,10 @@ fn run_scan_with_recorder(
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
             config.backfill,
-            state.sqlite_ingestion_cursor_time_updated(
-                source,
-                OPENCODE_SQLITE_SESSION_MESSAGE_TABLE,
-            ),
+            result
+                .progress
+                .stream()
+                .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream)),
         ) {
             Some((table, last_time_updated, true)) => state.observe_sqlite_ingestion_drain(
                 source,
@@ -982,20 +977,8 @@ fn session_store_environment_ignored(
     clients: &[ClientId],
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> bool {
-    if root == Path::new(".") {
-        return false;
-    }
-    let selected = |client| clients.is_empty() || clients.contains(&client);
-    let set = |name| env(name).filter(|value| !value.is_empty());
-    (selected(ClientId::Codex) && set("CODEX_HOME").is_some())
-        || (selected(ClientId::OpenCode)
-            && set("OPENCODE_DB").is_some_and(|value| value != ":memory:"))
-        || telltale_sources::clients::supported_clients()
-            .iter()
-            .filter(|client| selected(client.id))
-            .flat_map(|client| client.sources)
-            .flat_map(|source| source.relocations)
-            .any(|relocation| set(relocation.variable).is_some())
+    root != Path::new(".")
+        && telltale_sources::discovery::environment_configures_sources(clients, env)
 }
 
 /// Whether this scan should emit `scanner_error_threshold_exceeded`.
@@ -1621,13 +1604,7 @@ fn source_processing_accounting(
             }
             None => {}
         }
-        if matches!(
-            result.progress,
-            telltale_sources::acquisition::AcquisitionProgress::OpenCodeSessionMessages {
-                window_complete: false,
-                ..
-            }
-        ) {
+        if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
         for (source_id, unit) in &result.quarantined {
@@ -1721,41 +1698,34 @@ fn source_processing_accounting(
     Ok(accounting)
 }
 
-fn opencode_read_options_for_scan_source(
+/// The read resuming a resumable source's stored cursors. Each stream's
+/// cursor applies only to that stream; a missing one means a bootstrap read
+/// of it. Backfill and dry run read the bounded bootstrap selection.
+fn resumable_read_for_scan_source(
+    descriptor: &ResumeDescriptor,
     source: &Source,
     state: &ScanState,
     backfill: bool,
     dry_run: bool,
-) -> OpenCodeSqliteReadOptions {
-    let mut options = OpenCodeSqliteReadOptions::default();
-    if backfill || dry_run || !is_opencode_sqlite_source(source) {
-        return options;
+) -> SourceRead {
+    if backfill || dry_run {
+        return descriptor.bootstrap();
     }
-
-    if let Some(last_seen) =
-        state.sqlite_ingestion_cursor_time_updated(source, OPENCODE_SQLITE_PART_TABLE)
-    {
-        options = OpenCodeSqliteReadOptions::resume_after(last_seen);
-    }
-    // The store's schema is selected in the read snapshot; each cursor applies
-    // only to its own schema, and a missing one means a bootstrap read.
-    if let Some(last_seen) =
-        state.sqlite_ingestion_cursor_time_updated(source, OPENCODE_SQLITE_SESSION_MESSAGE_TABLE)
-    {
-        options = options.resume_session_messages_after(last_seen);
-        if let Some(cut) =
-            state.sqlite_ingestion_continue_after(source, OPENCODE_SQLITE_SESSION_MESSAGE_TABLE)
-        {
-            options = options.continue_session_messages_after(cut);
-        }
-    }
-    options
-}
-
-fn is_opencode_sqlite_source(source: &Source) -> bool {
-    source.client == ClientId::OpenCode
-        && source.kind == SourceKind::Sqlite
-        && source.source_id == "opencode.sqlite"
+    let positions = descriptor
+        .streams()
+        .iter()
+        .filter_map(|&stream| {
+            let checkpoint = state.sqlite_ingestion_cursor_time_updated(source, stream)?;
+            let continue_after = state.sqlite_ingestion_continue_after(source, stream);
+            Some(ResumePosition {
+                stream,
+                checkpoint,
+                draining: continue_after.is_some(),
+                continue_after,
+            })
+        })
+        .collect::<Vec<_>>();
+    descriptor.resume(&positions)
 }
 
 #[derive(Debug)]

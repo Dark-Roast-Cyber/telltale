@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde_json::Value;
+use telltale_schema::clients::{ClientId, NativeSource};
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
@@ -1004,14 +1005,22 @@ fn common_builder(
     correlation: Option<CorrelationIds>,
     child_ordinal: usize,
 ) -> Result<ObservationBuilder, CodexCanonicalError> {
+    // The router reads only Codex's own sources, so the record's acquired
+    // source ID is always one of them.
+    let identity = NativeSource::lookup(ClientId::Codex, &record.adapter_id).ok_or(
+        CodexCanonicalError::Mapping {
+            code: "unsupported_source_identity",
+            detail: "record source is not a Codex native source",
+        },
+    )?;
     let mut source_provenance = SourceProvenance::new(
         if record.external_import {
             IngestionMode::Import
         } else {
             IngestionMode::SessionStore
         },
-        "codex",
-        &record.adapter_id,
+        identity.adapter_type(),
+        identity.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);

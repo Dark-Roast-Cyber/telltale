@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use telltale_rules::process_chain::CompiledProcessChainRules;
-use telltale_schema::clients::ClientId;
+use telltale_schema::clients::{ClientId, NativeSource};
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityId, CorrelationId, CorrelationOrigin,
     MAX_CANONICAL_RETAINED_BYTES, ObservationBody, SourceScale,
@@ -380,23 +380,14 @@ fn evaluate_source_inner(
     if input.observations.len() > bounds.observations {
         return Err(ProcessingError::Bounds);
     }
-    let adapter_type = match (input.client, input.source_id) {
-        (ClientId::Claude, "claude.projects") => "claude_code",
-        (
-            ClientId::Codex,
-            "codex.sessions" | "codex.archived_sessions" | "codex.headless_sessions",
-        ) => "codex",
-        (ClientId::OpenCode, "opencode.sqlite") => "opencode",
-        (ClientId::OpenClaw, "openclaw.agents" | "openclaw.sqlite") => "openclaw",
-        (ClientId::Qwen, "qwen.projects") => "qwen",
-        (ClientId::Pi, "pi.sessions") => "pi",
-        (ClientId::Copilot, "copilot.process_log" | "copilot.session_events") => "copilot",
+    let adapter_type = match NativeSource::lookup(input.client, input.source_id) {
+        Some(source) => source.adapter_type(),
         // A client's hook journal: host-fed, never discovered.
         #[cfg(feature = "hook-journal")]
-        (client, source_id) if client.owns_hook_journal(source_id) => {
+        None if input.client.owns_hook_journal(input.source_id) => {
             ClientId::HOOK_JOURNAL_ADAPTER_TYPE
         }
-        _ => return Err(ProcessingError::InvalidSource),
+        None => return Err(ProcessingError::InvalidSource),
     };
     if let Some(instance) = input.source_instance {
         RetentionBudget::validate_text(instance.value())?;

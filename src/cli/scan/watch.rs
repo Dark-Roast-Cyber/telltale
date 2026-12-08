@@ -247,22 +247,18 @@ pub(crate) fn validate_watch_roots(
     if watch_roots.is_empty() {
         return Err("no existing Telltale session-store roots found".into());
     }
-    let include_opencode = execution.clients.is_empty()
-        || execution
-            .clients
-            .contains(&telltale_schema::clients::ClientId::OpenCode);
-    let sqlite_override = if include_opencode {
-        telltale_sources::discovery::opencode_database_override(execution.root)
-            .map_err(|_| "invalid OpenCode database override")?
-            .map(|path| normalized_path(&path))
-            .transpose()?
-    } else {
-        None
-    };
+    let store_files =
+        telltale_sources::discovery::store_file_watch(execution.root, execution.clients)
+            .map_err(|error| error.to_string())?;
+    let sqlite_override = store_files
+        .override_path
+        .as_deref()
+        .map(normalized_path)
+        .transpose()?;
     let other_clients = telltale_sources::clients::supported_clients()
         .iter()
         .filter(|client| {
-            client.id != telltale_schema::clients::ClientId::OpenCode
+            !store_files.clients.contains(&client.id)
                 && (execution.clients.is_empty() || execution.clients.contains(&client.id))
         })
         .map(|client| client.id)
@@ -288,14 +284,11 @@ pub(crate) fn validate_watch_roots(
         .filter(|path| !recursive_roots.contains(path))
         .cloned()
         .collect();
-    let data_directories = if sqlite_override.is_some() {
-        telltale_sources::discovery::opencode_data_directories(execution.root)
-            .iter()
-            .map(|path| normalized_path(path))
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        Vec::new()
-    };
+    let data_directories = store_files
+        .data_directories
+        .iter()
+        .map(|path| normalized_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
     let exclusive_parent = sqlite_override
         .as_ref()
         .and_then(|path| path.parent())
@@ -521,8 +514,11 @@ pub(crate) fn run_watch(
             WatchScanAction::Full => ScanTargets::Full,
         };
         if inbox.filter.sqlite_override.is_some() {
-            telltale_sources::discovery::opencode_database_override(config.execution.root)
-                .map_err(|_| "invalid OpenCode database override")?;
+            telltale_sources::discovery::store_file_override_for_clients(
+                config.execution.root,
+                config.execution.clients,
+            )
+            .map_err(|error| error.to_string())?;
         }
         // Capture before acquisition, never after: a later writer commit must
         // remain a change even if it arrives while this scan is finishing.

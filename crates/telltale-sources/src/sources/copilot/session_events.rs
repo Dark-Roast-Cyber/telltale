@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
@@ -22,7 +23,7 @@ use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, with_source_arguments, with_source_result,
 };
 
-use super::{SESSION_EVENTS_ID, tools::TOOLS};
+use super::tools::TOOLS;
 
 #[cfg(test)]
 mod tests;
@@ -347,8 +348,8 @@ impl Unit<'_> {
     ) -> Result<ObservationBuilder, ObservationError> {
         let source = SourceProvenance::new(
             IngestionMode::SessionStore,
-            "copilot",
-            SESSION_EVENTS_ID,
+            NativeSource::COPILOT_SESSION_EVENTS.adapter_type(),
+            NativeSource::COPILOT_SESSION_EVENTS.source_id(),
             Fidelity::PartialStructured,
         )?
         .with_source_sequence(self.sequence)

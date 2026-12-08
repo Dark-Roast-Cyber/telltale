@@ -679,12 +679,16 @@ fn validate_state_families(value: &Value) -> Result<(), Box<dyn std::error::Erro
                     .as_i64()
                     .zip(value["last_time_updated"].as_i64())
                     .is_some_and(|(cut, checkpoint)| cut <= checkpoint);
-                if !valid
-                    || value["draining"] != true
-                    || value["client"] != "opencode"
-                    || value["source_id"] != "opencode.sqlite"
-                    || value["table"] != "session_message"
-                {
+                // Only a resumable source's windowed stream continues after a cut.
+                let windowed =
+                    telltale_sources::acquisition::RESUMABLE_SOURCES
+                        .iter()
+                        .any(|source| {
+                            value["client"] == source.client().as_str()
+                                && value["source_id"] == source.source_id()
+                                && value["table"] == source.windowed_stream()
+                        });
+                if !valid || value["draining"] != true || !windowed {
                     return Err(INVALID_STATE.into());
                 }
             }

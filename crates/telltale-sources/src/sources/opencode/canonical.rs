@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, FactMetadata,
     FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation, MessageRole,
@@ -579,8 +580,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, OpenCodeCanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        "opencode",
-        "opencode.sqlite",
+        NativeSource::OPENCODE_SQLITE.adapter_type(),
+        NativeSource::OPENCODE_SQLITE.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(source_sequence);

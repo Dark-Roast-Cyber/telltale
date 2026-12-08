@@ -16,8 +16,7 @@ use telltale_schema::event::path_hash;
 use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    OpenCodeSqliteReadOptions, QuarantinedUnit, SourceAccounting, acquire_opencode_sqlite,
-    acquire_resolved_source,
+    QuarantinedUnit, SourceAccounting, SourceRead, acquire_resolved_source, acquire_resumable,
 };
 
 pub struct SourceResult {
@@ -36,11 +35,11 @@ pub struct SourceResult {
     /// Native units evaluated with over-bound tool values replaced, one entry
     /// per replaced field and bound.
     pub bounded: Vec<BoundedUnit>,
-    /// The OpenCode v2 window budget this result fit in, when the read set
-    /// one or evaluation had to shrink it; a caller draining further windows
-    /// starts from it.
+    /// The window budget this result fit in, when the read set one or
+    /// evaluation had to shrink it; a caller draining further windows starts
+    /// from it.
     pub window_bytes: Option<usize>,
-    /// Where a next OpenCode v2 window may start re-reading this cut window;
+    /// Where a next window may start re-reading this cut window;
     /// see [`AcquisitionBatch::message_overlap_from`].
     pub message_overlap_from: Option<i64>,
 }
@@ -162,30 +161,30 @@ pub struct SourceContext<'a> {
 }
 
 /// The caller supplies exactly one observation time per acquisition operation.
-/// Optional SQLite bounds are acquisition controls, not cursor policy.
+/// An optional resumable read is an acquisition control, not cursor policy.
 pub fn process_source(
     source: &Source,
     observed_at: ObservedAt,
-    sqlite: Option<OpenCodeSqliteReadOptions>,
+    read: Option<SourceRead>,
     context: SourceContext<'_>,
 ) -> Result<SourceResult, SourceFailure> {
-    process_source_inner(source, observed_at, sqlite, context, None)
+    process_source_inner(source, observed_at, read, context, None)
 }
 
 pub fn process_source_detailed(
     source: &Source,
     observed_at: ObservedAt,
-    sqlite: Option<OpenCodeSqliteReadOptions>,
+    read: Option<SourceRead>,
     context: SourceContext<'_>,
     options: &telltale_detect::v2::DetailedEvaluationOptions,
 ) -> Result<SourceResult, SourceFailure> {
-    process_source_inner(source, observed_at, sqlite, context, Some(options))
+    process_source_inner(source, observed_at, read, context, Some(options))
 }
 
 fn process_source_inner(
     source: &Source,
     observed_at: ObservedAt,
-    sqlite: Option<OpenCodeSqliteReadOptions>,
+    read: Option<SourceRead>,
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
 ) -> Result<SourceResult, SourceFailure> {
@@ -200,7 +199,7 @@ fn process_source_inner(
         &resolved,
         &instance,
         observed_at,
-        sqlite,
+        read,
         context,
         detailed,
     )
@@ -213,16 +212,16 @@ fn process_verified(
     resolved: &Source,
     instance: &CorrelationId,
     observed_at: ObservedAt,
-    sqlite: Option<OpenCodeSqliteReadOptions>,
+    read: Option<SourceRead>,
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
 ) -> Result<SourceResult, SourceFailure> {
-    let mut sqlite = sqlite;
+    let mut read = read;
     let mut previous_window = None;
     loop {
         let options = AcquisitionOptions::new(observed_at.clone());
-        let batch = match sqlite {
-            Some(bounds) => acquire_opencode_sqlite(resolved, options, bounds),
+        let batch = match read {
+            Some(read) => acquire_resumable(resolved, options, read),
             None => acquire_resolved_source(resolved, options),
         }
         .map_err(|error| SourceFailure {
@@ -231,11 +230,7 @@ fn process_verified(
             acquisition: Some(error),
             processing: None,
         })?;
-        let window = matches!(
-            batch.progress,
-            AcquisitionProgress::OpenCodeSessionMessages { .. }
-        )
-        .then(|| {
+        let window = batch.progress.is_window().then(|| {
             batch
                 .observations
                 .iter()
@@ -254,25 +249,22 @@ fn process_verified(
                 FailureStage::Evaluation | FailureStage::Projection
             )
         }) && (work.is_exhausted() || capacity.get());
-        // An OpenCode v2 window is a selection, not the whole source: when
-        // evaluating or projecting it exceeds the work budget or retained
-        // capacity, evaluate a smaller one. Every attempt must shrink the
-        // window, so this always ends.
-        if let Some((bounds, bytes)) = sqlite.zip(window).filter(|&(_, bytes)| {
+        // A window is a selection, not the whole source: when evaluating or
+        // projecting it exceeds the work budget or retained capacity,
+        // evaluate a smaller one. Every attempt must shrink the window, so
+        // this always ends.
+        if let Some((bounds, bytes)) = read.zip(window).filter(|&(_, bytes)| {
             over_capacity && bytes > 1 && previous_window.is_none_or(|previous| bytes < previous)
         }) {
             previous_window = Some(bytes);
-            sqlite = Some(OpenCodeSqliteReadOptions {
-                message_window_bytes: Some(bytes / 2),
-                ..bounds
-            });
+            read = Some(bounds.with_window_bytes(Some(bytes / 2)));
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
         // size bound, so one row cannot stop a forensic drain. The same
         // selection is re-read and evaluated without them.
-        else if let (true, Some(bounds), Some(units)) = (over_capacity, sqlite, units) {
-            let mut batch = acquire_opencode_sqlite(
+        else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
+            let mut batch = acquire_resumable(
                 resolved,
                 AcquisitionOptions::new(observed_at.clone()),
                 bounds,
@@ -298,12 +290,12 @@ fn process_verified(
                 &std::cell::Cell::new(false),
             )
             .map(|mut result| {
-                result.window_bytes = bounds.message_window_bytes;
+                result.window_bytes = bounds.window_bytes();
                 result
             });
         } else {
             return result.map(|mut result| {
-                result.window_bytes = sqlite.and_then(|bounds| bounds.message_window_bytes);
+                result.window_bytes = read.and_then(SourceRead::window_bytes);
                 result
             });
         }

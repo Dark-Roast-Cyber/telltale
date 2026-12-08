@@ -157,6 +157,62 @@ fn assert_whole_large_source(scan: &SourceScan, text: &str, hits: usize) {
     );
 }
 
+/// Pinned token wire words: these bytes are the persisted contract.
+const RESUME_TOKEN_PREFIX: &str = "resume:v1:opencode.sqlite:";
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+const SESSION_MESSAGE_WINDOW_COORDINATE: &str = "session_message_window:";
+
+/// A token position in the coordinates these tests are written in.
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumeCoordinate {
+    Part,
+    SessionMessage,
+    SessionMessageDrain,
+    SessionMessageWindow(i64),
+}
+
+impl ResumeCoordinate {
+    fn at(self, checkpoint: i64) -> ResumePosition {
+        let (stream, draining, continue_after) = match self {
+            Self::Part => ("part", false, None),
+            Self::SessionMessage => ("session_message", false, None),
+            Self::SessionMessageDrain => ("session_message", true, None),
+            Self::SessionMessageWindow(cut) => ("session_message", true, Some(cut)),
+        };
+        ResumePosition {
+            stream,
+            checkpoint,
+            draining,
+            continue_after,
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+impl ResumeToken {
+    fn coordinate(&self) -> ResumeCoordinate {
+        let position = self.position;
+        match (position.stream, position.draining, position.continue_after) {
+            ("part", false, None) => ResumeCoordinate::Part,
+            ("session_message", false, None) => ResumeCoordinate::SessionMessage,
+            ("session_message", true, None) => ResumeCoordinate::SessionMessageDrain,
+            ("session_message", true, Some(cut)) => ResumeCoordinate::SessionMessageWindow(cut),
+            _ => panic!("unexpected resume position {position:?}"),
+        }
+    }
+
+    fn high_water(&self) -> i64 {
+        self.position.checkpoint
+    }
+}
+
+fn test_token(binding: String, coordinate: ResumeCoordinate, high_water: i64) -> ResumeToken {
+    ResumeToken::new(RESUMABLE_SOURCES[0], binding, coordinate.at(high_water))
+}
+
 mod detailed_context;
 mod hidden_commands;
 mod large_sources;

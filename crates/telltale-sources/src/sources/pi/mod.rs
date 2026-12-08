@@ -13,7 +13,7 @@
 //! `settings.json` or a `--session-dir` flag is not read.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
 mod install;
@@ -23,7 +23,7 @@ pub(crate) mod tools;
 pub(crate) use install::{INSTALL, managed_install_signals};
 
 pub(crate) const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
-    id: "pi.sessions",
+    id: NativeSource::PI_SESSIONS.source_id(),
     kind: SourceKind::Jsonl,
     root: PathRoot::Home,
     relative_path: ".pi/agent/sessions",

@@ -4,6 +4,7 @@
 use std::fmt;
 
 use serde_json::Value;
+use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability,
     CapabilityContext, CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds,
@@ -30,16 +31,14 @@ use super::native::{
 /// stores Pi session entries (OpenClaw) supplies its own.
 #[derive(Clone, Copy)]
 pub(crate) struct PiEntryAdapter {
-    pub(crate) adapter_type: &'static str,
-    pub(crate) source_id: &'static str,
+    pub(crate) identity: NativeSource,
     pub(crate) tools: &'static [crate::tool_operation::ToolSpec],
     /// Entry types counted as session state in addition to Pi's own.
     pub(crate) metadata_entry_types: &'static [&'static str],
 }
 
 pub(crate) const PI_ADAPTER: PiEntryAdapter = PiEntryAdapter {
-    adapter_type: "pi",
-    source_id: "pi.sessions",
+    identity: NativeSource::PI_SESSIONS,
     tools: super::tools::TOOLS,
     metadata_entry_types: &[],
 };
@@ -613,8 +612,8 @@ fn common_builder(
 ) -> Result<ObservationBuilder, PiCanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        options.adapter.adapter_type,
-        options.adapter.source_id,
+        options.adapter.identity.adapter_type(),
+        options.adapter.identity.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);

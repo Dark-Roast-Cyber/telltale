@@ -1,6 +1,6 @@
 use crate::install_inventory::AgentInstallDef;
 use crate::sources::registry::{builtin_client_defs, builtin_install_defs};
-use telltale_schema::clients::{ClientId, SourceKind};
+use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 
 use crate::clients::{PathRoot, SourcePattern};
 
@@ -80,6 +80,25 @@ fn install_defs_follow_client_registry_order() {
             "install def order diverges from client registry order"
         );
     }
+}
+
+/// The registry lists exactly the schema's native source identities, in order.
+#[test]
+fn registry_sources_are_the_native_sources() {
+    let registered: Vec<_> = builtin_client_defs()
+        .iter()
+        .flat_map(|client| {
+            client
+                .sources
+                .iter()
+                .map(move |source| (client.id, source.id))
+        })
+        .collect();
+    let native: Vec<_> = NativeSource::ALL
+        .iter()
+        .map(|source| (source.client(), source.source_id()))
+        .collect();
+    assert_eq!(registered, native);
 }
 
 /// Exhaustive regression snapshot of the built-in source registry. This test

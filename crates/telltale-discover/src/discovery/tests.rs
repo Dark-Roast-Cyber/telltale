@@ -36,13 +36,19 @@ fn windows_opencode_candidates_include_appdata_xdg_and_home_fallback() {
     let temp = tempdir().unwrap();
     let context = RootResolutionContext {
         home: temp.path().join("home"),
-        codex_home: None,
+        replaced_roots: Vec::new(),
         data_home: Some(temp.path().join("local-app-data")),
     };
     let xdg = temp.path().join("xdg-data");
     let source_def = lookup_source("opencode.sqlite").1;
-    let roots =
-        super::opencode_search_roots(&context, HostPlatform::Windows, source_def, Some(&xdg));
+    let store = &crate::layout::opencode::STORE_FILES;
+    let roots = super::store_search_roots(
+        &context,
+        HostPlatform::Windows,
+        source_def,
+        store,
+        Some(&xdg),
+    );
     assert_eq!(roots.len(), 3);
     for data_home in [
         context.data_home.clone().unwrap(),
@@ -51,10 +57,11 @@ fn windows_opencode_candidates_include_appdata_xdg_and_home_fallback() {
     ] {
         assert!(roots.contains(&data_home.join("opencode/opencode.db")));
     }
-    let roots = super::opencode_search_roots(
+    let roots = super::store_search_roots(
         &context,
         HostPlatform::Windows,
         source_def,
+        store,
         context.data_home.as_deref(),
     );
     assert_eq!(
@@ -118,7 +125,7 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
                     .unwrap()
                     .unwrap();
             assert_eq!(
-                super::inspect_opencode_path(&override_path, &[], &mut 1, false),
+                super::inspect_path(&override_path, &[], &mut 1, false),
                 Err(super::BoundedDiscoveryError::LimitExceeded)
             );
             assert!(

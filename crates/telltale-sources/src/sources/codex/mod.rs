@@ -3,9 +3,12 @@
 //! Native parsing lives in `native` and Canonical Observation v2 mapping in
 //! `canonical`; both are crate-private and reached only through the
 //! acquisition router. Shared reading belongs in `source_read`, not here.
+//! Every source lies under the Codex home, whose location policy is
+//! `telltale_discover::layout::codex`.
 
-use crate::clients::{ClientSourceDef, PathRoot, SourcePattern};
-use telltale_schema::clients::SourceKind;
+use crate::clients::{ClientSourceDef, SourcePattern};
+use telltale_discover::layout::codex as layout;
+use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
 mod install;
@@ -16,9 +19,9 @@ pub(crate) use install::{INSTALL, desktop_install_signals};
 
 pub(crate) const SOURCES: &[ClientSourceDef] = &[
     ClientSourceDef {
-        id: "codex.sessions",
+        id: NativeSource::CODEX_SESSIONS.source_id(),
         kind: SourceKind::Jsonl,
-        root: PathRoot::CodexHome,
+        root: layout::ROOT,
         relative_path: "sessions",
         fixture_relative_path: "codex/sessions",
         pattern: SourcePattern::Extension("jsonl"),
@@ -27,9 +30,9 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         relocations: &[],
     },
     ClientSourceDef {
-        id: "codex.archived_sessions",
+        id: NativeSource::CODEX_ARCHIVED_SESSIONS.source_id(),
         kind: SourceKind::ArchivedJsonl,
-        root: PathRoot::CodexHome,
+        root: layout::ROOT,
         relative_path: "archived_sessions",
         fixture_relative_path: "codex/archived_sessions",
         pattern: SourcePattern::Extension("jsonl"),
@@ -38,9 +41,9 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         relocations: &[],
     },
     ClientSourceDef {
-        id: "codex.headless_sessions",
+        id: NativeSource::CODEX_HEADLESS_SESSIONS.source_id(),
         kind: SourceKind::HeadlessJsonl,
-        root: PathRoot::CodexHome,
+        root: layout::ROOT,
         relative_path: "headless",
         fixture_relative_path: "codex/headless",
         pattern: SourcePattern::Extension("jsonl"),

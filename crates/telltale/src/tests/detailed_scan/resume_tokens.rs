@@ -178,7 +178,7 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
 
     // A legacy part token far ahead of every message neither skips v2 history
     // nor bounds the new token: the v2 store reads its bootstrap selection.
-    let legacy = ResumeToken::new(resume_binding(&source), ResumeCoordinate::Part, 99_000_000);
+    let legacy = test_token(resume_binding(&source), ResumeCoordinate::Part, 99_000_000);
     let crossed = scan(Some(&legacy));
     assert!(crossed.failure().is_none());
     assert_eq!(crossed.action_findings.len(), 3);
@@ -210,7 +210,7 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
         path: legacy_path,
         ..source.clone()
     };
-    let v2_token = ResumeToken::new(
+    let v2_token = test_token(
         resume_binding(&legacy_source),
         ResumeCoordinate::SessionMessage,
         99_000_000,
@@ -469,7 +469,7 @@ fn resume_binding_uses_exact_path_bytes() {
     assert_eq!(first.path.to_string_lossy(), second.path.to_string_lossy());
     assert_ne!(resume_binding(&first), resume_binding(&second));
 
-    let token = ResumeToken::new(resume_binding(&first), ResumeCoordinate::Part, 10);
+    let token = test_token(resume_binding(&first), ResumeCoordinate::Part, 10);
     let pipeline = Pipeline::builder().build().unwrap();
     assert!(matches!(
         pipeline.scan_source_detailed_resuming(

@@ -128,7 +128,7 @@ fn state_change_probe_detects_durable_changes_only() {
     };
     let mut state = ScanState::default();
     state.observe_sources(std::slice::from_ref(&source), 1_000);
-    state.observe_sqlite_ingestion_cursor(&source, OPENCODE_SQLITE_PART_TABLE, 5_000, 1_000);
+    state.observe_sqlite_ingestion_cursor(&source, "part", 5_000, 1_000);
 
     let probe = StateChangeProbe::capture(&state);
     assert!(!probe.changed(&state));
@@ -138,7 +138,7 @@ fn state_change_probe_detects_durable_changes_only() {
     assert!(!probe.changed(&state));
 
     // Advancing a SQLite ingestion cursor is durable.
-    state.observe_sqlite_ingestion_cursor(&source, OPENCODE_SQLITE_PART_TABLE, 6_000, 2_000);
+    state.observe_sqlite_ingestion_cursor(&source, "part", 6_000, 2_000);
     assert!(probe.changed(&state));
 
     // A newly observed source is durable.
