@@ -59,8 +59,9 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
     pub(crate) completed_search: bool,
-    /// The record's own `namespace` and `name` are exactly `web` and `run`.
-    pub(crate) web_run: bool,
+    /// The record's own `call_id`, when its own `namespace` and `name` are
+    /// exactly `web` and `run`.
+    pub(crate) web_run_call_id: Option<String>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -1116,43 +1117,35 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
     Ok(())
 }
 
-/// A completed standalone search whose `web.run` call this source also holds
-/// repeats that call: the call record is the request and the call's output
-/// record, when there is one, is its result. Such an item has been checked
-/// like any other and is counted but not projected. The call record alone
-/// decides this, with or without its output, so an item is never projected
-/// by one scan and dropped by a later one once the output is written. A
+/// A completed standalone search that follows its `web.run` call in the
+/// same session repeats that call: the call record is the request and the
+/// call's output record, when there is one, is its result. Such an item has
+/// been checked like any other and is counted but not projected. Codex writes
+/// the model's call before the tool runs, so the call precedes its item. Only
+/// records before the item decide, matched by the call's own `call_id` and the
+/// item's own `id`: appending to the rollout never changes an earlier item's
+/// decision, and an item whose call appears only after it stays projected. A
 /// search made from a code-mode script has no call record (its item id is the
 /// script's own nested call id), and its item stays the only record of the
-/// search. The whole source is read at once, so a call anywhere in it, before
-/// or after the item, decides this.
+/// search.
 fn resolve_search_duplicates(records: &mut [CodexNativeRecord]) {
-    let calls = records
-        .iter()
-        .filter(|record| {
-            record.quarantine.is_none()
-                && record.envelope == CodexEnvelope::ResponseItem
-                && record.discriminator.as_deref() == Some("function_call")
-                && record.tool.web_run
-        })
-        .filter_map(|record| {
-            Some((
-                record.effective_session_id.clone()?,
-                record.tool.call_id.clone()?,
-            ))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    if calls.is_empty() {
-        return;
-    }
+    let mut calls = std::collections::BTreeSet::new();
     for record in records {
-        if !record.tool.completed_search || record.quarantine.is_some() {
+        if record.quarantine.is_some() {
             continue;
         }
-        let (Some(owner), Some(call)) = (&record.effective_session_id, &record.tool.call_id) else {
+        let Some(owner) = record.effective_session_id.clone() else {
             continue;
         };
-        if calls.contains(&(owner.clone(), call.clone())) {
+        if record.envelope == CodexEnvelope::ResponseItem
+            && record.discriminator.as_deref() == Some("function_call")
+            && let Some(call) = record.tool.web_run_call_id.clone()
+        {
+            calls.insert((owner, call));
+        } else if record.tool.completed_search
+            && let Some(item) = record.completed.as_ref().map(|c| c.item_id.clone())
+            && calls.contains(&(owner, item))
+        {
             record.auxiliary = true;
             record.tool = CodexToolFields::default();
         }
@@ -1627,8 +1620,11 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
             .get("namespace")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
-        web_run: value.get("namespace").and_then(Value::as_str) == Some("web")
-            && value.get("name").and_then(Value::as_str) == Some("run"),
+        web_run_call_id: (value.get("namespace").and_then(Value::as_str) == Some("web")
+            && value.get("name").and_then(Value::as_str) == Some("run"))
+        .then(|| value.get("call_id").and_then(Value::as_str))
+        .flatten()
+        .map(ToOwned::to_owned),
         arguments: arguments.cloned(),
         call_id: value
             .get("call_id")

@@ -12,13 +12,15 @@
   are unchanged.
 - Codex `web.search` extension items are no longer quarantined as
   `unsupported_completed_item`. When the rollout also holds the model's
-  `web.run` call with the same call id, the item repeats that call: it is
-  checked and counted but not projected, and the call's own output, when
-  present, is its one linked result. Otherwise, as for a search made from a
-  code-mode script, the item is the only record of the search and maps to
-  one `web_search` tool result with no matching request and no success
-  claim. In both cases a `web.search` item with an unknown action is
-  quarantined as `unknown_discriminator`, and a malformed one fails the
+  `web.run` call with the same call id earlier in the rollout, the item
+  repeats that call: it is checked and counted but not projected, and the
+  call's own output, when present, is its one linked result. Only records
+  before the item decide, so appending to a rollout never changes the
+  decision. Otherwise, as for a search made from a code-mode script or an
+  item that precedes its call, the item is the only record of the search
+  and maps to one `web_search` tool result with no matching request and no
+  success claim. In both cases a `web.search` item with an unknown action
+  is quarantined as `unknown_discriminator`, and a malformed one fails the
   source. In `Pipeline::read_session_records`, a projected item adds one
   tool-result record, so later ordinals in that rollout are one higher.
   Existing record keys do not change.

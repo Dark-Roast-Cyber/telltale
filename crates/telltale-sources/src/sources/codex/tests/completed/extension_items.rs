@@ -431,7 +431,6 @@ fn a_search_item_whose_web_run_call_is_in_the_source_is_counted_and_not_projecte
         for values in [
             vec![meta(), call.clone(), item_only(), output.clone()],
             vec![meta(), call.clone(), output.clone(), item_only()],
-            vec![meta(), item_only(), call.clone(), output.clone()],
         ] {
             let batch = acquire(source, &values).unwrap();
             assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
@@ -507,13 +506,52 @@ fn a_search_item_whose_web_run_call_is_in_the_source_is_counted_and_not_projecte
         assert_eq!(batch.observations.len(), 2);
         assert_eq!(batch.accounting.sessions[0].counts.native_units, 5);
 
-        // The source is read whole each time, so a file that has grown is
-        // decided by everything it now holds.
-        let batch = acquire(source, &[meta(), item_only()]).unwrap();
-        assert_eq!(tool(&batch, 0).name(), Some("web_search"));
-        let batch = acquire(source, &[meta(), item_only(), call, output]).unwrap();
-        assert_eq!(batch.observations.len(), 2);
-        assert!(!shown(&batch).contains("ITEM-ONLY"));
+        // Only what precedes the item decides, so the decision holds as the
+        // file grows: the call, then its item, then its output.
+        for (values, observations) in [
+            (vec![meta(), call.clone()], 1),
+            (vec![meta(), call.clone(), item_only()], 1),
+            (vec![meta(), call.clone(), item_only(), output.clone()], 2),
+        ] {
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(batch.observations.len(), observations);
+            assert!(
+                batch
+                    .observations
+                    .iter()
+                    .all(|o| tool_name(o) != Some("web_search"))
+            );
+            assert!(!shown(&batch).contains("ITEM-ONLY"));
+        }
+    });
+}
+
+fn tool_name(o: &telltale_schema::observation::CanonicalObservationV2) -> Option<&str> {
+    match o.body() {
+        ObservationBody::Tool(t) => t.name(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_search_item_before_its_web_run_call_stays_projected_as_the_file_grows() {
+    each(|source| {
+        let [call, output] = web_run("call-search", Some("web"), "run");
+        for values in [
+            vec![meta(), item_only()],
+            vec![meta(), item_only(), call.clone()],
+            vec![meta(), item_only(), call.clone(), output.clone()],
+        ] {
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(tool(&batch, 0).name(), Some("web_search"));
+            assert_eq!(
+                batch.observations[0].stage(),
+                ObservationStage::ToolResultReturned
+            );
+            assert_eq!(batch.observations.len(), values.len() - 1);
+        }
     });
 }
 
@@ -556,6 +594,23 @@ fn a_search_item_without_its_web_run_call_stays_the_only_record_of_the_search() 
             assert_eq!(batch.observations.len(), 3);
             assert_eq!(tool(&batch, 1).name(), Some("web_search"));
         }
+
+        // The call record's own `call_id` decides, not another id member.
+        let [mut call, output] = web_run("call-search", Some("web"), "run");
+        let id = call["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("call_id")
+            .unwrap();
+        call["payload"]["tool_use_id"] = id;
+        let batch = acquire(source, &[meta(), call, item_only(), output]).unwrap();
+        assert!(batch.quarantined.is_empty());
+        assert!(
+            batch
+                .observations
+                .iter()
+                .any(|o| tool_name(o) == Some("web_search"))
+        );
 
         // The call record's own name decides, not a name resolved from
         // another member.
