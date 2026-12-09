@@ -1773,9 +1773,7 @@ fn summarize_session_risk_events(
         }
         let contribution_score =
             telltale_schema::scoring::checked_risk_sum(&event.risk_contributions)?;
-        if (!event.risk_contributions.is_empty() || event.schema_version == "2.0")
-            && event.risk_score != contribution_score
-        {
+        if !event.risk_contributions.is_empty() && event.risk_score != contribution_score {
             return Err(RiskAccountingError::ScoreMismatch {
                 declared: event.risk_score,
                 computed: contribution_score,

@@ -526,6 +526,7 @@ mod downloads;
 mod egress_steps;
 mod encoded_commands;
 mod git_discard;
+mod git_forge_credentials;
 mod registry_credentials;
 mod storage_transfers;
 mod uploads;

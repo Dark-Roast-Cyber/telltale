@@ -145,7 +145,7 @@ fn long_message_source_batch_retention_failure_is_atomic() {
                     crate::acquisition::SourceAccess::ByName,
                 )
                 .unwrap();
-                map_claude_error(
+                map_canonical_error(
                     project_claude_native_records(
                         &records,
                         &ClaudeCanonicalOptions::new(options().observed_at),
@@ -159,7 +159,7 @@ fn long_message_source_batch_retention_failure_is_atomic() {
                     crate::acquisition::SourceAccess::ByName,
                 )
                 .unwrap();
-                map_codex_error(
+                map_canonical_error(
                     project_codex_native_records(
                         &records,
                         &CodexCanonicalOptions::new(options().observed_at),

@@ -86,6 +86,7 @@
       "fixture_relative_path": "openclaw/agents",
       "kind": "jsonl",
       "pattern": {
+        "excluded_suffix": ".zst",
         "file_name_contains": ".jsonl"
       },
       "project_relative_path": null,

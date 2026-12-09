@@ -1,35 +1,47 @@
-//! Maps native OpenClaw records to Canonical Observation v2. Reached only
-//! through the acquisition router.
+//! Maps envelope records to Canonical Observation v2 under the adapter's
+//! identity. Reached only through the acquisition router.
 
-use std::fmt;
-
-use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
-    CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, ContentPart,
-    ContentPartKind, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
-    IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
-    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceTimestamp, ToolObservation,
+    CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
+    CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
+    FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation, MessageRole,
+    ObservationBody, ObservationBuilder, ObservationError, ObservationStage, ObservedAt,
+    SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
     with_source_result,
 };
 
-use super::native::{
-    OpenClawContentBlock, OpenClawNativeRecord, OpenClawToolFields, is_known_openclaw_discriminator,
-};
+use super::EnvelopeAdapter;
+use super::native::{ContentBlock, EnvelopeRecord, ToolFields, is_known_discriminator};
 
 #[derive(Clone)]
-pub(crate) struct OpenClawCanonicalOptions {
+pub(crate) struct EnvelopeCanonicalOptions {
+    pub(crate) adapter: &'static EnvelopeAdapter,
     pub(crate) observed_at: ObservedAt,
     pub(crate) scale: telltale_schema::observation::SourceScale,
 }
 
-impl OpenClawCanonicalOptions {
-    pub(crate) fn new(observed_at: ObservedAt) -> Self {
+impl EnvelopeCanonicalOptions {
+    /// Names the message field of a bound failure when the adapter does.
+    fn attribute(
+        &self,
+        error: ObservationError,
+        category: CanonicalFieldCategory,
+    ) -> ObservationError {
+        if self.adapter.attributes_message_bounds {
+            error.with_bound_category(category)
+        } else {
+            error
+        }
+    }
+
+    pub(crate) fn new(adapter: &'static EnvelopeAdapter, observed_at: ObservedAt) -> Self {
         Self {
+            adapter,
             observed_at,
             scale: telltale_schema::observation::SourceScale::FLOOR,
         }
@@ -41,66 +53,10 @@ impl OpenClawCanonicalOptions {
     }
 }
 
-pub(crate) enum OpenClawCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl OpenClawCanonicalError {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Mapping { code, .. } => code,
-            Self::Observation(error) => error.code(),
-        }
-    }
-}
-
-impl fmt::Debug for OpenClawCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("OpenClawCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("OpenClawCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for OpenClawCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(
-                    formatter,
-                    "OpenClaw canonical mapping failed ({code}): {detail}"
-                )
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for OpenClawCanonicalError {}
-
-impl From<ObservationError> for OpenClawCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
-pub(crate) fn project_openclaw_native_records(
-    records: &[OpenClawNativeRecord],
-    options: &OpenClawCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, OpenClawCanonicalError> {
+pub(crate) fn project_envelope_records(
+    records: &[EnvelopeRecord],
+    options: &EnvelopeCanonicalOptions,
+) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
     let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
     for record in records {
         project_record(record, options, &mut observations)?;
@@ -109,22 +65,26 @@ pub(crate) fn project_openclaw_native_records(
 }
 
 fn project_record(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenClawCanonicalError> {
+) -> Result<(), CanonicalError> {
     if record
         .discriminator
         .as_deref()
-        .is_some_and(|kind| !is_known_openclaw_discriminator(kind))
+        .is_some_and(|kind| !is_known_discriminator(options.adapter, kind))
     {
         return Err(mapping(
             "unknown_discriminator",
-            "explicit OpenClaw record discriminator is not supported",
+            "explicit record discriminator is not supported",
         ));
     }
 
-    if record.discriminator.as_deref() == Some("session_meta") {
+    // Session metadata and the adapter's session events are accounted, never
+    // projected.
+    if record.discriminator.as_deref().is_some_and(|kind| {
+        kind == "session_meta" || options.adapter.session_event_types.contains(&kind)
+    }) {
         return Ok(());
     }
 
@@ -139,7 +99,7 @@ fn project_record(
     {
         return Err(mapping(
             "missing_payload_evidence",
-            "OpenClaw payload message has no supported content or tool fact",
+            "payload message has no supported content or tool fact",
         ));
     }
 
@@ -147,11 +107,11 @@ fn project_record(
     if let Some(blocks) = record.blocks.as_deref() {
         if blocks
             .iter()
-            .any(|block| matches!(block, OpenClawContentBlock::Unknown))
+            .any(|block| matches!(block, ContentBlock::Unknown))
         {
             return Err(mapping(
                 "unknown_content_block",
-                "OpenClaw content block type is not supported",
+                "content block type is not supported",
             ));
         }
 
@@ -162,7 +122,7 @@ fn project_record(
         let has_message_content = blocks.iter().any(|block| {
             matches!(
                 block,
-                OpenClawContentBlock::Text { .. } | OpenClawContentBlock::ToolUse { .. }
+                ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
             )
         });
         let message_required = message_record && (blocks.is_empty() || has_message_content);
@@ -171,12 +131,12 @@ fn project_record(
         for block in blocks {
             if message_required
                 && !message_emitted
-                && !matches!(block, OpenClawContentBlock::ToolResult { .. })
+                && !matches!(block, ContentBlock::ToolResult { .. })
             {
                 emit_message_body(
                     record,
                     options,
-                    build_message_body(record, canonical_role(record)?, blocks)?,
+                    build_message_body(record, options, canonical_role(record)?, blocks)?,
                     &mut child_ordinal,
                     observations,
                 )?;
@@ -197,7 +157,7 @@ fn project_record(
             emit_message_body(
                 record,
                 options,
-                build_message_body(record, canonical_role(record)?, blocks)?,
+                build_message_body(record, options, canonical_role(record)?, blocks)?,
                 &mut child_ordinal,
                 observations,
             )?;
@@ -239,7 +199,7 @@ fn project_record(
             _ => {
                 return Err(mapping(
                     "unsupported_record",
-                    "OpenClaw record does not describe a supported message or tool",
+                    "record does not describe a supported message or tool",
                 ));
             }
         }
@@ -265,7 +225,7 @@ fn is_message_discriminator(kind: &str) -> bool {
     )
 }
 
-fn canonical_role(record: &OpenClawNativeRecord) -> Result<MessageRole, OpenClawCanonicalError> {
+fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, CanonicalError> {
     let role = record.role.as_deref().or_else(|| {
         record.discriminator.as_deref().and_then(|kind| match kind {
             "user_message" | "user" => Some("user"),
@@ -278,51 +238,54 @@ fn canonical_role(record: &OpenClawNativeRecord) -> Result<MessageRole, OpenClaw
         Some("assistant" | "model") => Ok(MessageRole::Assistant),
         Some(_) => Err(mapping(
             "unsupported_role",
-            "OpenClaw record role is not a user or assistant role",
+            "record role is not a user or assistant role",
         )),
-        None => Err(mapping(
-            "missing_role",
-            "OpenClaw conversational record has no role",
-        )),
+        None => Err(mapping("missing_role", "conversational record has no role")),
     }
 }
 
 fn build_message_body(
-    record: &OpenClawNativeRecord,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     role: MessageRole,
-    blocks: &[OpenClawContentBlock],
-) -> Result<MessageObservation, OpenClawCanonicalError> {
+    blocks: &[ContentBlock],
+) -> Result<MessageObservation, CanonicalError> {
     let mut body = MessageObservation::new(role);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
-            body = body.with_content(JsonValue::try_from_source_message_content(content)?);
+            body = body.with_content(JsonValue::try_from_source_message_content(content).map_err(
+                |error| options.attribute(error, CanonicalFieldCategory::MessageContent),
+            )?);
         }
     } else {
-        for block in blocks {
-            body = body.with_content_part(content_part(block)?);
+        for block in blocks
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::Ignored))
+        {
+            body = body.with_content_part(content_part(block, options)?);
         }
     }
     Ok(body)
 }
 
 fn emit_message(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     role: MessageRole,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenClawCanonicalError> {
-    let body = build_message_body(record, role, &[])?;
+) -> Result<(), CanonicalError> {
+    let body = build_message_body(record, options, role, &[])?;
     emit_message_body(record, options, body, child_ordinal, observations)
 }
 
 fn emit_message_body(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     body: MessageObservation,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenClawCanonicalError> {
+) -> Result<(), CanonicalError> {
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -348,9 +311,13 @@ fn emit_message_body(
     Ok(())
 }
 
-fn content_part(block: &OpenClawContentBlock) -> Result<ContentPart, OpenClawCanonicalError> {
+fn content_part(
+    block: &ContentBlock,
+    options: &EnvelopeCanonicalOptions,
+) -> Result<ContentPart, CanonicalError> {
+    let attribute = |error| options.attribute(error, CanonicalFieldCategory::MessageContentParts);
     match block {
-        OpenClawContentBlock::Text { text } => {
+        ContentBlock::Text { text } => {
             let text = text.as_deref().ok_or_else(|| {
                 mapping(
                     "invalid_content_block",
@@ -359,36 +326,40 @@ fn content_part(block: &OpenClawContentBlock) -> Result<ContentPart, OpenClawCan
             })?;
             Ok(ContentPart::new(
                 ContentPartKind::Text,
-                JsonValue::try_from_source_message_text(text)?,
+                JsonValue::try_from_source_message_text(text).map_err(attribute)?,
             ))
         }
-        OpenClawContentBlock::ToolUse {
-            id,
+        ContentBlock::ToolUse {
+            call_id,
             name,
             input,
             input_present,
         } => {
             let mut fields = Vec::new();
-            if let Some(id) = id {
-                fields.push(("id".to_owned(), JsonValue::string(id)));
+            if let Some(call_id) = call_id {
+                fields.push(("id".to_owned(), JsonValue::string(call_id)));
             }
             if let Some(name) = name {
                 fields.push(("name".to_owned(), JsonValue::string(name)));
             }
             if *input_present && let Some(input) = input {
-                fields.push(("input".to_owned(), value_to_json(input)?));
+                fields.push((
+                    "input".to_owned(),
+                    JsonValue::try_from_source_value(input).map_err(attribute)?,
+                ));
             }
             Ok(ContentPart::new(
                 ContentPartKind::ToolUse,
                 JsonValue::object(fields)?,
             ))
         }
-        OpenClawContentBlock::ToolResult {
-            tool_use_id,
+        ContentBlock::ToolResult {
+            call_id,
             result,
             result_present,
             is_error,
             is_error_present,
+            ..
         } => {
             if *is_error_present && is_error.is_none() {
                 return Err(mapping(
@@ -397,11 +368,17 @@ fn content_part(block: &OpenClawContentBlock) -> Result<ContentPart, OpenClawCan
                 ));
             }
             let mut fields = Vec::new();
-            if let Some(tool_use_id) = tool_use_id {
-                fields.push(("tool_use_id".to_owned(), JsonValue::string(tool_use_id)));
+            if let Some(call_id) = call_id {
+                fields.push((
+                    options.adapter.result_part_call_id_key.to_owned(),
+                    JsonValue::string(call_id),
+                ));
             }
             if *result_present && let Some(result) = result {
-                fields.push(("content".to_owned(), value_to_json(result)?));
+                fields.push((
+                    "content".to_owned(),
+                    JsonValue::try_from_source_value(result).map_err(attribute)?,
+                ));
             }
             if let Some(is_error) = is_error {
                 fields.push(("is_error".to_owned(), JsonValue::Bool(*is_error)));
@@ -411,70 +388,72 @@ fn content_part(block: &OpenClawContentBlock) -> Result<ContentPart, OpenClawCan
                 JsonValue::object(fields)?,
             ))
         }
-        OpenClawContentBlock::Unknown => Err(mapping(
+        ContentBlock::Ignored | ContentBlock::Unknown => Err(mapping(
             "unknown_content_block",
-            "OpenClaw content block type is not supported",
+            "content block type is not supported",
         )),
     }
 }
 
 fn block_tool(
-    block: &OpenClawContentBlock,
-) -> Result<Option<(OpenClawToolFields, ObservationStage)>, OpenClawCanonicalError> {
+    block: &ContentBlock,
+) -> Result<Option<(ToolFields, ObservationStage)>, CanonicalError> {
     match block {
-        OpenClawContentBlock::ToolUse {
-            id,
+        ContentBlock::ToolUse {
+            call_id,
             name,
             input,
             input_present,
         } => Ok(Some((
-            OpenClawToolFields {
+            ToolFields {
                 name: name.clone(),
                 arguments: input.clone(),
                 arguments_present: *input_present,
-                call_id: id.clone(),
-                ..OpenClawToolFields::default()
+                call_id: call_id.clone(),
+                ..ToolFields::default()
             },
             ObservationStage::ToolRequested,
         ))),
-        OpenClawContentBlock::ToolResult {
-            tool_use_id,
+        ContentBlock::ToolResult {
+            call_id,
+            name,
             result,
             result_present,
             is_error,
             is_error_present,
         } => Ok(Some((
-            OpenClawToolFields {
-                call_id: tool_use_id.clone(),
+            ToolFields {
+                name: name.clone(),
+                call_id: call_id.clone(),
                 result: result.clone(),
                 result_present: *result_present,
                 is_error: *is_error,
                 is_error_present: *is_error_present,
-                ..OpenClawToolFields::default()
+                ..ToolFields::default()
             },
             ObservationStage::ToolResultReturned,
         ))),
-        OpenClawContentBlock::Text { .. } => Ok(None),
-        OpenClawContentBlock::Unknown => Err(mapping(
+        ContentBlock::Text { .. } | ContentBlock::Ignored => Ok(None),
+        ContentBlock::Unknown => Err(mapping(
             "unknown_content_block",
-            "OpenClaw content block type is not supported",
+            "content block type is not supported",
         )),
     }
 }
 
 fn emit_generic_tool(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenClawCanonicalError> {
+) -> Result<(), CanonicalError> {
     let fields = &record.tool;
     let has_request = fields.name.is_some() || fields.arguments_present;
     let has_result = fields.result_present || fields.error_present || fields.is_error.is_some();
     if !has_request && !has_result {
         return Err(mapping(
             "unsupported_record",
-            "OpenClaw tool snapshot has no direct request or result fact",
+            "tool snapshot has no direct request or result fact",
         ));
     }
     if has_request {
@@ -501,17 +480,17 @@ fn emit_generic_tool(
 }
 
 fn emit_tool(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
-    fields: OpenClawToolFields,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
+    fields: ToolFields,
     stage: ObservationStage,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenClawCanonicalError> {
+) -> Result<(), CanonicalError> {
     if fields.is_error_present && fields.is_error.is_none() {
         return Err(mapping(
             "invalid_tool_result",
-            "OpenClaw tool error state is not boolean",
+            "tool error state is not boolean",
         ));
     }
 
@@ -520,89 +499,91 @@ fn emit_tool(
     if stage == ObservationStage::ToolResultReturned && !has_result && fields.is_error.is_none() {
         return Err(mapping(
             "invalid_tool_result",
-            "OpenClaw tool result has no returned value or error state",
+            "tool result has no returned value or error state",
         ));
     }
 
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new();
-        let mut metadata = Vec::new();
-        if let Some(name) = &fields.name {
-            body = body.with_name(name)?;
-            metadata.push(("tool.name", FactProvenance::Reported));
-        }
-        if let Some(arguments) = &fields.arguments {
-            body = with_declared_arguments(
-                telltale_schema::observation::ArgumentText::new(),
-                body,
-                arguments,
-                bounds,
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body = ToolObservation::new();
+            let mut metadata = Vec::new();
+            if let Some(name) = &fields.name {
+                body = body.with_name(name)?;
+                metadata.push(("tool.name", FactProvenance::Reported));
+            }
+            if let Some(arguments) = &fields.arguments {
+                body = with_declared_arguments(
+                    telltale_schema::observation::ArgumentText::new(),
+                    body,
+                    arguments,
+                    bounds,
+                )?;
+                metadata.push(("tool.arguments", FactProvenance::Reported));
+            }
+            if let Some(result) = result {
+                body = with_source_result(body, result, ResultText::Structured, bounds)?;
+                metadata.push(("tool.result", FactProvenance::Reported));
+            }
+            if let Some(is_error) = fields.is_error {
+                body = body.with_is_error(is_error);
+                metadata.push(("tool.is_error", FactProvenance::Reported));
+            }
+            if metadata.is_empty() {
+                return Err(mapping(
+                    "invalid_tool_request",
+                    "tool record has no canonical tool fact",
+                ));
+            }
+
+            // No facet is built from an argument that was replaced.
+            let replaced = replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
+            let admitted = |key: &str| !replaced.contains(&key);
+            let mut builder = common_builder(
+                record,
+                options,
+                ObservationBody::Tool(declare(options.adapter.tools, body)),
+                stage,
+                tool_correlation(fields.call_id.as_deref())?,
+                *child_ordinal,
             )?;
-            metadata.push(("tool.arguments", FactProvenance::Reported));
-        }
-        if let Some(result) = result {
-            body = with_source_result(body, result, ResultText::Structured, bounds)?;
-            metadata.push(("tool.result", FactProvenance::Reported));
-        }
-        if let Some(is_error) = fields.is_error {
-            body = body.with_is_error(is_error);
-            metadata.push(("tool.is_error", FactProvenance::Reported));
-        }
-        if metadata.is_empty() {
-            return Err(mapping(
-                "invalid_tool_request",
-                "OpenClaw tool record has no canonical tool fact",
-            ));
-        }
-
-        // No facet is built from an argument that was replaced.
-        let replaced = replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
-        let admitted = |key: &str| !replaced.contains(&key);
-        let mut builder = common_builder(
-            record,
-            options,
-            ObservationBody::Tool(declare(super::tools::TOOLS, body)),
-            stage,
-            tool_correlation(fields.call_id.as_deref())?,
-            *child_ordinal,
-        )?;
-        for (path, provenance) in metadata {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-
-        if let Some(arguments) = fields.arguments.as_ref().and_then(parsed_argument_view) {
-            if let Some(command) = argument_string(arguments, "command")
-                .filter(|_| admitted("command"))
-                .or_else(|| argument_string(arguments, "cmd").filter(|_| admitted("cmd")))
-            {
+            for (path, provenance) in metadata {
                 builder = builder
-                    .facet(
-                        "command.text",
-                        SemanticFacet::new(JsonValue::string(command)),
-                    )?
-                    .fact_metadata("command.text", FactMetadata::parsed()?);
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
             }
-            if let Some(path) = argument_string(arguments, "file_path")
-                .filter(|_| admitted("file_path"))
-                .or_else(|| argument_string(arguments, "path").filter(|_| admitted("path")))
-            {
-                builder = builder
-                    .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
-                    .fact_metadata("resource.path", FactMetadata::parsed()?);
-            }
-        }
 
-        Ok(builder.build()?)
-    })?;
+            if let Some(arguments) = fields.arguments.as_ref().and_then(parsed_argument_view) {
+                if let Some(command) = argument_string(arguments, "command")
+                    .filter(|_| admitted("command"))
+                    .or_else(|| argument_string(arguments, "cmd").filter(|_| admitted("cmd")))
+                {
+                    builder = builder
+                        .facet(
+                            "command.text",
+                            SemanticFacet::new(JsonValue::string(command)),
+                        )?
+                        .fact_metadata("command.text", FactMetadata::parsed()?);
+                }
+                if let Some(path) = argument_string(arguments, "file_path")
+                    .filter(|_| admitted("file_path"))
+                    .or_else(|| argument_string(arguments, "path").filter(|_| admitted("path")))
+                {
+                    builder = builder
+                        .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
+                        .fact_metadata("resource.path", FactMetadata::parsed()?);
+                }
+            }
+
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
 }
 
-fn tool_correlation(
-    call_id: Option<&str>,
-) -> Result<Option<CorrelationIds>, OpenClawCanonicalError> {
+fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
     let Some(call_id) = call_id else {
         return Ok(None);
     };
@@ -612,17 +593,17 @@ fn tool_correlation(
 }
 
 fn common_builder(
-    record: &OpenClawNativeRecord,
-    options: &OpenClawCanonicalOptions,
+    record: &EnvelopeRecord,
+    options: &EnvelopeCanonicalOptions,
     body: ObservationBody,
     stage: ObservationStage,
     correlation: Option<CorrelationIds>,
     child_ordinal: usize,
-) -> Result<ObservationBuilder, OpenClawCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
-        NativeSource::OPENCLAW_AGENTS.adapter_type(),
-        NativeSource::OPENCLAW_AGENTS.source_id(),
+        options.adapter.identity.adapter_type(),
+        options.adapter.identity.source_id(),
         Fidelity::PartialStructured,
     )?
     .with_source_sequence(record.source_sequence);
@@ -675,20 +656,3 @@ fn argument_string(
         .and_then(serde_json::Value::as_str)
         .map(ToOwned::to_owned)
 }
-
-fn value_to_json(value: &serde_json::Value) -> Result<JsonValue, OpenClawCanonicalError> {
-    Ok(JsonValue::try_from_source_value(value)?)
-}
-
-fn mapping(code: &'static str, detail: &'static str) -> OpenClawCanonicalError {
-    OpenClawCanonicalError::Mapping { code, detail }
-}
-
-/// A failure of a call's observation on a value bound: [`build_fitted`] then
-/// builds it again with the call's values fitted.
-fn value_bound(error: &OpenClawCanonicalError) -> bool {
-    matches!(error, OpenClawCanonicalError::Observation(error) if error.bound_dimension().is_some())
-}
-
-#[cfg(test)]
-mod tests;
