@@ -14,10 +14,9 @@ use telltale_schema::observation::{
 use telltale_schema::source::Source;
 
 use super::EnvelopeAdapter;
-use super::canonical::{
-    EnvelopeCanonicalError, EnvelopeCanonicalOptions, project_envelope_records,
-};
+use super::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use super::native::{EnvelopeRecord, extract_envelope_records};
+use crate::acquisition::CanonicalError;
 use crate::source_read::SourceReadError;
 
 pub(crate) const OBSERVED_AT: &str = "2026-09-04T12:00:00Z";
@@ -59,7 +58,7 @@ impl Harness {
     pub(crate) fn try_project(
         self,
         source: &Source,
-    ) -> Result<Vec<CanonicalObservationV2>, EnvelopeCanonicalError> {
+    ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
         project_envelope_records(
             &self.extract(source).unwrap(),
             &EnvelopeCanonicalOptions::new(self.adapter, ObservedAt::new(OBSERVED_AT).unwrap()),
@@ -75,7 +74,7 @@ impl Harness {
     fn project_lines(
         self,
         records: &[&str],
-    ) -> Result<Vec<CanonicalObservationV2>, EnvelopeCanonicalError> {
+    ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
         let directory = tempdir().unwrap();
         let path = directory.path().join("records.jsonl");
         fs::write(&path, records.join("\n")).unwrap();

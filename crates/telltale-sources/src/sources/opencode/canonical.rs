@@ -1,18 +1,17 @@
 //! Maps native OpenCode records to Canonical Observation v2. Reached only
 //! through the acquisition router.
 
-use std::collections::BTreeSet;
-use std::fmt;
-
 use serde_json::Value;
+use std::collections::BTreeSet;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, FactMetadata,
     FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation, MessageRole,
-    ObservationBody, ObservationBuilder, ObservationError, ObservationStage, ObservedAt,
-    SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation, ToolStatus,
+    ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet, Sensitivity,
+    SourceProvenance, SourceTimestamp, ToolObservation, ToolStatus,
 };
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_source_arguments,
     with_source_result,
@@ -23,66 +22,10 @@ use super::native::{
     OpenCodeTextPartNativeRecord, OpenCodeToolPartNativeRecord, OpenCodeToolState,
 };
 
-pub(crate) enum OpenCodeCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl OpenCodeCanonicalError {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Mapping { code, .. } => code,
-            Self::Observation(error) => error.code(),
-        }
-    }
-}
-
-impl fmt::Debug for OpenCodeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("OpenCodeCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("OpenCodeCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for OpenCodeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(
-                    formatter,
-                    "OpenCode canonical mapping failed ({code}): {detail}"
-                )
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for OpenCodeCanonicalError {}
-
-impl From<ObservationError> for OpenCodeCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
 pub(crate) fn project_opencode_native_records(
     records: &[OpenCodeSqliteNativeRecord],
     observed_at: &ObservedAt,
-) -> Result<Vec<CanonicalObservationV2>, OpenCodeCanonicalError> {
+) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
     let part_message_ids = records
         .iter()
         .filter_map(|record| match record {
@@ -122,7 +65,7 @@ fn project_message(
     record: &OpenCodeMessageNativeRecord,
     observed_at: &ObservedAt,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenCodeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let message_type = record.message_type.as_deref();
     if matches!(message_type, Some("tool" | "tool_call" | "tool_result")) {
         if record.tool_state_invalid {
@@ -196,7 +139,7 @@ fn project_text_part(
     record: &OpenCodeTextPartNativeRecord,
     observed_at: &ObservedAt,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenCodeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let text = record
         .text
         .as_deref()
@@ -223,7 +166,7 @@ fn project_tool_part(
     record: &OpenCodeToolPartNativeRecord,
     observed_at: &ObservedAt,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenCodeCanonicalError> {
+) -> Result<(), CanonicalError> {
     if record.tool_state_invalid {
         return Err(mapping(
             "invalid_tool_state",
@@ -266,7 +209,7 @@ fn project_tool(
     message_stage: Option<ObservationStage>,
     observed_at: &ObservedAt,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenCodeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let empty_state;
     let state = match state {
         Some(state) => state,
@@ -397,10 +340,10 @@ fn emit_tool_observation(
     stage: ObservationStage,
     observed_at: &ObservedAt,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), OpenCodeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         ValueBounds::Replace,
-        |error| matches!(error, OpenCodeCanonicalError::Observation(error) if error.bound_dimension().is_some()),
+        CanonicalError::is_value_bound,
         |bounds| {
             tool_observation(
                 source_sequence,
@@ -440,7 +383,7 @@ fn tool_observation(
     stage: ObservationStage,
     observed_at: &ObservedAt,
     bounds: ValueBounds,
-) -> Result<CanonicalObservationV2, OpenCodeCanonicalError> {
+) -> Result<CanonicalObservationV2, CanonicalError> {
     let mut body = ToolObservation::new();
     let mut metadata = Vec::new();
     if let Some(name) = tool_name {
@@ -546,7 +489,7 @@ pub(super) fn with_argument_facets(
     mut builder: ObservationBuilder,
     arguments: &Value,
     replaced: &[&str],
-) -> Result<ObservationBuilder, OpenCodeCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let parsed = parsed_argument_view(arguments);
     let view = parsed.as_ref().or(Some(arguments));
     let admitted = |key: &str| !replaced.contains(&key);
@@ -577,7 +520,7 @@ fn common_builder(
     body: ObservationBody,
     stage: ObservationStage,
     observed_at: &ObservedAt,
-) -> Result<ObservationBuilder, OpenCodeCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
         NativeSource::OPENCODE_SQLITE.adapter_type(),
@@ -603,7 +546,7 @@ fn common_builder(
     Ok(builder.child_ordinal(0))
 }
 
-fn canonical_role(context: &OpenCodeMessageContext) -> Result<MessageRole, OpenCodeCanonicalError> {
+fn canonical_role(context: &OpenCodeMessageContext) -> Result<MessageRole, CanonicalError> {
     match context.role.as_deref() {
         Some("user") => Ok(MessageRole::User),
         Some("assistant" | "model") => Ok(MessageRole::Assistant),
@@ -650,11 +593,7 @@ fn is_message_type(kind: &str) -> bool {
     )
 }
 
-pub(super) fn mapping(code: &'static str, detail: &'static str) -> OpenCodeCanonicalError {
-    OpenCodeCanonicalError::Mapping { code, detail }
-}
-
-pub(super) fn require_source_id(value: Option<&str>) -> Result<&str, OpenCodeCanonicalError> {
+pub(super) fn require_source_id(value: Option<&str>) -> Result<&str, CanonicalError> {
     value.ok_or_else(|| {
         mapping(
             "replay_unverifiable",
