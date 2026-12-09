@@ -544,6 +544,7 @@ fn tool_observation(
         && !generic
         && !fields.completed_command
         && !fields.completed_mcp
+        && !fields.completed_search
         && fields.is_error.is_none()
     {
         return Err(mapping(
@@ -558,7 +559,7 @@ fn tool_observation(
         body = body.with_name(name)?;
         paths.push((
             "tool.name",
-            if hosted_search {
+            if hosted_search || fields.completed_search {
                 FactProvenance::Parsed
             } else if fields.completed_mcp {
                 FactProvenance::Derived
@@ -578,12 +579,23 @@ fn tool_observation(
         paths.push(("tool.arguments", FactProvenance::Reported));
     }
     if let Some(result) = &fields.result {
-        body = with_tool_result(body, result, bounds)?;
+        body = if fields.completed_search {
+            with_source_result(body, result, ResultText::Structured, bounds)?
+        } else {
+            with_tool_result(body, result, bounds)?
+        };
         let searchable = body
             .result()
-            .filter(|_| fields.completed_file_change)
             .filter(|_| !replaced_in(&body, BoundedTarget::Result))
-            .and_then(file_change_searchable_result);
+            .and_then(|result| {
+                if fields.completed_file_change {
+                    file_change_searchable_result(result)
+                } else if fields.completed_search {
+                    search_results_searchable_result(result)
+                } else {
+                    None
+                }
+            });
         if let Some(text) = searchable {
             body = with_searchable_text(body, BoundedTarget::SearchableResult, &text, bounds)?;
             if body.searchable_result().is_some() {
@@ -598,7 +610,7 @@ fn tool_observation(
     // Searchable text is derived from validated values, never from a field
     // with replaced values; fitting the result can replace arguments too. A
     // text over its own bound is omitted and recorded.
-    if hosted_search
+    if (hosted_search || fields.completed_search)
         && !replaced_in(&body, BoundedTarget::Arguments)
         && let Some(text) = body.arguments().and_then(web_search_searchable_arguments)
     {
@@ -634,10 +646,13 @@ fn tool_observation(
     } else if source_error {
         body = body.with_reported_status(ToolStatus::Failed);
         paths.push(("tool.reported_status", FactProvenance::Reported));
-    } else if generic && (!has_explicit_body || !has_result && fields.is_error.is_none()) {
+    } else if generic && (!has_explicit_body || !has_result && fields.is_error.is_none())
+        || fields.completed_search && !has_result
+    {
         // The source reports a state but not a success/failure fact. Unknown is
         // only a structural minimum for the Tool body; it is not execution
-        // telemetry or an inferred completion status.
+        // telemetry or an inferred completion status. A completed search with
+        // no results is one: Codex completes the item for a failed search too.
         body = body.with_reported_status(ToolStatus::Unknown);
         paths.push(("tool.reported_status", FactProvenance::Parsed));
     }
@@ -825,6 +840,31 @@ fn web_search_searchable_arguments(action: &JsonValue) -> Option<String> {
     (!text.is_empty()).then(|| text.replace(['\r', '\n'], " "))
 }
 
+/// A standalone search's results are opaque JSON whose members Codex does not
+/// define, so the view is every string in them in document order, each under
+/// the name of the member holding it. It is content the search service
+/// returned, searchable as a result and never read as a request.
+fn search_results_searchable_result(results: &JsonValue) -> Option<String> {
+    fn strings(label: &str, value: &JsonValue, text: &mut String) {
+        match value {
+            JsonValue::String(value) => {
+                text.push_str(label);
+                text.push('\n');
+                text.push_str(value);
+                text.push('\n');
+            }
+            JsonValue::Array(items) => items.iter().for_each(|item| strings(label, item, text)),
+            JsonValue::Object(members) => members
+                .iter()
+                .for_each(|(name, member)| strings(name, member, text)),
+            _ => {}
+        }
+    }
+    let mut text = String::new();
+    strings("result", results, &mut text);
+    (!text.is_empty()).then(|| text.replace(['\r', '\n'], " "))
+}
+
 /// Only the closed native patch fields become text. Deletion content and both
 /// sides of a diff remain reported patch evidence, never newly written content.
 fn file_change_searchable_result(result: &JsonValue) -> Option<String> {
@@ -935,8 +975,11 @@ fn common_builder(
     let mut correlation = correlation.unwrap_or_default();
     if let Some(coords) = &record.completed {
         correlation = correlation.with_turn_id(CorrelationId::source_reported(&coords.turn_id)?);
-        // A completed command's or MCP call's item id is its call id.
-        if !(record.tool.completed_command || record.tool.completed_mcp) {
+        // A completed command's, MCP call's or search's item id is its call id.
+        if !(record.tool.completed_command
+            || record.tool.completed_mcp
+            || record.tool.completed_search)
+        {
             correlation =
                 correlation.with_response_id(CorrelationId::source_reported(&coords.item_id)?);
         }

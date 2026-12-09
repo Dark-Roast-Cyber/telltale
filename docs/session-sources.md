@@ -426,8 +426,46 @@ Codex adapter notes:
   content only when there is no content), `isError` and the terminal status.
   It is the only record of an MCP call a code-mode script makes, and it is
   evaluated as a result, not as a tool request.
-- Completed `Extension` items are not mapped yet and are quarantined by
-  themselves (`unsupported_completed_item`). A
+- A completed `Extension` item of kind `web.search` is what Codex writes for a
+  standalone web search, under the id of the `web.run` call that made it
+  ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
+  same rollout holds:
+  - When the model's own `web.run` function call with that call id appears
+    earlier in the rollout, the item repeats it: the call is the request, and
+    the call's own output, when the rollout holds it, is its result. The item
+    is checked and counted as a native record but not projected, and it is
+    not quarantined. Codex writes the call before the tool runs
+    ([dispatch](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/stream_events_utils.rs#L346-L357)), so the call
+    precedes its item. Only the records before the item decide, using the
+    call's own `call_id` and the item's own `id`; the output does not matter.
+    Appending to a rollout therefore never changes an earlier item's
+    decision, and an item whose call appears only after it stays projected.
+  - Otherwise the item is the only record of the search. This is the case for
+    a search a code-mode script makes: `web.run` is also a nested script tool
+    ([exposure](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82),
+    [meaning](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/tools/src/tool_executor.rs#L51-L56)), the nested call gets
+    its own id ([delegate](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/code_mode/delegate.rs#L323)), and
+    the rollout holds the script call but no `web.run` call. The item maps to
+    one Tool result named `web_search` whose call id is the item id, with no
+    matching request. Its closed action (`search`, `openPage`, `findInPage`
+    or `other`) is the reported arguments, with the same searchable view as a
+    hosted search; a URL in the action is recorded as reported, not as a
+    request Codex is known to have made. Its results are opaque content from
+    the search service: they are kept as a structured result, and their
+    strings, each under its member name, are the searchable result. They are
+    never taken as a command, a URL, a path or a message. The item reports no
+    status and is also written for a failed search
+    ([latest release](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/ext/web-search/src/tool.rs#L171-L212)), so it carries
+    no success or execution claim. When `results` is absent or null the
+    status is `unknown`; an empty `results` array is a result, and no status
+    is reported.
+
+  In both cases the item is checked first: one of another shape fails the
+  source, and one with an unknown action is quarantined by itself
+  (`unknown_discriminator`).
+- Completed `Extension` items of the kinds `clock.sleep` and
+  `image_gen.generation`, and of any other kind, are not mapped and are
+  quarantined by themselves (`unsupported_completed_item`). A
   parent rollout repeats its subagents' completed items under the subagent's
   `thread_id`; those copies are quarantined (`foreign_thread_item`), and the
   subagent's own rollout is the one evaluated.
