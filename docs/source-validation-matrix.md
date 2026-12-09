@@ -82,6 +82,22 @@ Known gaps:
 - A session whose header names a different session than its rows fails the
   whole store as conflicting ownership.
 - Live-store validation was limited to controlled lab sessions.
+- Compressed transcript archives are not read. When a session is deleted, or
+  its history is reclaimed under the disk budget, OpenClaw writes the
+  session's `transcript_events` rows to its sessions directory as
+  `<sessionId>.jsonl.deleted.<timestamp>.zst` or
+  `<sessionId>.jsonl.reset.<timestamp>.zst`, and its opt-in cold storage
+  moves inactive transcripts to `cold/*.jsonl.zst`. Discovery selects no file
+  ending in `.zst`, so an archive is neither counted as a source nor reported
+  as a read failure
+  ([case](../tests/upstream_formats/cases/openclaw/deleted-session-zstd-archive.json)).
+  The rows were read from the store by any scan that ran while the session
+  was in it; a session created and removed between two scans, or one moved to
+  cold storage before the first scan, is not read. A runtime without zstd
+  writes the same archives as plain JSONL, which `openclaw.agents` still
+  selects. Cold storage is off by default; leave
+  `session.maintenance.coldStorage.enabled` off on hosts where Telltale must
+  be able to rescan history.
 
 ### Qwen Code compatibility boundary
 

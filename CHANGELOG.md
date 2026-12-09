@@ -6,10 +6,6 @@
 
 ## Unreleased
 
-- `telltale config validate` no longer warns about `insecure_skip_verify` on
-  an `outputs.d` sink with `enabled: false`, which never connects. Enabled
-  sinks warn as before. The `allow_insecure_http` and inline-secret warnings
-  are unchanged.
 - Codex `web.search` extension items are no longer quarantined as
   `unsupported_completed_item`. When the rollout also holds the model's
   `web.run` call with the same call id earlier in the rollout, the item
@@ -24,6 +20,17 @@
   source. In `Pipeline::read_session_records`, a projected item adds one
   tool-result record, so later ordinals in that rollout are one higher.
   Existing record keys do not change.
+- `telltale config validate` no longer warns about `insecure_skip_verify` on
+  an `outputs.d` sink with `enabled: false`, which never connects. Enabled
+  sinks warn as before. The `allow_insecure_http` and inline-secret warnings
+  are unchanged.
+- `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
+  beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
+  and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
+  failure for each one. Their content is still not read; `openclaw.sqlite`
+  reads those rows while the session is in the agent store. The source
+  catalog records the exclusion as `excluded_suffix`, and
+  `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
 
 ## 0.8.3 — published stable (2026-12-09)
 

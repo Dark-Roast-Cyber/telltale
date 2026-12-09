@@ -22,6 +22,13 @@ pub enum SourcePattern {
     /// An exact file name directly inside each immediate child directory.
     NestedFile(&'static str),
     FileNameContains(&'static str),
+    /// A file name that contains `contains` and does not end with
+    /// `excluded_suffix`: files the harness keeps beside its sources in a
+    /// container the source's reader does not read.
+    FileNameContainsExcept {
+        contains: &'static str,
+        excluded_suffix: &'static str,
+    },
 }
 
 /// An environment variable the harness reads to move a source. Its value names

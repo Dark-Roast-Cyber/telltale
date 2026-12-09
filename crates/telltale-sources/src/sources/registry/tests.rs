@@ -164,7 +164,10 @@ fn registry_matches_expected_snapshot() {
         PathRoot::Home,
         ".openclaw/agents",
         "openclaw/agents",
-        SourcePattern::FileNameContains(".jsonl"),
+        SourcePattern::FileNameContainsExcept {
+            contains: ".jsonl",
+            excluded_suffix: ".zst",
+        },
         true,
         None,
     );

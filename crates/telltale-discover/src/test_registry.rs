@@ -73,7 +73,10 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 root: PathRoot::Home,
                 relative_path: ".openclaw/agents",
                 fixture_relative_path: "openclaw/agents",
-                pattern: SourcePattern::FileNameContains(".jsonl"),
+                pattern: SourcePattern::FileNameContainsExcept {
+                    contains: ".jsonl",
+                    excluded_suffix: ".zst",
+                },
                 recursive: true,
                 project_relative_path: None,
                 relocations: &[],

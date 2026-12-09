@@ -37,10 +37,10 @@ use crate::sources::copilot::canonical::{
 };
 use crate::sources::copilot::native::extract_copilot_native_events_with;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
-use crate::sources::openclaw::canonical::{
-    OpenClawCanonicalError, OpenClawCanonicalOptions, project_openclaw_native_records,
+use crate::sources::envelope::canonical::{
+    EnvelopeCanonicalError, EnvelopeCanonicalOptions, project_envelope_records,
 };
-use crate::sources::openclaw::native::extract_openclaw_native_records_with_limits;
+use crate::sources::envelope::native::extract_envelope_records_with_limits;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::canonical::{
     OpenCodeCanonicalError, project_opencode_native_records,
@@ -53,15 +53,9 @@ use crate::sources::pi::canonical::{
     PiCanonicalError, PiCanonicalOptions, project_pi_native_records,
 };
 use crate::sources::pi::native::extract_pi_native_records_with_limits;
-use crate::sources::qwen::canonical::{
-    QwenCanonicalError, QwenCanonicalOptions, project_qwen_native_records,
-};
-use crate::sources::qwen::native::extract_qwen_native_records_with_limits;
 
 #[cfg(test)]
-use crate::sources::{
-    openclaw::native::extract_openclaw_native_records, qwen::native::extract_qwen_native_records,
-};
+use crate::sources::envelope::native::extract_envelope_records;
 
 mod accounting;
 mod contributions;
@@ -880,8 +874,13 @@ fn acquire_source_impl(
             }
             without_excluded(projection.observations, &excluded)
         }
-        ClientId::OpenClaw if source.kind != SourceKind::Sqlite => {
-            let (records, bytes) = extract_openclaw_native_records_with_limits(source, access)
+        ClientId::OpenClaw | ClientId::Qwen if source.kind != SourceKind::Sqlite => {
+            let adapter = if source.client == ClientId::Qwen {
+                &crate::sources::qwen::native::ADAPTER
+            } else {
+                &crate::sources::openclaw::native::ADAPTER
+            };
+            let (records, bytes) = extract_envelope_records_with_limits(adapter, source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
             for record in &records {
@@ -892,50 +891,12 @@ fn acquire_source_impl(
                     unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
                 )?;
             }
-            let observations = project_openclaw_native_records(
+            let observations = project_envelope_records(
                 &records,
-                &OpenClawCanonicalOptions::new(options.observed_at).with_scale(source_scale),
+                &EnvelopeCanonicalOptions::new(adapter, options.observed_at)
+                    .with_scale(source_scale),
             )
-            .map_err(map_openclaw_error)?;
-            bounded = bounded_units(&observations);
-            let mut excluded = std::collections::BTreeMap::new();
-            for record in &records {
-                let unit = NativeUnit {
-                    session_id: record.session_id.as_deref(),
-                    native_id: || record.native_id.clone().unwrap_or_default(),
-                    source_sequence: record.source_sequence,
-                    kind: record.accounting_kind(),
-                    tool_names: record.accounting_tool_names(),
-                    timestamp: record.source_timestamp.as_deref(),
-                    texts: record.contribution_strings(),
-                    replaced: bounded
-                        .iter()
-                        .any(|unit| unit.source_sequence == record.source_sequence),
-                };
-                account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)?;
-            }
-            // A quarantined record is not evaluated, so none of its values is
-            // reported as replaced.
-            bounded.retain(|unit| !excluded.contains_key(&unit.source_sequence));
-            without_excluded(observations, &excluded)
-        }
-        ClientId::Qwen => {
-            let (records, bytes) = extract_qwen_native_records_with_limits(source, access)
-                .map_err(|error| map_source_read(error, access))?;
-            source_scale = SourceScale::for_source_bytes(bytes);
-            for record in &records {
-                accounting.record(
-                    record.session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
-            let observations = project_qwen_native_records(
-                &records,
-                &QwenCanonicalOptions::new(options.observed_at).with_scale(source_scale),
-            )
-            .map_err(map_qwen_error)?;
+            .map_err(map_envelope_error)?;
             bounded = bounded_units(&observations);
             let mut excluded = std::collections::BTreeMap::new();
             for record in &records {
@@ -1748,17 +1709,10 @@ fn map_codex_error(error: CodexCanonicalError) -> AcquisitionError {
     }
 }
 
-fn map_openclaw_error(error: OpenClawCanonicalError) -> AcquisitionError {
+fn map_envelope_error(error: EnvelopeCanonicalError) -> AcquisitionError {
     match error {
-        OpenClawCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        OpenClawCanonicalError::Observation(error) => map_observation_error(error),
-    }
-}
-
-fn map_qwen_error(error: QwenCanonicalError) -> AcquisitionError {
-    match error {
-        QwenCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        QwenCanonicalError::Observation(error) => map_observation_error(error),
+        EnvelopeCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
+        EnvelopeCanonicalError::Observation(error) => map_observation_error(error),
     }
 }
 
