@@ -1,7 +1,8 @@
 //! Per-agent source modules and the static source registry.
 //!
-//! Each agent module owns its static source definitions, native extraction, and
-//! install-inventory evidence. `registry` collects them into the fixed table that
+//! Each agent module owns its static source definitions, harness-specific
+//! extraction, and install-inventory evidence. Sources with the same JSONL
+//! envelope share the reader in `envelope`. `registry` collects the fixed table that
 //! `crate::clients::supported_clients()` wraps; there is no trait-based adapter
 //! contract and no runtime registration. Acquisition dispatches the same nine
 //! identities explicitly. `SourceKind` is container/reporting metadata, not a
@@ -16,6 +17,7 @@
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod copilot;
+pub(crate) mod envelope;
 pub(crate) mod openclaw;
 pub(crate) mod opencode;
 pub(crate) mod pi;

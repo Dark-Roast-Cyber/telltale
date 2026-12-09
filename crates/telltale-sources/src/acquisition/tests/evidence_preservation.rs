@@ -35,19 +35,16 @@ fn openclaw_qwen_acquisition_preserves_coordinates_and_evidence_strength() {
             options(),
         )
         .unwrap();
-        let reference = if client == ClientId::OpenClaw {
-            super::super::project_openclaw_native_records(
-                &super::super::extract_openclaw_native_records(&source).unwrap(),
-                &super::super::OpenClawCanonicalOptions::new(options().observed_at),
-            )
-            .unwrap()
+        let adapter = if client == ClientId::OpenClaw {
+            &crate::sources::openclaw::native::ADAPTER
         } else {
-            super::super::project_qwen_native_records(
-                &super::super::extract_qwen_native_records(&source).unwrap(),
-                &super::super::QwenCanonicalOptions::new(options().observed_at),
-            )
-            .unwrap()
+            &crate::sources::qwen::native::ADAPTER
         };
+        let reference = super::super::project_envelope_records(
+            &super::super::extract_envelope_records(adapter, &source).unwrap(),
+            &super::super::EnvelopeCanonicalOptions::new(adapter, options().observed_at),
+        )
+        .unwrap();
         assert_eq!(batch.progress, AcquisitionProgress::None);
         assert_eq!(batch.observations.len(), 4);
         assert_eq!(

@@ -1,13 +1,13 @@
 //! Qwen CLI source adapter: its source definitions and install signals.
 //!
-//! Native parsing lives in `native` and Canonical Observation v2 mapping in
-//! `canonical`; both are crate-private and reached only through the
-//! acquisition router. Shared reading belongs in `source_read`, not here.
+//! Its lines are envelope records: `sources::envelope` reads and maps them,
+//! and `native` declares what Qwen does differently. All are crate-private and
+//! reached only through the acquisition router. Shared reading belongs in
+//! `source_read`, not here.
 
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::{NativeSource, SourceKind};
 
-pub(crate) mod canonical;
 mod install;
 pub(crate) mod native;
 pub(crate) mod tools;
