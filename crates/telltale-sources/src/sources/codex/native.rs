@@ -58,6 +58,9 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_command: bool,
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
+    pub(crate) completed_search: bool,
+    /// The record's own `namespace` and `name` are exactly `web` and `run`.
+    pub(crate) web_run: bool,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -422,6 +425,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
         source_id: source.source_id.clone(),
         detail,
     })?;
+    resolve_search_duplicates(&mut records);
     Ok((records, bytes))
 }
 
@@ -461,19 +465,47 @@ fn web_search_fields(
         Some(action) if action.is_object() => action,
         _ => return Err("Codex web search action must be an object"),
     };
+    match web_search_action(action, HOSTED_SEARCH_ACTIONS)? {
+        Some(action) => {
+            tool.arguments = Some(action);
+            Ok((tool, None))
+        }
+        None => Ok((tool, Some("unknown_discriminator"))),
+    }
+}
+
+/// The actions of a hosted `web_search_call` and the fields each carries.
+const HOSTED_SEARCH_ACTIONS: &[(&str, &[&str])] = &[
+    ("search", &["query", "queries"]),
+    ("open_page", &["url"]),
+    ("find_in_page", &["url", "pattern"]),
+];
+
+/// The actions of a standalone `web.search` item. Codex writes `other` for a
+/// command with no query, URL or pattern to show.
+const STANDALONE_SEARCH_ACTIONS: &[(&str, &[&str])] = &[
+    ("search", &["query", "queries"]),
+    ("openPage", &["url"]),
+    ("findInPage", &["url", "pattern"]),
+    ("other", &[]),
+];
+
+/// The closed fields of a search action of one of `kinds`, or `None` for an
+/// action of another kind. No other member of the action is kept.
+fn web_search_action(
+    action: &Value,
+    kinds: &[(&str, &[&str])],
+) -> Result<Option<Value>, &'static str> {
     let kind = action
         .get("type")
         .and_then(Value::as_str)
         .ok_or("Codex web search action requires a discriminator")?;
-    let keys: &[&str] = match kind {
-        "search" => &["query", "queries"],
-        "open_page" => &["url"],
-        "find_in_page" => &["url", "pattern"],
-        _ => return Ok((tool, Some("unknown_discriminator"))),
+    let Some((_, keys)) = kinds.iter().find(|(name, _)| *name == kind) else {
+        return Ok(None);
     };
     let mut fields =
         serde_json::Map::from_iter([("type".to_owned(), Value::String(kind.to_owned()))]);
-    for &key in keys {
+    for &key in *keys {
         if let Some(value) = action.get(key) {
             if !value.is_null()
                 && if key == "queries" {
@@ -489,8 +521,7 @@ fn web_search_fields(
             fields.insert(key.to_owned(), value.clone());
         }
     }
-    tool.arguments = Some(Value::Object(fields));
-    Ok((tool, None))
+    Ok(Some(Value::Object(fields)))
 }
 
 /// `None` without native ordinals; otherwise the ordinals of an inherited
@@ -746,7 +777,12 @@ fn completed_record(
             completed_mcp_tool_call(item, &item_id, &mut tool)?;
             ("tool_result", None, false)
         }
-        // Known activity this adapter does not map yet. It is quarantined by
+        Some("Extension") if item.get("kind").and_then(Value::as_str) == Some("web.search") => {
+            quarantine = completed_web_search(item, &item_id, &mut tool)?;
+            ("tool_result", None, false)
+        }
+        // An extension item of a kind this adapter does not map: a sleep, a
+        // generated image, or a kind it does not know. It is quarantined by
         // itself and reported, never silently dropped.
         Some("Extension") => {
             quarantine = Some("unsupported_completed_item");
@@ -919,6 +955,47 @@ fn completed_mcp_tool_call(
     Ok(())
 }
 
+/// A completed standalone web search (`Extension` item of kind `web.search`),
+/// which the web-search extension emits for a `web.run` call under the id of
+/// that call: the model's function call, or a code-mode script's nested call.
+/// Its action summarizes the first command of the request, and its results
+/// are what the search service returned for display: content from the web,
+/// never shown to the model in this form. The item carries no status, and
+/// Codex also completes it for a search that failed, so it maps to a returned
+/// result with no success claim. Only the action and the results are read;
+/// the display `query` repeats the action. An action of another kind
+/// quarantines the item by itself. See [`resolve_search_duplicates`] for an
+/// item whose call is also in the source.
+fn completed_web_search(
+    item: &Value,
+    item_id: &str,
+    tool: &mut CodexToolFields,
+) -> Result<Option<&'static str>, &'static str> {
+    let invalid = "Codex completed web search field has invalid type";
+    let arguments = match item.get("action") {
+        None | Some(Value::Null) => None,
+        Some(action) if action.is_object() => {
+            match web_search_action(action, STANDALONE_SEARCH_ACTIONS)? {
+                Some(action) => Some(action),
+                None => return Ok(Some("unknown_discriminator")),
+            }
+        }
+        Some(_) => return Err(invalid),
+    };
+    let result = match item.get("results") {
+        None | Some(Value::Null) => None,
+        Some(results) if results.is_array() => Some(results.clone()),
+        Some(_) => return Err(invalid),
+    };
+    tool.name = Some("web_search".to_owned());
+    tool.arguments = arguments;
+    tool.result_present = result.is_some();
+    tool.result = result;
+    tool.call_id = Some(item_id.to_owned());
+    tool.completed_search = true;
+    Ok(None)
+}
+
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
@@ -1037,6 +1114,49 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
         records[index].mirrored = true;
     }
     Ok(())
+}
+
+/// A completed standalone search whose `web.run` call this source also holds
+/// repeats that call: the call record is the request and the call's output
+/// record, when there is one, is its result. Such an item has been checked
+/// like any other and is counted but not projected. The call record alone
+/// decides this, with or without its output, so an item is never projected
+/// by one scan and dropped by a later one once the output is written. A
+/// search made from a code-mode script has no call record (its item id is the
+/// script's own nested call id), and its item stays the only record of the
+/// search. The whole source is read at once, so a call anywhere in it, before
+/// or after the item, decides this.
+fn resolve_search_duplicates(records: &mut [CodexNativeRecord]) {
+    let calls = records
+        .iter()
+        .filter(|record| {
+            record.quarantine.is_none()
+                && record.envelope == CodexEnvelope::ResponseItem
+                && record.discriminator.as_deref() == Some("function_call")
+                && record.tool.web_run
+        })
+        .filter_map(|record| {
+            Some((
+                record.effective_session_id.clone()?,
+                record.tool.call_id.clone()?,
+            ))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    if calls.is_empty() {
+        return;
+    }
+    for record in records {
+        if !record.tool.completed_search || record.quarantine.is_some() {
+            continue;
+        }
+        let (Some(owner), Some(call)) = (&record.effective_session_id, &record.tool.call_id) else {
+            continue;
+        };
+        if calls.contains(&(owner.clone(), call.clone())) {
+            record.auxiliary = true;
+            record.tool = CodexToolFields::default();
+        }
+    }
 }
 
 /// Legacy events have no shared IDs. Pair only an adjacent, ordered per-text
@@ -1507,6 +1627,8 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
             .get("namespace")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
+        web_run: value.get("namespace").and_then(Value::as_str) == Some("web")
+            && value.get("name").and_then(Value::as_str) == Some("run"),
         arguments: arguments.cloned(),
         call_id: value
             .get("call_id")

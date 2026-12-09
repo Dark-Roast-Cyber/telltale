@@ -656,3 +656,244 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
             .any(|e| e["event_type"] == "detection" || e["event_type"] == "activity")
     );
 }
+
+const SEARCH_RULES: &str = r#"title: synthetic
+id: 5b0d6c7e-2f1a-4e3b-9c8d-7a6b5c4d3e21
+name: synthetic.search
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_result:
+        tool.result|re: 'search-needle'
+    selection_arguments:
+        tool.arguments|re: 'search-needle'
+    condition: 1 of selection_*
+level: low
+telltale:
+    category: synthetic
+    score: 3
+    explanation: 'synthetic'
+    tags: [synthetic]
+"#;
+
+fn search_item(id: &str) -> Value {
+    json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"Extension","kind":"web.search","id":id,"query":"search-needle","action":{"type":"search","query":"search-needle","queries":null},"results":[{"title":"search-needle"}]}}})
+}
+
+fn search_timeline(root: &std::path::Path) -> Value {
+    let batch = acquire_source(
+        &Source {
+            client: ClientId::Codex,
+            source_id: "codex.sessions".into(),
+            kind: SourceKind::Jsonl,
+            path: root.join("codex/sessions/synthetic.jsonl"),
+        },
+        AcquisitionOptions::new(
+            telltale_schema::observation::ObservedAt::new("2026-12-08T12:00:00Z").unwrap(),
+        ),
+    )
+    .unwrap();
+    assert!(batch.quarantined.is_empty());
+    serde_json::to_value(
+        telltale_detect::timeline::build_content_free_canonical_timeline(
+            &batch.observations,
+            "codex",
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_direct_web_search_keeps_one_linked_result_and_a_script_search_keeps_its_item() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(SEARCH_RULES)
+        .build()
+        .unwrap();
+
+    // The model's own `web.run` call, the item Codex writes under that call's
+    // id, and the call's output: the item repeats the call and is not projected.
+    let direct = tempfile::tempdir().unwrap();
+    command_session(
+        direct.path(),
+        &[
+            json!({"type":"response_item","payload":{"type":"function_call","namespace":"web","name":"run","call_id":"call-search","arguments":"{\"search_query\":[{\"q\":\"synthetic\"}]}"}}),
+            search_item("call-search"),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-search","output":[{"type":"input_text","text":"summary search-needle"}]}}),
+        ],
+    );
+    let timeline = search_timeline(direct.path());
+    let entries = timeline["entries"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (
+                entry["event_type"].as_str().unwrap(),
+                entry["linked_entry_index"].as_u64()
+            ))
+            .collect::<Vec<_>>(),
+        [("tool_call", Some(1)), ("tool_result", Some(0))]
+    );
+    assert_eq!(entries[0]["call_id"], entries[1]["call_id"]);
+    let scans = pipeline.scan_root_with_occurrences(direct.path()).unwrap();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].occurrences.len(), 1);
+    let found = detections(&scans[0]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        found[0]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|evidence| evidence["field"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["tool_result", "canonical_observation_id"]
+    );
+
+    // A code-mode script's search: the rollout holds the script call and the
+    // item under the nested call's own id, and no `web.run` call.
+    let script = tempfile::tempdir().unwrap();
+    command_session(
+        script.path(),
+        &[
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.web__run({search_query: [{q: term}]});"}}),
+            search_item("exec-00000000-0000-4000-8000-000000000001"),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-exec","output":[{"type":"input_text","text":"Script completed"}]}}),
+        ],
+    );
+    let timeline = search_timeline(script.path());
+    let entries = timeline["entries"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (
+                entry["event_type"].as_str().unwrap(),
+                entry["tool_name"].as_str(),
+                entry["linked_entry_index"].as_u64()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("tool_call", Some("exec"), Some(2)),
+            ("tool_result", Some("web_search"), None),
+            ("tool_result", None, Some(0)),
+        ]
+    );
+    assert_eq!(entries[0]["call_id"], entries[2]["call_id"]);
+    assert_ne!(entries[0]["call_id"], entries[1]["call_id"]);
+    let scans = pipeline.scan_root_with_occurrences(script.path()).unwrap();
+    assert_eq!(scans[0].occurrences.len(), 1);
+    assert_eq!(detections(&scans[0]).len(), 1);
+}
+
+/// A session record as (ordinal, kind, tool name, record key).
+type SearchRecord = (
+    u64,
+    telltale_core::SessionRecordKind,
+    Option<String>,
+    String,
+);
+
+/// The session records of a rollout and its count of quarantined units.
+fn search_records(values: &[Value]) -> (Vec<SearchRecord>, usize) {
+    let temp = tempfile::tempdir().unwrap();
+    command_session(temp.path(), values);
+    let mut options = telltale_core::SessionRecordOptions::default();
+    options.content = telltale_core::SessionRecordContent::all();
+    options.root = Some(temp.path().to_path_buf());
+    let page = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(SEARCH_RULES)
+        .build()
+        .unwrap()
+        .read_session_records(
+            &Source {
+                client: ClientId::Codex,
+                source_id: "codex.sessions".into(),
+                kind: SourceKind::Jsonl,
+                path: temp.path().join("codex/sessions/synthetic.jsonl"),
+            },
+            &options,
+        )
+        .unwrap();
+    assert!(!page.has_more());
+    (
+        page.records()
+            .iter()
+            .map(|record| {
+                (
+                    record.ordinal(),
+                    record.kind(),
+                    record.tool_name().map(str::to_owned),
+                    record.record_key().to_owned(),
+                )
+            })
+            .collect(),
+        page.quarantined_units(),
+    )
+}
+
+#[test]
+fn session_records_skip_a_repeated_search_item_and_hold_a_script_search_item() {
+    use telltale_core::SessionRecordKind::{AssistantMessage, ToolCall, ToolResult};
+    let call = json!({"type":"response_item","payload":{"type":"function_call","namespace":"web","name":"run","call_id":"call-search","arguments":"{\"search_query\":[{\"q\":\"synthetic\"}]}"}});
+    let output = json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-search","output":[{"type":"input_text","text":"summary"}]}});
+    let script = json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.web__run({search_query: [{q: term}]});"}});
+    let script_output = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-exec","output":[{"type":"input_text","text":"Script completed"}]}});
+    let done = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}});
+    let shape = |records: &[SearchRecord]| {
+        records
+            .iter()
+            .map(|(ordinal, kind, tool, _)| (*ordinal, *kind, tool.clone()))
+            .collect::<Vec<_>>()
+    };
+
+    // Beside its own `web.run` call the item adds no record and no quarantined
+    // unit: the records are those of the same rollout without the item.
+    let (direct, quarantined) = search_records(&[
+        call.clone(),
+        search_item("call-search"),
+        output.clone(),
+        done.clone(),
+    ]);
+    assert_eq!(quarantined, 0);
+    assert_eq!(
+        shape(&direct),
+        [
+            (0, ToolCall, Some("run".to_owned())),
+            (1, ToolResult, None),
+            (2, AssistantMessage, None),
+        ]
+    );
+    assert_eq!((direct, 0), search_records(&[call, output, done.clone()]));
+
+    // A script's search item is one more tool result record, at its place in
+    // the rollout: each later record's ordinal is one higher than without it,
+    // and its key is the same.
+    let (nested, quarantined) = search_records(&[
+        script.clone(),
+        search_item("exec-00000000-0000-4000-8000-000000000001"),
+        script_output.clone(),
+        done.clone(),
+    ]);
+    assert_eq!(quarantined, 0);
+    assert_eq!(
+        shape(&nested),
+        [
+            (0, ToolCall, Some("exec".to_owned())),
+            (1, ToolResult, Some("web_search".to_owned())),
+            (2, ToolResult, None),
+            (3, AssistantMessage, None),
+        ]
+    );
+    let (alone, _) = search_records(&[script, script_output, done]);
+    assert_eq!(
+        shape(&alone).iter().map(|r| r.0).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    for (with, without) in [(0, 0), (2, 1), (3, 2)] {
+        assert_eq!(nested[with].3, alone[without].3);
+    }
+}

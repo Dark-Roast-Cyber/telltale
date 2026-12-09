@@ -106,6 +106,7 @@ fn world_state(full: bool, state: Value) -> Value {
 }
 
 mod coordinates;
+mod extension_items;
 mod file_changes;
 mod mirror_ownership;
 mod tool_calls;

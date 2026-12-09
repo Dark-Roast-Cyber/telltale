@@ -1,0 +1,39 @@
+{
+  "description": "A paginated rollout persists item_completed Extension items. A standalone web search is the web.search kind: beside the model's web.run function call it repeats that call, and for a code-mode script's nested web.run call it is the only record.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L229-L284",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/items.rs#L56-L67",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/items/src/lib.rs#L15-L45",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/items/src/web_search.rs#L7-L46",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L219-L246",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L80-L101",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/tools/src/tool_executor.rs#L51-L56",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/code_mode/delegate.rs#L323",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/code_mode/mod.rs#L336-L414",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/tests/suite/code_mode.rs#L494-L571",
+    "https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/ext/web-search/src/tool.rs#L171-L212"
+  ],
+  "status": "supported",
+  "note": "Read at the pinned rust-v0.163.0; the item definitions in ext/items/src/{lib,web_search,sleep}.rs are unchanged in rust-v0.174.0 (2d42293d). An Extension item is tagged by kind: web.search, clock.sleep or image_gen.generation, and Codex rejects any other. Only the web.run tool emits the web.search item, under the id of the call that made it, with an action summarizing the request's first command (search, openPage, findInPage or other) and the results the search service returned for display, which are opaque JSON. The rollout always persists function_call and function_call_output, so beside the model's own web.run call (same call id) the item is checked and counted but not projected: the call is the request and its own output, when present, is the result. web.run is also exposed as a nested code-mode tool; a nested call gets its own exec-<uuid> id and its result returns to the script, so the rollout holds the exec custom_tool_call and the item but no web.run call. That item is the only record and maps to one ToolResultReturned named web_search with no matching request, the closed action as arguments and the results as a structured result. It has no status, and rust-v0.174.0 also completes it for a failed search: no success, execution or network claim. The other two kinds, and an unknown kind or action, stay quarantined by themselves. Legacy rollouts persist only the clock.sleep kind. Synthetic acquisition/conformance coverage only.",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-12-08T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000004", "timestamp": "2026-12-08T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.163.0", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "paginated"}},
+      {"timestamp": "2026-12-08T00:00:01.000Z", "ordinal": 1, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Look up the synthetic documentation."}]}},
+      {"timestamp": "2026-12-08T00:00:02.000Z", "ordinal": 2, "type": "response_item", "payload": {"type": "function_call", "namespace": "web", "name": "run", "arguments": "{\"search_query\":[{\"q\":\"synthetic documentation\"}]}", "call_id": "call_synthetic_search"}},
+      {"timestamp": "2026-12-08T00:00:03.000Z", "ordinal": 3, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "00000000-0000-4000-8000-000000000004", "turn_id": "turn-1", "item": {"type": "Extension", "kind": "web.search", "id": "call_synthetic_search", "query": "synthetic documentation", "action": {"type": "search", "query": "synthetic documentation", "queries": null}, "results": [{"type": "search_result", "title": "Synthetic documentation", "url": "https://synthetic.invalid/docs"}]}, "started_at_ms": 1796688002000, "completed_at_ms": 1796688003000}},
+      {"timestamp": "2026-12-08T00:00:04.000Z", "ordinal": 4, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_synthetic_search", "output": [{"type": "input_text", "text": "Synthetic documentation summary."}]}},
+      {"timestamp": "2026-12-08T00:00:05.000Z", "ordinal": 5, "type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "call_synthetic_script", "name": "exec", "status": "completed", "input": "const page = await tools.web__run({open: [{ref_id: ref}]});"}},
+      {"timestamp": "2026-12-08T00:00:06.000Z", "ordinal": 6, "type": "event_msg", "payload": {"type": "item_completed", "thread_id": "00000000-0000-4000-8000-000000000004", "turn_id": "turn-1", "item": {"type": "Extension", "kind": "web.search", "id": "exec-00000000-0000-4000-8000-000000000005", "query": "https://synthetic.invalid/docs", "action": {"type": "openPage", "url": "https://synthetic.invalid/docs"}, "results": [{"type": "page", "title": "Synthetic documentation"}]}, "started_at_ms": 1796688005000, "completed_at_ms": 1796688006000}},
+      {"timestamp": "2026-12-08T00:00:07.000Z", "ordinal": 7, "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "call_synthetic_script", "output": [{"type": "input_text", "text": "Script completed"}]}},
+      {"timestamp": "2026-12-08T00:00:08.000Z", "ordinal": 8, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 7,
+    "min_families": {"message": 2, "tool": 5}
+  }
+}
