@@ -17,6 +17,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use sha2::{Digest, Sha256};
+use telltale_schema::event::is_canonical_sha256_hex;
 use telltale_schema::observation::{
     ASSIGNMENT_COMPARISON_DOMAIN, AssignmentRecord, AssignmentStore, CanonicalObservationV2,
     IdentityBasis, LocalReference, ObservationBuilder, ObservationError, ValidationCode,
@@ -1227,10 +1228,7 @@ fn load_receipts(
         let (sequence_text, assignment_hex) = stem
             .split_once('-')
             .ok_or_else(|| error(ProtectedAssignmentErrorCode::CorruptState))?;
-        if sequence_text.len() != 20
-            || assignment_hex.len() != 64
-            || !valid_lower_hex(assignment_hex)
-        {
+        if sequence_text.len() != 20 || !is_canonical_sha256_hex(assignment_hex) {
             return Err(error(ProtectedAssignmentErrorCode::CorruptState));
         }
         let sequence = sequence_text
@@ -1487,7 +1485,7 @@ fn receipt_path(
         .assignment
         .assignment_ref
         .strip_prefix(ASSIGNMENT_REF_PREFIX)
-        .filter(|suffix| valid_lower_hex(suffix))
+        .filter(|suffix| is_canonical_sha256_hex(suffix))
         .ok_or_else(|| error(ProtectedAssignmentErrorCode::CorruptState))?;
     let extension = if committed { "receipt" } else { "pending" };
     Ok(receipt_directory.join(format!("{:020}-{suffix}.{extension}", receipt.sequence)))
@@ -1574,7 +1572,7 @@ fn create_key_epoch(
     for _ in 0..MAX_ID_ALLOCATION_ATTEMPTS {
         let mut reference_seed = [0_u8; 32];
         fill_random(&mut reference_seed)?;
-        let key_ref = format!("{KEY_REF_PREFIX}{}", hex(&reference_seed));
+        let key_ref = format!("{KEY_REF_PREFIX}{}", hex::encode(reference_seed));
         let path = key_path(key_directory, &key_ref)?;
         let mut root_key = [0_u8; KEY_BYTES];
         fill_random(&mut root_key)?;
@@ -1662,7 +1660,7 @@ fn read_key_file(
 fn key_path(key_directory: &Path, key_ref: &str) -> Result<PathBuf, ProtectedAssignmentError> {
     let suffix = key_ref
         .strip_prefix(KEY_REF_PREFIX)
-        .filter(|suffix| valid_lower_hex(suffix))
+        .filter(|suffix| is_canonical_sha256_hex(suffix))
         .ok_or_else(|| error(ProtectedAssignmentErrorCode::CorruptState))?;
     Ok(key_directory.join(format!("{suffix}.key")))
 }
@@ -1683,7 +1681,7 @@ fn protected_replay_key(
     update_bounded(&mut mac, &association.locator)?;
     Ok(format!(
         "{REPLAY_KEY_PREFIX}{}",
-        hex(&mac.finalize().into_bytes())
+        hex::encode(mac.finalize().into_bytes())
     ))
 }
 
@@ -1945,7 +1943,7 @@ fn compute_key_epoch_mac(
 fn random_prefixed_id(prefix: &str) -> Result<String, ProtectedAssignmentError> {
     let mut seed = [0_u8; 32];
     fill_random(&mut seed)?;
-    Ok(format!("{prefix}{}", hex(&seed)))
+    Ok(format!("{prefix}{}", hex::encode(seed)))
 }
 
 fn random_observation_id() -> Result<String, ProtectedAssignmentError> {
@@ -1977,23 +1975,9 @@ fn valid_assignment_commitment(value: &str) -> bool {
 }
 
 fn valid_prefixed_hex(value: &str, prefix: &str) -> bool {
-    value.strip_prefix(prefix).is_some_and(valid_lower_hex)
-}
-
-fn valid_lower_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
+    value
+        .strip_prefix(prefix)
+        .is_some_and(is_canonical_sha256_hex)
 }
 
 fn versioned_namespace(value: &str) -> bool {
@@ -2163,7 +2147,7 @@ fn write_private_file_atomic(
     for _ in 0..MAX_ID_ALLOCATION_ATTEMPTS {
         let mut seed = [0_u8; 16];
         fill_random(&mut seed)?;
-        let temporary = parent.join(format!(".tmp-{}", hex(&seed)));
+        let temporary = parent.join(format!(".tmp-{}", hex::encode(seed)));
         if let Err(write_error) = create_new_private_file(&temporary, bytes) {
             if temporary.exists() {
                 let _ = fs::remove_file(&temporary);

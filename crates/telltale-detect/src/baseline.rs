@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use telltale_schema::activity_facts::PathClass;
+use telltale_schema::event::is_canonical_sha256_hex;
 use telltale_schema::scoring::RiskAccountingError;
 
 #[cfg(feature = "source-io")]
@@ -231,13 +232,8 @@ pub fn baseline_host_identity(host: &str) -> String {
 }
 
 fn is_canonical_host_hash(host: &str) -> bool {
-    let Some(hex) = host.strip_prefix(BASELINE_HOST_HASH_PREFIX) else {
-        return false;
-    };
-    hex.len() == 64
-        && hex
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    host.strip_prefix(BASELINE_HOST_HASH_PREFIX)
+        .is_some_and(is_canonical_sha256_hex)
 }
 
 /// Version stamp for persisted baseline snapshot stores.

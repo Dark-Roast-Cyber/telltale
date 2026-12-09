@@ -24,6 +24,13 @@
   variables. A match alone adds no score and hooks do not ask; the first
   two supply the credential step of `chain.harvest_then_exfil` and
   `chain.credential_then_publish`.
+- `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
+  beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
+  and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
+  failure for each one. Their content is still not read; `openclaw.sqlite`
+  reads those rows while the session is in the agent store. The source
+  catalog records the exclusion as `excluded_suffix`, and
+  `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
 
 ## 0.8.3 — published stable (2026-12-09)
 

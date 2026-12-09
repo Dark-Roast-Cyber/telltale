@@ -282,3 +282,48 @@ fn evaluated_matches_require_observation_identity_before_materialization() {
     assert!(no_match.signal().expect("signal").is_none());
     assert!(no_match.finding().expect("finding").is_none());
 }
+
+#[test]
+fn evidence_digests_must_be_64_lowercase_hex_characters() {
+    for digest in [
+        "A".repeat(64),
+        "a".repeat(63),
+        "a".repeat(65),
+        "g".repeat(64),
+    ] {
+        for rejected in [
+            EvidenceReference::hash(&digest),
+            EvidenceReference::hash(format!("sha256:{digest}")),
+            EvidenceReference::redacted_excerpt(format!("redacted:{digest}")),
+        ] {
+            assert_eq!(
+                rejected.expect_err("malformed digest").code(),
+                "invalid_evidence_reference"
+            );
+        }
+    }
+    let digest = "0123456789abcdef".repeat(4);
+    assert!(EvidenceReference::hash(&digest).is_ok());
+    assert!(EvidenceReference::hash(format!("sha256:{digest}")).is_ok());
+    assert!(EvidenceReference::hash(format!("hmac-sha256:v1:{digest}")).is_ok());
+    assert!(EvidenceReference::hash(format!("hmac-sha256:assignment-v1:{digest}")).is_ok());
+    assert!(EvidenceReference::redacted_excerpt(format!("redacted:{digest}")).is_ok());
+}
+
+#[test]
+fn severity_parses_only_its_exact_lowercase_names() {
+    assert_eq!(
+        ["informational", "low", "medium", "high", "critical"].map(Severity::parse),
+        [
+            Some(Severity::Informational),
+            Some(Severity::Low),
+            Some(Severity::Medium),
+            Some(Severity::High),
+            Some(Severity::Critical),
+        ]
+    );
+    assert_eq!(
+        ["High", "high ", "info", ""].map(Severity::parse),
+        [None; 4]
+    );
+}
