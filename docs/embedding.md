@@ -926,6 +926,18 @@ over kind, tool name, the text redacted at 4,096 bytes, `occurred_at`, and
 `imported`: it reveals nothing redaction hides and does not change with
 `max_record_bytes`.
 
+**Tool call text.** For every source, the text of a `tool_call` record is the
+call's reported arguments. Arguments that are an object, array or other
+non-string value are canonical JSON: sorted keys, no insignificant whitespace,
+and a line break inside a string as `\n`. Arguments that are one string are
+that string, with its own line breaks. Codex reports a function call's
+arguments as one string, so that text is usually JSON but as the model wrote
+it, not canonical. A call that reports no arguments has empty text. The text is
+redacted, and cut with `Bounded`, like any other, so a host that parses it must
+also accept text that is not valid JSON. This form is part of the Supported
+session-record contract. `record_key` covers the text, so a change of form
+also changes the keys of those records.
+
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
 store order like any other, with `imported()` true. The flag is part of

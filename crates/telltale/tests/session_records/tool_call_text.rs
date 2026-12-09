@@ -77,9 +77,9 @@ fn expected(source_id: &str) -> Vec<&'static str> {
         "codex.sessions" | "codex.archived_sessions" | "codex.headless_sessions" => vec![
             AS_WRITTEN,
             PATCH,
-            "query synthetic query queries first query queries second query",
+            r#"{"queries":["first query","second query"],"query":"synthetic query","type":"search"}"#,
         ],
-        "copilot.process_log" => vec![AS_WRITTEN, NOT_JSON],
+        "copilot.process_log" => vec![CANONICAL, NOT_JSON],
         _ => vec![CANONICAL],
     }
 }

@@ -270,7 +270,8 @@ impl SessionRecord {
     }
 
     /// Redacted text. Line breaks are kept; other whitespace runs in a line
-    /// are one space.
+    /// are one space. A tool call's text is its reported arguments: canonical
+    /// JSON, or the string itself when the arguments are one string.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -630,8 +631,8 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
         }
         ObservationBody::Tool(tool) => {
             let tool_name = tool.name().map(terminal_tool_label);
-            // The text falls back to the structured value, so only a value
-            // replaced in it leaves the text incomplete.
+            // A call's text is its structured value and a result's falls back
+            // to it, so only a value replaced in it leaves the text incomplete.
             let replaced = |target: BoundedTarget| {
                 tool.bounded_values()
                     .iter()
@@ -643,10 +644,9 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
                     (
                         SessionRecordKind::ToolCall,
                         tool_name,
-                        tool.searchable_arguments()
-                            .map(str::to_owned)
-                            .or_else(|| tool.arguments().map(json_text))
-                            .unwrap_or_default(),
+                        // Never `searchable_arguments`: adapters derive
+                        // that view for detection, and its form differs.
+                        tool.arguments().map(json_text).unwrap_or_default(),
                     )
                 }
                 ObservationStage::ToolResultReturned => {

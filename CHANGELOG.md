@@ -89,6 +89,22 @@
   used it. Sources without stable coordinates still fail closed with
   `replay_unverifiable`. Removals like this normally wait for a minor release;
   0.8.0 is recent enough that this one ships in 0.8.x.
+- **NOTE: breaking change in a patch release.** The text of a tool-call
+  record from `Pipeline::read_session_records` and `telltale investigate
+  transcript` is now the call's reported arguments for every source
+  ([#410](https://github.com/Dark-Roast-Cyber/telltale/issues/410)):
+  canonical JSON, or the string itself when the arguments are one string. Two
+  cases change. A Codex web search was its query text and is now the JSON of
+  the search action. A `copilot.process_log` call was the raw logged request
+  and is now the JSON of its arguments; a request that is not JSON stays as
+  it was. The `record_key` of a record changes with its text, so a saved
+  cursor that rests on such a record fails once as
+  `session_record_cursor_changed`: drop the cursor and read that session again
+  from the beginning. A caller that reads a Codex search query from the text
+  takes it from the `query` and `queries` members instead. Other records,
+  detection and Event 3.0 are unchanged. The form is now documented as part
+  of the Supported session-record contract. Changes like this normally wait
+  for a minor release; 0.8.0 is recent enough that this one ships in 0.8.x.
 
 ## 0.8.3 — published stable (2026-12-09)
 
