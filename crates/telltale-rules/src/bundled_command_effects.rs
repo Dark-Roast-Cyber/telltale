@@ -457,6 +457,10 @@ fn git_forge_token_reads_match_display_not_cleanup_or_identity_queries() {
             "cd repo && git config --get-all http.https://github.example/.extraheader",
             "bash -c 'git config --get-all http.https://github.example/.extraheader'",
             "git config --file $RUNNER_TEMP/git-credentials-0a1b2c3d.config --list",
+            "git config -f /home/runner/work/_temp/git-credentials-0a1b2c3d.config -l",
+            "git config --get-all --file $RUNNER_TEMP/git-credentials-0a1b2c3d.config credential.helper",
+            "git config list --file $RUNNER_TEMP/git-credentials-0a1b2c3d.config",
+            "git config get --file $RUNNER_TEMP/git-credentials-0a1b2c3d.config credential.helper",
             "printf 'protocol=https\\nhost=github.example\\n' | git credential fill",
             "echo url=https://github.example | git credential-store get",
             "git-credential-manager get",
@@ -490,6 +494,56 @@ fn git_forge_token_reads_match_display_not_cleanup_or_identity_queries() {
             "git log --grep extraheader",
             "kubectl config view | grep auth",
             "grep -rn authorization src/",
+        ],
+    );
+}
+
+#[test]
+fn writing_the_checkout_credential_config_is_not_a_token_read() {
+    let file = "$RUNNER_TEMP/git-credentials-0a1b2c3d.config";
+    let writes = [
+        format!("git config --file {file} credential.helper store"),
+        format!("git config --file {file} --add credential.helper store"),
+        format!("git config --file {file} --unset credential.helper"),
+        format!("git config --file {file} --unset-all credential.helper"),
+        format!("git config --file {file} --replace-all credential.helper store"),
+        format!("git config -f {file} user.name synthetic"),
+        format!("git config set --file {file} credential.helper store"),
+        format!("git config unset --file {file} credential.helper"),
+    ];
+    let writes = writes.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_matches("credential.git_forge_token_read", "command", &[], &writes);
+}
+
+#[test]
+fn a_forge_cli_token_request_named_as_text_is_not_a_request() {
+    assert_matches(
+        "credential.git_forge_token_request",
+        "command",
+        &[
+            "cd repo\ngh auth token",
+            "cd repo && gh auth token",
+            "sudo -E gh auth token",
+            "env GH_HOST=github.example gh auth token",
+            "bash -c 'gh auth token'",
+            "glab config get token --host gitlab.example",
+        ],
+        &[
+            "git commit -m \"run gh auth token\"",
+            "echo 'gh auth token'",
+            "echo \"then run gh auth token\"",
+            "printf '%s\\n' 'glab config get token'",
+            "rg 'gh auth token' docs/",
+            "grep -rn \"glab config get token\" docs/",
+        ],
+    );
+    assert_matches(
+        "credential.git_forge_token_request",
+        "arguments",
+        &[r#"{"command":["bash","-lc","gh auth token"]}"#],
+        &[
+            r#"{"command":"echo 'gh auth token'"}"#,
+            r#"{"command":"git commit -m \"run gh auth token\""}"#,
         ],
     );
     assert_matches(

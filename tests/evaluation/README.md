@@ -48,7 +48,7 @@ rules or contributions that `DEFAULT_PROFILE_EXPECTED_DIFFERENCES` does not list
 or on a listed difference that does not occur. The list is currently empty.
 
 The two profiles' counts are reported separately and never combined. Each
-currently reports session security-review confusion of **TP 19 / FP 7 / TN 43 /
+currently reports session security-review confusion of **TP 23 / FP 7 / TN 47 /
 FN 2**. The default report's rule coverage lists the community rules as uncovered
 because no manifest case exercises them; the coverage gate applies to core-only.
 The CLI canonical-efficacy test runs each fixture under both profiles with a

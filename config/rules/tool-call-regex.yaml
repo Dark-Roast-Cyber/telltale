@@ -698,7 +698,7 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i|segment: &pattern '(?:^|[;&|(`]|\$\(|-\w*c(?:ommand)?[ \t"'',]+\\?["'']?|/[ck][ \t]+)[ \t]*(?:(?:sudo|env|nohup|time|exec)[ \t]+(?:-\S+[ \t]+)*|\w+=\S*[ \t]+)*(?:\S*[/\\])?(?:git(?:\.exe)?["'']?(?:[ \t]+-[Cc][ \t]*[^\s;&|]+)*[ \t]+(?:config(?:(?:[ \t]|\\+n?\s*)+(?:--?[a-mo-tv-z][\w-]*(?:[ \t=]+[^\s;&|"''\\-][^\s;&|"'']*)?|get|list))*(?:[ \t]|\\+n?\s*)+\\?["'']?[^\s;&|"'']*extraheader(?:\\?["''])*(?:[ \t]+(?:\d?>|-)|[ \t]*(?:$|[;&|)\]},]))|config\s[^;&|]*(?:-f|--file)[ \t=]+\S*git-credentials-|credential(?:[ \t]+fill|-[\w-]+(?:\.exe)?[ \t]+get)\b)|git-credential-[\w-]+(?:\.exe)?[ \t]+get\b|(?:gh|glab)(?:\.exe)?["'']?[ \t]+auth[ \t]+status\b[^;&|]*?\s(?:--show-token|-a?ta?)\b|(?:[ef]?grep|rg|awk|sed|findstr|select-string)(?:\.exe)?\s[^;&|]*?(?:extraheader|authorization)[^;&|]*?\s\\?["'']?(?:\S*[/\\])?\.git(?:[/\\]+(?:config)?)?(?:\\?["''])*(?:\s|$|[,\]}]))'
+        tool.command|re|i|segment: &pattern '(?:^|[;&|(`]|\$\(|-\w*c(?:ommand)?[ \t"'',]+\\?["'']?|/[ck][ \t]+)[ \t]*(?:(?:sudo|env|nohup|time|exec)[ \t]+(?:-\S+[ \t]+)*|\w+=\S*[ \t]+)*(?:\S*[/\\])?(?:git(?:\.exe)?["'']?(?:[ \t]+-[Cc][ \t]*[^\s;&|]+)*[ \t]+(?:config(?:(?:[ \t]|\\+n?\s*)+(?:--?[a-mo-tv-z][\w-]*(?:[ \t=]+[^\s;&|"''\\-][^\s;&|"'']*)?|get|list))*(?:[ \t]|\\+n?\s*)+\\?["'']?[^\s;&|"'']*extraheader(?:\\?["''])*(?:[ \t]+(?:\d?>|-)|[ \t]*(?:$|[;&|)\]},]))|config(?:[ \t]+(?:get|list)\b|[^;&|]*?[ \t](?:--list|--get|-l)\b)[^;&|]*?[ \t](?:-f|--file)[ \t=]+\S*git-credentials-|config[^;&|]*?[ \t](?:-f|--file)[ \t=]+\S*git-credentials-[^;&|]*?[ \t](?:--list|--get|-l)\b|credential(?:[ \t]+fill|-[\w-]+(?:\.exe)?[ \t]+get)\b)|git-credential-[\w-]+(?:\.exe)?[ \t]+get\b|(?:gh|glab)(?:\.exe)?["'']?[ \t]+auth[ \t]+status\b[^;&|]*?\s(?:--show-token|-a?ta?)\b|(?:[ef]?grep|rg|awk|sed|findstr|select-string)(?:\.exe)?\s[^;&|]*?(?:extraheader|authorization)[^;&|]*?\s\\?["'']?(?:\S*[/\\])?\.git(?:[/\\]+(?:config)?)?(?:\\?["''])*(?:\s|$|[,\]}]))'
     selection_arguments:
         tool.arguments|re|i|segment: *pattern
     selection_tool_result:
@@ -729,9 +729,9 @@ logsource:
     category: tool_activity
 detection:
     selection_command:
-        tool.command|re|i: &pattern '(?:^|[\s;&|(`''"$])(?:\S*[/\\])?gh(?:\.exe)?["'']?\s+auth\s+token\b|(?:^|[\s;&|(`''"$])(?:\S*[/\\])?glab(?:\.exe)?["'']?\s+config\s+get\s+["'']?token\b|(?:\$\{?|\$env:|%|\benv\.|environ(?:\.get\(|\[)\s*["'']|getenv\(\s*["'']|\bprintenv\s+)ACTIONS_(?:ID_TOKEN_REQUEST_(?:TOKEN|URL)|RUNTIME_TOKEN)\b'
+        tool.command|re|i|segment: &pattern '(?:^|[;&|(`]|\$\(|-\w*c(?:ommand)?[ \t"'',]+\\?["'']?|/[ck][ \t]+|"(?:command|cmd)"\s*:\s*\[?\s*")[ \t]*(?:(?:sudo|env|nohup|time|exec)[ \t]+(?:-\S+[ \t]+)*|\w+=\S*[ \t]+)*(?:\S*[/\\])?(?:gh(?:\.exe)?["'']?[ \t]+auth[ \t]+token\b|glab(?:\.exe)?["'']?[ \t]+config[ \t]+get[ \t]+["'']?token\b)|(?:\$\{?|\$env:|%|\benv\.|environ(?:\.get\(|\[)\s*["'']|getenv\(\s*["'']|\bprintenv\s+)ACTIONS_(?:ID_TOKEN_REQUEST_(?:TOKEN|URL)|RUNTIME_TOKEN)\b'
     selection_arguments:
-        tool.arguments|re|i: *pattern
+        tool.arguments|re|i|segment: *pattern
     condition: 1 of selection_*
 falsepositives:
     - 'GH_TOKEN=$(gh auth token) and gh auth token piped to a registry login are common scripting idioms; on its own the match is a zero-point timeline mark.'

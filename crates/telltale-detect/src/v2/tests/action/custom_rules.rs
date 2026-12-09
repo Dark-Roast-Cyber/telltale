@@ -82,8 +82,9 @@ fn segment_scoped_download_follows_the_declared_yaml_in_sessions_and_keeps_nativ
         // The scope is a modifier on each selection and filter of the download
         // rule; Rule v2 spells field scope by leaving it out.
         // Six on the download rule, four on the registry credential rule, four
-        // on the Git forge credential store rule, two on the token read rule.
-        assert_eq!(normalized.matches("|segment:").count(), 16);
+        // on the Git forge credential store rule, two each on the token read
+        // and token request rules.
+        assert_eq!(normalized.matches("|segment:").count(), 18);
         let field_copy = normalized.replace("|segment:", ":");
         assert!(!field_copy.contains("|segment"));
         let fork = bundled
