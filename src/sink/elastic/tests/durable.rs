@@ -14,13 +14,14 @@ impl DeliveryClock for Clock {
 fn sinks(directory: &Path, endpoint: &str) -> SinkSet {
     let log = directory.join("events.jsonl");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log,
             RotationConfig::disabled(),
         )),
         log,
+        None,
         None,
     );
     sinks.add_best_effort_with_retry(

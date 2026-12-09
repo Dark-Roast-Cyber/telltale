@@ -52,13 +52,14 @@ fn durable_admission_with_a_shared_outbox_parent_rejects_before_jsonl_append() {
     shared_directory(&parent);
     let outbox_path = parent.join("outbox.sqlite");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort("synthetic", Box::new(NoopSink));

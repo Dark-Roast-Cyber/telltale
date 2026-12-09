@@ -15,13 +15,14 @@ fn persistent_delivery_alert_is_admitted_once_to_jsonl_and_outbox() {
         scanner_error_count: None,
     });
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(
@@ -102,13 +103,14 @@ fn full_capacity_rejects_delivery_alert_before_append_without_recursion() {
     let (healthy, healthy_calls, healthy_alert_calls) =
         ScriptedDurableSink::new_with_alerts("healthy-remote", [ScriptedOutcome::Success]);
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort_with_retry("synthetic", Box::new(healthy), retry_config(1, 1));
@@ -183,13 +185,14 @@ fn durable_delivery_failure_alert_is_one_time_and_reaches_healthy_sinks() {
     let (healthy, healthy_calls, healthy_alert_calls) =
         ScriptedDurableSink::new_with_alerts("healthy-remote", [ScriptedOutcome::Success]);
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort_with_retry("synthetic", Box::new(failed), retry_config(1, 1));
