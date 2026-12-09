@@ -105,7 +105,7 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
     assert_eq!(
         capability_sets,
         BTreeMap::from([
-            (vec![CapabilityId::ToolCall], 21),
+            (vec![CapabilityId::ToolCall], 25),
             (vec![CapabilityId::ToolCall, CapabilityId::UserContext], 7),
             (vec![CapabilityId::UserContext], 1),
         ])
