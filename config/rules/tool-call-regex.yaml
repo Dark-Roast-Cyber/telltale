@@ -267,6 +267,39 @@ telltale:
     signal_type: atomic
     tags: [network, exfiltration]
 ---
+title: AzCopy upload or sync from a local source in a tool call
+id: 49310de2-2a18-4f7a-a59b-9f2ec0974891
+name: exfil.azcopy_upload
+taxonomy: telltale
+status: experimental
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_arguments:
+        tool.arguments|re|i|exclusion_segment: &selection '\bazcopy(?:\.exe)?\\?["'']?(?:[ \t]+--?[\w-]+(?:=\S*|[ \t]+[^\s-]\S*)?)*?[ \t]+(?:c(?:opy|p)?|s(?:ync|c)?)\b'
+    filter_arguments:
+        tool.arguments|re|i|exclusion_segment: &filter '^[ \t]*(?:(?:sudo|env|nohup|time|timeout|nice|exec|command|then|do|else|&)[ \t]+(?:-\S+[ \t]+|\d\S*[ \t]+)*|[a-z_]\w*=\S*[ \t]+|[{(!][ \t]*)*(?:"[^"\n]*[\/\\]|''[^''\n]*[\/\\]|[^\s"''&;|]*[\/\\])?["'']?azcopy(?:\.exe)?["'']?(?:[ \t]+-\S+)*[ \t]+(?:c(?:opy|p)?|s(?:ync|c)?)(?:(?:[ \t]|\\\r?\n)+(?:--(?:recursive|put-md5|dry-run|as-subdir|follow-symlinks|check-length)|--(?:(?:in|ex)clude-(?:pattern|path|regex)|list-of-files|log-level|cap-mbps|overwrite|block-size-mb)[ \t]+[^\s(`-][^\s(`]*|--[\w-]*[^\s=o]=[^\s(`]*|--from-to[= \t]+["'']?(?:blob|file|s3|gcp)\w*["'']?))*(?:[ \t]|\\\r?\n)+(?:["'']?https?:[^\s(`]*|[^\s(`-][^\s(`]*(?:[ \t]|\\\r?\n)+["'']?(?:[.\/~]|[a-z]:|\\\\)[^\s(`]*|--help|-h)(?:(?:[ \t]|\\\r?\n)+(?:--[\w-]*[^\s=o](?:=[^\s(`]*)?|--from-to[= \t]+["'']?(?:blob|file|s3|gcp)\w*["'']?|[^\s(`-][^\s(`]*))*[ \t]*$|^[ \t]*(?:git|echo|printf|gh|e?grep|rg|sed|cat|write-(?:host|output))\b[^$`]*$'
+    selection_command:
+        tool.command|re|i|exclusion_segment: *selection
+    filter_command:
+        tool.command|re|i|exclusion_segment: *filter
+    condition: (selection_arguments and not filter_arguments) or (selection_command and not filter_command)
+falsepositives:
+    - 'Authorized uploads of build artifacts, static sites, logs or backups to an Azure Storage account the organisation owns, or to a local Azurite emulator, match; on its own the match is a timeline mark, and it scores only as the exfiltration step of a chain.'
+    - 'A download reads as an upload when its first operand is a shell variable and its destination is not a literal local path, when an option outside the listed ones comes before its source, or when another command holds it in quotes or a heredoc (ssh host ''azcopy copy ...'', a script written with cat).'
+    - 'Raw JSON arguments that are not a bash, sh or zsh -c argv are read as one text, so a download recorded as a PowerShell argv reads as an upload.'
+level: informational
+tags:
+    - atlas.aml.t0025
+telltale:
+    category: exfiltration
+    score: 0
+    explanation: 'An AzCopy copy or sync uploaded a local source or standard input to Azure Storage; on its own this is a zero-point timeline mark.'
+    analytic_intent: hunt
+    detection_class: threat_hunting
+    tags: [network, exfiltration]
+---
 title: Shell startup file, crontab or login service written or enabled
 id: 2c019de1-530e-4a4d-a647-9671ddab4cc4
 name: persistence.shell_profile

@@ -518,6 +518,7 @@ fn event3_command_evidence_cut_at_its_bound_keeps_a_marker_whole() {
 }
 
 mod action_links;
+mod azcopy_uploads;
 mod category_chains;
 mod command_surfaces;
 mod credentials;

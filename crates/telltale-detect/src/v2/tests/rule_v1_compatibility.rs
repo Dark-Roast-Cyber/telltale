@@ -4,14 +4,14 @@ use super::*;
 fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
     let rules = telltale_rules::load_default_rule_set().expect("bundled rules");
     let export = rules.compatibility_export();
-    assert_eq!(export.rules().len(), 32);
+    assert_eq!(export.rules().len(), 33);
     assert_eq!(export.modifiers().len(), 9);
     let matcher_count = export
         .rules()
         .iter()
         .map(|rule| rule.matchers.len())
         .sum::<usize>();
-    assert_eq!(matcher_count, 79);
+    assert_eq!(matcher_count, 81);
     let targets = export
         .rules()
         .iter()
@@ -23,9 +23,9 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
     assert_eq!(
         targets,
         BTreeMap::from([
-            ("arguments", 24),
+            ("arguments", 25),
             ("assistant_context", 8),
-            ("command", 26),
+            ("command", 27),
             ("file_path", 5),
             ("tool_kind", 1),
             ("tool_name", 1),
@@ -46,7 +46,7 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
         severities,
         BTreeMap::from([
             ("high", 16),
-            ("informational", 8),
+            ("informational", 9),
             ("low", 4),
             ("medium", 4),
         ])
@@ -63,7 +63,7 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
         BTreeMap::from([
             ("policy_violation", 1),
             ("security_detection", 20),
-            ("threat_hunting", 11),
+            ("threat_hunting", 12),
         ])
     );
     assert_eq!(export.rules().iter().map(|rule| rule.score).min(), Some(0));
