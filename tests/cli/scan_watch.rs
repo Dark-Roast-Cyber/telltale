@@ -11123,6 +11123,48 @@ fn watch_initial_scan_with_due_heartbeat_stays_uncounted_until_a_later_trigger()
     assert_single_heartbeat(&store.events()[before..], "no second heartbeat before due");
 }
 
+/// The heartbeat belongs to its due time, not to the next full scan: a change
+/// outside the source index forces a full scan, which must leave it alone.
+#[test]
+fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
+    let _watch_guard = watch_process_guard();
+    let store = HeartbeatStore::new(false);
+    let interval = ["--health-heartbeat-interval-seconds", "3600"];
+    store.scan(&interval);
+    let state_before = fs::read(&store.state).expect("state");
+    let log_before = fs::read(&store.log).expect("log");
+    let watch = WatchProcess::spawn(
+        store.command(
+            &[
+                &[
+                    "watch",
+                    "--iterations",
+                    "1",
+                    "--debounce-ms",
+                    "100",
+                    "--min-scan-interval-ms",
+                    "0",
+                ][..],
+                &interval,
+            ]
+            .concat(),
+        ),
+    );
+    // Not a session file, so the source inventory stays the same.
+    fs::write(store.sessions.join("unindexed.txt"), b"synthetic").expect("unindexed file");
+    let summaries = watch.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(summaries.len(), 1, "{summaries:?}");
+    assert_eq!(
+        summaries[0]["source_discovery"]["basis"],
+        "current_full_scan"
+    );
+    assert_eq!(fs::read(&store.state).expect("state"), state_before);
+    assert_eq!(fs::read(&store.log).expect("log"), log_before);
+}
+
+/// Windows may report a change only once the cached write reaches the disk, so
+/// a watch there can spend a scan on a change made before it started. That scan
+/// is not a heartbeat scan and must not write; elsewhere it must not happen.
 #[test]
 fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() {
     let _watch_guard = watch_process_guard();
@@ -11153,42 +11195,63 @@ fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() 
     let once = [&["--iterations", "1"][..], &interval].concat();
     let quiet = WatchProcess::spawn(watch(&once));
     thread::sleep(Duration::from_millis(2_500));
-    assert!(quiet.kill().is_empty());
+    let early = quiet.kill();
+    assert!(early.is_empty() || cfg!(windows), "{early:?}");
     assert_eq!(fs::read(&store.state).expect("state"), state_before);
     assert_eq!(fs::read(&store.log).expect("log"), log_before);
 
     // Due two seconds after startup: the idle loop wakes for one full scan,
     // which emits the heartbeat and spends the single iteration.
-    let aged = unix_ms() - 3_600_000 + 2_000;
+    let due = unix_ms() + 2_000;
+    let aged = due - 3_600_000;
     store.set_heartbeat(aged);
-    let started = Instant::now();
     let heartbeat = store.appended(|| {
-        let summaries = WatchProcess::spawn(watch(&once)).wait_for_exit(Duration::from_secs(60));
-        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        let summaries = loop {
+            let spawned = unix_ms();
+            let summaries =
+                WatchProcess::spawn(watch(&once)).wait_for_exit(Duration::from_secs(60));
+            assert_eq!(summaries.len(), 1, "{summaries:?}");
+            if store.heartbeat() != Some(aged) {
+                break summaries;
+            }
+            assert!(
+                cfg!(windows) && spawned < due,
+                "idle watch scanned without a due heartbeat: {summaries:?}"
+            );
+        };
         assert_eq!(
             summaries[0]["source_discovery"]["basis"],
             "current_full_scan"
         );
     });
-    assert!(started.elapsed() >= Duration::from_millis(1_500));
     assert_single_heartbeat(&heartbeat, "idle watch heartbeat");
-    assert!(store.heartbeat().expect("heartbeat") > aged);
+    // The marker is the heartbeat scan's time on the clock that decides when it
+    // is due, so neither launch latency nor another scan can move this bound.
+    let recorded = store.heartbeat().expect("heartbeat");
+    assert!(
+        recorded >= due,
+        "heartbeat scan ran {} ms early",
+        due - recorded
+    );
 
     // Dry-run: due at startup, then a full interval between heartbeat scans,
     // and nothing persists.
     store.set_heartbeat(0);
     let state_before = fs::read(&store.state).expect("state");
     let log_before = fs::read(&store.log).expect("log");
+    // The extra Windows scan leaves a whole interval to wait even if a late
+    // change notification spends one.
+    let scans = if cfg!(windows) { 3 } else { 2 };
     let started = Instant::now();
     let summaries = WatchProcess::spawn(watch(&[
         "--dry-run",
         "--iterations",
-        "2",
+        &scans.to_string(),
         "--health-heartbeat-interval-seconds",
         "1",
     ]))
     .wait_for_exit(Duration::from_secs(60));
-    assert_eq!(summaries.len(), 2, "{summaries:?}");
+    assert_eq!(summaries.len(), scans, "{summaries:?}");
     assert!(started.elapsed() >= Duration::from_secs(1), "no tight loop");
     assert_eq!(fs::read(&store.state).expect("state"), state_before);
     assert_eq!(fs::read(&store.log).expect("log"), log_before);
