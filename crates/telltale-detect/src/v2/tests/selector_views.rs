@@ -70,32 +70,26 @@ fn compatibility_views_preserve_roles_and_truthful_absence() {
         "tool name and unrelated arguments must not become command evidence"
     );
 
-    let url_matcher = MatcherSpec::equals("compat.v1.url", JsonValue::string("https://example"));
-    let url_matcher = url_matcher.compile().expect("URL compatibility matcher");
-    assert_eq!(
-        url_matcher.required_capabilities().collect::<Vec<_>>(),
-        vec![CapabilityId::ToolCall]
-    );
     // No URL-keyed argument is an evaluated absence, not a visibility gap; a
     // network facet alone is not a tool-argument URL.
-    assert_eq!(
-        url_matcher
-            .evaluate(&tool("synthetic arguments", "url-capability"))
+    let url = |arguments, native_id| {
+        registry
+            .resolve(SelectorId::CompatUrl, &tool(arguments, native_id))
             .unwrap()
-            .state(),
-        &MatchState::NoMatch
+    };
+    assert_eq!(
+        url("synthetic arguments", "url-capability").presence(),
+        SelectorPresence::Absent
     );
     assert_eq!(
-        url_matcher
-            .evaluate(&tool(r#"{"url":"https://example"}"#, "url-argument"))
-            .unwrap()
-            .state(),
-        &MatchState::Match
+        url(r#"{"url":"https://example"}"#, "url-argument").value(),
+        Some(&JsonValue::string("https://example"))
     );
 }
 
 #[test]
 fn canonical_fields_cover_tool_lifecycle_and_governed_facets() {
+    let detector = rule_detector(&["tool.name"], "shell");
     for (stage, native_id) in [
         (ObservationStage::ToolProposed, "proposed"),
         (ObservationStage::ToolRequested, "requested"),
@@ -103,20 +97,6 @@ fn canonical_fields_cover_tool_lifecycle_and_governed_facets() {
         (ObservationStage::ToolExecutionCompleted, "completed"),
         (ObservationStage::ToolResultReturned, "returned"),
     ] {
-        let identity = DetectorIdentity::new(
-            DetectorKind::ObservationMatch,
-            format!("test.stage.{native_id}"),
-        )
-        .expect("identity");
-        let detector = ObservationMatchSpec::new(
-            identity,
-            ObservationFamily::Tool,
-            vec![stage],
-            MatcherSpec::exists("tool.name"),
-            metadata(FindingKind::Informational, "synthetic"),
-        )
-        .compile()
-        .expect("lifecycle detector");
         let observation = if matches!(
             stage,
             ObservationStage::ToolExecutionCompleted | ObservationStage::ToolResultReturned
@@ -219,7 +199,7 @@ fn typed_body_selectors_preserve_body_metadata() {
                 .expect("operation")
                 .with_name("synthetic-process")
                 .expect("name")
-                .with_pid(42),
+                .with_pid(u64::MAX),
         ),
         ObservationStage::ProcessObserved,
         "body-process",
@@ -233,7 +213,7 @@ fn typed_body_selectors_preserve_body_metadata() {
         &registry,
         SelectorId::parse("process.pid").expect("selector"),
         &process,
-        JsonValue::Unsigned(42),
+        JsonValue::Unsigned(u64::MAX),
         FactProvenance::Reported,
     );
 
@@ -359,6 +339,21 @@ fn scalar_selector_views_preserve_backing_fact_provenance() {
         JsonValue::string("synthetic message"),
         FactProvenance::Parsed,
     );
+    let command = add_facet(
+        tool("synthetic arguments", "command-text"),
+        "command.text",
+        "synthetic command",
+        FactProvenance::Parsed,
+    );
+    for selector in [SelectorId::CommandText, SelectorId::CompatCommand] {
+        assert_selector_value(
+            &registry,
+            selector,
+            &command,
+            JsonValue::string("synthetic command"),
+            FactProvenance::Parsed,
+        );
+    }
     let direct_arguments = replace_metadata(
         &tool("synthetic direct arguments", "arguments-direct"),
         "tool.arguments",
@@ -436,8 +431,34 @@ fn scalar_selector_views_preserve_backing_fact_provenance() {
 }
 
 #[test]
+fn tool_status_selectors_read_the_reported_exit_code_and_error() {
+    let registry = SelectorRegistry::new();
+    for exit_code in [3, -1, i64::MIN, i64::MAX] {
+        let observation = tool_with_result_exit(
+            ObservationStage::ToolResultReturned,
+            "tool-status",
+            exit_code,
+        );
+        for (selector, expected) in [
+            ("tool.exit_code", JsonValue::Integer(exit_code)),
+            ("tool.result.exit_code", JsonValue::Integer(exit_code)),
+            ("tool.is_error", JsonValue::Bool(true)),
+            ("tool.result.is_error", JsonValue::Bool(true)),
+        ] {
+            assert_selector_value(
+                &registry,
+                SelectorId::parse(selector).expect("selector"),
+                &observation,
+                expected,
+                FactProvenance::Reported,
+            );
+        }
+    }
+}
+
+#[test]
 fn session_scope_is_copied_to_result_and_signal_when_known() {
-    let detector = detector(MatcherSpec::exists("message.content"));
+    let detector = rule_detector(&["message.assistant_text"], "synthetic");
     let result = detector.evaluate(&message_with_session("synthetic", "session-result"));
     assert_eq!(result.session_id(), Some("session:synthetic"));
     let signal = result.signal().expect("signal").expect("match");
@@ -446,74 +467,23 @@ fn session_scope_is_copied_to_result_and_signal_when_known() {
 
 #[test]
 fn result_visibility_does_not_claim_tool_execution() {
-    let result_observation =
-        tool_with_result(ObservationStage::ToolResultReturned, "result-capability");
-    let result_detector = ObservationMatchSpec::new(
-        DetectorIdentity::new(DetectorKind::ObservationMatch, "test.result.visible")
-            .expect("identity"),
-        ObservationFamily::Tool,
-        vec![ObservationStage::ToolResultReturned],
-        MatcherSpec::equals("tool.result.text", JsonValue::string("synthetic result")),
-        metadata(FindingKind::Informational, "synthetic"),
-    )
-    .compile()
-    .expect("result detector");
+    let detector = rule_detector(&["tool.result"], "^synthetic result$");
     assert_eq!(
-        result_detector
-            .evaluate(&result_observation)
-            .evaluation_status(),
-        EvaluationStatus::EvaluatedMatch
+        detector.required_capabilities().collect::<Vec<_>>(),
+        [CapabilityId::ToolCall]
     );
-
-    let execution_detector = ObservationMatchSpec::new(
-        DetectorIdentity::new(DetectorKind::ObservationMatch, "test.execution.required")
-            .expect("identity"),
-        ObservationFamily::Tool,
-        vec![ObservationStage::ToolResultReturned],
-        MatcherSpec::exists("tool.result.text"),
-        metadata(FindingKind::Informational, "synthetic"),
-    )
-    .with_required_capabilities(vec![CapabilityId::ToolExecution])
-    .compile()
-    .expect("execution detector");
-    let result = execution_detector.evaluate(&result_observation);
-    assert_eq!(result.evaluation_status(), EvaluationStatus::NotEvaluated);
-    assert_eq!(
-        result.non_evaluation_reason(),
-        Some(NonEvaluationReason::RequiredCapabilityUnsupported)
-    );
-}
-
-#[test]
-fn unknown_tool_execution_is_not_a_clean_no_match() {
-    let observation = tool_with_result(ObservationStage::ToolResultReturned, "unknown-execution");
-    let observation = observation_with_capability(
-        &observation,
-        CapabilityContext::new()
-            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported)
-            .with_override(CapabilityId::ToolExecution, CapabilityAvailability::Unknown)
-            .with_override(CapabilityId::UserContext, CapabilityAvailability::Supported),
-    );
-    let detector = ObservationMatchSpec::new(
-        DetectorIdentity::new(DetectorKind::ObservationMatch, "test.execution.unknown")
-            .expect("identity"),
-        ObservationFamily::Tool,
-        vec![ObservationStage::ToolResultReturned],
-        MatcherSpec::exists("tool.result.text"),
-        metadata(FindingKind::Informational, "synthetic"),
-    )
-    .with_required_capabilities(vec![CapabilityId::ToolExecution])
-    .compile()
-    .expect("execution detector");
-
-    let result = detector.evaluate(&observation);
-    assert_eq!(result.evaluation_status(), EvaluationStatus::NotEvaluated);
-    assert_eq!(
-        result.non_evaluation_reason(),
-        Some(NonEvaluationReason::RequiredCapabilityUnknown)
-    );
-    assert_ne!(
-        result.evaluation_status(),
-        EvaluationStatus::EvaluatedNoMatch
-    );
+    for tool_execution in [
+        CapabilityAvailability::Unsupported,
+        CapabilityAvailability::Unknown,
+    ] {
+        let observation = observation_with_capability(
+            &tool_with_result(ObservationStage::ToolResultReturned, "result-capability"),
+            capabilities(CapabilityAvailability::Supported)
+                .with_override(CapabilityId::ToolExecution, tool_execution),
+        );
+        assert_eq!(
+            detector.evaluate(&observation).evaluation_status(),
+            EvaluationStatus::EvaluatedMatch
+        );
+    }
 }

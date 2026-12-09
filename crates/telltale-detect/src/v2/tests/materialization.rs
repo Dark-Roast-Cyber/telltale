@@ -1,69 +1,27 @@
 use super::*;
 
 #[test]
-fn invalid_matcher_content_is_rejected_before_evaluation() {
-    for (name, expected) in [
-        ("equals", MatcherOperator::Equals),
-        ("not_equals", MatcherOperator::NotEquals),
-        ("contains", MatcherOperator::Contains),
-        ("regex", MatcherOperator::Regex),
-        ("glob", MatcherOperator::Glob),
-        ("exists", MatcherOperator::Exists),
-        ("not_exists", MatcherOperator::NotExists),
-        ("in", MatcherOperator::In),
-        ("not_in", MatcherOperator::NotIn),
-        ("starts_with", MatcherOperator::StartsWith),
-        ("ends_with", MatcherOperator::EndsWith),
-        ("gt", MatcherOperator::Gt),
-        ("gte", MatcherOperator::Gte),
-        ("lt", MatcherOperator::Lt),
-        ("lte", MatcherOperator::Lte),
-    ] {
-        assert_eq!(MatcherOperator::parse(name).expect("operator"), expected);
-    }
+fn score_and_technique_bounds_are_enforced() {
     assert_eq!(
-        MatcherOperator::parse("greater_than").unwrap_err(),
-        DetectionError::InvalidOperator
+        Score::new(1.1).unwrap_err(),
+        DetectionError::ScoreOutOfRange
     );
     assert_eq!(
-        SelectorId::parse("actor.id").unwrap_err(),
-        DetectionError::InvalidSelector
+        metadata(FindingKind::Informational, "synthetic")
+            .with_risk_points(101)
+            .unwrap_err(),
+        DetectionError::ScoreOutOfRange
     );
-    assert_eq!(
-        SelectorId::parse("native.source_field").unwrap_err(),
-        DetectionError::InvalidSelector
+    assert!(
+        metadata(FindingKind::Informational, "synthetic")
+            .with_techniques(["atlas:AML.T0051"])
+            .is_ok()
     );
-    assert_eq!(
-        MatcherSpec::all(Vec::new()).compile().unwrap_err(),
-        DetectionError::EmptyBooleanGroup
+    assert!(
+        metadata(FindingKind::Informational, "synthetic")
+            .with_techniques(["raw-technique"])
+            .is_err()
     );
-    assert!(matches!(
-        MatcherSpec::predicate(
-            "message.content",
-            MatcherOperator::Regex,
-            Some(JsonValue::string("[")),
-        )
-        .compile(),
-        Err(DetectionError::InvalidPattern)
-    ));
-    assert!(matches!(
-        MatcherSpec::predicate(
-            "message.content",
-            MatcherOperator::Glob,
-            Some(JsonValue::string("[unterminated")),
-        )
-        .compile(),
-        Err(DetectionError::InvalidPattern)
-    ));
-    assert!(matches!(
-        MatcherSpec::predicate(
-            "message.content",
-            MatcherOperator::Regex,
-            Some(JsonValue::string("x".repeat(MAX_PATTERN_BYTES + 1))),
-        )
-        .compile(),
-        Err(DetectionError::PatternTooLong)
-    ));
 }
 
 #[test]

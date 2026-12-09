@@ -132,21 +132,18 @@ fn long_message_scalar_precedence_roles_anchors_and_empty_operations() {
             builder.build().unwrap()
         };
         let observation = make(false);
-        let matcher = MatcherSpec::predicate(
-            "message.text",
-            MatcherOperator::Regex,
-            Some(JsonValue::string("\\Afirst\\nsecond\\z")),
-        )
-        .compile()
-        .unwrap();
+        let message_text = |observation: &CanonicalObservationV2| {
+            SelectorRegistry::new()
+                .resolve(SelectorId::GovernedFacet("message.text"), observation)
+                .unwrap()
+                .value()
+                .cloned()
+        };
         assert_eq!(
-            matcher.evaluate(&observation).unwrap().state(),
-            &MatchState::Match
+            message_text(&observation),
+            Some(JsonValue::string("first\nsecond"))
         );
-        assert_eq!(
-            matcher.evaluate(&make(true)).unwrap().state(),
-            &MatchState::NoMatch
-        );
+        assert_eq!(message_text(&make(true)), Some(JsonValue::string("")));
         for (selector, expected) in [
             (SelectorId::CompatUserContext, role == MessageRole::User),
             (
@@ -244,6 +241,16 @@ fn selector_registry_has_only_contract_backed_names() {
             (SelectorBacking::Typed, 37),
         ])
     );
+}
+
+#[test]
+fn unregistered_selector_names_are_rejected() {
+    for name in ["actor.id", "native.source_field"] {
+        assert_eq!(
+            SelectorId::parse(name).unwrap_err(),
+            DetectionError::InvalidSelector
+        );
+    }
 }
 
 #[test]

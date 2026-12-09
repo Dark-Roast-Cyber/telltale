@@ -7,9 +7,7 @@ use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityId, ObservationFamily, ObservationStage,
 };
 
-use super::matcher::{
-    CompiledMatcher, MatchState, MatcherEvaluation, MatcherSpec, preflight_required_capabilities,
-};
+use super::matcher::{MatchState, preflight_required_capabilities};
 use super::types::{
     DetectionError, DetectorIdentity, DetectorResult, EvaluationStatus, FindingMetadata,
 };
@@ -31,91 +29,48 @@ impl MatchSurface {
     }
 }
 
-/// Content/compatibility IR for an observation-match detector.
-#[derive(Clone)]
-pub struct ObservationMatchSpec {
+#[derive(Debug, Clone)]
+pub struct CompiledObservationMatchDetector {
     detector: DetectorIdentity,
     families: Vec<ObservationFamily>,
     stages: Vec<ObservationStage>,
     match_surface: MatchSurface,
-    matcher: MatcherSpec,
-    required_capabilities: Vec<CapabilityId>,
+    required_capabilities: BTreeSet<CapabilityId>,
     metadata: FindingMetadata,
+    content: RuleContent,
 }
 
-pub type ObservationMatchContent = ObservationMatchSpec;
+/// The rule's content matcher, its targets, and the action view's readings it
+/// also takes (see `actions::session_reading`).
+#[derive(Debug, Clone)]
+pub(super) struct RuleContent {
+    pub(super) matcher: RuleV1ContentMatcher,
+    pub(super) targets: Vec<String>,
+    pub(super) reading: super::actions::SessionReading,
+}
 
-impl ObservationMatchSpec {
-    pub fn new(
+impl CompiledObservationMatchDetector {
+    pub(super) fn new(
         detector: DetectorIdentity,
-        family: ObservationFamily,
-        stages: Vec<ObservationStage>,
-        matcher: MatcherSpec,
+        mut families: Vec<ObservationFamily>,
+        mut stages: Vec<ObservationStage>,
+        required_capabilities: BTreeSet<CapabilityId>,
         metadata: FindingMetadata,
-    ) -> Self {
-        Self::new_for_families(detector, vec![family], stages, matcher, metadata)
-    }
-
-    pub fn new_for_families(
-        detector: DetectorIdentity,
-        families: Vec<ObservationFamily>,
-        stages: Vec<ObservationStage>,
-        matcher: MatcherSpec,
-        metadata: FindingMetadata,
-    ) -> Self {
-        Self {
-            detector,
-            families,
-            stages,
-            match_surface: MatchSurface::Text,
-            matcher,
-            required_capabilities: Vec::new(),
-            metadata,
-        }
-    }
-
-    pub fn with_match_surface(mut self, value: MatchSurface) -> Self {
-        self.match_surface = value;
-        self
-    }
-
-    pub fn with_required_capabilities(mut self, values: Vec<CapabilityId>) -> Self {
-        self.required_capabilities = values;
-        self
-    }
-
-    pub fn detector(&self) -> &DetectorIdentity {
-        &self.detector
-    }
-    pub fn families(&self) -> &[ObservationFamily] {
-        &self.families
-    }
-    pub fn stages(&self) -> &[ObservationStage] {
-        &self.stages
-    }
-    pub fn match_surface(&self) -> MatchSurface {
-        self.match_surface
-    }
-    pub fn matcher(&self) -> &MatcherSpec {
-        &self.matcher
-    }
-
-    pub fn compile(self) -> Result<CompiledObservationMatchDetector, DetectionError> {
-        if self.detector.kind() != super::types::DetectorKind::ObservationMatch {
+        content: RuleContent,
+    ) -> Result<Self, DetectionError> {
+        if detector.kind() != super::types::DetectorKind::ObservationMatch {
             return Err(DetectionError::UnsupportedDetectorKind);
         }
-        if self.families.is_empty()
-            || self.families.len() > 12
-            || self.stages.is_empty()
-            || self.stages.len() > 16
-            || self.required_capabilities.len() > MAX_REQUIRED_CAPABILITIES
+        if families.is_empty()
+            || families.len() > 12
+            || stages.is_empty()
+            || stages.len() > 16
+            || required_capabilities.len() > MAX_REQUIRED_CAPABILITIES
         {
             return Err(DetectionError::InvalidBounds);
         }
-        let mut families = self.families;
         families.sort_by_key(|family| family.as_str());
         families.dedup();
-        let mut stages = self.stages;
         stages.sort_by_key(|stage| stage.as_str());
         stages.dedup();
         if stages
@@ -124,53 +79,17 @@ impl ObservationMatchSpec {
         {
             return Err(DetectionError::InvalidMetadata);
         }
-        let matcher = self.matcher.compile()?;
-        let mut required_capabilities = self
-            .required_capabilities
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        required_capabilities.extend(matcher.required_capabilities());
-        Ok(CompiledObservationMatchDetector {
-            detector: self.detector,
+        Ok(Self {
+            detector,
             families,
             stages,
-            match_surface: self.match_surface,
-            matcher,
+            match_surface: MatchSurface::Text,
             required_capabilities,
-            metadata: self.metadata,
-            rule_v1_content: None,
+            metadata,
+            content,
         })
     }
-}
 
-#[derive(Debug, Clone)]
-pub struct CompiledObservationMatchDetector {
-    detector: DetectorIdentity,
-    families: Vec<ObservationFamily>,
-    stages: Vec<ObservationStage>,
-    match_surface: MatchSurface,
-    matcher: CompiledMatcher,
-    required_capabilities: BTreeSet<CapabilityId>,
-    metadata: FindingMetadata,
-    /// The rule's content matcher, its targets, and the action view's readings
-    /// it also takes (see `actions::session_reading`).
-    rule_v1_content: Option<(
-        RuleV1ContentMatcher,
-        Vec<String>,
-        super::actions::SessionReading,
-    )>,
-}
-
-impl CompiledObservationMatchDetector {
-    pub(super) fn with_rule_v1_content(
-        mut self,
-        matcher: RuleV1ContentMatcher,
-        targets: Vec<String>,
-        reading: super::actions::SessionReading,
-    ) -> Self {
-        self.rule_v1_content = Some((matcher, targets, reading));
-        self
-    }
     pub fn detector(&self) -> &DetectorIdentity {
         &self.detector
     }
@@ -258,21 +177,13 @@ impl CompiledObservationMatchDetector {
                 .expect("validated match surface remains valid"));
         }
 
-        let (state, paths) = if let Some((matcher, targets, reading)) = &self.rule_v1_content {
-            super::rule_v1::evaluate_content_matcher(
-                matcher,
-                targets,
-                *reading,
-                observation,
-                budget,
-            )?
-        } else {
-            let evaluation: MatcherEvaluation = self.matcher.try_evaluate(observation, budget)?;
-            (
-                evaluation.state().clone(),
-                evaluation.matched_selector_paths().to_vec(),
-            )
-        };
+        let (state, paths) = super::rule_v1::evaluate_content_matcher(
+            &self.content.matcher,
+            &self.content.targets,
+            self.content.reading,
+            observation,
+            budget,
+        )?;
         let (status, reason, paths) = match &state {
             MatchState::Match => (EvaluationStatus::EvaluatedMatch, None, paths),
             MatchState::NoMatch => (EvaluationStatus::EvaluatedNoMatch, None, Vec::new()),

@@ -15,16 +15,16 @@ use std::fmt;
 use serde::Serialize;
 use telltale_rules::{RuleV1CompatibilityExport, RuleV1CompatibilityRule, RuleV1ContentMatcher};
 use telltale_schema::event::{Evidence, PrivacySanitizer, SanitizationContext, evidence_hash};
-use telltale_schema::observation::{CapabilityId, JsonValue, ObservationFamily, ObservationStage};
+use telltale_schema::observation::{JsonValue, ObservationFamily, ObservationStage};
 use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 
 use super::classification::finding_kind_for_detection_class;
-use super::matcher::{MAX_PATTERN_BYTES, MatchState, MatcherSpec};
-use super::observation_match::{CompiledObservationMatchDetector, ObservationMatchSpec};
+use super::matcher::{MAX_PATTERN_BYTES, MatchState};
+use super::observation_match::{CompiledObservationMatchDetector, RuleContent};
 use super::selector::SelectorPresence;
 use super::types::{
-    DetectionError, DetectorIdentity, DetectorKind, EvaluationStatus, FindingMetadata,
-    NonEvaluationReason, Severity,
+    DetectorIdentity, DetectorKind, EvaluationStatus, FindingMetadata, NonEvaluationReason,
+    Severity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -696,20 +696,19 @@ fn compile_rule(
     let content = rule
         .compile_content_matcher()
         .map_err(|_| RuleCompileError::InvalidMetadata)?;
-    let mut clauses = Vec::new();
     let mut targets = Vec::new();
     let mut families = Vec::new();
+    let mut required_capabilities = BTreeSet::new();
     for matcher in &rule.matchers {
         let selector = compat_selector(&matcher.target)?;
+        required_capabilities.extend(selector.required_capability());
         targets.push(matcher.target.clone());
         for family in selector_families(&matcher.target) {
             if !families.contains(&family) {
                 families.push(family);
             }
         }
-        clauses.push(MatcherSpec::exists(selector));
     }
-    let matcher = MatcherSpec::any(clauses);
     let identity = DetectorIdentity::new(DetectorKind::ObservationMatch, &rule.id)
         .map_err(|_| RuleCompileError::InvalidMetadata)?
         .with_version("1")
@@ -720,18 +719,19 @@ fn compile_rule(
         .iter()
         .flat_map(|family| family_stages(*family).iter().copied())
         .collect::<Vec<_>>();
-    ObservationMatchSpec::new_for_families(identity, families, stages, matcher, metadata)
-        .with_required_capabilities(required_capabilities(rule))
-        .compile()
-        .map_err(|error| match error {
-            DetectionError::InvalidSelector => RuleCompileError::UnknownTarget,
-            DetectionError::ScoreOutOfRange => RuleCompileError::ScoreOutOfRange,
-            _ => RuleCompileError::InvalidMetadata,
-        })
-        .map(|detector| {
-            let reading = super::actions::session_reading(rule);
-            detector.with_rule_v1_content(content, targets, reading)
-        })
+    CompiledObservationMatchDetector::new(
+        identity,
+        families,
+        stages,
+        required_capabilities,
+        metadata,
+        RuleContent {
+            matcher: content,
+            targets,
+            reading: super::actions::session_reading(rule),
+        },
+    )
+    .map_err(|_| RuleCompileError::InvalidMetadata)
 }
 
 /// The canonical adapter resolves only truthful compatibility selectors. Rule
@@ -837,10 +837,9 @@ pub(super) fn evaluate_content_matcher(
     }
 }
 
-fn compat_selector(target: &str) -> Result<String, RuleCompileError> {
-    let selector = format!("compat.v1.{target}");
-    match super::SelectorId::parse(&selector) {
-        Ok(id) if id.backing() == super::SelectorBacking::Compatibility => Ok(selector),
+fn compat_selector(target: &str) -> Result<super::SelectorId, RuleCompileError> {
+    match super::SelectorId::parse(&format!("compat.v1.{target}")) {
+        Ok(id) if id.backing() == super::SelectorBacking::Compatibility => Ok(id),
         _ => Err(RuleCompileError::UnknownTarget),
     }
 }
@@ -866,21 +865,6 @@ fn family_stages(family: ObservationFamily) -> &'static [ObservationStage] {
         ObservationFamily::Tool => TOOL,
         _ => &[],
     }
-}
-
-fn required_capabilities(rule: &RuleV1CompatibilityRule) -> Vec<CapabilityId> {
-    let mut capabilities = BTreeSet::new();
-    for matcher in &rule.matchers {
-        match matcher.target.as_str() {
-            "assistant_context" | "user_context" => {
-                capabilities.insert(CapabilityId::UserContext);
-            }
-            _ => {
-                capabilities.insert(CapabilityId::ToolCall);
-            }
-        }
-    }
-    capabilities.into_iter().collect()
 }
 
 fn severity(value: &str) -> Result<Severity, RuleCompileError> {

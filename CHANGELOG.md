@@ -6,6 +6,19 @@
 
 ## Unreleased
 
+- **NOTE: breaking change in a patch release.** `telltale-detect` no longer
+  exports the native `MatcherSpec` operator engine: `MatcherSpec`,
+  `MatcherOperator` and its `Operator` alias, `CompiledMatcher`,
+  `MatcherEvaluation`, `MAX_MATCHER_DEPTH`, `MAX_MATCHER_BRANCHES`, and
+  `ObservationMatchSpec` with its `ObservationMatchContent` alias. The
+  `DetectionError` variants only that engine returned are gone too:
+  `InvalidOperator`, `InvalidValue`, `InvalidPattern`, `PatternTooLong`,
+  `EmptyBooleanGroup`, `BooleanDepthExceeded` and `BooleanBranchLimit`. No
+  bundled rule used it; Rule v2 rules compile and match exactly as before,
+  with unchanged fingerprints, semantic identities and required capabilities.
+  Build detectors from rules with `compile_rule_v1` instead. Removals like
+  this normally wait for a minor release; 0.8.0 is recent enough that this
+  one ships in 0.8.x.
 - Codex `web.search` extension items are no longer quarantined as
   `unsupported_completed_item`. When the rollout also holds the model's
   `web.run` call with the same call id earlier in the rollout, the item
