@@ -9325,7 +9325,7 @@ fn watch_exits_cleanly_on_sigterm() {
 }
 
 #[test]
-fn scan_once_emits_a_schema_valid_detection_for_a_custom_rule_file() {
+fn scan_once_emits_a_schema_valid_detection_with_the_built_in_rules() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("session_stores");
     let codex_sessions = root.join("codex/sessions/2026/04");
@@ -9333,9 +9333,6 @@ fn scan_once_emits_a_schema_valid_detection_for_a_custom_rule_file() {
     fs::write(codex_sessions.join("uc001-positive.jsonl"), UC001_POSITIVE).expect("uc001 fixture");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
-    let rule_path = std::env::current_dir()
-        .expect("repo cwd")
-        .join("config/rules/tool-call-regex.yaml");
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args([
             "scan",
@@ -9345,8 +9342,6 @@ fn scan_once_emits_a_schema_valid_detection_for_a_custom_rule_file() {
             "--root",
         ])
         .arg(&root)
-        .args(["--rules"])
-        .arg(&rule_path)
         .args(["--log-path"])
         .arg(&log_path)
         .args(["--state-path"])

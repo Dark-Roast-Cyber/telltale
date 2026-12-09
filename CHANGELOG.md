@@ -45,6 +45,16 @@
   reads those rows while the session is in the agent store. The source
   catalog records the exclusion as `excluded_suffix`, and
   `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
+- **NOTE: breaking change in a patch release.** The bundled default rules now
+  live only in the binary. `config/rules/tool-call-regex.yaml` is removed from
+  the repository and from the `telltale-cli` crate package (release archives
+  never included it). Detection is unchanged. If you pass it with `--rules`,
+  drop the flag, since the same rules are built in. If you combine it with
+  `--no-default-rules`, write a copy with `telltale rules export-default
+  --output <file>` and pass that file instead, or the command loads no rules.
+  To inspect or fork the defaults, run `telltale rules export-default`.
+  Changes like this normally wait for a minor release; 0.8.0 is recent enough
+  that this one ships in 0.8.x.
 
 ## 0.8.3 — published stable (2026-12-09)
 
