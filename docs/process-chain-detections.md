@@ -122,6 +122,15 @@ across rules. A single `critical` rule scoring 85 therefore bands as `high`; two
 of them in one session cross 90. The rule author's intent is preserved verbatim
 in `process.rule_severity`. Do not read one as a bug in the other.
 
+The two agree only when the score falls inside the event band of the same name.
+The pack accepts `medium` rules at 40-49, `high` at 50-79, and `critical` at
+80-100, while the event bands start at 50, 70, and 90. Every `medium` rule
+therefore reports event severity `low`, a `high` rule below 70 reports `medium`,
+and a `critical` rule below 90 reports `high`. `informational` and `low` rules
+always agree. A difference on most `process_chain` events is expected. Alert on
+`severity` and `risk_score`; use `process.rule_severity` for the rule author's
+classification.
+
 Worked examples:
 
 | Chain | Rule severity | Score | Event severity |
@@ -231,6 +240,33 @@ emit a previously seen correlation once while it records the new identity; a
 downgrade returns to the earlier behavior, which emits it again each scan.
 Event 3 records and delivery IDs are unchanged. `--backfill` continues to
 bypass scanner-state deduplication.
+
+### `process.dedup_key` is a grouping key, not an event identity
+
+`process.dedup_key` names the behaviour that was grouped, not one occurrence or
+one event. It is emitted as an opaque `[dedup:<sha256>]` marker of the key forms
+above. For chain rules and standalone indicators the key carries no session,
+host, time, or occurrence component, so the same value is expected on more than
+one event:
+
+- the same chain in another session, or on another host;
+- the same chain in one session again after the suppression window, or when the
+  source reports no occurrence time;
+- two rules that share a parent/child pair and match different commands, such
+  as the routine and intrusion variants below;
+- a re-emission of one occurrence whose evidence changed. A later repeat inside
+  the suppression window adds or raises `repeat_count` on the retained
+  occurrence, and the next scan emits that occurrence again with a new
+  `event_id` and the same `dedup_key` and `source_event_id`.
+
+A chain rule and a standalone indicator have different keys, so one command can
+produce one event of each.
+
+To tell these apart, compare `session_id` and `process.source_event_id`: equal
+values mean a re-emission of one occurrence, and the event with the higher
+`repeat_count` supersedes the earlier one. Use `event_id` to identify an event.
+Do not count distinct `dedup_key` values as distinct occurrences, and do not
+drop events only because the key repeats.
 
 ### Overlaps split by command line, not collapsed
 
