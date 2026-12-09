@@ -50,7 +50,7 @@ controls:
     observability: observable
     categories: [secret_access, exfiltration]
     rule_ids: [secret.env.read, exfil.outbound_upload, chain.secret_then_network]
-    detection_bundle: config/rules/tool-call-regex.yaml
+    detection_bundle: built-in
     validation:
       positive_fixture_required: true
       negative_fixture_required: true
@@ -60,7 +60,9 @@ controls:
 
 Detection bundles remain Telltale rule files (Rule v2). Bundles can be organized by purpose:
 
-- `config/rules/tool-call-regex.yaml` for bundled security and threat-hunting detections.
+- The built-in default rules for bundled security and threat-hunting detections.
+  They are compiled into the binary and load without a file; run
+  `telltale rules export-default` to print them for inspection or forking.
 - `config/rules/ad-hoc/*.yaml` for temporary or bleeding-edge rules that should be validated before promotion.
 - `config/rules/policy-violations/*.yaml` for policy-violation detection or audit. These are ordinary rule files, not an enforcement action.
 - Deployment-specific custom bundles passed with repeated `--rules` flags. These

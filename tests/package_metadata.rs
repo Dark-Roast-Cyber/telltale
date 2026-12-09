@@ -129,21 +129,26 @@ fn package_boundaries_and_bundled_rules_are_explicit() {
         "schemas/event.schema.json",
         "schemas/historical/*.json",
         "schemas/historical/README.md",
-        "config/rules/tool-call-regex.yaml",
         "tests/fixtures/**",
     ] {
         assert!(cli.contains(required), "root package omits {required}");
     }
+    assert!(
+        !cli.contains("config/rules"),
+        "root package still lists config/rules"
+    );
     assert!(!cli.contains("tests/cli.rs"));
     assert!(!cli.contains("docs/"));
     assert!(!cli.contains(".github/"));
 
-    let canonical = include_bytes!("../config/rules/tool-call-regex.yaml");
-    let packaged = include_bytes!("../crates/telltale-rules/data/tool-call-regex.yaml");
-    assert_eq!(
-        canonical, packaged,
-        "packaged rules data drifted from canonical source"
+    let rules_manifest =
+        fs::read_to_string(root.join("crates/telltale-rules/Cargo.toml")).expect("rules manifest");
+    assert!(
+        rules_manifest.contains("/data/**"),
+        "rules package include list must cover data/tool-call-regex.yaml"
     );
+    let bundled = include_bytes!("../crates/telltale-rules/data/tool-call-regex.yaml");
+    assert!(!bundled.is_empty(), "bundled rules data is empty");
 
     for package in ["telltale-sources", "telltale-detect"] {
         assert_fixture_tree_matches_source(

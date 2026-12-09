@@ -4076,7 +4076,8 @@ fn rules_validate_reports_rule_v2_load_notices() {
     // A rule with a bundled rule's name but other matchers loses the native
     // action profile, which validate reports. A replacement carries the
     // bundled rule's UUID.
-    let bundled_rules = fs::read_to_string("config/rules/tool-call-regex.yaml").unwrap();
+    let bundled_rules =
+        fs::read_to_string("crates/telltale-rules/data/tool-call-regex.yaml").unwrap();
     let download_uuid = |text: &str| {
         let text = text.replace("\r\n", "\n");
         let (before, _) = text.split_once("\nname: network.download\n").unwrap();

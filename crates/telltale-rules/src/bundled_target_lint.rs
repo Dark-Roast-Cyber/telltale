@@ -3,8 +3,8 @@
 //! or selection field only when it is about the tool name as text, and is
 //! exempt here with its reason. `tool_name` stays available to custom rules.
 //!
-//! The rule file under `config/rules/` is byte-identical to the one linted
-//! here (`tests/package_metadata.rs`).
+//! The linted document is the embedded `data/tool-call-regex.yaml`, the only
+//! bundled rule file.
 
 use super::test_rules::{file, rule};
 use super::{CompiledDefinition, LoadedRules, bundled_default_rules};

@@ -34,8 +34,10 @@ what works on Linux, macOS and Windows and how each item is verified.
   fixture coverage, live validation, and known gaps for each store.
 - **Inspect and forward.** Review [Event 3.0](schemas/event.schema.json) JSONL
   locally, or [forward telemetry](docs/telemetry-output.md) to a SIEM.
-- **Tune detection.** Browse the [bundled rules](config/rules/) and
-  [rule format](docs/rule-format.md) for this source tree. Use the
+- **Tune detection.** The default rules are built in; run
+  `telltale rules export-default` to inspect or fork them (source:
+  [`tool-call-regex.yaml`](crates/telltale-rules/data/tool-call-regex.yaml)).
+  See the [rule format](docs/rule-format.md) for this source tree. Use the
   [migration guide](docs/migration-contract.md) when upgrading.
 - **Evaluate before execution.** The separate, experimental
   [Hooks command](docs/hooks/README.md) requires harness setup and runs in
