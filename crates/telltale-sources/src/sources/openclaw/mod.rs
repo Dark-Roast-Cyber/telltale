@@ -1,7 +1,8 @@
 //! OpenClaw source adapter: its source definitions and install signals.
 //!
-//! `openclaw.agents` reads older JSONL transcripts: native parsing lives in
-//! `native` and Canonical Observation v2 mapping in `canonical`.
+//! `openclaw.agents` reads older JSONL transcripts. Their lines are envelope
+//! records: `sources::envelope` reads and maps them, and `native` declares
+//! what OpenClaw does differently.
 //! `openclaw.sqlite` reads the default agent store (v2026.8.1 and later),
 //! whose rows are Pi session entries: `sqlite` reads them and Pi's mapping
 //! projects them under the OpenClaw identity. All are crate-private and
@@ -11,7 +12,6 @@
 use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::{NativeSource, SourceKind};
 
-pub(crate) mod canonical;
 mod install;
 pub(crate) mod native;
 #[cfg(feature = "opencode-sqlite")]

@@ -66,8 +66,8 @@ fn qwen_function_call_and_response_parts_correlate_on_call_id() {
             r#"{"uuid":"t3","parentUuid":"a2","sessionId":"s-tools","timestamp":"2026-10-13T00:00:03.000Z","type":"tool_result","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"functionResponse":{"id":"call-1","name":"run_shell_command","response":{"output":"README.md"}}}]}}"#,
         ],
     );
-    let source = qwen_source(path.clone());
-    let native = super::super::native::extract_qwen_native_records(&source).unwrap();
+    let source = QWEN.source(path.clone());
+    let native = QWEN.extract(&source).unwrap();
     assert_eq!(
         native
             .iter()
@@ -121,8 +121,8 @@ fn qwen_system_records_are_accounted_without_rejecting_the_file() {
             r#"{"uuid":"s3","parentUuid":"u1","sessionId":"s-system","timestamp":"2026-10-13T00:00:03.000Z","type":"system","subtype":"chat_compression","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"user","parts":[{"futurePart":{}}]}}"#,
         ],
     );
-    let source = qwen_source(path.clone());
-    let native = super::super::native::extract_qwen_native_records(&source).unwrap();
+    let source = QWEN.source(path.clone());
+    let native = QWEN.extract(&source).unwrap();
     assert_eq!(
         native[1].accounting_kind(),
         telltale_schema::record::RecordKind::Other
@@ -144,11 +144,9 @@ fn qwen_unknown_gemini_part_fails_without_guessing() {
             r#"{"uuid":"a1","parentUuid":null,"sessionId":"s-unknown","timestamp":"2026-10-13T00:00:01.000Z","type":"assistant","cwd":"/synthetic/work","version":"0.25.1","message":{"role":"model","parts":[{"executableCode":{"code":"synthetic payload"}}]}}"#,
         ],
     );
-    let error = super::super::canonical::project_qwen_native_records(
-        &super::super::native::extract_qwen_native_records(&qwen_source(path)).unwrap(),
-        &super::super::canonical::QwenCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .expect_err("an unknown Gemini part must fail canonical mapping");
+    let error = QWEN
+        .try_project(&QWEN.source(path))
+        .expect_err("an unknown Gemini part must fail canonical mapping");
     assert_eq!(error.code(), "unknown_content_block");
     assert!(!error.to_string().contains("synthetic payload"));
 }

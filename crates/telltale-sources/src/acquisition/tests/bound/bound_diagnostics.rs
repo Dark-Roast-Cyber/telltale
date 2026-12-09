@@ -14,8 +14,7 @@ fn adapter_error_mapping_preserves_existing_bound_context_and_codes() {
     ] {
         // Exercise error transport only, without adding legacy format coverage.
         for mapped in [
-            map_openclaw_error(error.into()),
-            map_qwen_error(error.into()),
+            map_envelope_error(error.into()),
             map_copilot_error(error.into()),
         ] {
             assert_eq!(mapped.code(), error.code());
@@ -29,11 +28,7 @@ fn adapter_error_mapping_preserves_existing_bound_context_and_codes() {
         }
     }
     for mapped in [
-        map_openclaw_error(OpenClawCanonicalError::Mapping {
-            code: "unknown_discriminator",
-            detail: "private-detail",
-        }),
-        map_qwen_error(QwenCanonicalError::Mapping {
+        map_envelope_error(EnvelopeCanonicalError::Mapping {
             code: "unknown_discriminator",
             detail: "private-detail",
         }),
