@@ -333,9 +333,7 @@ fn restored_rows_add_facts_only_when_the_call_carries_the_operand() {
 /// kept member is read.
 #[test]
 fn a_copilot_request_with_a_replaced_argument_has_no_argument_text_visibility() {
-    use super::super::{
-        MatchState, MatcherSpec, NonEvaluationReason, SelectorId, SelectorPresence,
-    };
+    use super::super::{NonEvaluationReason, SelectorId, SelectorPresence};
     let items = json!([{"type":"function_call","name":"bash","call_id":"call-0",
         "arguments":json!({"command":COMMAND,"description":"x".repeat(4_097)}).to_string(),
         "status":"completed"}]);
@@ -378,13 +376,9 @@ fn a_copilot_request_with_a_replaced_argument_has_no_argument_text_visibility() 
         resolve("compat.v1.command").value(),
         Some(&telltale_schema::observation::JsonValue::string(COMMAND))
     );
-    let state = MatcherSpec::not_exists("compat.v1.arguments")
-        .compile()
-        .unwrap()
-        .evaluate(request)
-        .unwrap();
+    let result = super::rule_detector(&["tool.arguments"], "absent").evaluate(request);
     assert_eq!(
-        state.state(),
-        &MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility)
+        result.non_evaluation_reason(),
+        Some(NonEvaluationReason::InsufficientVisibility)
     );
 }

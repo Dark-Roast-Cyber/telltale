@@ -1,3 +1,4 @@
+use telltale_rules::RuleV1CompatibilityMatcher;
 use telltale_schema::observation::ObservationId;
 
 use super::*;
@@ -72,4 +73,130 @@ fn detector_session_precedence_retains_counts_and_reasons() {
             ("type_mismatch".to_owned(), 1),
         ])
     );
+}
+
+/// A rule with one matcher per target, in order. The loader rejects unknown
+/// fields and bad patterns, so the compiler's own checks need a built rule.
+fn rule(targets: &[&str]) -> RuleV1CompatibilityRule {
+    let mut rule = crate::v2::bundled_plan().action_export().rules()[0].clone();
+    rule.id = "synthetic.targets".to_owned();
+    rule.matchers = targets
+        .iter()
+        .map(|target| RuleV1CompatibilityMatcher {
+            target: (*target).to_owned(),
+            regex: "synthetic".to_owned(),
+            exclusion_regex: None,
+            scope: Default::default(),
+        })
+        .collect();
+    rule
+}
+
+#[test]
+fn every_rule_target_pins_its_families_stages_and_required_capabilities() {
+    /// Families, stages and required capabilities.
+    type Expected = [&'static str; 3];
+    const MESSAGE: Expected = ["message", "observed", "user_context"];
+    const TOOL: Expected = [
+        "tool",
+        "execution_completed execution_started proposed requested result_returned",
+        "tool_call",
+    ];
+    const BOTH: Expected = [
+        "message tool",
+        "execution_completed execution_started observed proposed requested result_returned",
+        "tool_call user_context",
+    ];
+    let cases: [(&[&str], Expected); 13] = [
+        (&["arguments"], TOOL),
+        (&["assistant_context"], MESSAGE),
+        (&["command"], TOOL),
+        (&["file_path"], TOOL),
+        (&["tool_kind"], TOOL),
+        (&["tool_name"], TOOL),
+        (&["tool_result"], TOOL),
+        (&["url"], TOOL),
+        (&["user_context"], MESSAGE),
+        (&["written_path"], TOOL),
+        (&["assistant_context", "user_context"], MESSAGE),
+        (&["command", "user_context", "command"], BOTH),
+        (&["user_context", "command"], BOTH),
+    ];
+    assert!(
+        telltale_rules::SUPPORTED_RULE_TARGETS
+            .iter()
+            .all(|target| cases.iter().any(|(targets, _)| *targets == [*target]))
+    );
+    for (targets, expected) in cases {
+        let detector = compile_rule(&rule(targets)).unwrap();
+        let families = detector.families().iter().map(|value| value.as_str());
+        let stages = detector.stages().iter().map(|value| value.as_str());
+        let capabilities = detector.required_capabilities().map(|value| value.as_str());
+        assert_eq!(
+            [
+                families.collect::<Vec<_>>().join(" "),
+                stages.collect::<Vec<_>>().join(" "),
+                capabilities.collect::<Vec<_>>().join(" "),
+            ],
+            expected,
+            "{targets:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_with_an_unknown_target_does_not_compile() {
+    for targets in [
+        &["prompt"][..],
+        &["command", "prompt"],
+        &["prompt", "command"],
+        &["tool.name"],
+        &["compat.v1.command"],
+        &[""],
+    ] {
+        assert_eq!(
+            compile_rule(&rule(targets)).unwrap_err(),
+            RuleCompileError::UnknownTarget,
+            "{targets:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
+    assert!(compile_rule(&rule(&["command"; MAX_RULE_MATCHERS])).is_ok());
+    assert_eq!(
+        compile_rule(&rule(&["command"; MAX_RULE_MATCHERS + 1])).unwrap_err(),
+        RuleCompileError::InvalidMetadata
+    );
+    // An unknown target is still reported first.
+    let mut targets = vec!["command"; MAX_RULE_MATCHERS + 1];
+    targets.push("prompt");
+    assert_eq!(
+        compile_rule(&rule(&targets)).unwrap_err(),
+        RuleCompileError::UnknownTarget
+    );
+}
+
+#[test]
+fn a_rule_with_no_matcher_or_a_bad_pattern_does_not_compile() {
+    assert_eq!(
+        compile_rule(&rule(&[])).unwrap_err(),
+        RuleCompileError::InvalidRule
+    );
+    for pattern in ["[".to_owned(), "x".repeat(MAX_PATTERN_BYTES + 1)] {
+        // A bad pattern is reported before an unknown target.
+        for target in ["command", "prompt"] {
+            let mut selection = rule(&[target]);
+            selection.matchers[0].regex = pattern.clone();
+            let mut exclusion = rule(&[target]);
+            exclusion.matchers[0].exclusion_regex = Some(pattern.clone());
+            for rule in [selection, exclusion] {
+                assert_eq!(
+                    compile_rule(&rule).unwrap_err(),
+                    RuleCompileError::InvalidMetadata
+                );
+            }
+        }
+    }
 }

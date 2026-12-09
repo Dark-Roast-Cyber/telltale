@@ -38,20 +38,16 @@ mod types;
 pub use event3::{
     Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource, project_event3,
 };
-pub use matcher::{
-    CompiledMatcher, MAX_MATCHER_BRANCHES, MAX_MATCHER_DEPTH, MAX_PATTERN_BYTES, MatchState,
-    MatcherEvaluation, MatcherOperator, MatcherSpec,
-};
+pub use matcher::{MAX_PATTERN_BYTES, MatchState};
 pub use session::{
     CanonicalActivity, CanonicalSessionEvaluation, CanonicalSourceEvaluation, CanonicalSourceInput,
     EvaluationCompletion, EvaluationWorkBudget, ProcessingError, VisibilityLimit, evaluate_source,
     evaluate_source_with_options, evaluate_source_with_options_and_work_budget,
     evaluate_source_with_work_budget,
 };
-pub type Operator = MatcherOperator;
+
 pub use observation_match::{
     CompiledObservationMatchDetector, MAX_REQUIRED_CAPABILITIES, MatchSurface,
-    ObservationMatchContent, ObservationMatchSpec,
 };
 pub use policy_accounting::{PolicyMatchAccounting, PolicyMatchAccountingError};
 #[cfg(test)]

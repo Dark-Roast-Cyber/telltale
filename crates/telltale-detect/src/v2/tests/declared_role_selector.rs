@@ -323,13 +323,10 @@ fn a_member_no_declaration_names_reads_as_it_did() {
 
 /// A call whose searchable text was omitted for its size: every selector that
 /// reads that text, alone or before the value it would fall back to, has no
-/// visibility into the call. A condition on it is not evaluated, and a
-/// not-exists condition does not match.
+/// visibility into the call.
 #[test]
-fn selectors_reading_an_omitted_searchable_text_are_not_evaluated() {
-    use super::super::{
-        MatchState, MatcherOperator, MatcherSpec, NonEvaluationReason, SelectorPresence,
-    };
+fn selectors_reading_an_omitted_searchable_text_have_no_visibility() {
+    use super::super::SelectorPresence;
     let observation = |omitted: bool| omitted_text_call(omitted, "kept output");
     let omitted = observation(true);
     let kept = observation(false);
@@ -351,38 +348,6 @@ fn selectors_reading_an_omitted_searchable_text_are_not_evaluated() {
         assert_eq!(resolution.value(), None, "{name}");
         let resolution = SelectorRegistry::new().resolve(selector, &kept).unwrap();
         assert!(resolution.is_present(), "{name}");
-    }
-    let insufficient = MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility);
-    for name in [
-        "tool.searchable_arguments",
-        "tool.arguments.text",
-        "tool.searchable_result",
-        "tool.result.text",
-    ] {
-        for matcher in [
-            MatcherSpec::not_exists(name),
-            MatcherSpec::contains(name, JsonValue::string("kept")),
-            MatcherSpec::predicate(
-                name,
-                MatcherOperator::NotEquals,
-                Some(JsonValue::string("other")),
-            ),
-            MatcherSpec::predicate(
-                name,
-                MatcherOperator::NotIn,
-                Some(JsonValue::array(vec![JsonValue::string("other")])),
-            ),
-            MatcherSpec::not(MatcherSpec::contains(name, JsonValue::string("other"))),
-        ] {
-            let state = matcher.compile().unwrap().evaluate(&omitted).unwrap();
-            assert_eq!(state.state(), &insufficient, "{name}");
-        }
-        let state = MatcherSpec::not_exists(name)
-            .compile()
-            .unwrap()
-            .evaluate(&kept)
-            .unwrap();
-        assert_eq!(state.state(), &MatchState::NoMatch, "{name}");
     }
 }
 
@@ -476,16 +441,15 @@ fn omitted_text_call(omitted: bool, kept: &str) -> CanonicalObservationV2 {
 
 /// A call whose arguments and result were each replaced whole: every selector
 /// that reads them, or a fact derived from them, has no visibility into the
-/// call. A not-exists condition and a positive condition are not evaluated.
+/// call.
 #[test]
-fn selectors_over_values_replaced_whole_are_not_evaluated() {
-    use super::super::{MatchState, MatcherSpec, NonEvaluationReason, SelectorPresence};
+fn selectors_over_values_replaced_whole_have_no_visibility() {
+    use super::super::SelectorPresence;
     let replaced = bounded_call(
         json!({"url": "https://kept.example.invalid/", "command": "echo kept"}),
         json!("kept"),
         true,
     );
-    let insufficient = MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility);
     for name in [
         "tool.arguments",
         "tool.searchable_arguments",
@@ -511,156 +475,103 @@ fn selectors_over_values_replaced_whole_are_not_evaluated() {
             SelectorPresence::UnavailableVisibility,
             "{name}"
         );
-        for matcher in [
-            MatcherSpec::not_exists(name),
-            MatcherSpec::contains(name, JsonValue::string("kept")),
-        ] {
-            let state = matcher.compile().unwrap().evaluate(&replaced).unwrap();
-            assert_eq!(state.state(), &insufficient, "{name}");
-        }
     }
 }
 
 /// A call that kept its values reads a missing fact as absent, as before.
 #[test]
 fn a_fact_missing_from_a_call_with_kept_values_is_absent() {
-    use super::super::{MatchState, MatcherSpec};
+    use super::super::SelectorPresence;
     let kept = bounded_call(
         json!({"url": "https://kept.example.invalid/", "command": "echo kept"}),
         json!("kept"),
         false,
     );
-    let state = MatcherSpec::not_exists("compat.v1.file_path")
-        .compile()
-        .unwrap()
-        .evaluate(&kept)
-        .unwrap();
-    assert_eq!(state.state(), &MatchState::Match);
+    for selector in [SelectorId::CompatFilePath, SelectorId::ResourcePath] {
+        let resolution = SelectorRegistry::new().resolve(selector, &kept).unwrap();
+        assert_eq!(
+            resolution.presence(),
+            SelectorPresence::Absent,
+            "{}",
+            selector.as_str()
+        );
+    }
 }
 
 /// A replaced member leaves `null` under its key, so the argument keys are
-/// all there: a condition on them is decided as for any call.
+/// all there, as for any call.
 #[test]
 fn argument_keys_beside_a_replaced_member_are_exact() {
-    use super::super::{MatchState, MatcherOperator, MatcherSpec};
     let call = bounded_call(
         json!({"url": "https://kept.example.invalid/", "pad": "x".repeat(4_097)}),
         json!("kept"),
         false,
     );
-    let keys_equal = |keys: &[&str]| {
-        let expected = JsonValue::array(keys.iter().copied().map(JsonValue::string).collect());
-        MatcherSpec::predicate(
-            "tool.arguments.keys",
-            MatcherOperator::Equals,
-            Some(expected),
-        )
-        .compile()
-        .unwrap()
-        .evaluate(&call)
-        .unwrap()
-        .state()
-        .clone()
-    };
-    assert_eq!(keys_equal(&["other"]), MatchState::NoMatch);
-    assert_eq!(keys_equal(&["pad", "url"]), MatchState::Match);
+    let keys = argument_keys(&call);
+    assert_eq!(keys.value(), Some(&key_list(&["pad", "url"])));
+    assert!(!keys.is_partial());
 }
 
 /// A member whose key is over its bound is dropped from the object, so the
-/// argument keys may miss it: a no-match on them is not evaluated.
+/// argument keys may miss it: they are partial.
 #[test]
 fn argument_keys_missing_a_dropped_key_are_partial() {
-    use super::super::{MatchState, MatcherOperator, MatcherSpec, NonEvaluationReason};
     let call = bounded_call(
         json!({"url": "https://kept.example.invalid/", "k".repeat(65): "v"}),
         json!("kept"),
         false,
     );
-    let state = MatcherSpec::predicate(
-        "tool.arguments.keys",
-        MatcherOperator::Equals,
-        Some(JsonValue::array(vec![JsonValue::string("other")])),
-    )
-    .compile()
-    .unwrap()
-    .evaluate(&call)
-    .unwrap();
-    assert_eq!(
-        state.state(),
-        &MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility)
-    );
+    let keys = argument_keys(&call);
+    assert_eq!(keys.value(), Some(&key_list(&["url"])));
+    assert!(keys.is_partial());
+}
+
+fn argument_keys(call: &CanonicalObservationV2) -> super::super::SelectorResolution {
+    SelectorRegistry::new()
+        .resolve(SelectorId::parse("tool.arguments.keys").unwrap(), call)
+        .unwrap()
+}
+
+fn key_list(keys: &[&str]) -> JsonValue {
+    JsonValue::array(keys.iter().copied().map(JsonValue::string).collect())
 }
 
 /// A call with one argument member and one result member replaced, beside a
-/// kept URL: the whole values are not evaluated, and neither is a fact the
+/// kept URL: there is no visibility into the whole values, nor into a fact the
 /// replaced member could have given. The URL list derived from the kept
-/// members holds whole values: a match on it counts as it did before, while a
-/// no-match or a negated condition is not evaluated.
+/// members holds whole values and is partial.
 #[test]
-fn a_fact_derived_beside_a_replaced_member_counts_only_its_matches() {
-    use super::super::{MatchState, MatcherOperator, MatcherSpec, NonEvaluationReason};
+fn a_fact_derived_beside_a_replaced_member_is_partial() {
+    use super::super::SelectorPresence;
     let call = bounded_call(
         json!({"url": "https://kept.example.invalid/", "pad": "x".repeat(4_097)}),
         json!({"out": "x".repeat(4_097)}),
         false,
     );
-    let evaluate = |matcher: MatcherSpec| {
-        matcher
-            .compile()
+    let resolve = |name| {
+        SelectorRegistry::new()
+            .resolve(SelectorId::parse(name).unwrap(), &call)
             .unwrap()
-            .evaluate(&call)
-            .unwrap()
-            .state()
-            .clone()
     };
-    let insufficient = MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility);
+    let url = resolve("compat.v1.url");
     assert_eq!(
-        evaluate(MatcherSpec::contains(
-            "compat.v1.url",
-            JsonValue::string("kept.example")
-        )),
-        MatchState::Match
+        url.value(),
+        Some(&JsonValue::string("https://kept.example.invalid/"))
     );
-    assert_eq!(
-        evaluate(MatcherSpec::contains(
-            "compat.v1.url",
-            JsonValue::string("other.example")
-        )),
-        insufficient
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::predicate(
-            "compat.v1.url",
-            MatcherOperator::NotEquals,
-            Some(JsonValue::string("https://other.example.invalid/")),
-        )),
-        insufficient
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::exists("compat.v1.url")),
-        MatchState::Match
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::not_exists("compat.v1.url")),
-        MatchState::NoMatch
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::not_exists("compat.v1.file_path")),
-        insufficient
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::not_exists("compat.v1.arguments")),
-        insufficient
-    );
-    assert_eq!(
-        evaluate(MatcherSpec::exists("tool.arguments")),
-        insufficient
-    );
-    assert_eq!(evaluate(MatcherSpec::exists("tool.result")), insufficient);
-    assert_eq!(
-        evaluate(MatcherSpec::not_exists("tool.result.text")),
-        insufficient
-    );
+    assert!(url.is_present() && url.is_partial());
+    for name in [
+        "compat.v1.file_path",
+        "compat.v1.arguments",
+        "tool.arguments",
+        "tool.result",
+        "tool.result.text",
+    ] {
+        assert_eq!(
+            resolve(name).presence(),
+            SelectorPresence::UnavailableVisibility,
+            "{name}"
+        );
+    }
 }
 
 /// The Rule v1 content path reads the same visibility: over values replaced

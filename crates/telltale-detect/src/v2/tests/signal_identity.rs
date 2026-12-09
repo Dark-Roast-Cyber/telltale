@@ -2,17 +2,15 @@ use super::*;
 
 #[test]
 fn identity_and_materialization_never_include_matched_values() {
-    let detector = detector(MatcherSpec::contains(
-        "message.content",
-        JsonValue::string("marker"),
-    ));
+    let detector = rule_detector(&["message.user_text"], "marker");
     let left = detector.evaluate(&message(MessageRole::User, "marker-one", "identity"));
     let right = detector.evaluate(&message(MessageRole::User, "marker-two", "identity"));
     let left_signal = left.signal().expect("signal").expect("match");
     let right_signal = right.signal().expect("signal").expect("match");
     assert_eq!(left_signal.signal_id(), right_signal.signal_id());
     assert!(left_signal.signal_id().starts_with(SIGNAL_ID_PREFIX));
-    assert!(!format!("{:?}", left_signal).contains("message.content"));
+    assert_eq!(left.matched_selector_paths(), ["compat.v1.user_context"]);
+    assert!(!format!("{:?}", left_signal).contains("compat.v1.user_context"));
     let finding = left_signal.finding().expect("finding");
     assert!(finding.finding_id().starts_with(FINDING_ID_PREFIX));
     assert_eq!(finding.signal_ids(), &[left_signal.signal_id().to_owned()]);
@@ -32,13 +30,6 @@ fn identity_and_materialization_never_include_matched_values() {
         )
         .unwrap();
     assert!(!format!("{resolution:?}").contains("synthetic-private-marker"));
-    let compiled = MatcherSpec::contains(
-        "message.content",
-        JsonValue::string("synthetic-private-marker"),
-    )
-    .compile()
-    .expect("matcher");
-    assert!(!format!("{compiled:?}").contains("synthetic-private-marker"));
 }
 
 #[test]

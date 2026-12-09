@@ -4,9 +4,8 @@ use telltale_schema::observation::{
     BrowserObservation, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, CorrelationId, FactMetadata, FactProvenance, Fidelity, InferenceObservation,
     IngestionMode, JsonValue, LocalReference, McpObservation, MessageObservation, MessageRole,
-    NetworkObservation, ObservationBody, ObservationFamily, ObservationId, ObservationStage,
-    ObservedAt, ProcessObservation, RuntimeObservation, SemanticFacet, SourceProvenance,
-    ToolObservation,
+    NetworkObservation, ObservationBody, ObservationId, ObservationStage, ObservedAt,
+    ProcessObservation, RuntimeObservation, SemanticFacet, SourceProvenance, ToolObservation,
 };
 
 use super::rule_v1::{RuleV1SessionError, evaluate_rule_v1_session_with_budget};
@@ -167,16 +166,6 @@ fn tool_with_result_exit(
     .expect("tool result")
 }
 
-fn matcher_state(matcher: MatcherSpec, observation: &CanonicalObservationV2) -> MatchState {
-    matcher
-        .compile()
-        .expect("matcher")
-        .evaluate(observation)
-        .expect("matcher evaluation")
-        .state()
-        .clone()
-}
-
 fn metadata(kind: FindingKind, category: &str) -> FindingMetadata {
     FindingMetadata::new(kind, category, Severity::Medium).expect("finding metadata")
 }
@@ -223,18 +212,43 @@ fn assert_selector_value(
     );
 }
 
-fn detector(matcher: MatcherSpec) -> CompiledObservationMatchDetector {
-    let identity =
-        DetectorIdentity::new(DetectorKind::ObservationMatch, "test.detector").expect("identity");
-    ObservationMatchSpec::new(
-        identity,
-        ObservationFamily::Message,
-        vec![ObservationStage::MessageObserved],
-        matcher,
-        metadata(FindingKind::SecurityDetection, "synthetic"),
-    )
-    .compile()
-    .expect("detector")
+/// The detector of a rule that matches `pattern` in any of `fields`.
+fn rule_detector(fields: &[&str], pattern: &str) -> CompiledObservationMatchDetector {
+    let reads = |prefix: &str| fields.iter().any(|field| field.starts_with(prefix));
+    let category = match (reads("tool."), reads("message.")) {
+        (true, true) => "agent_activity",
+        (true, false) => "tool_activity",
+        _ => "message",
+    };
+    let selection = fields
+        .iter()
+        .map(|field| format!("        - {field}|re: '{pattern}'\n"))
+        .collect::<String>();
+    let document = format!(
+        r#"
+title: synthetic
+id: 6f0a3a8e-3f0e-4c0b-9a54-0f1f6d7a2c11
+name: synthetic.rule
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: {category}
+detection:
+    selection:
+{selection}    condition: selection
+level: medium
+telltale:
+    category: synthetic
+    score: 10
+    explanation: 'synthetic'
+    detection_class: security_detection
+"#
+    );
+    let export = telltale_rules::load_rule_set_from_documents(&[&document], None)
+        .expect("synthetic rule")
+        .compatibility_export();
+    let plan = compile_rule_v1(&export).expect("synthetic plan");
+    plan.detectors()[0].clone()
 }
 
 fn rule_v1_session_plan() -> RuleV1CompatibilityPlan {
@@ -485,7 +499,6 @@ pub(super) mod written_path;
 
 mod capability_and_provenance;
 mod materialization;
-mod operators;
 mod rule_v1_compatibility;
 mod selector_registry;
 mod selector_views;

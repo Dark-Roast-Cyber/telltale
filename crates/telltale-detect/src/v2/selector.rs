@@ -233,8 +233,8 @@ impl SelectorResolution {
     }
     /// Whether a present value was derived from a call's tool values while
     /// some of them were replaced: it holds whole values, but maybe not all
-    /// of them. A match on it counts as it did before; a no-match or a negated
-    /// condition is not evaluated.
+    /// of them. A match on it counts as it did before; a no-match is not
+    /// evaluated.
     pub fn is_partial(&self) -> bool {
         self.partial
     }
@@ -787,7 +787,7 @@ fn reads_omitted_searchable_text(
 ///   that a URL or written-path list derived from several members
 ///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones:
 ///   it is partial, so a match on it counts as it did before, and a no-match
-///   or a negated condition is not evaluated;
+///   is not evaluated;
 /// - the argument keys stay exact beside a replaced member, which leaves
 ///   `null` under its key; they are partial only when a member was dropped
 ///   from the arguments object for its over-long key.
