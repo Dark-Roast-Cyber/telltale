@@ -675,6 +675,10 @@ pub(crate) fn rule_metadata(
     Ok(metadata)
 }
 
+/// The most matchers one rule compiles with: the bound the former matcher tree
+/// put on its branches. The loader allows one matcher per field, far fewer.
+const MAX_RULE_MATCHERS: usize = 64;
+
 fn compile_rule(
     rule: &RuleV1CompatibilityRule,
 ) -> Result<CompiledObservationMatchDetector, RuleCompileError> {
@@ -708,6 +712,9 @@ fn compile_rule(
                 families.push(family);
             }
         }
+    }
+    if rule.matchers.len() > MAX_RULE_MATCHERS {
+        return Err(RuleCompileError::InvalidMetadata);
     }
     let identity = DetectorIdentity::new(DetectorKind::ObservationMatch, &rule.id)
         .map_err(|_| RuleCompileError::InvalidMetadata)?

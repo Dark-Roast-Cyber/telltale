@@ -163,6 +163,22 @@ fn a_rule_with_an_unknown_target_does_not_compile() {
 }
 
 #[test]
+fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
+    assert!(compile_rule(&rule(&["command"; MAX_RULE_MATCHERS])).is_ok());
+    assert_eq!(
+        compile_rule(&rule(&["command"; MAX_RULE_MATCHERS + 1])).unwrap_err(),
+        RuleCompileError::InvalidMetadata
+    );
+    // An unknown target is still reported first.
+    let mut targets = vec!["command"; MAX_RULE_MATCHERS + 1];
+    targets.push("prompt");
+    assert_eq!(
+        compile_rule(&rule(&targets)).unwrap_err(),
+        RuleCompileError::UnknownTarget
+    );
+}
+
+#[test]
 fn a_rule_with_no_matcher_or_a_bad_pattern_does_not_compile() {
     assert_eq!(
         compile_rule(&rule(&[])).unwrap_err(),
