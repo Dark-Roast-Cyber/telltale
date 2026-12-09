@@ -311,8 +311,9 @@ a true positive. RX-INSTALL-PERSIST-001 falls from 110 to 80 without the removed
 `chain.install_then_persistence` and stays a true positive.
 
 `exfil.azcopy_upload` is an experimental zero-point hunt mark. RX-AZCOPY-UPLOAD-001
-falls from 160 to 100 and stays a true positive: the credential read, shell credit
-and `chain.harvest_then_exfil` still reach review. BC-AZCOPY-DOWNLOAD-001 is unchanged.
+scores 100 with `exfil.azcopy_upload` at 0 and is a true positive: the credential
+read, shell credit and `chain.harvest_then_exfil` reach review. BC-AZCOPY-DOWNLOAD-001
+scores 15 with no AzCopy match and is a true negative.
 
 ## Action-precision cases
 
