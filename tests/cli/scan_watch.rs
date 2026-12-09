@@ -5348,6 +5348,180 @@ fn process_chain_correlations_deduplicate_across_scanner_restarts_without_hiding
 }
 
 #[test]
+fn process_chain_dedup_key_names_the_behaviour_and_repeats_across_emissions() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("session_stores");
+    let sessions = root.join("claude/projects/synthetic");
+    fs::create_dir_all(&sessions).unwrap();
+    let line = |session: &str, call: &str, timestamp: &str, command: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "assistant",
+                "uuid": format!("message-{call}"),
+                "sessionId": session,
+                "timestamp": timestamp,
+                "message": {"role": "assistant", "content": [{
+                    "type": "tool_use",
+                    "id": call,
+                    "name": "Bash",
+                    "input": {"command": command},
+                }]},
+            })
+        )
+    };
+    let source = sessions.join("first.jsonl");
+    let initial = format!(
+        "{}{}",
+        line(
+            "synthetic-first",
+            "call-a",
+            "2026-05-08T10:00:00Z",
+            "cmd.exe /c whoami"
+        ),
+        line(
+            "synthetic-first",
+            "call-b",
+            "2026-05-08T10:01:00Z",
+            "cmd.exe /c vssadmin delete shadows /all /quiet"
+        ),
+    );
+    fs::write(&source, &initial).unwrap();
+    let log = temp.path().join("events.jsonl");
+    let state = temp.path().join("state.json");
+    let run_scan = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .env_clear()
+            .args([
+                "scan",
+                "--once",
+                "--allow-fixtures",
+                "--no-local-config",
+                "--install-inventory-disabled",
+                "--no-community-rules",
+                "--client",
+                "claude",
+                "--root",
+            ])
+            .arg(&root)
+            .arg("--log-path")
+            .arg(&log)
+            .arg("--state-path")
+            .arg(&state)
+            .env("TELLTALE_PROCESS_CHAIN_DETECTIONS", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["event_type"] == "process_chain")
+            .collect::<Vec<_>>()
+    };
+
+    let with_rule = |events: &[Value], rule: &str, session: &str| {
+        events
+            .iter()
+            .filter(|event| event["rule_ids"][0] == rule && event["session_id"] == session)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let repeat_count = |event: &Value| {
+        event["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["field"] == "repeat_count")
+            .map(|item| item["redacted_value"].clone())
+    };
+
+    let first = run_scan();
+    let shadow_delete = with_rule(
+        &first,
+        "procchain.impact.vssadmin_shadow_delete",
+        "synthetic-first",
+    );
+    assert_eq!(shadow_delete.len(), 1);
+    assert_eq!(shadow_delete[0]["risk_score"], 88);
+    assert_eq!(shadow_delete[0]["severity"], "high");
+    assert_eq!(shadow_delete[0]["process"]["rule_severity"], "critical");
+
+    let whoami = with_rule(&first, "procchain.discovery.cmd_whoami", "synthetic-first");
+    assert_eq!(whoami.len(), 1);
+    assert_eq!(repeat_count(&whoami[0]), None);
+    assert_eq!(run_scan(), first, "an unchanged occurrence is not replayed");
+
+    fs::write(
+        &source,
+        format!(
+            "{initial}{}",
+            line(
+                "synthetic-first",
+                "call-c",
+                "2026-05-08T10:05:00Z",
+                "cmd.exe /c whoami"
+            )
+        ),
+    )
+    .unwrap();
+    fs::write(
+        sessions.join("second.jsonl"),
+        line(
+            "synthetic-second",
+            "call-d",
+            "2026-05-08T10:00:00Z",
+            "cmd.exe /c whoami",
+        ),
+    )
+    .unwrap();
+    let second = run_scan();
+    assert_eq!(second.len(), first.len() + 2);
+
+    // A repeat inside the suppression window changes the retained occurrence's
+    // evidence, so that occurrence is emitted again as a new event.
+    let reemitted = with_rule(&second, "procchain.discovery.cmd_whoami", "synthetic-first");
+    assert_eq!(reemitted.len(), 2);
+    assert_eq!(reemitted[0], whoami[0]);
+    assert_eq!(repeat_count(&reemitted[1]), Some(Value::from("2")));
+    assert_eq!(
+        reemitted[1]["process"]["dedup_key"],
+        whoami[0]["process"]["dedup_key"]
+    );
+    assert_eq!(
+        reemitted[1]["process"]["source_event_id"],
+        whoami[0]["process"]["source_event_id"]
+    );
+    assert_ne!(reemitted[1]["event_id"], whoami[0]["event_id"]);
+
+    // The key names the behaviour, not the occurrence: another session running
+    // the same chain carries the same key on a different occurrence.
+    let other_session = with_rule(
+        &second,
+        "procchain.discovery.cmd_whoami",
+        "synthetic-second",
+    );
+    assert_eq!(other_session.len(), 1);
+    assert_eq!(
+        other_session[0]["process"]["dedup_key"],
+        whoami[0]["process"]["dedup_key"]
+    );
+    assert_ne!(
+        other_session[0]["process"]["source_event_id"],
+        whoami[0]["process"]["source_event_id"]
+    );
+    assert_ne!(
+        shadow_delete[0]["process"]["dedup_key"],
+        whoami[0]["process"]["dedup_key"]
+    );
+    assert_eq!(run_scan(), second);
+}
+
+#[test]
 fn scan_preserves_process_chain_correlation_then_ordinary_detection_order_with_policy() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("session_stores");

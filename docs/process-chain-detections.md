@@ -116,13 +116,32 @@ critical chain rules, plus 13 standalone indicators and 6 correlations.
 
 ### Why event severity can read lower than rule severity
 
-`severity` on the event is derived from the scanner thresholds (`20 / 50 / 70 /
-90`), exactly like every other Telltale event, because scores are additive
-across rules. A single `critical` rule scoring 85 therefore bands as `high`; two
-of them in one session cross 90. The rule author's intent is preserved verbatim
-in `process.rule_severity`. Do not read one as a bug in the other.
+`severity` on the event is the band of that event's own `risk_score`, using the
+configured scanner thresholds. The defaults are `20 / 50 / 70 / 90`, the same
+bands as every other Telltale event. The comparison and worked examples below
+apply to those defaults and to an ordinary finding that was not capped. A
+correlation past the per-entity risk cap still emits with `risk_score` 0, so
+under the default thresholds its event severity is `informational`. It is tagged
+`risk_capped`. That cap does not change `process.rule_severity`.
 
-Worked examples:
+`process.rule_severity` is the tier carried by the finding, not a second copy of
+event `severity`. For an ordinary match it is the winning rule's declared tier.
+A contextual false-positive control can replace that tier with the demoted tier
+and lower the score to the demoted band's base; `process.rule_severity` then
+reports the demoted tier, and `process.risk_adjustment` says why. Correlation
+capping is not that demotion: the authored correlation severity stays in
+`process.rule_severity` while the event severity follows the capped score.
+
+Do not read a difference as a bug. With the default thresholds, an ordinary
+uncapped finding agrees only when its score falls inside the event band of the
+same name. The pack accepts `medium` rules at 40-49, `high` at 50-79, and
+`critical` at 80-100, while the default event bands start at 50, 70, and 90.
+Every such `medium` rule therefore reports event severity `low`, a `high` rule
+below 70 reports `medium`, and a `critical` rule below 90 reports `high`.
+Ordinary uncapped `informational` and `low` rules agree. Alert on `severity`
+and `risk_score`. Use `process.rule_severity` for the tier the finding carried.
+
+Worked examples, at the default thresholds, for ordinary uncapped findings:
 
 | Chain | Rule severity | Score | Event severity |
 | --- | --- | ---: | --- |
@@ -232,6 +251,42 @@ downgrade returns to the earlier behavior, which emits it again each scan.
 Event 3 records and delivery IDs are unchanged. `--backfill` continues to
 bypass scanner-state deduplication.
 
+### `process.dedup_key` is a grouping key, not an event identity
+
+`process.dedup_key` names the behaviour that was grouped, not one occurrence or
+one event. It is emitted as an opaque `[dedup:<sha256>]` marker of the key forms
+above. For chain rules and standalone indicators the key carries no session,
+host, time, or occurrence component, so the same value is expected on more than
+one event:
+
+- the same chain in another session, or on another host;
+- the same chain in one session again after the suppression window, or when the
+  source reports no occurrence time;
+- two rules that share a parent/child pair and match different commands, such
+  as the routine and intrusion variants below;
+- a re-emission of one atomic occurrence whose evidence changed. A later repeat
+  inside the suppression window adds or raises `repeat_count` on the retained
+  occurrence, and the next scan can emit that occurrence again with a new
+  `event_id`. Session, `process.source_event_id`, detector ID, and
+  `process.dedup_key` are unchanged. Atomic projection leaves `process.host`
+  unset, so a missing host is not part of that identity.
+
+A chain rule and a standalone indicator have different keys, so one command can
+produce one event of each. The same tool call can also match more than one
+detector, so one `process.source_event_id` is not one finding.
+
+To correlate candidate re-emissions of one atomic occurrence, compare events
+from the same known host. If `process.host` is absent, partition by the
+collector's host identity when you have one. Do not treat two missing hosts as
+the same host. Also require the same session (`session_id`),
+`process.source_event_id`, detector ID (the event's rule ID), and
+`process.dedup_key`. Those matches are a candidate pair, not proof that the
+later event replaces the earlier one. A higher `repeat_count` is one reason an
+occurrence is emitted again; it is not a rule that every changed event
+supersedes an older one. Use `event_id` to identify an event. Do not count
+distinct `dedup_key` values as distinct occurrences, and do not drop events
+only because the key repeats.
+
 ### Overlaps split by command line, not collapsed
 
 The overlaps that matter are not the same behaviour and are not deduplicated
@@ -281,7 +336,8 @@ Bounds that stop unbounded summation:
 - **Risk cap** — 150 points of correlation risk per entity per scan
   (`max_correlation_risk_per_entity`). Past the cap a correlation still emits,
   as an informational event tagged `risk_capped` with a `risk_adjustment` note.
-  Evidence is never dropped for budget reasons.
+  See the severity comparison above for `process.rule_severity`. Evidence is
+  never dropped for budget reasons.
 
 Informational events contribute zero risk directly and still satisfy sequence
 steps, which is the whole point of emitting them.
@@ -319,8 +375,9 @@ Controls live in `ProcessChainContext`: `approved_admin_users`,
 
 They **reduce** risk; they never delete an event. A demoted detection drops one
 severity band to that band's base score, sets `informational` if it reaches 0,
-and records why in `process.risk_adjustment`. The event, its rule ID, its
-technique mapping, and its command line all survive.
+and records why in `process.risk_adjustment`. See the severity comparison
+above for `process.rule_severity`. The event, its rule ID, its technique
+mapping, and its command line all survive.
 
 Two guards keep an allowlist from becoming a blindfold:
 
