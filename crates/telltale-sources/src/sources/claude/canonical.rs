@@ -11,12 +11,12 @@ use telltale_schema::observation::{
     ToolObservation,
 };
 
-use telltale_schema::observation::{CanonicalBoundContext, CanonicalFieldCategory};
+use telltale_schema::observation::CanonicalFieldCategory;
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::tool_operation::{
-    BoundedRecord, ResultText, ToolSpec, ValueBounds, bounded_records, build_fitted, declare,
-    table, with_source_arguments, with_source_result,
+    ResultText, ToolSpec, ValueBounds, build_fitted, declare, table, with_source_arguments,
+    with_source_result,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -82,23 +82,6 @@ impl ClaudeCanonicalOptions {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct ClaudeProjection {
-    pub(crate) observations: Vec<CanonicalObservationV2>,
-    /// Records left out by themselves; every other record was still mapped.
-    pub(crate) quarantined: Vec<ClaudeQuarantinedRecord>,
-    /// Records mapped with over-bound tool values replaced; never quarantined.
-    pub(crate) bounded: Vec<BoundedRecord>,
-}
-
-/// Coordinates of a record excluded from projection, never its content.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaudeQuarantinedRecord {
-    pub(crate) source_sequence: u64,
-    pub(crate) code: &'static str,
-    pub(crate) bound: Option<CanonicalBoundContext>,
-}
-
 /// Map each record on its own. A record whose type or content block this
 /// adapter does not know, or whose own values exceed a canonical bound, is
 /// quarantined so one record cannot blind the whole session. Integrity
@@ -106,38 +89,14 @@ pub(crate) struct ClaudeQuarantinedRecord {
 pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
-) -> Result<ClaudeProjection, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
-    let mut quarantined = Vec::new();
-    let mut bounded = Vec::new();
+) -> Result<RecordProjection, CanonicalError> {
+    let mut projector = RecordProjector::new(options.scale, quarantine_code);
     for record in records {
-        let mut unit = crate::acquisition::CanonicalCollector::default();
-        match project_record(record, options, &mut unit) {
-            Ok(()) => {
-                let unit = unit.finish();
-                bounded.extend(bounded_records(record.source_sequence, &unit));
-                for observation in unit {
-                    observations.push(observation)?;
-                }
-            }
-            Err(error) => match quarantine_code(&error) {
-                Some(code) => quarantined.push(ClaudeQuarantinedRecord {
-                    source_sequence: record.source_sequence,
-                    code,
-                    bound: match &error {
-                        CanonicalError::Observation(error) => error.bound_context(),
-                        CanonicalError::Mapping { .. } => None,
-                    },
-                }),
-                None => return Err(error),
-            },
-        }
+        projector.record(record.source_sequence, |unit| {
+            project_record(record, options, unit)
+        })?;
     }
-    Ok(ClaudeProjection {
-        observations: observations.finish(),
-        quarantined,
-        bounded,
-    })
+    Ok(projector.finish())
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {

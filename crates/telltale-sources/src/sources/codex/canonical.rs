@@ -11,12 +11,12 @@ use telltale_schema::observation::{
     SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation, ToolStatus,
 };
 
-use telltale_schema::observation::{BoundedTarget, CanonicalBoundContext};
+use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::tool_operation::{
-    BoundedRecord, ResultText, ValueBounds, bounded_records, build_fitted, declare_in,
-    with_searchable_text, with_source_arguments, with_source_result,
+    ResultText, ValueBounds, build_fitted, declare_in, with_searchable_text, with_source_arguments,
+    with_source_result,
 };
 
 use super::native::{
@@ -44,23 +44,6 @@ impl CodexCanonicalOptions {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct CodexProjection {
-    pub(crate) observations: Vec<CanonicalObservationV2>,
-    /// Records left out by themselves; every other record was still mapped.
-    pub(crate) quarantined: Vec<CodexQuarantinedRecord>,
-    /// Records mapped with over-bound tool values replaced; never quarantined.
-    pub(crate) bounded: Vec<BoundedRecord>,
-}
-
-/// Coordinates of a record excluded from projection, never its content.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CodexQuarantinedRecord {
-    pub(crate) source_sequence: u64,
-    pub(crate) code: &'static str,
-    pub(crate) bound: Option<CanonicalBoundContext>,
-}
-
 /// Map each record on its own. A record whose type, completed item or content
 /// part this adapter does not map, or whose own values exceed a canonical
 /// bound, is quarantined so one record cannot blind the whole session.
@@ -69,30 +52,16 @@ pub(crate) struct CodexQuarantinedRecord {
 pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
-) -> Result<CodexProjection, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
-    let mut quarantined = Vec::new();
-    let mut bounded = Vec::new();
+) -> Result<RecordProjection, CanonicalError> {
+    let mut projector = RecordProjector::new(options.scale, quarantine_code);
     let mut index = 0;
     while index < records.len() {
         if let Some((raw, end)) = legacy_message_group(records, index) {
-            if !project_unit(
-                &records[raw],
-                options,
-                &mut observations,
-                &mut quarantined,
-                &mut bounded,
-            )? {
+            if !project_unit(&records[raw], options, &mut projector)? {
                 // A quarantined raw message cannot hide usable legacy text.
                 for (offset, record) in records[index..end].iter().enumerate() {
                     if index + offset != raw {
-                        project_unit(
-                            record,
-                            options,
-                            &mut observations,
-                            &mut quarantined,
-                            &mut bounded,
-                        )?;
+                        project_unit(record, options, &mut projector)?;
                     }
                 }
             }
@@ -110,58 +79,29 @@ pub(crate) fn project_codex_native_records(
                 index + 1
             };
             for record in &records[index..end] {
-                project_unit(
-                    record,
-                    options,
-                    &mut observations,
-                    &mut quarantined,
-                    &mut bounded,
-                )?;
+                project_unit(record, options, &mut projector)?;
             }
             index = end;
         }
     }
-    quarantined.sort_by_key(|record| record.source_sequence);
-    bounded.sort_by_key(|record| record.source_sequence);
-    Ok(CodexProjection {
-        observations: observations.finish(),
-        quarantined,
-        bounded,
-    })
+    let mut projection = projector.finish();
+    projection
+        .quarantined
+        .sort_by_key(|record| record.source_sequence);
+    projection
+        .bounded
+        .sort_by_key(|record| record.source_sequence);
+    Ok(projection)
 }
 
 fn project_unit(
     record: &CodexNativeRecord,
     options: &CodexCanonicalOptions,
-    observations: &mut crate::acquisition::CanonicalCollector,
-    quarantined: &mut Vec<CodexQuarantinedRecord>,
-    bounded: &mut Vec<BoundedRecord>,
+    projector: &mut RecordProjector,
 ) -> Result<bool, CanonicalError> {
-    let mut unit = crate::acquisition::CanonicalCollector::default();
-    match project_record(record, options, &mut unit) {
-        Ok(()) => {
-            let unit = unit.finish();
-            bounded.extend(bounded_records(record.source_sequence, &unit));
-            for observation in unit {
-                observations.push(observation)?;
-            }
-            Ok(true)
-        }
-        Err(error) => match quarantine_code(&error) {
-            Some(code) => {
-                quarantined.push(CodexQuarantinedRecord {
-                    source_sequence: record.source_sequence,
-                    code,
-                    bound: match &error {
-                        CanonicalError::Observation(error) => error.bound_context(),
-                        CanonicalError::Mapping { .. } => None,
-                    },
-                });
-                Ok(false)
-            }
-            None => Err(error),
-        },
-    }
+    projector.record(record.source_sequence, |unit| {
+        project_record(record, options, unit)
+    })
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {

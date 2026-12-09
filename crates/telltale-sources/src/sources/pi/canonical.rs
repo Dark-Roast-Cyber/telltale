@@ -4,19 +4,18 @@
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
-    CanonicalBoundContext, CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability,
-    CapabilityContext, CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds,
-    FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation,
-    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
-    Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
+    CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
+    CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
+    FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation, MessageRole,
+    ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet, Sensitivity,
+    SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
 };
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::tool_operation::{
-    BoundedRecord, ResultText, ValueBounds, bounded_records, build_fitted, declare_in,
-    with_source_arguments, with_source_result,
+    ResultText, ValueBounds, build_fitted, declare_in, with_source_arguments, with_source_result,
 };
 
 use super::native::{
@@ -68,23 +67,6 @@ impl PiCanonicalOptions {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct PiProjection {
-    pub(crate) observations: Vec<CanonicalObservationV2>,
-    /// Records left out by themselves; every other record was still mapped.
-    pub(crate) quarantined: Vec<PiQuarantinedRecord>,
-    /// Records mapped with over-bound tool values replaced; never quarantined.
-    pub(crate) bounded: Vec<BoundedRecord>,
-}
-
-/// Coordinates of a record excluded from projection, never its content.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PiQuarantinedRecord {
-    pub(crate) source_sequence: u64,
-    pub(crate) code: &'static str,
-    pub(crate) bound: Option<CanonicalBoundContext>,
-}
-
 /// Map each entry on its own. An entry whose type, message role or content
 /// block this adapter does not know, or whose own values exceed a canonical
 /// bound, is quarantined so one entry cannot blind the whole session.
@@ -93,38 +75,14 @@ pub(crate) struct PiQuarantinedRecord {
 pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
-) -> Result<PiProjection, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
-    let mut quarantined = Vec::new();
-    let mut bounded = Vec::new();
+) -> Result<RecordProjection, CanonicalError> {
+    let mut projector = RecordProjector::new(options.scale, quarantine_code);
     for record in records {
-        let mut unit = crate::acquisition::CanonicalCollector::default();
-        match project_record(record, options, &mut unit) {
-            Ok(()) => {
-                let unit = unit.finish();
-                bounded.extend(bounded_records(record.source_sequence, &unit));
-                for observation in unit {
-                    observations.push(observation)?;
-                }
-            }
-            Err(error) => match quarantine_code(&error) {
-                Some(code) => quarantined.push(PiQuarantinedRecord {
-                    source_sequence: record.source_sequence,
-                    code,
-                    bound: match &error {
-                        CanonicalError::Observation(error) => error.bound_context(),
-                        CanonicalError::Mapping { .. } => None,
-                    },
-                }),
-                None => return Err(error),
-            },
-        }
+        projector.record(record.source_sequence, |unit| {
+            project_record(record, options, unit)
+        })?;
     }
-    Ok(PiProjection {
-        observations: observations.finish(),
-        quarantined,
-        bounded,
-    })
+    Ok(projector.finish())
 }
 
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {

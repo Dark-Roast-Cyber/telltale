@@ -108,7 +108,7 @@ fn bound_error_debug_and_display_are_content_free() {
     assert!(projection.observations.is_empty());
     assert_eq!(
         projection.quarantined,
-        vec![super::CodexQuarantinedRecord {
+        vec![crate::acquisition::QuarantinedRecord {
             source_sequence: 0,
             code: "unbounded_value",
             bound,

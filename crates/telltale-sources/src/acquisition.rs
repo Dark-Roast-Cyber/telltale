@@ -198,6 +198,90 @@ impl CanonicalCollector {
     }
 }
 
+/// The projection of a source whose records map on their own.
+#[derive(Debug)]
+pub(crate) struct RecordProjection {
+    pub(crate) observations: Vec<CanonicalObservationV2>,
+    /// Records left out by themselves; every other record was still mapped.
+    pub(crate) quarantined: Vec<QuarantinedRecord>,
+    /// Records mapped with over-bound tool values replaced; never quarantined.
+    pub(crate) bounded: Vec<BoundedRecord>,
+}
+
+/// Coordinates of a record excluded from projection, never its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuarantinedRecord {
+    pub(crate) source_sequence: u64,
+    pub(crate) code: &'static str,
+    pub(crate) bound: Option<CanonicalBoundContext>,
+}
+
+/// Maps records one at a time. The adapter owns the mapping of a record and
+/// which failures quarantine it (`quarantine_code`); any other failure, and
+/// the source-wide retained budget, fails the source.
+pub(crate) struct RecordProjector {
+    observations: CanonicalCollector,
+    quarantined: Vec<QuarantinedRecord>,
+    bounded: Vec<BoundedRecord>,
+    quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
+}
+
+impl RecordProjector {
+    pub(crate) fn new(
+        scale: SourceScale,
+        quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
+    ) -> Self {
+        Self {
+            observations: CanonicalCollector::scaled(scale),
+            quarantined: Vec::new(),
+            bounded: Vec::new(),
+            quarantine_code,
+        }
+    }
+
+    /// Projects one record into its own collector and returns whether it was
+    /// mapped rather than quarantined.
+    pub(crate) fn record(
+        &mut self,
+        source_sequence: u64,
+        project: impl FnOnce(&mut CanonicalCollector) -> Result<(), CanonicalError>,
+    ) -> Result<bool, CanonicalError> {
+        let mut unit = CanonicalCollector::default();
+        match project(&mut unit) {
+            Ok(()) => {
+                let unit = unit.finish();
+                self.bounded.extend(bounded_records(source_sequence, &unit));
+                for observation in unit {
+                    self.observations.push(observation)?;
+                }
+                Ok(true)
+            }
+            Err(error) => match (self.quarantine_code)(&error) {
+                Some(code) => {
+                    self.quarantined.push(QuarantinedRecord {
+                        source_sequence,
+                        code,
+                        bound: match &error {
+                            CanonicalError::Observation(error) => error.bound_context(),
+                            CanonicalError::Mapping { .. } => None,
+                        },
+                    });
+                    Ok(false)
+                }
+                None => Err(error),
+            },
+        }
+    }
+
+    pub(crate) fn finish(self) -> RecordProjection {
+        RecordProjection {
+            observations: self.observations.finish(),
+            quarantined: self.quarantined,
+            bounded: self.bounded,
+        }
+    }
+}
+
 /// Progress names its coordinate space. A legacy `part` high-water and an
 /// OpenCode v2 `session_message` high-water are different cursors: neither may
 /// resume, regress-check or skip the other schema's history.
@@ -754,16 +838,6 @@ fn acquire_source_impl(
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
-            // Ownership and attestation are whole-source integrity: every
-            // record is counted, and checked, before any is projected.
-            for record in &records {
-                accounting.record(
-                    record.session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
             let canonical =
                 ClaudeCanonicalOptions::new(options.observed_at).with_scale(source_scale);
             let canonical = if hook_journal {
@@ -781,86 +855,47 @@ fn acquire_source_impl(
             } else {
                 canonical
             };
-            let projection =
-                project_claude_native_records(&records, &canonical).map_err(map_canonical_error)?;
-            let replaced = replaced_by_sequence(projection.bounded);
-            let mut excluded = projection
-                .quarantined
-                .iter()
-                .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            for record in &records {
-                let replaced_records = replaced.get(&record.source_sequence);
-                let unit = NativeUnit {
+            acquire_records(
+                &records,
+                |record| RecordFacts {
                     session_id: record.session_id.as_deref(),
-                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
-                    replaced: replaced_records.is_some(),
-                };
-                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
-                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
-                        BoundedUnit::new(
-                            record.session_id.clone(),
-                            record.native_id.clone().unwrap_or_default(),
-                            replaced.clone(),
-                        )
-                    }));
-                }
-            }
-            without_excluded(projection.observations, &excluded)
+                },
+                |record| record.native_id.clone().unwrap_or_default(),
+                || project_claude_native_records(&records, &canonical),
+                &mut accounting,
+                &mut quarantined,
+                &mut bounded,
+            )?
         }
         ClientId::Codex => {
             let (records, bytes) = extract_codex_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
-            // Ownership and attestation are whole-source integrity: every
-            // record is counted, and checked, before any is projected.
-            for record in &records {
-                accounting.record(
-                    record.effective_session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
-            let projection = project_codex_native_records(
+            let canonical =
+                CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale);
+            acquire_records(
                 &records,
-                &CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale),
-            )
-            .map_err(map_canonical_error)?;
-            let replaced = replaced_by_sequence(projection.bounded);
-            let mut excluded = projection
-                .quarantined
-                .iter()
-                .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            for record in &records {
-                let replaced_records = replaced.get(&record.source_sequence);
-                let unit = NativeUnit {
+                |record| RecordFacts {
                     session_id: record.effective_session_id.as_deref(),
-                    native_id: || record.quarantine_native_id(),
+                    attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
-                    replaced: replaced_records.is_some(),
-                };
-                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
-                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
-                        BoundedUnit::new(
-                            record.effective_session_id.clone(),
-                            record.quarantine_native_id(),
-                            replaced.clone(),
-                        )
-                    }));
-                }
-            }
-            without_excluded(projection.observations, &excluded)
+                },
+                |record| record.quarantine_native_id(),
+                || project_codex_native_records(&records, &canonical),
+                &mut accounting,
+                &mut quarantined,
+                &mut bounded,
+            )?
         }
         ClientId::OpenClaw | ClientId::Qwen if source.kind != SourceKind::Sqlite => {
             let adapter = if source.client == ClientId::Qwen {
@@ -917,48 +952,24 @@ fn acquire_source_impl(
                 openclaw_sqlite_records(source, &options, &mut quarantined)?
             };
             source_scale = SourceScale::for_source_bytes(bytes);
-            // Ownership and attestation are whole-source integrity: every
-            // record is counted, and checked, before any is projected.
-            for record in &records {
-                accounting.record(
-                    record.session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
-            let projection =
-                project_pi_native_records(&records, &canonical.with_scale(source_scale))
-                    .map_err(map_canonical_error)?;
-            let replaced = replaced_by_sequence(projection.bounded);
-            let mut excluded = projection
-                .quarantined
-                .iter()
-                .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            for record in &records {
-                let replaced_records = replaced.get(&record.source_sequence);
-                let unit = NativeUnit {
+            let canonical = canonical.with_scale(source_scale);
+            acquire_records(
+                &records,
+                |record| RecordFacts {
                     session_id: record.session_id.as_deref(),
-                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
-                    replaced: replaced_records.is_some(),
-                };
-                if account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)? {
-                    bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
-                        BoundedUnit::new(
-                            record.session_id.clone(),
-                            record.native_id.clone().unwrap_or_default(),
-                            replaced.clone(),
-                        )
-                    }));
-                }
-            }
-            without_excluded(projection.observations, &excluded)
+                },
+                |record| record.native_id.clone().unwrap_or_default(),
+                || project_pi_native_records(&records, &canonical),
+                &mut accounting,
+                &mut quarantined,
+                &mut bounded,
+            )?
         }
         ClientId::Copilot if source.source_id == SESSION_EVENTS_ID => {
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
@@ -1616,6 +1627,73 @@ fn account_unit<F: FnOnce() -> String>(
         unit.texts,
     )?;
     Ok(true)
+}
+
+/// What acquisition reads of one native record of a per-record source.
+struct RecordFacts<'a> {
+    session_id: Option<&'a str>,
+    attestation: &'a Result<SessionMetadata, AcquisitionError>,
+    source_sequence: u64,
+    kind: RecordKind,
+    tool_names: Vec<Option<&'a str>>,
+    timestamp: Option<&'a str>,
+    texts: &'a [String],
+}
+
+/// Counts, projects and accounts the records of a per-record source, and
+/// returns the observations of the records not excluded. The adapter supplies
+/// each record's facts, its quarantine coordinate and the projection.
+fn acquire_records<R>(
+    records: &[R],
+    facts: impl for<'a> Fn(&'a R) -> RecordFacts<'a>,
+    native_id: impl Fn(&R) -> String,
+    project: impl FnOnce() -> Result<RecordProjection, CanonicalError>,
+    accounting: &mut AccountingBuilder,
+    quarantined: &mut Vec<QuarantinedUnit>,
+    bounded: &mut Vec<BoundedUnit>,
+) -> Result<Vec<CanonicalObservationV2>, AcquisitionError> {
+    // Ownership and attestation are whole-source integrity: every
+    // record is counted, and checked, before any is projected.
+    for record in records {
+        let facts = facts(record);
+        accounting.record(
+            facts.session_id,
+            facts.attestation,
+            &[facts.kind],
+            unit_tool_calls(facts.kind, &facts.tool_names),
+        )?;
+    }
+    let projection = project().map_err(map_canonical_error)?;
+    let replaced = replaced_by_sequence(projection.bounded);
+    let mut excluded = projection
+        .quarantined
+        .iter()
+        .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
+        .collect::<Excluded>();
+    for record in records {
+        let facts = facts(record);
+        let replaced_records = replaced.get(&facts.source_sequence);
+        let unit = NativeUnit {
+            session_id: facts.session_id,
+            native_id: || native_id(record),
+            source_sequence: facts.source_sequence,
+            kind: facts.kind,
+            tool_names: facts.tool_names,
+            timestamp: facts.timestamp,
+            texts: facts.texts,
+            replaced: replaced_records.is_some(),
+        };
+        if account_unit(accounting, &mut excluded, quarantined, unit)? {
+            bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
+                BoundedUnit::new(
+                    facts.session_id.map(str::to_owned),
+                    native_id(record),
+                    replaced.clone(),
+                )
+            }));
+        }
+    }
+    Ok(without_excluded(projection.observations, &excluded))
 }
 
 /// The observations of records not excluded from evaluation.
