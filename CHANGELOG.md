@@ -37,6 +37,15 @@
   source. In `Pipeline::read_session_records`, a projected item adds one
   tool-result record, so later ordinals in that rollout are one higher.
   Existing record keys do not change.
+- The investigation timeline (`SessionInvestigator`) now links a tool call to
+  its results when the harness stores more than one result record for that
+  call, as Codex does for a direct MCP or command call: the completed item and
+  the call's output. The call links to its first result and each result links
+  to the call; before, none of them was linked. A call id with several calls,
+  or with a result before its call, still links nothing. Only
+  `linked_entry_index` changes: both records were already read by detection,
+  and Event 3.0, scores, and the ordinals and record keys of
+  `Pipeline::read_session_records` are unchanged.
 - `telltale config validate` no longer warns about `insecure_skip_verify` on
   an `outputs.d` sink with `enabled: false`, which never connects. Enabled
   sinks warn as before. The `allow_insecure_http` and inline-secret warnings

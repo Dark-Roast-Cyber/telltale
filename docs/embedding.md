@@ -1411,7 +1411,9 @@ separate from same-pass context; `investigate` stays content-free, and neither
   Text comes from message content and text parts or canonical tool arguments
   (adapter-searchable arguments as fallback) and crosses
   `redact_sensitive_text`. Labels and links reuse the content-free timeline
-  projection; a link may point outside the returned entries.
+  projection; a link may point outside the returned entries. One call with
+  several later results links to the first of them, and each result links to the
+  call.
 - Each radius is at most 32, validated before I/O. Stored redacted text is at most
   16,384 bytes; on exhaustion the farthest neighbors lose text first (higher
   index first on ties), keeping structure and anchor text. An excluded anchor,

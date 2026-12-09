@@ -952,10 +952,9 @@ fn timeline_links(root: &std::path::Path) -> Vec<(String, Option<String>, Option
 
 /// A paginated rollout holds a direct call, its completed item and its output,
 /// and each of the last two maps to a result under the call's id. The timeline
-/// links only a one-call, one-result pair, so the call has no linked result.
-/// Known gap: the records are characterized here, not endorsed.
+/// links the call to the first and both to the call.
 #[test]
-fn a_direct_call_with_its_item_and_its_output_has_two_results_and_no_link() {
+fn a_direct_call_links_to_its_item_and_its_output_and_counts_once() {
     let pipeline = Pipeline::builder().build().unwrap();
     let text = format!("synthetic output {TOKEN}");
     for (call, item, item_name, score) in [
@@ -989,11 +988,19 @@ fn a_direct_call_with_its_item_and_its_output_has_two_results_and_no_link() {
             ),
             (
                 vec![call.clone(), item.clone(), output.clone()],
-                vec![request(None), result(item_name, None), result(None, None)],
+                vec![
+                    request(Some(1)),
+                    result(item_name, Some(0)),
+                    result(None, Some(0)),
+                ],
             ),
             (
                 vec![call.clone(), output.clone(), item.clone()],
-                vec![request(None), result(None, None), result(item_name, None)],
+                vec![
+                    request(Some(1)),
+                    result(None, Some(0)),
+                    result(item_name, Some(0)),
+                ],
             ),
         ] {
             let temp = tempfile::tempdir().unwrap();
