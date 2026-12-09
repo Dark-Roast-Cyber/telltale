@@ -1,17 +1,85 @@
 use super::*;
 
+const SLOW_BACKLOG_EVENTS: u32 = 100;
+const SLOW_RESPONSE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+struct BacklogAdmission {
+    log_path: std::path::PathBuf,
+    outbox_path: std::path::PathBuf,
+    backlog: Vec<Event>,
+    fresh: Event,
+    latency: std::time::Duration,
+    admitted: Result<(), Box<dyn std::error::Error>>,
+}
+
+/// Admits one fresh event behind an unreconciled JSONL backlog. Without an
+/// endpoint no transport is registered, so admission does the same storage
+/// work and dispatches nothing.
+fn admit_fresh_event_behind_backlog(
+    directory: &Path,
+    endpoint: Option<String>,
+) -> BacklogAdmission {
+    let log_path = directory.join("events.jsonl");
+    let outbox_path = directory.join("private-outbox/outbox.sqlite");
+    let backlog = (0..SLOW_BACKLOG_EVENTS)
+        .map(|_| make_health_event())
+        .collect::<Vec<_>>();
+    LocalJsonlSink::with_rotation(&log_path, RotationConfig::disabled())
+        .emit(&backlog)
+        .unwrap();
+    let mut sinks = SinkSet::new();
+    sinks.add_canonical_first_write_path_with_rotation(
+        "jsonl",
+        Box::new(LocalJsonlSink::with_rotation(
+            &log_path,
+            RotationConfig::disabled(),
+        )),
+        log_path.clone(),
+        None,
+    );
+    if let Some(endpoint) = endpoint {
+        sinks.add_best_effort(
+            "splunk_hec",
+            Box::new(
+                super::super::super::SplunkHecHttpSink::new(
+                    endpoint,
+                    "synthetic".into(),
+                    super::super::super::SplunkHecConfig::default(),
+                )
+                .with_name("remote"),
+            ),
+        );
+    }
+    sinks.enable_persistent_replay_with_capacity(
+        outbox_path.clone(),
+        vec!["remote".into()],
+        capacity_limits(1000, u64::MAX),
+    );
+    let fresh = make_health_event();
+    let started = std::time::Instant::now();
+    let admitted = sinks.persist_for_durable_replay(std::slice::from_ref(&fresh));
+    let latency = started.elapsed();
+    BacklogAdmission {
+        log_path,
+        outbox_path,
+        backlog,
+        fresh,
+        latency,
+        admitted,
+    }
+}
+
 #[test]
 fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
     use std::io::Write;
     use std::sync::atomic::AtomicBool;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    let storage_directory = tempdir().unwrap();
+    let storage_only = admit_fresh_event_behind_backlog(storage_directory.path(), None);
+    storage_only.admitted.unwrap();
+    let storage_only = storage_only.latency;
+
     let directory = tempdir().unwrap();
-    let log_path = directory.path().join("events.jsonl");
-    let outbox_path = directory.path().join("private-outbox/outbox.sqlite");
-    let backlog = (0..100).map(|_| make_health_event()).collect::<Vec<_>>();
-    LocalJsonlSink::with_rotation(&log_path, RotationConfig::disabled())
-        .emit(&backlog)
-        .unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}/ingest", listener.local_addr().unwrap());
@@ -29,49 +97,31 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
                 Err(error) => panic!("{error}"),
             };
             read_mock_request(&mut stream);
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(SLOW_RESPONSE_DELAY);
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n{\"code\":0}").unwrap();
             requests += 1;
         }
         requests
     });
-    let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
-        "jsonl",
-        Box::new(LocalJsonlSink::with_rotation(
-            &log_path,
-            RotationConfig::disabled(),
-        )),
-        log_path.clone(),
-        None,
-    );
-    sinks.add_best_effort(
-        "splunk_hec",
-        Box::new(
-            super::super::super::SplunkHecHttpSink::new(
-                endpoint,
-                "synthetic".into(),
-                super::super::super::SplunkHecConfig::default(),
-            )
-            .with_name("remote"),
-        ),
-    );
-    sinks.enable_persistent_replay_with_capacity(
-        outbox_path.clone(),
-        vec!["remote".into()],
-        capacity_limits(1000, u64::MAX),
-    );
-    let fresh = make_health_event();
-    let started = Instant::now();
-    let admitted = sinks.persist_for_durable_replay(std::slice::from_ref(&fresh));
-    let latency = started.elapsed();
+    let BacklogAdmission {
+        log_path,
+        outbox_path,
+        backlog,
+        fresh,
+        latency,
+        admitted,
+    } = admit_fresh_event_behind_backlog(directory.path(), Some(endpoint));
     stop.store(true, Ordering::Relaxed);
     let requests = server.join().unwrap();
     admitted.unwrap();
     assert!((1..=16).contains(&requests));
+    // Draining the backlog costs SLOW_BACKLOG_EVENTS * SLOW_RESPONSE_DELAY on
+    // top of the storage work, which the storage-only admission measures on
+    // this machine. Half of that drain time separates the two outcomes.
+    let drain_allowance = SLOW_RESPONSE_DELAY * SLOW_BACKLOG_EVENTS / 2;
     assert!(
-        latency < Duration::from_secs(2),
-        "first-write latency: {latency:?}"
+        latency < storage_only + drain_allowance,
+        "first-write latency: {latency:?}, storage-only admission: {storage_only:?}"
     );
     assert!(
         fs::read_to_string(&log_path)
@@ -96,8 +146,9 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
             == DeliveryState::Pending
     }));
     eprintln!(
-        "synthetic backlog=100 delay=50ms requests={requests} first_write_ms={}",
-        latency.as_millis()
+        "synthetic backlog={SLOW_BACKLOG_EVENTS} delay={SLOW_RESPONSE_DELAY:?} requests={requests} first_write_ms={} storage_only_ms={}",
+        latency.as_millis(),
+        storage_only.as_millis()
     );
 }
 
