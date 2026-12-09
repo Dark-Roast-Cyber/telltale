@@ -897,3 +897,174 @@ fn session_records_skip_a_repeated_search_item_and_hold_a_script_search_item() {
         assert_eq!(nested[with].3, alone[without].3);
     }
 }
+
+/// Matches the bundled `credential.api_key.pattern` rule; not a credential.
+const TOKEN: &str = "sk-synthetic-result-token-000000";
+
+fn direct_call(name: &str, arguments: &str) -> Value {
+    json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-id","name":name,"arguments":arguments}})
+}
+
+fn call_output(output: Value) -> Value {
+    json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-id","output":output}})
+}
+
+fn command_item(output: &str) -> Value {
+    json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"CommandExecution","id":"call-id","command":["/bin/sh","-lc","synthetic-tool"],"cwd":"/synthetic","status":"completed","aggregated_output":output,"exit_code":0}}})
+}
+
+fn mcp_item(text: &str, structured: Value) -> Value {
+    json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"McpToolCall","id":"call-id","server":"synthetic","tool":"list_items","arguments":{},"status":"completed","result":{"content":[{"type":"text","text":text}],"structuredContent":structured,"isError":false}}}})
+}
+
+/// The results matching the token rule, and the score of each detection event
+/// that names it.
+fn token_findings(scan: &telltale_core::SourceScan) -> (usize, Vec<u64>) {
+    const RULE: &str = "credential.api_key.pattern";
+    (
+        scan.occurrences
+            .iter()
+            .filter(|occurrence| occurrence.rule_ids.iter().any(|id| id == RULE))
+            .count(),
+        detections(scan)
+            .iter()
+            .filter(|event| event["rule_ids"].as_array().unwrap().contains(&json!(RULE)))
+            .map(|event| event["risk_score"].as_u64().unwrap())
+            .collect(),
+    )
+}
+
+/// Each timeline entry as (type, tool name, linked entry).
+fn timeline_links(root: &std::path::Path) -> Vec<(String, Option<String>, Option<u64>)> {
+    search_timeline(root)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["event_type"].as_str().unwrap().to_owned(),
+                entry["tool_name"].as_str().map(str::to_owned),
+                entry["linked_entry_index"].as_u64(),
+            )
+        })
+        .collect()
+}
+
+/// A paginated rollout holds a direct call, its completed item and its output,
+/// and each of the last two maps to a result under the call's id. The timeline
+/// links only a one-call, one-result pair, so the call has no linked result.
+/// Known gap: the records are characterized here, not endorsed.
+#[test]
+fn a_direct_call_with_its_item_and_its_output_has_two_results_and_no_link() {
+    let pipeline = Pipeline::builder().build().unwrap();
+    let text = format!("synthetic output {TOKEN}");
+    for (call, item, item_name, score) in [
+        (
+            direct_call("list_items", "{}"),
+            mcp_item(&text, Value::Null),
+            Some("mcp__synthetic__list_items"),
+            30,
+        ),
+        (
+            direct_call("exec_command", r#"{"cmd":"synthetic-tool"}"#),
+            command_item(&text),
+            None,
+            // The call itself matches `execution.shell`.
+            45,
+        ),
+    ] {
+        let name = call["payload"]["name"].as_str().unwrap().to_owned();
+        let output = call_output(json!(format!("Wall time: 0.1 seconds\nOutput:\n{text}")));
+        let request = |link| ("tool_call".to_owned(), Some(name.clone()), link);
+        let result =
+            |tool: Option<&str>, link| ("tool_result".to_owned(), tool.map(str::to_owned), link);
+        for (values, links) in [
+            (
+                vec![call.clone(), item.clone()],
+                vec![request(Some(1)), result(item_name, Some(0))],
+            ),
+            (
+                vec![call.clone(), output.clone()],
+                vec![request(Some(1)), result(None, Some(0))],
+            ),
+            (
+                vec![call.clone(), item.clone(), output.clone()],
+                vec![request(None), result(item_name, None), result(None, None)],
+            ),
+            (
+                vec![call.clone(), output.clone(), item.clone()],
+                vec![request(None), result(None, None), result(item_name, None)],
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            command_session(temp.path(), &values);
+            assert_eq!(timeline_links(temp.path()), links);
+            // Each result matches, but the rule counts once per session: one
+            // event, with the score it has for one result.
+            let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+            let (matched, scores) = token_findings(&scans[0]);
+            assert_eq!(matched, values.len() - 1);
+            assert_eq!(scores, [score]);
+        }
+    }
+}
+
+/// Neither record of a direct call's result stands in for the other, whichever
+/// comes first, so a token in only one of them is still found.
+#[test]
+fn a_token_in_only_one_of_a_direct_calls_two_results_is_found() {
+    let pipeline = Pipeline::builder().build().unwrap();
+    let exec = direct_call("exec_command", r#"{"cmd":"synthetic-tool"}"#);
+    let list = direct_call("list_items", "{}");
+    // Codex keeps 64 KiB of a command's output in its item.
+    let full = format!("{TOKEN}\n{}", "x".repeat(65_536 - TOKEN.len() - 1));
+    for (case, values) in [
+        (
+            // The command outlives its first yield: the output holds what it
+            // had written by then, and the item follows when it exits.
+            "command item after a partial output",
+            vec![
+                exec.clone(),
+                call_output(json!(
+                    "Wall time: 10.0 seconds\nProcess running with session ID 1\nOutput:\nstarting"
+                )),
+                command_item(&format!("starting\n{TOKEN}")),
+            ],
+        ),
+        (
+            // The item's output does not fit the observation beside its other
+            // fields and is replaced; the call's output is shorter.
+            "command output after an item over its bound",
+            vec![
+                exec,
+                command_item(&full),
+                call_output(json!(format!(
+                    "Process exited with code 0\nOutput:\n{}",
+                    &full[..40_000]
+                ))),
+            ],
+        ),
+        (
+            // Codex returns an MCP result's structured content to the model
+            // in place of its content; the item is read for its content.
+            "MCP output with structured content",
+            vec![
+                list,
+                mcp_item("1 item", json!({"items": [TOKEN]})),
+                call_output(json!(format!(
+                    "Wall time: 0.1 seconds\nOutput:\n{{\"items\":[\"{TOKEN}\"]}}"
+                ))),
+            ],
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        command_session(temp.path(), &values);
+        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let (matched, scores) = token_findings(&scans[0]);
+        assert_eq!((matched, scores.len()), (1, 1), "{case}");
+        // The first result alone has no token to find.
+        command_session(temp.path(), &values[..2]);
+        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        assert_eq!(token_findings(&scans[0]), (0, vec![]), "{case}");
+    }
+}
