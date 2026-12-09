@@ -6,6 +6,7 @@
 use std::fmt;
 
 use sha2::{Digest, Sha256};
+use telltale_schema::event::is_canonical_sha256_hex;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityContext, CorrelationId, JsonValue, LocalReference,
     ObservationId, canonical_identity_json, valid_observation_id,
@@ -207,6 +208,18 @@ impl Severity {
             Self::High => "high",
             Self::Critical => "critical",
         }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Informational,
+            Self::Low,
+            Self::Medium,
+            Self::High,
+            Self::Critical,
+        ]
+        .into_iter()
+        .find(|severity| severity.as_str() == value)
     }
 }
 
@@ -604,7 +617,7 @@ fn validate_evidence_reference(
             let Some(digest) = reference.strip_prefix("redacted:") else {
                 return Err(DetectionError::InvalidEvidenceReference);
             };
-            if is_bare_digest(digest) {
+            if is_canonical_sha256_hex(digest) {
                 Ok(reference.to_owned())
             } else {
                 Err(DetectionError::InvalidEvidenceReference)
@@ -642,21 +655,16 @@ fn safe_token(value: &str) -> bool {
 }
 
 fn is_digest(value: &str) -> bool {
-    is_bare_digest(value)
-        || value.strip_prefix("sha256:").is_some_and(is_bare_digest)
+    is_canonical_sha256_hex(value)
+        || value
+            .strip_prefix("sha256:")
+            .is_some_and(is_canonical_sha256_hex)
         || value
             .strip_prefix("hmac-sha256:v1:")
-            .is_some_and(is_bare_digest)
+            .is_some_and(is_canonical_sha256_hex)
         || value
             .strip_prefix("hmac-sha256:assignment-v1:")
-            .is_some_and(is_bare_digest)
-}
-
-fn is_bare_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            .is_some_and(is_canonical_sha256_hex)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
