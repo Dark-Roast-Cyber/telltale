@@ -138,8 +138,8 @@ fn success(output: &Output) {
 #[test]
 fn embedding_gate_preserves_platform_or_explicit_temporary_storage() {
     let dir = fixture();
-    fs::write(
-        dir.path().join("bin/cargo"),
+    write_executable(
+        &dir.path().join("bin/cargo"),
         r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$RECORD"
@@ -169,9 +169,9 @@ if test "$1" = tree; then
         *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
     esac
 fi
-"#,
-    )
-    .unwrap();
+"#
+        .as_bytes(),
+    );
     for explicit in [false, true] {
         let record = dir.path().join("embedding-record");
         let temp_record = dir.path().join("temp-record");
