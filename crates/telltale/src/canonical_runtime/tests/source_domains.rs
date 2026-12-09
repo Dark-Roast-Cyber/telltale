@@ -5,21 +5,6 @@ fn registry_acquisition_and_evaluation_domains_agree() {
     use std::collections::BTreeSet;
     use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
 
-    // Assignment admission is reviewed independently, not inherited from a new
-    // acquisition registration. This is an explicit subset of source support.
-    #[cfg(feature = "protected-assignment")]
-    let reviewed_assignments = BTreeSet::from([
-        ("claude_code", "claude.projects"),
-        ("codex", "codex.sessions"),
-        ("codex", "codex.archived_sessions"),
-        ("codex", "codex.headless_sessions"),
-        ("copilot", "copilot.process_log"),
-        ("openclaw", "openclaw.agents"),
-        ("opencode", "opencode.sqlite"),
-        ("qwen", "qwen.projects"),
-        ("pi", "pi.sessions"),
-    ]);
-
     let directory = tempdir().unwrap();
     let codex = directory.path().join("codex.jsonl");
     std::fs::write(&codex, concat!(
@@ -140,16 +125,6 @@ fn registry_acquisition_and_evaluation_domains_agree() {
             }
             Err(error) => panic!("{source_id}: {error}"),
         };
-        #[cfg(feature = "protected-assignment")]
-        for observation in &observations {
-            let provenance = observation.source();
-            let pair = (provenance.adapter_type(), provenance.adapter_id());
-            assert_eq!(
-                crate::assignment::AssignmentAdapterDomain::registered(pair.0, pair.1).is_ok(),
-                reviewed_assignments.contains(&pair),
-                "{source_id} assignment admission"
-            );
-        }
         for &(candidate_client, candidate_id, _) in &registered {
             let result = evaluate_source(
                 CanonicalSourceInput {
@@ -192,27 +167,6 @@ fn registry_acquisition_and_evaluation_domains_agree() {
     assert_eq!(evaluated, registered);
     acquired.extend(not_compiled);
     assert_eq!(acquired, registered);
-    #[cfg(feature = "protected-assignment")]
-    {
-        let mut admitted = BTreeSet::new();
-        for &(adapter_type, _) in &reviewed_assignments {
-            for &(_, source_id, _) in &registered {
-                match crate::assignment::AssignmentAdapterDomain::registered(
-                    adapter_type,
-                    source_id,
-                ) {
-                    Ok(_) => {
-                        admitted.insert((adapter_type, source_id));
-                    }
-                    Err(error) => assert_eq!(
-                        error.error_code(),
-                        crate::assignment::ProtectedAssignmentErrorCode::InvalidClaim
-                    ),
-                }
-            }
-        }
-        assert_eq!(admitted, reviewed_assignments);
-    }
 }
 
 #[test]

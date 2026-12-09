@@ -30,7 +30,6 @@ opt-level = 2
 [features]
 default = []
 opencode-sqlite = ["telltale-core/opencode-sqlite"]
-protected-assignment = ["telltale-core/protected-assignment"]
 hooks = ["telltale-core/hooks"]
 sqlx-sqlite = ["dep:sqlx"]
 

@@ -78,7 +78,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: linux-engine-hooks-opencode-sqlite
           cache-bin: false
           save-if: false
       - run: make --silent CARGO_LOCKED=--locked clippy
@@ -96,7 +96,7 @@ jobs:
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: linux-engine-hooks-opencode-sqlite
           cache-bin: false
       # CI bootstrap exception: hosted runners need not have uv installed.
       - name: Install Event 3.0 validator dependency
@@ -118,8 +118,6 @@ jobs:
         run: |
           python3 tests/hooks_qualification_test.py
           node --test tests/hooks_opencode_plugin.test.mjs
-      - name: Test protected assignment opt-in
-        run: cargo test --locked -p telltale-core --features protected-assignment --lib assignment::tests
 
   security:
     name: Security and supply chain
@@ -153,7 +151,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: linux-engine-hooks-opencode-sqlite
           cache-bin: false
           save-if: false
       - name: Run the production package verifier through /bin/sh
@@ -200,17 +198,13 @@ jobs:
       # not workspace executables or incremental state; only this lane saves.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: windows-engine-hooks-opencode-sqlite
           cache-bin: false
       - name: Install Event 3.0 validator dependency
         shell: bash
         run: |
           python3 -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
           python3 scripts/validate-event-jsonl --help >/dev/null
-      - name: Compile protected assignment opt-in and fail-closed tests
-        run: cargo check --locked -p telltale-core --features protected-assignment --tests
-      - name: Test protected assignment unsupported-platform boundary
-        run: cargo test --locked -p telltale-core --features protected-assignment --lib assignment::tests::unsupported_platforms_fail_before_state_creation -- --exact
       - name: Clippy with and without the default hooks feature
         shell: bash
         run: |
@@ -252,7 +246,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: windows-engine-hooks-opencode-sqlite
           cache-bin: false
           save-if: false
       - name: Test the complete Hooks corpus
@@ -328,7 +322,7 @@ jobs:
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: macos-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: macos-engine-hooks-opencode-sqlite
           cache-bin: false
       - name: Install Event 3.0 validator dependency
         shell: bash
@@ -361,8 +355,6 @@ jobs:
         run: |
           python3 tests/hooks_qualification_test.py
           node --test tests/hooks_opencode_plugin.test.mjs
-      - name: Test protected assignment unsupported-platform boundary
-        run: cargo test --locked -p telltale-core --features protected-assignment --lib assignment::tests::unsupported_platforms_fail_before_state_creation -- --exact
       - name: Build staged native binaries
         run: cargo build --release --bin telltale
       - name: Smoke-test staged native binaries
@@ -392,7 +384,7 @@ jobs:
           printf 'RUSTUP_TOOLCHAIN=%s\n' "$msrv" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: embedding-msrv-hooks-opencode-sqlite-protected-assignment-sqlx-sqlite
+          shared-key: embedding-msrv-hooks-opencode-sqlite-sqlx-sqlite
           workspaces: tests/embedding-consumer -> ../../target/embedding-msrv-check
           cache-bin: false
       - name: Check the embedding crates on their declared rust-version
@@ -453,7 +445,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.identity.outputs.prospective == 'true'
         with:
-          shared-key: linux-engine-hooks-opencode-sqlite-protected-assignment
+          shared-key: linux-engine-hooks-opencode-sqlite
           cache-bin: false
           save-if: false
       - name: Install Event 3.0 validator dependency

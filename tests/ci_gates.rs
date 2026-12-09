@@ -161,7 +161,7 @@ if test "$1" = tree; then
         *) printf 'telltale-detect v0.0.0 features=\n' ;;
     esac
     case "$*" in
-        *opencode-sqlite*|*protected-assignment*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
+        *opencode-sqlite*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
         *--prune*) : ;;
         *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
     esac
@@ -218,7 +218,7 @@ fi
                 .lines()
                 .filter(|line| line.starts_with("test "))
                 .count(),
-            10
+            6
         );
     }
 }
@@ -256,7 +256,7 @@ if test "$1" = tree; then
         *) printf 'telltale-detect v0.0.0 features=\n' ;;
     esac
     case "$*" in
-        *opencode-sqlite*|*protected-assignment*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
+        *opencode-sqlite*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
         *--prune*) : ;;
         *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
     esac
@@ -288,7 +288,7 @@ fi
     assert!(cargo.iter().all(|call| call.starts_with("1.85.0 ")));
     assert_eq!(
         cargo.iter().filter(|call| call.ends_with(" test")).count(),
-        10
+        6
     );
 
     let (output, calls) = run(&dir, "sh", &[script, "--msrv"], "missing");

@@ -1941,7 +1941,7 @@ fn ci_dependency_caches_keep_configuration_identity_and_one_writer() {
         let feature_key = if job == "windows-release" {
             "hooks-opencode-sqlite-crt-static"
         } else {
-            "hooks-opencode-sqlite-protected-assignment"
+            "hooks-opencode-sqlite"
         };
         assert_eq!(config["shared-key"], format!("{group}-{feature_key}"));
         // This action ignores `key` when `shared-key` is set.
@@ -1951,13 +1951,6 @@ fn ci_dependency_caches_keep_configuration_identity_and_one_writer() {
         assert_ne!(config["cache-workspace-crates"], true);
         assert_ne!(config["cache-on-failure"], true);
         assert_eq!(config["save-if"] != false, saves);
-        let key = config["shared-key"].as_str().unwrap();
-        assert!(key.contains("hooks-opencode-sqlite"));
-        assert!(key.contains(if job == "windows-release" {
-            "crt-static"
-        } else {
-            "protected-assignment"
-        }));
         if saves {
             *writers.entry(group).or_insert(0) += 1;
         }
@@ -2396,7 +2389,7 @@ fn assert_ci_validator_bootstrap(workflow: &serde_yaml::Value) {
     assert_validator_bootstrap_jobs(
         workflow,
         &[
-            ("test", &["ci-linux-test", "cargo test"]),
+            ("test", &["ci-linux-test"]),
             ("windows-tests", &["cargo test"]),
             ("windows-release", &["windows_lifecycle.ps1"]),
             ("macos", &["cargo test"]),
