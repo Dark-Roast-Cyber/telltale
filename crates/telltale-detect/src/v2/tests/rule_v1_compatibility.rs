@@ -1,4 +1,16 @@
+use super::rule_v1::RuleV1SessionEvaluation;
 use super::*;
+
+fn matched_atomic_rule_ids(evaluation: &RuleV1SessionEvaluation) -> Vec<&str> {
+    let mut ids = evaluation
+        .detectors()
+        .iter()
+        .filter(|detector| detector.outcome() == RuleV1DetectorOutcome::Match)
+        .map(|detector| detector.detector_id())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
 
 #[test]
 fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
@@ -81,6 +93,23 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
         detector.detector().kind() == DetectorKind::ObservationMatch
             && detector.detector().rule_version() == Some(1)
     }));
+    let capability_sets = plan.detectors().iter().fold(
+        BTreeMap::<Vec<CapabilityId>, usize>::new(),
+        |mut counts, detector| {
+            *counts
+                .entry(detector.required_capabilities().collect())
+                .or_default() += 1;
+            counts
+        },
+    );
+    assert_eq!(
+        capability_sets,
+        BTreeMap::from([
+            (vec![CapabilityId::ToolCall], 25),
+            (vec![CapabilityId::ToolCall, CapabilityId::UserContext], 7),
+            (vec![CapabilityId::UserContext], 1),
+        ])
+    );
 }
 
 #[test]
@@ -100,7 +129,7 @@ fn rule_v1_session_adapts_shared_modifier_risk_and_metadata_semantics() {
             .expect("evaluation");
 
     assert_eq!(
-        evaluation.matched_atomic_rule_ids(),
+        matched_atomic_rule_ids(&evaluation),
         ["synthetic.alpha", "synthetic.beta"]
     );
     assert_eq!(
@@ -192,13 +221,13 @@ fn rule_v1_session_modifier_conditions_and_empty_session_are_bounded() {
     let alpha_only =
         evaluate_rule_v1_session_with_budget(&plan, &[&alpha], &mut RetentionBudget::new())
             .expect("alpha evaluation");
-    assert_eq!(alpha_only.matched_atomic_rule_ids(), ["synthetic.alpha"]);
+    assert_eq!(matched_atomic_rule_ids(&alpha_only), ["synthetic.alpha"]);
     assert!(alpha_only.triggered_modifier_ids().is_empty());
     assert_eq!(alpha_only.compatibility_score(), 7);
 
     let empty = evaluate_rule_v1_session_with_budget(&plan, &[], &mut RetentionBudget::new())
         .expect("empty evaluation");
-    assert!(empty.matched_atomic_rule_ids().is_empty());
+    assert!(matched_atomic_rule_ids(&empty).is_empty());
     assert!(empty.triggered_modifier_ids().is_empty());
     assert!(empty.effective_rule_ids().is_empty());
     assert!(empty.compatibility_contributions().is_empty());
@@ -395,7 +424,7 @@ telltale:
     )
     .expect("compatibility evaluation");
     assert_eq!(
-        compatibility.matched_atomic_rule_ids(),
+        matched_atomic_rule_ids(&compatibility),
         ["synthetic.exclusion"]
     );
 }

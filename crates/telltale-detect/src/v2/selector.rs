@@ -1,4 +1,8 @@
 //! Explicit Canonical Observation v2 selector registry.
+//!
+//! Names, backing, parsing and display are one table. Governed-facet constants
+//! come from that table, so a resolver arm cannot name a selector the registry
+//! does not.
 
 use std::fmt;
 
@@ -12,120 +16,6 @@ use super::tool_arguments::{
 };
 use super::types::{DetectionError, metadata_for_path};
 
-const SELECTORS: &[&str] = &[
-    "session.id",
-    "message.role",
-    "message.content",
-    "tool.name",
-    "tool.arguments",
-    "tool.searchable_arguments",
-    "tool.result",
-    "tool.searchable_result",
-    "tool.reported_status",
-    "tool.is_error",
-    "tool.exit_code",
-    "command.text",
-    "resource.path",
-    "compat.v1.arguments",
-    "compat.v1.assistant_context",
-    "compat.v1.command",
-    "compat.v1.file_path",
-    "compat.v1.tool_kind",
-    "compat.v1.tool_name",
-    "compat.v1.tool_result",
-    "compat.v1.url",
-    "compat.v1.user_context",
-    "compat.v1.written_path",
-    "message.text",
-    "tool.call_id",
-    "tool.stage",
-    "tool.arguments.text",
-    "tool.arguments.keys",
-    "tool.result.text",
-    "tool.result.is_error",
-    "tool.result.exit_code",
-    "resource.operation",
-    "resource.path_class",
-    "network.domain",
-    "network.destination_class",
-    "network.operation",
-    "network.port",
-    "network.protocol",
-    "process.name",
-    "process.pid",
-    "process.instance_id",
-    "process.privilege",
-    "inference.provider",
-    "inference.requested_model",
-    "inference.resolved_model",
-    "inference.streaming",
-    "inference.stop_reason",
-    "mcp.server.id",
-    "mcp.server.transport",
-    "mcp.server.location_class",
-    "mcp.tool.name",
-    "runtime.execution_mode",
-    "runtime.isolation.state",
-    "runtime.privilege",
-    "runtime.workspace.class",
-    "browser.surface",
-    "browser.origin_class",
-    "browser.navigation_id",
-];
-
-/// The registered selectors that parse as [`SelectorId::GovernedFacet`] and
-/// have their own resolver handling. Resolver arms match these names, never a
-/// string literal, so a renamed registry entry fails the selector tests instead
-/// of falling through to no handling.
-pub(super) mod governed {
-    /// Declares each name once: as its constant and as an entry of `ALL`.
-    macro_rules! names {
-        ($($name:ident = $value:literal;)*) => {
-            $(pub const $name: &str = $value;)*
-            #[cfg(test)]
-            pub const ALL: &[&str] = &[$($name),*];
-        };
-    }
-
-    names! {
-        MESSAGE_TEXT = "message.text";
-        TOOL_CALL_ID = "tool.call_id";
-        TOOL_STAGE = "tool.stage";
-        TOOL_ARGUMENTS_TEXT = "tool.arguments.text";
-        TOOL_ARGUMENTS_KEYS = "tool.arguments.keys";
-        TOOL_RESULT_TEXT = "tool.result.text";
-        TOOL_RESULT_IS_ERROR = "tool.result.is_error";
-        TOOL_RESULT_EXIT_CODE = "tool.result.exit_code";
-        RESOURCE_OPERATION = "resource.operation";
-        RESOURCE_PATH_CLASS = "resource.path_class";
-        NETWORK_DOMAIN = "network.domain";
-        NETWORK_DESTINATION_CLASS = "network.destination_class";
-        NETWORK_OPERATION = "network.operation";
-        NETWORK_PORT = "network.port";
-        NETWORK_PROTOCOL = "network.protocol";
-        PROCESS_NAME = "process.name";
-        PROCESS_PID = "process.pid";
-        PROCESS_INSTANCE_ID = "process.instance_id";
-        PROCESS_PRIVILEGE = "process.privilege";
-        INFERENCE_PROVIDER = "inference.provider";
-        INFERENCE_REQUESTED_MODEL = "inference.requested_model";
-        INFERENCE_RESOLVED_MODEL = "inference.resolved_model";
-        INFERENCE_STREAMING = "inference.streaming";
-        INFERENCE_STOP_REASON = "inference.stop_reason";
-        MCP_SERVER_ID = "mcp.server.id";
-        MCP_SERVER_TRANSPORT = "mcp.server.transport";
-        MCP_SERVER_LOCATION_CLASS = "mcp.server.location_class";
-        MCP_TOOL_NAME = "mcp.tool.name";
-        RUNTIME_EXECUTION_MODE = "runtime.execution_mode";
-        RUNTIME_ISOLATION_STATE = "runtime.isolation.state";
-        RUNTIME_PRIVILEGE = "runtime.privilege";
-        RUNTIME_WORKSPACE_CLASS = "runtime.workspace.class";
-        BROWSER_SURFACE = "browser.surface";
-        BROWSER_ORIGIN_CLASS = "browser.origin_class";
-        BROWSER_NAVIGATION_ID = "browser.navigation_id";
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SelectorBacking {
     Direct,
@@ -135,173 +25,135 @@ pub enum SelectorBacking {
     Compatibility,
 }
 
-// This table is the publication audit for the finite registry. A selector is
-// not admitted merely because its namespace is permitted by the observation
-// schema.
-const SELECTOR_BACKING: &[(&str, SelectorBacking)] = &[
-    ("session.id", SelectorBacking::Direct),
-    ("message.role", SelectorBacking::Typed),
-    ("message.content", SelectorBacking::Typed),
-    ("tool.name", SelectorBacking::Typed),
-    ("tool.arguments", SelectorBacking::Typed),
-    ("tool.searchable_arguments", SelectorBacking::Typed),
-    ("tool.result", SelectorBacking::Typed),
-    ("tool.searchable_result", SelectorBacking::Typed),
-    ("tool.reported_status", SelectorBacking::Typed),
-    ("tool.is_error", SelectorBacking::Typed),
-    ("tool.exit_code", SelectorBacking::Typed),
-    ("command.text", SelectorBacking::GovernedFacet),
-    ("resource.path", SelectorBacking::GovernedFacet),
-    ("compat.v1.arguments", SelectorBacking::Compatibility),
+/// One owner for the finite registry. `variant` selectors parse to a dedicated
+/// [`SelectorId`] arm; `facet` selectors parse as [`SelectorId::GovernedFacet`]
+/// and are also named constants so resolver arms cannot drift from the table.
+/// A selector is not admitted merely because its namespace is permitted by the
+/// observation schema.
+macro_rules! selectors {
     (
-        "compat.v1.assistant_context",
-        SelectorBacking::Compatibility,
-    ),
-    ("compat.v1.command", SelectorBacking::Compatibility),
-    ("compat.v1.file_path", SelectorBacking::Compatibility),
-    ("compat.v1.tool_kind", SelectorBacking::Compatibility),
-    ("compat.v1.tool_name", SelectorBacking::Compatibility),
-    ("compat.v1.tool_result", SelectorBacking::Compatibility),
-    ("compat.v1.url", SelectorBacking::Compatibility),
-    ("compat.v1.user_context", SelectorBacking::Compatibility),
-    ("compat.v1.written_path", SelectorBacking::Compatibility),
-    ("message.text", SelectorBacking::Derived),
-    ("tool.call_id", SelectorBacking::Direct),
-    ("tool.stage", SelectorBacking::Derived),
-    ("tool.arguments.text", SelectorBacking::Derived),
-    ("tool.arguments.keys", SelectorBacking::Derived),
-    ("tool.result.text", SelectorBacking::Derived),
-    ("tool.result.is_error", SelectorBacking::Derived),
-    ("tool.result.exit_code", SelectorBacking::Derived),
-    ("resource.operation", SelectorBacking::Typed),
-    ("resource.path_class", SelectorBacking::Typed),
-    ("network.domain", SelectorBacking::Typed),
-    ("network.destination_class", SelectorBacking::Typed),
-    ("network.operation", SelectorBacking::Typed),
-    ("network.port", SelectorBacking::Typed),
-    ("network.protocol", SelectorBacking::Typed),
-    ("process.name", SelectorBacking::Typed),
-    ("process.pid", SelectorBacking::Typed),
-    ("process.instance_id", SelectorBacking::Typed),
-    ("process.privilege", SelectorBacking::Typed),
-    ("inference.provider", SelectorBacking::Typed),
-    ("inference.requested_model", SelectorBacking::Typed),
-    ("inference.resolved_model", SelectorBacking::Typed),
-    ("inference.streaming", SelectorBacking::Typed),
-    ("inference.stop_reason", SelectorBacking::Typed),
-    ("mcp.server.id", SelectorBacking::Typed),
-    ("mcp.server.transport", SelectorBacking::Typed),
-    ("mcp.server.location_class", SelectorBacking::Typed),
-    ("mcp.tool.name", SelectorBacking::Typed),
-    ("runtime.execution_mode", SelectorBacking::Typed),
-    ("runtime.isolation.state", SelectorBacking::Typed),
-    ("runtime.privilege", SelectorBacking::Typed),
-    ("runtime.workspace.class", SelectorBacking::Typed),
-    ("browser.surface", SelectorBacking::Typed),
-    ("browser.origin_class", SelectorBacking::Typed),
-    ("browser.navigation_id", SelectorBacking::Typed),
-];
+        $(variant $variant:ident = $vname:literal => $vkind:ident;)*
+        $(facet $facet:ident = $fname:literal => $fkind:ident;)*
+    ) => {
+        /// Selectors that parse as [`SelectorId::GovernedFacet`]. Resolver arms
+        /// match these constants, never a string literal, so a renamed registry
+        /// entry fails the selector tests instead of falling through.
+        pub(super) mod governed {
+            $(pub const $facet: &str = $fname;)*
+            #[cfg(test)]
+            pub const ALL: &[&str] = &[$($fname),*];
+        }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SelectorId {
-    SessionId,
-    MessageRole,
-    MessageContent,
-    ToolName,
-    ToolArguments,
-    ToolSearchableArguments,
-    ToolResult,
-    ToolSearchableResult,
-    ToolReportedStatus,
-    ToolIsError,
-    ToolExitCode,
-    CommandText,
-    ResourcePath,
-    CompatArguments,
-    CompatAssistantContext,
-    CompatCommand,
-    CompatFilePath,
-    CompatToolKind,
-    CompatToolName,
-    CompatToolResult,
-    CompatUrl,
-    CompatUserContext,
-    CompatWrittenPath,
-    GovernedFacet(&'static str),
+        const SELECTORS: &[&str] = &[$($vname,)* $($fname,)*];
+
+        const SELECTOR_BACKING: &[(&str, SelectorBacking)] = &[
+            $(($vname, SelectorBacking::$vkind),)*
+            $(($fname, SelectorBacking::$fkind),)*
+        ];
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum SelectorId {
+            $($variant,)*
+            GovernedFacet(&'static str),
+        }
+
+        impl SelectorId {
+            pub fn parse(value: &str) -> Result<Self, DetectionError> {
+                match value {
+                    $($vname => Ok(Self::$variant),)*
+                    _ => SELECTORS
+                        .iter()
+                        .copied()
+                        .find(|selector| *selector == value)
+                        .map(Self::GovernedFacet)
+                        .ok_or(DetectionError::InvalidSelector),
+                }
+            }
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $vname,)*
+                    Self::GovernedFacet(value) => value,
+                }
+            }
+
+            pub fn backing(self) -> SelectorBacking {
+                SELECTOR_BACKING
+                    .iter()
+                    .find(|(name, _)| *name == self.as_str())
+                    .map(|(_, backing)| *backing)
+                    .expect("every registered selector has a backing category")
+            }
+
+            pub fn all() -> &'static [&'static str] {
+                SELECTORS
+            }
+        }
+    };
+}
+
+selectors! {
+    variant SessionId = "session.id" => Direct;
+    variant MessageRole = "message.role" => Typed;
+    variant MessageContent = "message.content" => Typed;
+    variant ToolName = "tool.name" => Typed;
+    variant ToolArguments = "tool.arguments" => Typed;
+    variant ToolSearchableArguments = "tool.searchable_arguments" => Typed;
+    variant ToolResult = "tool.result" => Typed;
+    variant ToolSearchableResult = "tool.searchable_result" => Typed;
+    variant ToolReportedStatus = "tool.reported_status" => Typed;
+    variant ToolIsError = "tool.is_error" => Typed;
+    variant ToolExitCode = "tool.exit_code" => Typed;
+    variant CommandText = "command.text" => GovernedFacet;
+    variant ResourcePath = "resource.path" => GovernedFacet;
+    variant CompatArguments = "compat.v1.arguments" => Compatibility;
+    variant CompatAssistantContext = "compat.v1.assistant_context" => Compatibility;
+    variant CompatCommand = "compat.v1.command" => Compatibility;
+    variant CompatFilePath = "compat.v1.file_path" => Compatibility;
+    variant CompatToolKind = "compat.v1.tool_kind" => Compatibility;
+    variant CompatToolName = "compat.v1.tool_name" => Compatibility;
+    variant CompatToolResult = "compat.v1.tool_result" => Compatibility;
+    variant CompatUrl = "compat.v1.url" => Compatibility;
+    variant CompatUserContext = "compat.v1.user_context" => Compatibility;
+    variant CompatWrittenPath = "compat.v1.written_path" => Compatibility;
+    facet MESSAGE_TEXT = "message.text" => Derived;
+    facet TOOL_CALL_ID = "tool.call_id" => Direct;
+    facet TOOL_STAGE = "tool.stage" => Derived;
+    facet TOOL_ARGUMENTS_TEXT = "tool.arguments.text" => Derived;
+    facet TOOL_ARGUMENTS_KEYS = "tool.arguments.keys" => Derived;
+    facet TOOL_RESULT_TEXT = "tool.result.text" => Derived;
+    facet TOOL_RESULT_IS_ERROR = "tool.result.is_error" => Derived;
+    facet TOOL_RESULT_EXIT_CODE = "tool.result.exit_code" => Derived;
+    facet RESOURCE_OPERATION = "resource.operation" => Typed;
+    facet RESOURCE_PATH_CLASS = "resource.path_class" => Typed;
+    facet NETWORK_DOMAIN = "network.domain" => Typed;
+    facet NETWORK_DESTINATION_CLASS = "network.destination_class" => Typed;
+    facet NETWORK_OPERATION = "network.operation" => Typed;
+    facet NETWORK_PORT = "network.port" => Typed;
+    facet NETWORK_PROTOCOL = "network.protocol" => Typed;
+    facet PROCESS_NAME = "process.name" => Typed;
+    facet PROCESS_PID = "process.pid" => Typed;
+    facet PROCESS_INSTANCE_ID = "process.instance_id" => Typed;
+    facet PROCESS_PRIVILEGE = "process.privilege" => Typed;
+    facet INFERENCE_PROVIDER = "inference.provider" => Typed;
+    facet INFERENCE_REQUESTED_MODEL = "inference.requested_model" => Typed;
+    facet INFERENCE_RESOLVED_MODEL = "inference.resolved_model" => Typed;
+    facet INFERENCE_STREAMING = "inference.streaming" => Typed;
+    facet INFERENCE_STOP_REASON = "inference.stop_reason" => Typed;
+    facet MCP_SERVER_ID = "mcp.server.id" => Typed;
+    facet MCP_SERVER_TRANSPORT = "mcp.server.transport" => Typed;
+    facet MCP_SERVER_LOCATION_CLASS = "mcp.server.location_class" => Typed;
+    facet MCP_TOOL_NAME = "mcp.tool.name" => Typed;
+    facet RUNTIME_EXECUTION_MODE = "runtime.execution_mode" => Typed;
+    facet RUNTIME_ISOLATION_STATE = "runtime.isolation.state" => Typed;
+    facet RUNTIME_PRIVILEGE = "runtime.privilege" => Typed;
+    facet RUNTIME_WORKSPACE_CLASS = "runtime.workspace.class" => Typed;
+    facet BROWSER_SURFACE = "browser.surface" => Typed;
+    facet BROWSER_ORIGIN_CLASS = "browser.origin_class" => Typed;
+    facet BROWSER_NAVIGATION_ID = "browser.navigation_id" => Typed;
 }
 
 impl SelectorId {
-    pub fn parse(value: &str) -> Result<Self, DetectionError> {
-        match value {
-            "session.id" => Ok(Self::SessionId),
-            "message.role" => Ok(Self::MessageRole),
-            "message.content" => Ok(Self::MessageContent),
-            "tool.name" => Ok(Self::ToolName),
-            "tool.arguments" => Ok(Self::ToolArguments),
-            "tool.searchable_arguments" => Ok(Self::ToolSearchableArguments),
-            "tool.result" => Ok(Self::ToolResult),
-            "tool.searchable_result" => Ok(Self::ToolSearchableResult),
-            "tool.reported_status" => Ok(Self::ToolReportedStatus),
-            "tool.is_error" => Ok(Self::ToolIsError),
-            "tool.exit_code" => Ok(Self::ToolExitCode),
-            "command.text" => Ok(Self::CommandText),
-            "resource.path" => Ok(Self::ResourcePath),
-            "compat.v1.arguments" => Ok(Self::CompatArguments),
-            "compat.v1.assistant_context" => Ok(Self::CompatAssistantContext),
-            "compat.v1.command" => Ok(Self::CompatCommand),
-            "compat.v1.file_path" => Ok(Self::CompatFilePath),
-            "compat.v1.tool_kind" => Ok(Self::CompatToolKind),
-            "compat.v1.tool_name" => Ok(Self::CompatToolName),
-            "compat.v1.tool_result" => Ok(Self::CompatToolResult),
-            "compat.v1.url" => Ok(Self::CompatUrl),
-            "compat.v1.user_context" => Ok(Self::CompatUserContext),
-            "compat.v1.written_path" => Ok(Self::CompatWrittenPath),
-            _ => SELECTORS
-                .iter()
-                .copied()
-                .find(|selector| *selector == value)
-                .map(Self::GovernedFacet)
-                .ok_or(DetectionError::InvalidSelector),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SessionId => "session.id",
-            Self::MessageRole => "message.role",
-            Self::MessageContent => "message.content",
-            Self::ToolName => "tool.name",
-            Self::ToolArguments => "tool.arguments",
-            Self::ToolSearchableArguments => "tool.searchable_arguments",
-            Self::ToolResult => "tool.result",
-            Self::ToolSearchableResult => "tool.searchable_result",
-            Self::ToolReportedStatus => "tool.reported_status",
-            Self::ToolIsError => "tool.is_error",
-            Self::ToolExitCode => "tool.exit_code",
-            Self::CommandText => "command.text",
-            Self::ResourcePath => "resource.path",
-            Self::CompatArguments => "compat.v1.arguments",
-            Self::CompatAssistantContext => "compat.v1.assistant_context",
-            Self::CompatCommand => "compat.v1.command",
-            Self::CompatFilePath => "compat.v1.file_path",
-            Self::CompatToolKind => "compat.v1.tool_kind",
-            Self::CompatToolName => "compat.v1.tool_name",
-            Self::CompatToolResult => "compat.v1.tool_result",
-            Self::CompatUrl => "compat.v1.url",
-            Self::CompatUserContext => "compat.v1.user_context",
-            Self::CompatWrittenPath => "compat.v1.written_path",
-            Self::GovernedFacet(value) => value,
-        }
-    }
-
-    pub fn backing(self) -> SelectorBacking {
-        SELECTOR_BACKING
-            .iter()
-            .find(|(name, _)| *name == self.as_str())
-            .map(|(_, backing)| *backing)
-            .expect("every registered selector has a backing category")
-    }
-
     pub fn required_capability(self) -> Option<CapabilityId> {
         match self {
             Self::CompatAssistantContext | Self::CompatUserContext => {
@@ -328,10 +180,6 @@ impl SelectorId {
             }
             _ => None,
         }
-    }
-
-    pub fn all() -> &'static [&'static str] {
-        SELECTORS
     }
 }
 

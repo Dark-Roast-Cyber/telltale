@@ -179,21 +179,17 @@ fn long_message_scalar_precedence_roles_anchors_and_empty_operations() {
 
 #[test]
 fn all_compatibility_names_are_registered() {
-    for target in [
-        "arguments",
-        "assistant_context",
-        "command",
-        "file_path",
-        "tool_kind",
-        "tool_name",
-        "tool_result",
-        "url",
-        "user_context",
-        "written_path",
-    ] {
-        let selector = SelectorId::parse(&format!("compat.v1.{target}"));
-        assert!(selector.is_ok(), "compat target {target} must compile");
-    }
+    let registered = SelectorId::all()
+        .iter()
+        .copied()
+        .filter(|name| {
+            SelectorId::parse(name)
+                .ok()
+                .is_some_and(|id| id.backing() == SelectorBacking::Compatibility)
+        })
+        .map(|name| name.strip_prefix("compat.v1.").expect("compat prefix"))
+        .collect::<Vec<_>>();
+    assert_eq!(registered, telltale_rules::SUPPORTED_RULE_TARGETS);
 }
 
 #[test]

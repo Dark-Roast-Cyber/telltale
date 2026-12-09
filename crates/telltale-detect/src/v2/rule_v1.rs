@@ -258,7 +258,6 @@ impl RuleV1CompatibilityMetadata {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct RuleV1SessionEvaluation {
     detectors: Vec<RuleV1DetectorSessionEvaluation>,
-    matched_atomic_rule_ids: Vec<String>,
     triggered_modifier_ids: Vec<String>,
     effective_rule_ids: Vec<String>,
     compatibility_contributions: Vec<RiskContribution>,
@@ -274,10 +273,6 @@ impl RuleV1SessionEvaluation {
     }
     pub(crate) fn detectors(&self) -> &[RuleV1DetectorSessionEvaluation] {
         &self.detectors
-    }
-    #[cfg(test)]
-    pub(crate) fn matched_atomic_rule_ids(&self) -> &[String] {
-        &self.matched_atomic_rule_ids
     }
     pub(crate) fn triggered_modifier_ids(&self) -> &[String] {
         &self.triggered_modifier_ids
@@ -448,7 +443,6 @@ pub(crate) fn evaluate_rule_v1_session_with_budget(
 
     Ok(RuleV1SessionEvaluation {
         detectors,
-        matched_atomic_rule_ids: matched_atomic_rule_ids.into_iter().collect(),
         triggered_modifier_ids,
         effective_rule_ids,
         compatibility_contributions,
@@ -844,11 +838,9 @@ pub(super) fn evaluate_content_matcher(
 }
 
 fn compat_selector(target: &str) -> Result<String, RuleCompileError> {
-    match target {
-        "arguments" | "assistant_context" | "command" | "file_path" | "tool_kind" | "tool_name"
-        | "tool_result" | "url" | "user_context" | "written_path" => {
-            Ok(format!("compat.v1.{target}"))
-        }
+    let selector = format!("compat.v1.{target}");
+    match super::SelectorId::parse(&selector) {
+        Ok(id) if id.backing() == super::SelectorBacking::Compatibility => Ok(selector),
         _ => Err(RuleCompileError::UnknownTarget),
     }
 }
