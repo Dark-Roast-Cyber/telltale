@@ -10,6 +10,20 @@
   an `outputs.d` sink with `enabled: false`, which never connects. Enabled
   sinks warn as before. The `allow_insecure_http` and inline-secret warnings
   are unchanged.
+- Rules: three experimental, zero-point hunt rules mark Git forge credential
+  access on the timeline ([#372](https://github.com/Dark-Roast-Cyber/telltale/issues/372)).
+  `credential.git_forge_harvest` matches a read, copy, encoding or send of a
+  Git or GitHub/GitLab CLI credential store (`~/.git-credentials`,
+  `~/.config/git/credentials`, a checkout's `git-credentials-<uuid>.config`,
+  the `gh` `hosts.yml` or the `glab` `config.yml`).
+  `credential.git_forge_token_read` matches a token display that names no
+  store: the persisted checkout authorization header, a credential helper
+  `fill` or `get`, or `gh`/`glab auth status --show-token`.
+  `credential.git_forge_token_request` marks `gh auth token`,
+  `glab config get token` and GitHub Actions OIDC or runtime token
+  variables. A match alone adds no score and hooks do not ask; the first
+  two supply the credential step of `chain.harvest_then_exfil` and
+  `chain.credential_then_publish`.
 - `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
   beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
   and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`

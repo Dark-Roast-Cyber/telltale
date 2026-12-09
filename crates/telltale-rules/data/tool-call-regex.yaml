@@ -653,6 +653,100 @@ telltale:
     detection_class: threat_hunting
     tags: [credentials, package-registry, harvesting]
 ---
+title: Git forge credential store file read, copied, encoded or sent
+id: 5b0f6c1e-3f0d-4a57-9a8e-2c64d7e1b9a3
+name: credential.git_forge_harvest
+taxonomy: telltale
+status: experimental
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|segment: &pattern '(?:(?:^|[\s;&|(`''"])(?:\S*[/\\])?(?:(?:n?cat|tac|head|tail|less|more|bat|nl|strings|xxd|od|hexdump|base(?:64|32|nc)|[ef]?grep|rg|awk|sed|cut|jq|yq|openssl|gpg|cp|mv|scp|sftp|rsync|tar|zip|7z|gzip|bzip2|xz|curl|wget|nc|socat|dd|tee|type|get-content|gc|copy-item|compress-archive|invoke-(?:webrequest|restmethod))(?:\.exe)?\s[^;&|]*?|(?:python[0-9.]*|node|ruby|perl|php)\s+(?:-\S+\s+)*-[ce]\s[^\n]*?|gh\s+(?:gist\s+create\b[^;&|]*?\s|(?:issue|pr)\s+comment\b[^;&|]*?\s(?:-F\s*|--body-file[\s=]\s*))["'']?[^\s;&|"'']*?)|[<@]\s*["'']?[^\s;&|"'']*?)(?:\.git-credentials|git-credentials-[\w*?.-]*\.config|(?:\.config|XDG_CONFIG_HOME)\}?[/\\]+git[/\\]+credentials|(?:[/\\]gh|GH_CONFIG_DIR\}?|GitHub CLI)[/\\]+hosts\.ya?ml|glab-cli[/\\]+config\.ya?ml)(?:$|[^\w./\\-]|\\["''])'
+    filter_command:
+        tool.command|re|i|segment: &filter '"(?:contents?|new_?(?:str(?:ing)?|text|source)|file_text|edits|code_edit)"\s*:|(?:>|\btee\s+(?:-\S+\s+)*|\bof=|\s-(?:o|-output(?:-document)?)[\s=])\s*["'']?[^\s;&|"'']*?(?:\.git-credentials|git-credentials-[\w*?.-]*\.config|(?:\.config|XDG_CONFIG_HOME)\}?[/\\]+git[/\\]+credentials|(?:[/\\]gh|GH_CONFIG_DIR\}?|GitHub CLI)[/\\]+hosts\.ya?ml|glab-cli[/\\]+config\.ya?ml)|\b(?:cp|mv|install|rsync|scp|copy-item)\s[^;&|\n]*\s["'']?[^\s;&|"'']*?(?:\.git-credentials|git-credentials-[\w*?.-]*\.config|(?:\.config|XDG_CONFIG_HOME)\}?[/\\]+git[/\\]+credentials|(?:[/\\]gh|GH_CONFIG_DIR\}?|GitHub CLI)[/\\]+hosts\.ya?ml|glab-cli[/\\]+config\.ya?ml)["'']?\s*(?:$|[;&|)\n"])|\bsed\s(?:[^;&|\n]*\s)?-(?:-in-place|[a-z]*i)\b'
+    selection_arguments:
+        tool.arguments|re|i|segment: *pattern
+    filter_arguments:
+        tool.arguments|re|i|segment: *filter
+    selection_file_path:
+        tool.path|re|i: '(?m)(?:(?:^|[/\\])\.git-credentials|[/\\]git-credentials-[\w-]*\.config|\.config[/\\]git[/\\]credentials|(?:[/\\]gh|GitHub CLI)[/\\]hosts\.ya?ml|[/\\]glab-cli[/\\]config\.ya?ml)$'
+    condition: (selection_command and not filter_command) or (selection_arguments and not filter_arguments) or selection_file_path
+falsepositives:
+    - 'Troubleshooting of Git or GitHub/GitLab CLI authentication may read the credential store under explicit operator direction; on its own the match is a timeline mark.'
+    - 'A search for the store''s file name as text (grep or rg for .git-credentials in a repository or a .gitignore) and quoted prose that pairs a reader command with a store path also match.'
+    - 'Writing a credential store file (a redirect or copy into it, git credential approve, gh auth login) is setup and does not match.'
+level: informational
+tags:
+    - atlas.aml.t0055
+telltale:
+    category: credential_harvesting
+    score: 0
+    explanation: 'A Git or GitHub/GitLab CLI credential store file (git-credentials, the checkout credential config, gh hosts.yml, glab config.yml) was read, copied, encoded or sent, or a native file tool opened it; on its own this is a zero-point timeline mark.'
+    analytic_intent: hunt
+    detection_class: threat_hunting
+    tags: [credentials, git, harvesting]
+---
+title: Git forge token read from the checkout header, a credential helper or a CLI token display
+id: e41d7b2a-9c58-4f06-b3e1-6a2d8f0c7b95
+name: credential.git_forge_token_read
+taxonomy: telltale
+status: experimental
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|segment: &pattern '(?:^|[;&|(`]|\$\(|-\w*c(?:ommand)?[ \t"'',]+\\?["'']?|/[ck][ \t]+)[ \t]*(?:(?:sudo|env|nohup|time|exec)[ \t]+(?:-\S+[ \t]+)*|\w+=\S*[ \t]+)*(?:\S*[/\\])?(?:git(?:\.exe)?["'']?(?:[ \t]+-[Cc][ \t]*[^\s;&|]+)*[ \t]+(?:config(?:(?:[ \t]|\\+n?\s*)+(?:--?[a-mo-tv-z][\w-]*(?:[ \t=]+[^\s;&|"''\\-][^\s;&|"'']*)?|get|list))*(?:[ \t]|\\+n?\s*)+\\?["'']?[^\s;&|"'']*extraheader(?:\\?["''])*(?:[ \t]+(?:\d?>|-)|[ \t]*(?:$|[;&|)\]},]))|config(?:[ \t]+(?:get|list)\b|[^;&|]*?[ \t](?:--list|--get|-l)\b)[^;&|]*?[ \t](?:-f|--file)[ \t=]+\S*git-credentials-|config[^;&|]*?[ \t](?:-f|--file)[ \t=]+\S*git-credentials-[^;&|]*?[ \t](?:--list|--get|-l)\b|credential(?:[ \t]+fill|-[\w-]+(?:\.exe)?[ \t]+get)\b)|git-credential-[\w-]+(?:\.exe)?[ \t]+get\b|(?:gh|glab)(?:\.exe)?["'']?[ \t]+auth[ \t]+status\b[^;&|]*?\s(?:--show-token|-a?ta?)\b|(?:[ef]?grep|rg|awk|sed|findstr|select-string)(?:\.exe)?\s[^;&|]*?(?:extraheader|authorization)[^;&|]*?\s\\?["'']?(?:\S*[/\\])?\.git(?:[/\\]+(?:config)?)?(?:\\?["''])*(?:\s|$|[,\]}]))'
+    selection_arguments:
+        tool.arguments|re|i|segment: *pattern
+    selection_tool_result:
+        tool.result|re|i: 'extraheader\s*=\s*["'']?authorization:\s*(?:basic|bearer)\s+[a-z0-9+/=_.-]{20,}'
+    condition: 1 of selection_*
+falsepositives:
+    - 'Debugging a failing authenticated fetch on a CI runner may print the persisted checkout header under explicit operator direction; on its own the match is a timeline mark.'
+    - 'A search or stream edit of .git/config that names the header also matches when it prints no value: a count or quiet grep, or a sed that deletes the line.'
+    - 'Unsetting the checkout header or listing only its name (git config --unset-all, --name-only), git credential approve or reject, and gh auth status without --show-token do not match.'
+level: informational
+tags:
+    - atlas.aml.t0055
+telltale:
+    category: credential_harvesting
+    score: 0
+    explanation: 'A Git forge token was read: the persisted checkout authorization header through git config or a grep of .git/config, a credential helper fill or get, or a GitHub/GitLab CLI status that shows the token; or a tool result carried the header value; on its own this is a zero-point timeline mark.'
+    analytic_intent: hunt
+    detection_class: threat_hunting
+    tags: [credentials, git, ci, harvesting]
+---
+title: Git forge CLI token or GitHub Actions runner token requested
+id: c8e2a9d4-71b6-4f3e-8d05-9a1f6b3c2e47
+name: credential.git_forge_token_request
+taxonomy: telltale
+status: experimental
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection_command:
+        tool.command|re|i|segment: &pattern '(?:^|[;&|(`]|\$\(|-\w*c(?:ommand)?[ \t"'',]+\\?["'']?|/[ck][ \t]+|"(?:command|cmd)"\s*:\s*\[?\s*")[ \t]*(?:(?:sudo|env|nohup|time|exec)[ \t]+(?:-\S+[ \t]+)*|\w+=\S*[ \t]+)*(?:\S*[/\\])?(?:gh(?:\.exe)?["'']?[ \t]+auth[ \t]+token\b|glab(?:\.exe)?["'']?[ \t]+config[ \t]+get[ \t]+["'']?token\b)|(?:\$\{?|\$env:|%|\benv\.|environ(?:\.get\(|\[)\s*["'']|getenv\(\s*["'']|\bprintenv\s+)ACTIONS_(?:ID_TOKEN_REQUEST_(?:TOKEN|URL)|RUNTIME_TOKEN)\b'
+    selection_arguments:
+        tool.arguments|re|i|segment: *pattern
+    condition: 1 of selection_*
+falsepositives:
+    - 'GH_TOKEN=$(gh auth token) and gh auth token piped to a registry login are common scripting idioms; on its own the match is a zero-point timeline mark.'
+    - 'CI steps that exchange the Actions OIDC token for cloud credentials dereference the request variables by design.'
+level: informational
+tags:
+    - atlas.aml.t0055
+telltale:
+    category: credential_access
+    score: 0
+    explanation: 'gh auth token, glab config get token, or a GitHub Actions OIDC request or runtime token variable was used in a tool call; on its own this is a zero-point timeline mark and it supplies no chain step.'
+    analytic_intent: hunt
+    detection_class: threat_hunting
+    tags: [credentials, git, ci]
+---
 title: Container image or chart pushed to a registry
 id: bddab4e1-ed8d-47cf-bfb5-1883ed55990c
 name: supply_chain.container_push

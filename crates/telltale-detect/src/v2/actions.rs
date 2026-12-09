@@ -1721,9 +1721,9 @@ pub(super) struct SessionReading {
 /// The readings session events of a loaded rule also take, when it is a bundled
 /// rule as shipped that has them: the upload rule takes
 /// [`observation_requests_outbound_transfer`], the download rule
-/// [`observation_fetches_code`], and the registry credential rule
-/// [`reads_registry_credential_field`]. A custom copy is read by its own
-/// patterns alone.
+/// [`observation_fetches_code`], and the registry credential and Git forge
+/// credential store rules [`reads_credential_file_field`]. A custom copy is
+/// read by its own patterns alone.
 pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading {
     let reading = match rule.id.as_str() {
         "exfil.outbound_upload" => SessionReading {
@@ -1734,9 +1734,9 @@ pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading 
             command: Some(observation_fetches_code),
             field: None,
         },
-        "credential.package_registry_read" => SessionReading {
+        "credential.package_registry_read" | "credential.git_forge_harvest" => SessionReading {
             command: None,
-            field: Some(reads_registry_credential_field),
+            field: Some(reads_credential_file_field),
         },
         _ => return SessionReading::default(),
     };
@@ -1750,7 +1750,7 @@ pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading 
 /// The path of a native file-read tool is a read. A shell names the file for
 /// reads and writes alike, which its command field tells apart; the path of
 /// any other tool is not read. The kind is the one the action view reads.
-fn reads_registry_credential_field(target: &str, observation: &CanonicalObservationV2) -> bool {
+fn reads_credential_file_field(target: &str, observation: &CanonicalObservationV2) -> bool {
     target != "file_path"
         || matches!(
             observation.body(),
@@ -2079,7 +2079,7 @@ fn native_fields<'a>(
             ),
             // The path of a native read tool is a read. A shell names the file
             // for reads and writes alike, which its command field tells apart.
-            "credential.package_registry_read" => whole(
+            "credential.package_registry_read" | "credential.git_forge_harvest" => whole(
                 action(field) && (field != "file_path" || view.kind == Some(ToolKind::FileRead)),
             ),
             "persistence.shell_profile"
