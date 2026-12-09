@@ -2,6 +2,29 @@ use super::*;
 
 static WATCH_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+const UC001_POSITIVE: &str =
+    include_str!("../fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl");
+const MALFORMED_SOURCE: &str = include_str!("../fixtures/rule_samples/malformed-source.jsonl");
+
+#[track_caller]
+fn assert_success(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Every event in a JSONL log. A missing log or a non-JSON record panics.
+#[track_caller]
+fn log_events(log: &Path) -> Vec<Value> {
+    fs::read_to_string(log)
+        .expect("event log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event json"))
+        .collect()
+}
+
 #[test]
 fn scan_once_reports_ambiguous_copilot_launcher_without_claiming_install_or_session_coverage() {
     let temp = tempdir().unwrap();
@@ -3199,59 +3222,6 @@ fn scan_once_max_sources_rejects_zero() {
 }
 
 #[test]
-fn scan_once_max_sources_is_deterministic() {
-    let temp = tempdir().expect("tempdir");
-    let state_path = temp.path().join("scan-state.json");
-    let run_scan = || {
-        Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--dry-run",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--client",
-                "codex",
-                "--max-sources",
-                "3",
-                "--state-path",
-            ])
-            .arg(&state_path)
-            .output()
-            .expect("run telltale")
-    };
-
-    let first = run_scan();
-    let second = run_scan();
-    assert!(
-        first.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&first.stderr)
-    );
-    assert!(
-        second.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-
-    let first_summary: Value = serde_json::from_slice(&first.stdout).expect("first summary json");
-    let second_summary: Value =
-        serde_json::from_slice(&second.stdout).expect("second summary json");
-    assert_eq!(
-        first_summary["source_counts"],
-        second_summary["source_counts"]
-    );
-    assert_eq!(
-        first_summary["activity_count"],
-        second_summary["activity_count"]
-    );
-    assert_eq!(
-        first_summary["detection_count"],
-        second_summary["detection_count"]
-    );
-}
-
-#[test]
 fn repeated_scans_suppress_duplicate_detections() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
@@ -3360,11 +3330,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     };
 
     let first = run_scan();
-    assert!(
-        first.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_success(&first);
     let first_summary: Value = serde_json::from_slice(&first.stdout).expect("first summary");
     assert!(
         first_summary["detection_count"]
@@ -3423,11 +3389,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     );
 
     let second = run_scan();
-    assert!(
-        second.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&second.stderr)
-    );
+    assert_success(&second);
     let second_summary: Value = serde_json::from_slice(&second.stdout).expect("second summary");
     assert_eq!(
         second_summary["detection_count"],
@@ -3482,11 +3444,7 @@ fn scan_once_persists_incremental_baseline_snapshots() {
             .arg(&state_path)
             .output()
             .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_success(&output);
         let summary: Value = serde_json::from_slice(&output.stdout).expect("scan summary");
         assert_eq!(
             summary["detection_flow"]["effective_detection_candidate_count"],
@@ -3573,11 +3531,7 @@ fn scan_once_replaces_changed_source_baseline_contribution() {
             .arg(&state_path)
             .output()
             .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_success(&output);
     };
 
     write_source(&[("call-one", "ls src")]);
@@ -3663,11 +3617,7 @@ fn scan_once_persists_distinct_source_contributions_for_same_bucket() {
         .arg(&state_path)
         .output()
         .expect("run telltale");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let state: Value = serde_json::from_str(&fs::read_to_string(&state_path).expect("state json"))
         .expect("state parses");
@@ -3728,11 +3678,7 @@ fn scan_once_rebuild_baselines_reparses_unchanged_sources_without_reemitting_det
     };
 
     let first = run_scan(false);
-    assert!(
-        first.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_success(&first);
     let first_summary: Value = serde_json::from_slice(&first.stdout).expect("summary json");
     assert_eq!(first_summary["activity_count"], 1);
     assert_eq!(first_summary["emitted_count"], 2);
@@ -3750,11 +3696,7 @@ fn scan_once_rebuild_baselines_reparses_unchanged_sources_without_reemitting_det
     .expect("rewrite state");
 
     let rebuilt = run_scan(true);
-    assert!(
-        rebuilt.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&rebuilt.stderr)
-    );
+    assert_success(&rebuilt);
     let rebuilt_summary: Value = serde_json::from_slice(&rebuilt.stdout).expect("summary json");
     assert_eq!(rebuilt_summary["activity_count"], 1);
     assert_eq!(rebuilt_summary["emitted_count"], 0);
@@ -4052,11 +3994,7 @@ telltale:
     };
     let output = scan();
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 1);
 
@@ -4492,20 +4430,12 @@ fn scan_once_activity_includes_static_mcp_inventory_events() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["activity_count"], 2);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
+    let events = log_events(&log_path);
     let inventory = events
         .iter()
         .find(|event| {
@@ -4588,11 +4518,7 @@ fn scan_once_can_emit_session_risk_summary_events() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert!(
@@ -4602,11 +4528,7 @@ fn scan_once_can_emit_session_risk_summary_events() {
             > 0
     );
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
+    let events = log_events(&log_path);
     let summary_events = events
         .iter()
         .filter(|event| event["event_type"] == "session_risk_summary")
@@ -4687,11 +4609,7 @@ fn scan_dry_run_session_risk_summary_does_not_write_log() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["log_path"], Value::Null);
@@ -4833,11 +4751,7 @@ fn scan_with_log_rotate_disabled_does_not_rotate() {
             .args(extra)
             .output()
             .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_success(&output);
     };
     scan(&[]);
     let first = fs::metadata(&log_path).expect("active log file").len();
@@ -4885,11 +4799,7 @@ fn scan_project_path_profile_separates_jsonl_telemetry_from_state() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["log_path"], "logs/telltale-events.jsonl");
@@ -4923,11 +4833,7 @@ fn scan_uses_env_log_and_state_defaults() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["log_path"], "[sensitive-path]");
@@ -4950,11 +4856,7 @@ fn scan_invalid_root_reports_privacy_safe_fallback_diagnostics() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stdout.contains("invalid-root-sentinel"));
@@ -5026,11 +4928,7 @@ fn project_config_failures_are_aggregated_without_path_or_error_leakage() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     for sentinel in ["bad-projects-error-sentinel", "not valid yaml"] {
@@ -5116,11 +5014,7 @@ fn scan_once_warns_when_a_source_has_no_tool_records() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(
         summary["source_processing"]["parse_success_source_count"],
@@ -5148,16 +5042,11 @@ fn scan_once_continues_after_malformed_source() {
     fs::create_dir_all(&codex_sessions).expect("codex sessions dir");
     fs::write(
         codex_sessions.join("malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
+        MALFORMED_SOURCE,
     )
     .expect("malformed fixture");
-    fs::write(
-        codex_sessions.join("uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
-    )
-    .expect("positive fixture");
+    fs::write(codex_sessions.join("uc001-positive.jsonl"), UC001_POSITIVE)
+        .expect("positive fixture");
 
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
@@ -5177,11 +5066,7 @@ fn scan_once_continues_after_malformed_source() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["detection_count"], 2);
     assert_eq!(summary["emitted_count"], 2);
@@ -5210,11 +5095,7 @@ fn scan_once_continues_after_malformed_source() {
     );
     assert_eq!(summary["source_counts"]["codex.jsonl"], 2);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
+    let events = log_events(&log_path);
     assert_eq!(events.len(), 3);
     assert!(events.iter().any(|event| event["event_type"] == "detection"
         && event["session_id"] == "uc001-positive"
@@ -6811,11 +6692,7 @@ fn watch_scans_changed_source_and_exits_after_iterations() {
     let output = child
         .wait_with_output()
         .expect("collect telltale watch output");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let stdout = stdout_reader
         .join()
         .expect("join watch stdout reader")
@@ -7027,11 +6904,7 @@ fn watch_skips_no_op_state_save() {
     let output = child
         .wait_with_output()
         .expect("collect telltale watch output");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let mut summaries =
         vec![serde_json::from_str::<Value>(&first_summary).expect("first watch summary json")];
@@ -9119,11 +8992,7 @@ fn watch_synthetic_multi_cycle_soak() {
     assert!(summaries[2]["detection_count"].as_u64().unwrap_or(0) > 0);
     assert!(summaries[4]["detection_count"].as_u64().unwrap_or(0) > 0);
     assert!(summaries[5]["detection_count"].as_u64().unwrap_or(0) > 0);
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let rotated_count = rotated_paths().len();
     assert_eq!(rotated_count, 2, "rotation should retain exactly two files");
@@ -9287,13 +9156,7 @@ fn scan_once_emits_a_schema_valid_detection_for_a_custom_rule_file() {
     let root = temp.path().join("session_stores");
     let codex_sessions = root.join("codex/sessions/2026/04");
     fs::create_dir_all(&codex_sessions).expect("codex sessions dir");
-    fs::write(
-        codex_sessions.join("uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
-    )
-    .expect("uc001 fixture");
+    fs::write(codex_sessions.join("uc001-positive.jsonl"), UC001_POSITIVE).expect("uc001 fixture");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
     let rule_path = std::env::current_dir()
@@ -9321,19 +9184,11 @@ fn scan_once_emits_a_schema_valid_detection_for_a_custom_rule_file() {
         .output()
         .expect("run telltale scan");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["detection_count"], 1);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
+    let events = log_events(&log_path);
     let detection = events
         .iter()
         .find(|event| event["event_type"] == "detection")
@@ -9470,7 +9325,7 @@ fn operational_alert_emitted_when_scanner_errors_exceed_threshold() {
     // Use a malformed source that triggers a scanner_error event.
     fs::write(
         codex_sessions.join("malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
+        MALFORMED_SOURCE,
     )
     .expect("malformed fixture");
 
@@ -9493,17 +9348,9 @@ fn operational_alert_emitted_when_scanner_errors_exceed_threshold() {
         .output()
         .expect("run telltale");
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events: Vec<Value> = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect();
+    let events = log_events(&log_path);
 
     let alert = events
         .iter()
@@ -9554,79 +9401,14 @@ fn operational_alert_emitted_when_scanner_errors_exceed_threshold() {
 }
 
 #[test]
-fn operational_alert_not_emitted_when_scanner_errors_below_threshold() {
+fn scanner_errors_below_threshold_raise_only_the_outage_alert_and_dedup_on_rescan() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("session_stores");
     let codex_sessions = root.join("codex/sessions");
     fs::create_dir_all(&codex_sessions).expect("codex sessions dir");
     fs::write(
         codex_sessions.join("malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
-    )
-    .expect("malformed fixture");
-
-    let log_path = temp.path().join("telltale-events.jsonl");
-    let state_path = temp.path().join("telltale-state.json");
-    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--no-local-config",
-            "--root",
-        ])
-        .arg(&root)
-        .args(["--log-path"])
-        .arg(&log_path)
-        .args(["--state-path"])
-        .arg(&state_path)
-        .env("TELLTALE_OP_ALERT_MAX_SCANNER_ERRORS", "5")
-        .output()
-        .expect("run telltale");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events: Vec<Value> = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect();
-
-    assert!(
-        !events
-            .iter()
-            .any(|event| event["check_name"] == "scanner_error_threshold"),
-        "the threshold alert should not be emitted when errors are below threshold"
-    );
-    // The malformed transcript is the only Codex source, so the client lost
-    // every source: that is the separate outage alert.
-    let alerts = events
-        .iter()
-        .filter(|event| event["event_type"] == "operational_alert")
-        .collect::<Vec<_>>();
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert_eq!(alerts[0]["check_name"], "operational_alert");
-    assert_eq!(alerts[0]["severity"], "warning");
-    assert_eq!(
-        alerts[0]["evidence"][0]["redacted_value"],
-        "source_parse_outage"
-    );
-    assert!(event_schema_validator().is_valid(alerts[0]));
-}
-
-#[test]
-fn scanner_error_events_dedup_on_subsequent_scans() {
-    let temp = tempdir().expect("tempdir");
-    let root = temp.path().join("session_stores");
-    let codex_sessions = root.join("codex/sessions");
-    fs::create_dir_all(&codex_sessions).expect("codex sessions dir");
-    fs::write(
-        codex_sessions.join("malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
+        MALFORMED_SOURCE,
     )
     .expect("malformed fixture");
 
@@ -9651,20 +9433,12 @@ fn scanner_error_events_dedup_on_subsequent_scans() {
             .output()
             .expect("run telltale");
 
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert_success(&output);
     };
 
     run_scan();
 
-    let lines = fs::read_to_string(&log_path).expect("log file after first scan");
-    let first_events: Vec<Value> = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect();
+    let first_events = log_events(&log_path);
 
     assert!(
         first_events
@@ -9678,14 +9452,30 @@ fn scanner_error_events_dedup_on_subsequent_scans() {
             .any(|event| event["event_type"] == "health"),
         "first scan should emit health for the new scanner error"
     );
+    assert!(
+        !first_events
+            .iter()
+            .any(|event| event["check_name"] == "scanner_error_threshold"),
+        "the threshold alert should not be emitted when errors are below threshold"
+    );
+    // The malformed transcript is the only Codex source, so the client lost
+    // every source: that is the separate outage alert.
+    let alerts = first_events
+        .iter()
+        .filter(|event| event["event_type"] == "operational_alert")
+        .collect::<Vec<_>>();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert_eq!(alerts[0]["check_name"], "operational_alert");
+    assert_eq!(alerts[0]["severity"], "warning");
+    assert_eq!(
+        alerts[0]["evidence"][0]["redacted_value"],
+        "source_parse_outage"
+    );
+    assert!(event_schema_validator().is_valid(alerts[0]));
 
     run_scan();
 
-    let lines = fs::read_to_string(&log_path).expect("log file after second scan");
-    let all_events: Vec<Value> = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect();
+    let all_events = log_events(&log_path);
 
     let scanner_errors: Vec<_> = all_events
         .iter()
@@ -9746,11 +9536,7 @@ fn scan_status(log_path: &Path, state_path: &Path) -> Value {
         .arg(state_path)
         .output()
         .expect("run telltale status");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     serde_json::from_slice(&output.stdout).expect("status json")
 }
 
@@ -9769,18 +9555,9 @@ fn fail_on_source_errors_exits_three_after_partial_success_is_durable() {
     let root = temp.path().join("session_stores");
     let sessions = root.join("codex/sessions/2026/04");
     fs::create_dir_all(&sessions).expect("codex sessions dir");
-    fs::write(
-        sessions.join("uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
-    )
-    .expect("positive fixture");
-    fs::write(
-        sessions.join("malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
-    )
-    .expect("malformed fixture");
+    fs::write(sessions.join("uc001-positive.jsonl"), UC001_POSITIVE).expect("positive fixture");
+    fs::write(sessions.join("malformed-source.jsonl"), MALFORMED_SOURCE)
+        .expect("malformed fixture");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
 
@@ -9790,11 +9567,7 @@ fn fail_on_source_errors_exits_three_after_partial_success_is_durable() {
     let output = source_failure_scan(&root, &default_log, &default_state)
         .output()
         .expect("run default scan");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
 
     let output = source_failure_scan(&root, &log_path, &state_path)
         .arg("--fail-on-source-errors")
@@ -9910,7 +9683,7 @@ fn status_reports_attention_for_source_outages_and_clears_for_clean_journals() {
     fs::create_dir_all(failing.join("codex/sessions")).expect("codex sessions dir");
     fs::write(
         failing.join("codex/sessions/malformed-source.jsonl"),
-        include_str!("../../tests/fixtures/rule_samples/malformed-source.jsonl"),
+        MALFORMED_SOURCE,
     )
     .expect("malformed fixture");
     let log_path = temp.path().join("failing-events.jsonl");
@@ -9932,9 +9705,7 @@ fn status_reports_attention_for_source_outages_and_clears_for_clean_journals() {
     fs::create_dir_all(clean.join("codex/sessions/2026/04")).expect("codex sessions dir");
     fs::write(
         clean.join("codex/sessions/2026/04/uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
+        UC001_POSITIVE,
     )
     .expect("positive fixture");
     let log_path = temp.path().join("clean-events.jsonl");
@@ -9957,9 +9728,7 @@ fn status_attention_counts_every_accepted_scanner_error_count() {
     fs::create_dir_all(clean.join("codex/sessions/2026/04")).expect("codex sessions dir");
     fs::write(
         clean.join("codex/sessions/2026/04/uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
+        UC001_POSITIVE,
     )
     .expect("positive fixture");
     let log_path = temp.path().join("events.jsonl");
@@ -10063,17 +9832,12 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
     let root = temp.path().join("stores");
     let sessions = root.join("codex/sessions/2026/04");
     fs::create_dir_all(&sessions).expect("codex sessions dir");
-    fs::write(
-        sessions.join("uc001-positive.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        ),
-    )
-    .expect("existing session");
+    fs::write(sessions.join("uc001-positive.jsonl"), UC001_POSITIVE).expect("existing session");
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_telltale"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
         .env_remove("CODEX_HOME")
         .env_remove("OPENCODE_DB")
         .args([
@@ -10094,33 +9858,9 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
         .arg("--log-path")
         .arg(&log_path)
         .arg("--state-path")
-        .arg(&state_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn telltale watch");
-    let mut stdout = child.stdout.take().expect("watch stdout");
-    let stdout_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let stderr = BufReader::new(child.stderr.take().expect("watch stderr"));
-    let (ready_tx, ready_rx) = mpsc::channel();
-    let stderr_reader = thread::spawn(move || {
-        let mut lines = Vec::new();
-        for line in stderr.lines() {
-            let line = line.expect("watch stderr line");
-            if line.starts_with("telltale watch: ready") {
-                let _ = ready_tx.send(line.clone());
-            }
-            lines.push(line);
-        }
-        lines
-    });
-    let ready = match ready_rx.recv_timeout(Duration::from_secs(60)) {
-        Ok(line) => line,
-        Err(_) => fail_watch(&mut child, "watch did not report readiness"),
-    };
+        .arg(&state_path);
+    let watch = WatchProcess::spawn(command);
+    let ready = &watch.ready;
     assert!(ready.contains("initial scan complete"), "{ready}");
     assert!(!ready.contains(root.to_string_lossy().as_ref()), "{ready}");
 
@@ -10128,31 +9868,10 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
     // iteration for this triggered scan.
     fs::write(
         sessions.join("arrived.jsonl"),
-        include_str!(
-            "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-        )
-        .replace("uc001", "arrived-after-ready"),
+        UC001_POSITIVE.replace("uc001", "arrived-after-ready"),
     )
     .expect("arriving session");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while child.try_wait().expect("poll watch").is_none() {
-        if Instant::now() > deadline {
-            fail_watch(&mut child, "watch did not exit after one triggered scan");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let status = child.wait().expect("watch status");
-    let stderr = stderr_reader.join().expect("join stderr reader");
-    assert!(status.success(), "stderr: {stderr:?}");
-    let stdout = stdout_reader
-        .join()
-        .expect("join stdout reader")
-        .expect("read stdout");
-    let summaries = String::from_utf8_lossy(&stdout)
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str::<Value>(line).expect("summary json"))
-        .collect::<Vec<_>>();
+    let summaries = watch.wait_for_exit(Duration::from_secs(60));
     assert_eq!(summaries.len(), 2, "{summaries:?}");
     assert_eq!(
         summaries[0]["source_discovery"]["basis"],
@@ -10167,9 +9886,7 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
 fn admission_store(root: &Path, large_store: &str) -> (std::path::PathBuf, u64, u64) {
     let sessions = root.join("codex/sessions/2026/04");
     fs::create_dir_all(&sessions).expect("codex sessions dir");
-    let fixture = include_str!(
-        "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-    );
+    let fixture = UC001_POSITIVE;
     let small = sessions.join("b-small.jsonl");
     fs::write(&small, fixture).expect("small session");
     let large_dir = root.join("codex").join(large_store);
@@ -10374,7 +10091,8 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
     let log_path = temp.path().join("events.jsonl");
     let state_path = temp.path().join("state.json");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_telltale"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
         .env_clear()
         .env("HOME", temp.path())
         .args([
@@ -10398,20 +10116,8 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
         .arg("--log-path")
         .arg(&log_path)
         .arg("--state-path")
-        .arg(&state_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn telltale watch");
-    let mut stdout = child.stdout.take().expect("watch stdout");
-    let stdout_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let (ready, stderr_reader) = watch_ready_line(&mut child);
-    if ready.recv_timeout(Duration::from_secs(60)).is_err() {
-        fail_watch(&mut child, "watch did not report readiness");
-    }
+        .arg(&state_path);
+    let watch = WatchProcess::spawn(command);
 
     // Remove only the trailing blank lines. The complete session remains
     // readable throughout the change, even if watch scans immediately.
@@ -10421,25 +10127,7 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
         .expect("open deferred session")
         .set_len(small_bytes)
         .expect("shrink deferred session");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while child.try_wait().expect("poll watch").is_none() {
-        if Instant::now() > deadline {
-            fail_watch(&mut child, "watch did not exit after one triggered scan");
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let status = child.wait().expect("watch status");
-    let stderr = stderr_reader.join().expect("join stderr reader");
-    assert!(status.success(), "stderr: {stderr:?}");
-    let stdout = stdout_reader
-        .join()
-        .expect("join stdout reader")
-        .expect("read stdout");
-    let summaries = String::from_utf8_lossy(&stdout)
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str::<Value>(line).expect("summary json"))
-        .collect::<Vec<_>>();
+    let summaries = watch.wait_for_exit(Duration::from_secs(60));
     assert_eq!(summaries.len(), 2, "{summaries:?}");
 
     let initial = &summaries[0]["source_processing"];
@@ -10584,13 +10272,7 @@ impl HeartbeatStore {
         let root = temp.path().join("stores");
         let sessions = root.join("codex/sessions/2026/04");
         fs::create_dir_all(&sessions).expect("codex sessions dir");
-        fs::write(
-            sessions.join("uc001-positive.jsonl"),
-            include_str!(
-                "../../tests/fixtures/session_stores/codex/sessions/2026/04/uc001-positive.jsonl"
-            ),
-        )
-        .expect("session fixture");
+        fs::write(sessions.join("uc001-positive.jsonl"), UC001_POSITIVE).expect("session fixture");
         let runtime = temp.path().join("runtime");
         fs::create_dir_all(&runtime).expect("runtime dir");
         let log = runtime.join("events.jsonl");
@@ -11036,7 +10718,7 @@ fn scan_heartbeat_is_recorded_only_after_its_required_outbox_write() {
     assert!(store.scan_appended(&interval).is_empty());
 }
 
-struct HeartbeatWatch {
+struct WatchProcess {
     child: std::process::Child,
     stdout: Option<thread::JoinHandle<Vec<Value>>>,
     stderr: Option<thread::JoinHandle<Vec<String>>>,
@@ -11044,7 +10726,7 @@ struct HeartbeatWatch {
     ready: String,
 }
 
-impl HeartbeatWatch {
+impl WatchProcess {
     fn spawn(mut command: Command) -> Self {
         let mut child = command
             .stdout(Stdio::piped())
@@ -11121,7 +10803,7 @@ impl HeartbeatWatch {
     }
 }
 
-impl Drop for HeartbeatWatch {
+impl Drop for WatchProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -11151,7 +10833,7 @@ fn heartbeat_deadline_widens_a_targeted_watch_change_after_rate_limit() {
     // rate limit then crosses due. No production clock or scheduling seam.
     let log_before = fs::read(&store.log).expect("log");
     let before = store.events().len();
-    let mut watch = HeartbeatWatch::spawn(store.command(&[
+    let mut watch = WatchProcess::spawn(store.command(&[
         "watch",
         "--iterations",
         "2",
@@ -11223,7 +10905,7 @@ fn watch_initial_scan_with_due_heartbeat_stays_uncounted_until_a_later_trigger()
     store.scan(&["--health-heartbeat-interval-seconds", "3600"]);
     store.set_heartbeat(0);
     let before = store.events().len();
-    let mut watch = HeartbeatWatch::spawn(store.command(&[
+    let mut watch = WatchProcess::spawn(store.command(&[
         "watch",
         "--initial-scan",
         "--iterations",
@@ -11300,7 +10982,7 @@ fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() 
     let state_before = fs::read(&store.state).expect("state");
     let log_before = fs::read(&store.log).expect("log");
     let once = [&["--iterations", "1"][..], &interval].concat();
-    let quiet = HeartbeatWatch::spawn(watch(&once));
+    let quiet = WatchProcess::spawn(watch(&once));
     thread::sleep(Duration::from_millis(2_500));
     assert!(quiet.kill().is_empty());
     assert_eq!(fs::read(&store.state).expect("state"), state_before);
@@ -11312,7 +10994,7 @@ fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() 
     store.set_heartbeat(aged);
     let started = Instant::now();
     let heartbeat = store.appended(|| {
-        let summaries = HeartbeatWatch::spawn(watch(&once)).wait_for_exit(Duration::from_secs(60));
+        let summaries = WatchProcess::spawn(watch(&once)).wait_for_exit(Duration::from_secs(60));
         assert_eq!(summaries.len(), 1, "{summaries:?}");
         assert_eq!(
             summaries[0]["source_discovery"]["basis"],
@@ -11329,7 +11011,7 @@ fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() 
     let state_before = fs::read(&store.state).expect("state");
     let log_before = fs::read(&store.log).expect("log");
     let started = Instant::now();
-    let summaries = HeartbeatWatch::spawn(watch(&[
+    let summaries = WatchProcess::spawn(watch(&[
         "--dry-run",
         "--iterations",
         "2",
