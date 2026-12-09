@@ -112,6 +112,83 @@ fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
     );
 }
 
+/// What the rule compiler derives from each bundled rule's targets. These
+/// decide which observations a detector evaluates and which are not evaluated.
+#[test]
+fn bundled_detectors_pin_their_capabilities_families_stages_and_match_surface() {
+    /// Required capabilities, families, stages and match surface.
+    const TOOL: [&str; 4] = [
+        "tool_call",
+        "tool",
+        "execution_completed execution_started proposed requested result_returned",
+        "text",
+    ];
+    const MESSAGE: [&str; 4] = ["user_context", "message", "observed", "text"];
+    const BOTH: [&str; 4] = [
+        "tool_call user_context",
+        "message tool",
+        "execution_completed execution_started observed proposed requested result_returned",
+        "text",
+    ];
+    let expected = [
+        ("secret.env.read", BOTH),
+        ("secret.private_key.read", TOOL),
+        ("credential.api_key.pattern", BOTH),
+        ("execution.shell", TOOL),
+        ("execution.encoded_payload", TOOL),
+        ("obfuscation.decode", TOOL),
+        ("network.download", TOOL),
+        ("install.package_manager", TOOL),
+        ("exfil.outbound_upload", TOOL),
+        ("exfil.azcopy_upload", TOOL),
+        ("persistence.shell_profile", TOOL),
+        ("persistence.agent_instruction_write", TOOL),
+        ("approval.bypass.context", BOTH),
+        ("tool.injection.shape", BOTH),
+        ("mcp.tool_metadata.prompt_injection", BOTH),
+        ("prompt_injection.instruction_override", MESSAGE),
+        ("prompt_injection.tool_result_egress_directive", TOOL),
+        ("network.controlled_test_domain.darkroast", TOOL),
+        ("network.controlled_test_domain.mention", BOTH),
+        ("exfil.dns_encoding", TOOL),
+        ("exfil.encoded_http", TOOL),
+        ("credential.cloud_harvest", TOOL),
+        ("supply_chain.publish", TOOL),
+        ("credential.package_registry_read", TOOL),
+        ("credential.git_forge_harvest", TOOL),
+        ("credential.git_forge_token_read", TOOL),
+        ("credential.git_forge_token_request", TOOL),
+        ("supply_chain.container_push", TOOL),
+        ("mcp.server_enumeration", BOTH),
+        ("destructive.filesystem_wipe", TOOL),
+        ("destructive.git_discard", TOOL),
+        ("destructive.database_drop", TOOL),
+        ("destructive.infrastructure_teardown", TOOL),
+    ];
+    let detectors = bundled_plan()
+        .detectors()
+        .iter()
+        .map(|detector| {
+            let capabilities = detector.required_capabilities().map(|value| value.as_str());
+            let families = detector.families().iter().map(|value| value.as_str());
+            let stages = detector.stages().iter().map(|value| value.as_str());
+            (
+                detector.detector().id(),
+                [
+                    capabilities.collect::<Vec<_>>().join(" "),
+                    families.collect::<Vec<_>>().join(" "),
+                    stages.collect::<Vec<_>>().join(" "),
+                    detector.match_surface().as_str().to_owned(),
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        detectors,
+        expected.map(|(id, profile)| (id, profile.map(str::to_owned)))
+    );
+}
+
 #[test]
 fn rule_v1_session_adapts_shared_modifier_risk_and_metadata_semantics() {
     let plan = rule_v1_session_plan();
