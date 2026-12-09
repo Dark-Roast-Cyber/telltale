@@ -5,6 +5,31 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+/// Installs an executable stand-in through a child process, so this process
+/// never holds a writable descriptor for it. A child forked by another test
+/// thread would inherit such a descriptor and keep it until its own exec, and
+/// running the stand-in in that window fails with `ETXTBSY`.
+#[cfg(unix)]
+fn write_executable(path: &Path, body: &str) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start executable writer");
+    writer
+        .stdin
+        .take()
+        .expect("executable writer stdin")
+        .write_all(body.as_bytes())
+        .expect("send executable body");
+    assert!(
+        writer.wait().expect("wait for executable writer").success(),
+        "install {}",
+        path.display()
+    );
+}
+
 const HOST_ONLY_REPO_PATHS: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
@@ -2334,8 +2359,10 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
     let scope = |event: &str, draft: &str, changed: Option<&str>| {
         let temp = tempdir().unwrap();
         let git = temp.path().join("git");
-        fs::write(&git, "#!/bin/sh\nset -eu\n[ -z \"${GIT_FAIL-}\" ] || exit 128\n[ \"$*\" = 'diff --name-only HEAD^1 HEAD' ] || exit 97\nprintf '%s' \"$CHANGED\"\n").unwrap();
-        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(
+            &git,
+            "#!/bin/sh\nset -eu\n[ -z \"${GIT_FAIL-}\" ] || exit 128\n[ \"$*\" = 'diff --name-only HEAD^1 HEAD' ] || exit 97\nprintf '%s' \"$CHANGED\"\n",
+        );
         let output_file = temp.path().join("github-output");
         let mut command = Command::new("/bin/bash");
         command
@@ -2758,11 +2785,11 @@ fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
         for (install, probe) in [(0, 0), (17, 0), (0, 19)] {
             let temp = tempdir().unwrap();
             let python = temp.path().join("python3");
-            fs::write(&python, "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$CALLS\"\ncase \"$1:$2\" in\n-m:venv) exit 0;;\n-m:pip) exit \"$INSTALL_EXIT\";;\nscripts/validate-event-jsonl:--help) exit \"$PROBE_EXIT\";;\n*) exit 93;;\nesac\n").unwrap();
-            fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+            let stand_in = "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$CALLS\"\ncase \"$1:$2\" in\n-m:venv) exit 0;;\n-m:pip) exit \"$INSTALL_EXIT\";;\nscripts/validate-event-jsonl:--help) exit \"$PROBE_EXIT\";;\n*) exit 93;;\nesac\n";
+            write_executable(&python, stand_in);
             let bin = temp.path().join("telltale-schema-venv/bin");
             fs::create_dir_all(&bin).unwrap();
-            fs::copy(&python, bin.join("python")).unwrap();
+            write_executable(&bin.join("python"), stand_in);
             let calls = temp.path().join("calls.txt");
             let after = temp.path().join("after-setup");
             let output = Command::new("/bin/bash")
@@ -2905,12 +2932,10 @@ fn release_native_validator_bootstrap_includes_format_dependency() {
 fn ci_validator_bootstrap_local_gate_uses_uv_before_execution() {
     let temp = tempdir().unwrap();
     let uv = temp.path().join("uv");
-    fs::write(
+    write_executable(
         &uv,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CALLS\"\nexit 17\n",
-    )
-    .unwrap();
-    fs::set_permissions(uv, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let calls = temp.path().join("calls.txt");
     // The fake uv never starts scripts/ci-local (and never installs anything).
     let output = Command::new("make")
@@ -3227,8 +3252,10 @@ fn assert_manifest_failure_propagates(script: &str) {
     for exit_code in [0, 17] {
         let temp = tempdir().expect("manifest invocation fixture");
         let fake_make = temp.path().join("make");
-        fs::write(&fake_make, "#!/bin/sh\nset -eu\nprintf '%s\\n' \"${REQUIRE_SBOM-unset}\" \"$@\" > \"$FAKE_MANIFEST_CALL\"\nexit \"$FAKE_MANIFEST_EXIT\"\n").unwrap();
-        fs::set_permissions(&fake_make, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(
+            &fake_make,
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"${REQUIRE_SBOM-unset}\" \"$@\" > \"$FAKE_MANIFEST_CALL\"\nexit \"$FAKE_MANIFEST_EXIT\"\n",
+        );
         let call = temp.path().join("call.txt");
         let after = temp.path().join("after-gate");
         let output = Command::new("/bin/bash")
@@ -3460,7 +3487,7 @@ fn release_gh_command(root: &Path, response: &str, exit_code: i32) -> Command {
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     let gh = bin.join("gh");
-    fs::write(
+    write_executable(
         &gh,
         r#"#!/bin/sh
 set -eu
@@ -3471,9 +3498,7 @@ esac
 cat "$FAKE_GH_RESPONSE"
 exit "$FAKE_GH_EXIT"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(gh, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(root.join("gh-response.txt"), response).unwrap();
     let mut command = Command::new("bash");
     command

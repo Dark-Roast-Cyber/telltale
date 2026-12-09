@@ -1,11 +1,35 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use tempfile::tempdir;
+
+/// Installs an executable through a child process, so this process never holds
+/// a writable descriptor for it. A child forked by another test thread would
+/// inherit such a descriptor and keep it until its own exec, and running the
+/// file in that window fails with `ETXTBSY`.
+fn write_executable(path: &Path, contents: &[u8]) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start executable writer");
+    writer
+        .stdin
+        .take()
+        .expect("executable writer stdin")
+        .write_all(contents)
+        .expect("send executable contents");
+    assert!(
+        writer.wait().expect("wait for executable writer").success(),
+        "install {}",
+        path.display()
+    );
+}
 
 const FIXTURE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -361,10 +385,12 @@ fn run_package_verifier_with_temp_layout(
     let metadata_path = fixture.path().join("metadata.json");
     fs::write(&metadata_path, metadata.stdout).expect("metadata fixture");
     let cargo = fixture.path().join("cargo");
-    fs::write(&cargo, FAKE_CARGO.replace("@@VERSION@@", FIXTURE_VERSION))
-        .expect("fake cargo script");
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
-        .expect("make fake cargo executable");
+    write_executable(
+        &cargo,
+        FAKE_CARGO
+            .replace("@@VERSION@@", FIXTURE_VERSION)
+            .as_bytes(),
+    );
 
     let assignment_record = fixture.path().join("assignment-root.txt");
     let target_record = fixture.path().join("cargo-targets.txt");

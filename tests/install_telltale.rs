@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,12 +23,40 @@ const CANONICAL_ARCHIVE_MEMBERS: [&str; 9] = [
     "config/examples/elastic-telltale-role.json",
 ];
 
+/// Installs an executable through a child process, so this process never holds
+/// a writable descriptor for it. A child forked by another test thread would
+/// inherit such a descriptor and keep it until its own exec, and running the
+/// file in that window fails with `ETXTBSY`.
+fn write_executable_mode(path: &Path, contents: &[u8], mode: u32) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod \"$2\" \"$1\"", "sh"])
+        .arg(path)
+        .arg(format!("{mode:o}"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start executable writer");
+    writer
+        .stdin
+        .take()
+        .expect("executable writer stdin")
+        .write_all(contents)
+        .expect("send executable contents");
+    assert!(
+        writer.wait().expect("wait for executable writer").success(),
+        "install {}",
+        path.display()
+    );
+}
+
 fn executable(path: &Path, contents: &str) {
-    fs::write(path, contents).expect("write executable");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make executable");
+    write_executable_mode(path, contents.as_bytes(), 0o755);
 }
 
 fn regular_file(path: &Path, contents: &[u8], mode: u32) {
+    if mode & 0o111 != 0 {
+        write_executable_mode(path, contents, mode);
+        return;
+    }
     fs::write(path, contents).expect("write regular file");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set file mode");
 }
@@ -3611,7 +3640,7 @@ fn interrupted_binary_replacement_restores_old_before_later_failure() {
     telltale_binary(&stage.join("telltale.new"), "0.5.0", false);
     let old_bytes = fs::read(stage.join("telltale.old")).unwrap();
     let new_bytes = fs::read(stage.join("telltale.new")).unwrap();
-    fs::copy(stage.join("telltale.new"), install.join("telltale")).unwrap();
+    regular_file(&install.join("telltale"), &new_bytes, 0o755);
 
     let name = format!("telltale-v0.5.0-{}.tar.gz", target());
     let selected = archive(temp.path(), &name, "0.5.0", None);
@@ -3835,8 +3864,7 @@ fn committed_recovery_keeps_new_install_and_cleans_staging() {
     telltale_binary(&stage.join("telltale.old"), "0.4.0", false);
     telltale_binary(&stage.join("telltale.new"), "0.5.0", false);
     let new_bytes = fs::read(stage.join("telltale.new")).unwrap();
-    fs::write(install.join("telltale"), &new_bytes).unwrap();
-    fs::set_permissions(install.join("telltale"), fs::Permissions::from_mode(0o755)).unwrap();
+    regular_file(&install.join("telltale"), &new_bytes, 0o755);
     regular_file(
         &journal_dir.join("installer-transaction.json"),
         br#"{
