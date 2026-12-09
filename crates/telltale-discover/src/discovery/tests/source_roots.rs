@@ -416,3 +416,66 @@ fn explicit_root_ignores_claude_config_dir() {
         vec![temp.path().join(".claude/projects")]
     );
 }
+
+#[test]
+fn excluded_suffix_files_are_not_sources_in_either_walk() {
+    let temp = tempdir().expect("tempdir");
+    let home = temp.path().join("home");
+    let sessions = home.join(".openclaw/agents/main/sessions");
+    fs::create_dir_all(sessions.join("cold")).expect("sessions dir");
+    for name in [
+        "session-a.jsonl",
+        "session-b.jsonl.deleted.2026-10-13T00-00-00.000Z",
+        "session-c.jsonl.deleted.2026-10-13T00-00-00.000Z.zst",
+        "session-d.jsonl.reset.2026-10-13T00-00-00.000Z.zst",
+        "session-e.jsonl.reset.2026-10-13T00-00-00.000Z.0123456789abcdef0123456789abcdef.zst",
+        "cold/session-f.jsonl.zst",
+        "session-g.zst.jsonl",
+    ] {
+        fs::write(sessions.join(name), b"{}\n").expect("session file");
+    }
+    let expected = [
+        "session-a.jsonl",
+        "session-b.jsonl.deleted.2026-10-13T00-00-00.000Z",
+        "session-g.zst.jsonl",
+    ];
+    let names = |sources: Vec<telltale_schema::source::Source>| {
+        let mut names: Vec<_> = sources
+            .iter()
+            .map(|source| {
+                source
+                    .path
+                    .strip_prefix(&sessions)
+                    .expect("under sessions")
+                    .to_str()
+                    .expect("utf-8 name")
+                    .to_owned()
+            })
+            .collect();
+        names.sort_unstable();
+        names
+    };
+
+    let (client, source_def) = lookup_source("openclaw.agents");
+    let context = RootResolutionContext {
+        home: home.clone(),
+        replaced_roots: Vec::new(),
+        data_home: None,
+    };
+    assert_eq!(
+        names(discover_source_from_context(&context, client, source_def)),
+        expected
+    );
+    assert_eq!(
+        names(
+            crate::discovery::discover_sources_bounded(
+                &home,
+                ClientId::OpenClaw,
+                1024,
+                supported_clients()
+            )
+            .expect("bounded discovery")
+        ),
+        expected
+    );
+}

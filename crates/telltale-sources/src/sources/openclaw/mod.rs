@@ -27,7 +27,14 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         root: PathRoot::Home,
         relative_path: ".openclaw/agents",
         fixture_relative_path: "openclaw/agents",
-        pattern: SourcePattern::FileNameContains(".jsonl"),
+        // `<sessionId>.jsonl.<reason>.<timestamp>[.<generation>].zst` archives
+        // and `cold/*.jsonl.zst` hold agent-store rows, not this source's
+        // records (src/config/sessions/archive-compression.ts#L22-L34 and
+        // session-accessor.sqlite-archive-artifact.ts#L31-L72 at b8952d47).
+        pattern: SourcePattern::FileNameContainsExcept {
+            contains: ".jsonl",
+            excluded_suffix: ".zst",
+        },
         recursive: true,
         project_relative_path: None,
         relocations: RELOCATIONS,
