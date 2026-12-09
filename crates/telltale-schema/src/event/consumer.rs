@@ -758,24 +758,13 @@ fn classify_schema_failure(object: &serde_json::Map<String, Value>) -> Event3Con
     ) {
         return Event3ConsumerError::new(Event3ErrorCategory::Family, "unknown_event_family");
     }
-    if object
-        .get("event_id")
-        .is_some_and(|value| value.as_str().is_some_and(|id| !is_canonical_event_id(id)))
-        || object.get("timestamp").is_some_and(|value| {
-            value
-                .as_str()
-                .is_some_and(|timestamp| parse_event_timestamp(timestamp).is_none())
-        })
-        || object.get("observed_at").is_some_and(|value| {
-            value
-                .as_str()
-                .is_some_and(|timestamp| parse_event_timestamp(timestamp).is_none())
-        })
-        || object.get("ingested_at").is_some_and(|value| {
-            value
-                .as_str()
-                .is_some_and(|timestamp| parse_event_timestamp(timestamp).is_none())
-        })
+    let string_field = |field: &str| object.get(field).and_then(Value::as_str);
+    if string_field("event_id").is_some_and(|id| !is_canonical_event_id(id))
+        || ["timestamp", "observed_at", "ingested_at"]
+            .iter()
+            .any(|field| {
+                string_field(field).is_some_and(|value| parse_event_timestamp(value).is_none())
+            })
     {
         return Event3ConsumerError::new(Event3ErrorCategory::Identity, "invalid_identity_or_time");
     }
