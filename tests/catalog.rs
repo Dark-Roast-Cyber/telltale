@@ -73,6 +73,10 @@ fn pattern_json(pattern: SourcePattern) -> Value {
         SourcePattern::ExactFile(value) => json!({"exact_file": value}),
         SourcePattern::NestedFile(value) => json!({"nested_file": value}),
         SourcePattern::FileNameContains(value) => json!({"file_name_contains": value}),
+        SourcePattern::FileNameContainsExcept {
+            contains,
+            excluded_suffix,
+        } => json!({"file_name_contains": contains, "excluded_suffix": excluded_suffix}),
         other => panic!("describe source pattern {other:?} in tests/catalog.rs"),
     }
 }

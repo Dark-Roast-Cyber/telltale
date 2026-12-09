@@ -30,7 +30,7 @@ fn project(relative: &str) -> Vec<telltale_schema::observation::CanonicalObserva
     .observations
 }
 
-fn project_lines(lines: &[&str]) -> super::ClaudeProjection {
+fn project_lines(lines: &[&str]) -> crate::acquisition::RecordProjection {
     let directory = tempdir().unwrap();
     let path = directory.path().join("session.jsonl");
     fs::write(&path, lines.join("\n")).unwrap();
@@ -47,7 +47,10 @@ fn project_lines(lines: &[&str]) -> super::ClaudeProjection {
     .unwrap()
 }
 
-fn project_lines_with(lines: &[&str], options: &ClaudeCanonicalOptions) -> super::ClaudeProjection {
+fn project_lines_with(
+    lines: &[&str],
+    options: &ClaudeCanonicalOptions,
+) -> crate::acquisition::RecordProjection {
     let directory = tempdir().unwrap();
     let path = directory.path().join("session.jsonl");
     fs::write(&path, lines.join("\n")).unwrap();

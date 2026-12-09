@@ -6,10 +6,63 @@
 
 ## Unreleased
 
+- Codex `web.search` extension items are no longer quarantined as
+  `unsupported_completed_item`. When the rollout also holds the model's
+  `web.run` call with the same call id earlier in the rollout, the item
+  repeats that call: it is checked and counted but not projected, and the
+  call's own output, when present, is its one linked result. Only records
+  before the item decide, so appending to a rollout never changes the
+  decision. Otherwise, as for a search made from a code-mode script or an
+  item that precedes its call, the item is the only record of the search
+  and maps to one `web_search` tool result with no matching request and no
+  success claim. In both cases a `web.search` item with an unknown action
+  is quarantined as `unknown_discriminator`, and a malformed one fails the
+  source. In `Pipeline::read_session_records`, a projected item adds one
+  tool-result record, so later ordinals in that rollout are one higher.
+  Existing record keys do not change.
 - `telltale config validate` no longer warns about `insecure_skip_verify` on
   an `outputs.d` sink with `enabled: false`, which never connects. Enabled
   sinks warn as before. The `allow_insecure_http` and inline-secret warnings
   are unchanged.
+- Rules: three experimental, zero-point hunt rules mark Git forge credential
+  access on the timeline ([#372](https://github.com/Dark-Roast-Cyber/telltale/issues/372)).
+  `credential.git_forge_harvest` matches a read, copy, encoding or send of a
+  Git or GitHub/GitLab CLI credential store (`~/.git-credentials`,
+  `~/.config/git/credentials`, a checkout's `git-credentials-<uuid>.config`,
+  the `gh` `hosts.yml` or the `glab` `config.yml`).
+  `credential.git_forge_token_read` matches a token display that names no
+  store: the persisted checkout authorization header, a credential helper
+  `fill` or `get`, or `gh`/`glab auth status --show-token`.
+  `credential.git_forge_token_request` marks `gh auth token`,
+  `glab config get token` and GitHub Actions OIDC or runtime token
+  variables. A match alone adds no score and hooks do not ask; the first
+  two supply the credential step of `chain.harvest_then_exfil` and
+  `chain.credential_then_publish`.
+- Rules: `exfil.azcopy_upload`, an experimental, informational, zero-point
+  hunt rule, marks AzCopy uploads on the timeline
+  ([#363](https://github.com/Dark-Roast-Cyber/telltale/issues/363)). It
+  matches an AzCopy `copy` or `sync`, under any alias, whose source is a
+  local path or standard input; downloads, service-to-service copies, help
+  output and text that only names the command do not match. A match alone
+  adds no score and hooks do not ask; it supplies the exfiltration step of
+  `chain.harvest_then_exfil` and `chain.secret_then_network`.
+- `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
+  beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
+  and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
+  failure for each one. Their content is still not read; `openclaw.sqlite`
+  reads those rows while the session is in the agent store. The source
+  catalog records the exclusion as `excluded_suffix`, and
+  `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
+- **NOTE: breaking change in a patch release.** The bundled default rules now
+  live only in the binary. `config/rules/tool-call-regex.yaml` is removed from
+  the repository and from the `telltale-cli` crate package (release archives
+  never included it). Detection is unchanged. If you pass it with `--rules`,
+  drop the flag, since the same rules are built in. If you combine it with
+  `--no-default-rules`, write a copy with `telltale rules export-default
+  --output <file>` and pass that file instead, or the command loads no rules.
+  To inspect or fork the defaults, run `telltale rules export-default`.
+  Changes like this normally wait for a minor release; 0.8.0 is recent enough
+  that this one ships in 0.8.x.
 
 ## 0.8.3 — published stable (2026-12-09)
 

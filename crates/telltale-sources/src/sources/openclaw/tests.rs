@@ -206,3 +206,23 @@ fn native_record_id_is_used_only_for_message_envelopes() {
         "call-native-id"
     );
 }
+
+#[test]
+fn plain_named_archive_with_compressed_bytes_is_a_source_read_failure() {
+    let temp = tempdir().expect("tempdir");
+    let path = temp
+        .path()
+        .join("session-a.jsonl.deleted.2026-10-13T00-00-00.000Z");
+    // A zstd frame header and one raw block: not JSONL.
+    fs::write(&path, b"\x28\xb5\x2f\xfd\x20\x02\x11\x00\x00\x7b\x7d").expect("archive");
+    let code = crate::acquisition::acquire_source(
+        &OPENCLAW.source(path),
+        crate::acquisition::AcquisitionOptions::new(
+            telltale_schema::observation::ObservedAt::new("2026-10-13T00:00:00Z")
+                .expect("observed time"),
+        ),
+    )
+    .map(|batch| batch.observations.len())
+    .map_err(|error| error.code());
+    assert_eq!(code, Err("source_read"));
+}

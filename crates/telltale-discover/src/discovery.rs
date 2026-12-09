@@ -228,6 +228,13 @@ fn bounded_node(
                     .file_name()
                     .and_then(|v| v.to_str())
                     .is_some_and(|v| v.contains(needle)),
+                SourcePattern::FileNameContainsExcept {
+                    contains,
+                    excluded_suffix,
+                } => path
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.contains(contains) && !v.ends_with(excluded_suffix)),
             }
         };
         if matched {
@@ -1405,6 +1412,18 @@ fn discover_matching_paths(
         }
         SourcePattern::FileNameContains(needle) => {
             files_with_name_containing(root, needle, recursive, context, mode)
+        }
+        SourcePattern::FileNameContainsExcept {
+            contains,
+            excluded_suffix,
+        } => {
+            let mut paths = files_with_name_containing(root, contains, recursive, context, mode)?;
+            paths.retain(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !name.ends_with(excluded_suffix))
+            });
+            Ok(paths)
         }
     }
 }

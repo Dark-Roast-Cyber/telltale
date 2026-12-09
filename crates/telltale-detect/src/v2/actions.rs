@@ -543,9 +543,17 @@ pub(crate) fn compile(
                 // command stage for the HTTP rules), so each exclusion applies
                 // to its native field whatever the session scope. Recorded
                 // exclusions must keep judging the recorded text, not the
-                // quote-free reading used by their selection.
+                // quote-free reading used by their selection. A rule read by
+                // whole fields has no stage unit, so its exclusion segment
+                // scope still finds the statement each exclusion judges.
+                let stages = reads_command_stages(&rule.id);
                 for matcher in &mut content.matchers {
-                    if matcher.scope != telltale_rules::MatchScope::RecordedExclusion {
+                    let kept = match matcher.scope {
+                        telltale_rules::MatchScope::RecordedExclusion => true,
+                        telltale_rules::MatchScope::ExclusionSegment => !stages,
+                        _ => false,
+                    };
+                    if !kept {
                         matcher.scope = telltale_rules::MatchScope::Field;
                     }
                 }
@@ -1721,9 +1729,9 @@ pub(super) struct SessionReading {
 /// The readings session events of a loaded rule also take, when it is a bundled
 /// rule as shipped that has them: the upload rule takes
 /// [`observation_requests_outbound_transfer`], the download rule
-/// [`observation_fetches_code`], and the registry credential rule
-/// [`reads_registry_credential_field`]. A custom copy is read by its own
-/// patterns alone.
+/// [`observation_fetches_code`], and the registry credential and Git forge
+/// credential store rules [`reads_credential_file_field`]. A custom copy is
+/// read by its own patterns alone.
 pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading {
     let reading = match rule.id.as_str() {
         "exfil.outbound_upload" => SessionReading {
@@ -1734,9 +1742,9 @@ pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading 
             command: Some(observation_fetches_code),
             field: None,
         },
-        "credential.package_registry_read" => SessionReading {
+        "credential.package_registry_read" | "credential.git_forge_harvest" => SessionReading {
             command: None,
-            field: Some(reads_registry_credential_field),
+            field: Some(reads_credential_file_field),
         },
         _ => return SessionReading::default(),
     };
@@ -1750,7 +1758,7 @@ pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading 
 /// The path of a native file-read tool is a read. A shell names the file for
 /// reads and writes alike, which its command field tells apart; the path of
 /// any other tool is not read. The kind is the one the action view reads.
-fn reads_registry_credential_field(target: &str, observation: &CanonicalObservationV2) -> bool {
+fn reads_credential_file_field(target: &str, observation: &CanonicalObservationV2) -> bool {
     target != "file_path"
         || matches!(
             observation.body(),
@@ -1938,6 +1946,14 @@ fn command_extent(view: &ActionView, index: usize) -> Range<usize> {
     }
 }
 
+/// The bundled rules whose native predicate reads one command stage at a time.
+fn reads_command_stages(id: &str) -> bool {
+    matches!(
+        id,
+        "network.download" | "exfil.outbound_upload" | "exfil.encoded_http"
+    )
+}
+
 /// Fields a native predicate selects: a command stage, or a whole field at 0.
 /// A predicate over one command stage, path token or key reference of a
 /// whole field also returns that occurrence, so the hit can be placed there.
@@ -1947,10 +1963,7 @@ fn native_fields<'a>(
     budget: &mut RetentionBudget,
 ) -> Result<Vec<NativeField<'a>>, ProcessingError> {
     let mut selected = Vec::new();
-    if matches!(
-        id,
-        "network.download" | "exfil.outbound_upload" | "exfil.encoded_http"
-    ) {
+    if reads_command_stages(id) {
         for (index, (span, tokens)) in view.stage_spans.iter().zip(&view.commands).enumerate() {
             let stage = &view.text("command")[span.clone()];
             let matches = match id {
@@ -2079,7 +2092,7 @@ fn native_fields<'a>(
             ),
             // The path of a native read tool is a read. A shell names the file
             // for reads and writes alike, which its command field tells apart.
-            "credential.package_registry_read" => whole(
+            "credential.package_registry_read" | "credential.git_forge_harvest" => whole(
                 action(field) && (field != "file_path" || view.kind == Some(ToolKind::FileRead)),
             ),
             "persistence.shell_profile"

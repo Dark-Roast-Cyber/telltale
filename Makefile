@@ -333,14 +333,13 @@ package-manifest:
 			telltale-cli) \
 			for path in $$manifest; do \
 				case "$$path" in \
-					.cargo_vcs_info.json|Cargo.lock|Cargo.toml|Cargo.toml.orig|crates/telltale-cli/README.md|LICENSE|build.rs|benches/benchmarks.rs|src/*|schemas/event.schema.json|schemas/telltale-hooks-status-v1.schema.json|schemas/historical/*|config/rules/tool-call-regex.yaml|tests/fixtures/*) ;; \
+					.cargo_vcs_info.json|Cargo.lock|Cargo.toml|Cargo.toml.orig|crates/telltale-cli/README.md|LICENSE|build.rs|benches/benchmarks.rs|src/*|schemas/event.schema.json|schemas/telltale-hooks-status-v1.schema.json|schemas/historical/*|tests/fixtures/*) ;; \
 					*) echo "$$package includes unexpected path: $$path"; exit 1 ;; \
 				 esac; \
 			done; \
 			case "$$manifest" in *"crates/telltale-cli/README.md"*) ;; *) echo "$$package is missing its package README"; exit 1 ;; esac; \
 			case "$$manifest" in *"src/main.rs"*) ;; *) echo "$$package is missing the telltale binary source"; exit 1 ;; esac; \
-			case "$$manifest" in *"benches/benchmarks.rs"*) ;; *) echo "$$package is missing the declared benchmark source"; exit 1 ;; esac; \
-			case "$$manifest" in *"config/rules/tool-call-regex.yaml"*) ;; *) echo "$$package is missing canonical rules"; exit 1 ;; esac ;; \
+			case "$$manifest" in *"benches/benchmarks.rs"*) ;; *) echo "$$package is missing the declared benchmark source"; exit 1 ;; esac ;; \
 		esac; \
 		done
 

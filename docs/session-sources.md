@@ -78,7 +78,7 @@ than by exact private path or transcript content.
 | Codex | `codex.headless_sessions` | `$CODEX_HOME/headless` or `~/.codex/headless` | `$CODEX_HOME/headless` or `~/.codex/headless` | `%CODEX_HOME%\headless` or `%USERPROFILE%\.codex\headless` | Confirmed root; Windows unvalidated | Same root model as `codex.sessions`. |
 | Claude Code | `claude.projects` | `~/.claude/projects` | `~/.claude/projects` | `%USERPROFILE%\.claude\projects` | Candidate; Windows bounded live validation (desktop Code tab, 2026-10-14) | Claude docs confirm `~/.claude/` as the user root; Telltale resolves project JSONL sessions through the platform-aware home root. When `CLAUDE_CONFIG_DIR` is set in the scanner's environment, `$CLAUDE_CONFIG_DIR/projects` is searched as well; see [relocation variables](#relocation-variables). |
 | Qwen CLI | `qwen.projects` | `~/.qwen/projects` | `~/.qwen/projects` | `%USERPROFILE%\.qwen\projects` | Candidate; Windows unvalidated | Telltale supports this path through the platform-aware home root; upstream and live Windows validation remain incomplete. `$QWEN_RUNTIME_DIR/projects` and `$QWEN_HOME/projects` are searched as well; see [relocation variables](#relocation-variables). |
-| OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only | Older JSONL transcripts (`*.jsonl*`) under this root. Since v2026.8.1 OpenClaw keeps transcripts in `openclaw.sqlite` instead. `$OPENCLAW_STATE_DIR/agents` and `$OPENCLAW_HOME/.openclaw/agents` are searched as well; see [relocation variables](#relocation-variables). |
+| OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only | Older JSONL transcripts (`*.jsonl*`) under this root, except files ending in `.zst`: OpenClaw's compressed deletion, reset and cold-storage archives are [not read](source-validation-matrix.md#openclaw-compatibility-boundary). Since v2026.8.1 OpenClaw keeps transcripts in `openclaw.sqlite` instead. `$OPENCLAW_STATE_DIR/agents` and `$OPENCLAW_HOME/.openclaw/agents` are searched as well; see [relocation variables](#relocation-variables). |
 | OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 cases; bounded live validation on macOS and Windows with v2026.12.1 | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are decoded under the 8 MiB record bound and read like text rows; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
@@ -426,8 +426,46 @@ Codex adapter notes:
   content only when there is no content), `isError` and the terminal status.
   It is the only record of an MCP call a code-mode script makes, and it is
   evaluated as a result, not as a tool request.
-- Completed `Extension` items are not mapped yet and are quarantined by
-  themselves (`unsupported_completed_item`). A
+- A completed `Extension` item of kind `web.search` is what Codex writes for a
+  standalone web search, under the id of the `web.run` call that made it
+  ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
+  same rollout holds:
+  - When the model's own `web.run` function call with that call id appears
+    earlier in the rollout, the item repeats it: the call is the request, and
+    the call's own output, when the rollout holds it, is its result. The item
+    is checked and counted as a native record but not projected, and it is
+    not quarantined. Codex writes the call before the tool runs
+    ([dispatch](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/stream_events_utils.rs#L346-L357)), so the call
+    precedes its item. Only the records before the item decide, using the
+    call's own `call_id` and the item's own `id`; the output does not matter.
+    Appending to a rollout therefore never changes an earlier item's
+    decision, and an item whose call appears only after it stays projected.
+  - Otherwise the item is the only record of the search. This is the case for
+    a search a code-mode script makes: `web.run` is also a nested script tool
+    ([exposure](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82),
+    [meaning](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/tools/src/tool_executor.rs#L51-L56)), the nested call gets
+    its own id ([delegate](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/code_mode/delegate.rs#L323)), and
+    the rollout holds the script call but no `web.run` call. The item maps to
+    one Tool result named `web_search` whose call id is the item id, with no
+    matching request. Its closed action (`search`, `openPage`, `findInPage`
+    or `other`) is the reported arguments, with the same searchable view as a
+    hosted search; a URL in the action is recorded as reported, not as a
+    request Codex is known to have made. Its results are opaque content from
+    the search service: they are kept as a structured result, and their
+    strings, each under its member name, are the searchable result. They are
+    never taken as a command, a URL, a path or a message. The item reports no
+    status and is also written for a failed search
+    ([latest release](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/ext/web-search/src/tool.rs#L171-L212)), so it carries
+    no success or execution claim. When `results` is absent or null the
+    status is `unknown`; an empty `results` array is a result, and no status
+    is reported.
+
+  In both cases the item is checked first: one of another shape fails the
+  source, and one with an unknown action is quarantined by itself
+  (`unknown_discriminator`).
+- Completed `Extension` items of the kinds `clock.sleep` and
+  `image_gen.generation`, and of any other kind, are not mapped and are
+  quarantined by themselves (`unsupported_completed_item`). A
   parent rollout repeats its subagents' completed items under the subagent's
   `thread_id`; those copies are quarantined (`foreign_thread_item`), and the
   subagent's own rollout is the one evaluated.

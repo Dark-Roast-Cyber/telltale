@@ -854,9 +854,11 @@ fn upload_flags_veto_a_download_only_in_their_own_segment() {
     for newline in ["\n", "\r\n"] {
         let document = bundled.replace('\n', newline).replace("\r\n", "\n");
         // The scope is a modifier on each selection and filter of the
-        // download rule (six) and the registry credential rule (four);
-        // without it each rule is field-scoped.
-        assert_eq!(document.matches("|segment:").count(), 10);
+        // download rule (six), the registry credential rule (four), the Git
+        // forge credential store rule (four), the Git forge token read rule
+        // (two) and the Git forge token request rule (two); without it each
+        // rule is field-scoped.
+        assert_eq!(document.matches("|segment:").count(), 18);
         let document = document.replace("|segment:", ":");
         assert!(!document.contains("|segment"));
         let document = document.replace('\n', newline);

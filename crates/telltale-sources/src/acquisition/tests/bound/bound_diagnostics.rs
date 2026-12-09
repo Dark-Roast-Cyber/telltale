@@ -13,39 +13,25 @@ fn adapter_error_mapping_preserves_existing_bound_context_and_codes() {
         ObservationError::from_validation_code(ValidationCode::UnboundedValue),
     ] {
         // Exercise error transport only, without adding legacy format coverage.
-        for mapped in [
-            map_envelope_error(error.into()),
-            map_copilot_error(error.into()),
-        ] {
-            assert_eq!(mapped.code(), error.code());
-            assert_eq!(mapped.to_string(), error.code());
-            assert_eq!(mapped.bound_context(), error.bound_context());
-            assert_eq!(
-                matches!(mapped, AcquisitionError::CanonicalBoundValidation { .. }),
-                error.bound_context().is_some()
-            );
-            assert!(!format!("{mapped:?}").contains("private_key"));
-        }
-    }
-    for mapped in [
-        map_envelope_error(EnvelopeCanonicalError::Mapping {
-            code: "unknown_discriminator",
-            detail: "private-detail",
-        }),
-        map_copilot_error(CopilotCanonicalError::Mapping {
-            code: "unknown_discriminator",
-            detail: "private-detail",
-        }),
-    ] {
+        let mapped = map_canonical_error(error.into());
+        assert_eq!(mapped.code(), error.code());
+        assert_eq!(mapped.to_string(), error.code());
+        assert_eq!(mapped.bound_context(), error.bound_context());
         assert_eq!(
-            mapped,
-            AcquisitionError::CanonicalMapping {
-                code: "unknown_discriminator"
-            }
+            matches!(mapped, AcquisitionError::CanonicalBoundValidation { .. }),
+            error.bound_context().is_some()
         );
-        assert_eq!(mapped.bound_context(), None);
-        assert!(!format!("{mapped:?} {mapped}").contains("private-detail"));
+        assert!(!format!("{mapped:?}").contains("private_key"));
     }
+    let mapped = map_canonical_error(mapping("unknown_discriminator", "private-detail"));
+    assert_eq!(
+        mapped,
+        AcquisitionError::CanonicalMapping {
+            code: "unknown_discriminator"
+        }
+    );
+    assert_eq!(mapped.bound_context(), None);
+    assert!(!format!("{mapped:?} {mapped}").contains("private-detail"));
 }
 
 #[test]

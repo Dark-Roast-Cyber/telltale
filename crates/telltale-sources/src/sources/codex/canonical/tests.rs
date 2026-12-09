@@ -48,7 +48,7 @@ fn project(source: &Source) -> Vec<telltale_schema::observation::CanonicalObserv
 /// One record's own mapping error, before projection quarantines it.
 fn project_one(
     record: &super::super::native::CodexNativeRecord,
-) -> Result<(), super::CodexCanonicalError> {
+) -> Result<(), super::CanonicalError> {
     super::project_record(
         record,
         &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
@@ -95,7 +95,7 @@ fn bound_error_debug_and_display_are_content_free() {
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();
     let error = project_one(&records[0]).unwrap_err();
-    let super::CodexCanonicalError::Observation(observation) = &error else {
+    let super::CanonicalError::Observation(observation) = &error else {
         panic!("expected canonical validation")
     };
     let bound = Some(CanonicalBoundContext {
@@ -108,7 +108,7 @@ fn bound_error_debug_and_display_are_content_free() {
     assert!(projection.observations.is_empty());
     assert_eq!(
         projection.quarantined,
-        vec![super::CodexQuarantinedRecord {
+        vec![crate::acquisition::QuarantinedRecord {
             source_sequence: 0,
             code: "unbounded_value",
             bound,
@@ -187,96 +187,6 @@ fn direct_source_session_id_is_used_without_filename_identity() {
         "source-session"
     );
     assert_eq!(observations[0].source().source_sequence(), Some(0));
-}
-
-#[test]
-fn scoped_identity_is_stable_across_artifact_moves_and_detects_content_change() {
-    let contents =
-        r#"{"type":"user","sessionId":"synthetic-session","content":"Synthetic message."}"#;
-    let first_directory = tempdir().unwrap();
-    let second_directory = tempdir().unwrap();
-    let first_path = first_directory.path().join("first-name.jsonl");
-    let second_path = second_directory.path().join("moved-name.jsonl");
-    fs::write(&first_path, contents).unwrap();
-    fs::write(&second_path, contents).unwrap();
-    let source = |path| Source {
-        client: ClientId::Codex,
-        kind: SourceKind::Jsonl,
-        source_id: "codex.sessions".to_owned(),
-        path,
-    };
-    let first = project_codex_native_records(
-        &super::super::native::extract_codex_native_records(&source(first_path)).unwrap(),
-        &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .unwrap()
-    .observations;
-    let moved = project_codex_native_records(
-        &super::super::native::extract_codex_native_records(&source(second_path)).unwrap(),
-        &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .unwrap()
-    .observations;
-    assert_eq!(first[0].observation_id(), moved[0].observation_id());
-    assert_eq!(first[0].session_id().unwrap().value(), "synthetic-session");
-
-    let changed_directory = tempdir().unwrap();
-    let changed_path = changed_directory.path().join("changed.jsonl");
-    fs::write(
-        &changed_path,
-        r#"{"type":"user","sessionId":"synthetic-session","content":"Synthetic changed message."}"#,
-    )
-    .unwrap();
-    let changed = project_codex_native_records(
-        &super::super::native::extract_codex_native_records(&source(changed_path)).unwrap(),
-        &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .unwrap()
-    .observations;
-    assert_eq!(first[0].observation_id(), changed[0].observation_id());
-    assert_eq!(
-        first[0]
-            .semantic_comparison()
-            .compare(changed[0].semantic_comparison()),
-        telltale_schema::observation::SemanticReplayVerdict::Mutated
-    );
-}
-
-#[test]
-fn different_effective_sessions_scope_local_ordinals() {
-    let first_directory = tempdir().unwrap();
-    let second_directory = tempdir().unwrap();
-    let first_path = first_directory.path().join("session-a.jsonl");
-    let second_path = second_directory.path().join("session-b.jsonl");
-    fs::write(
-        &first_path,
-        r#"{"type":"user","sessionId":"synthetic-session-a","content":"Synthetic message."}"#,
-    )
-    .unwrap();
-    fs::write(
-        &second_path,
-        r#"{"type":"user","sessionId":"synthetic-session-b","content":"Synthetic message."}"#,
-    )
-    .unwrap();
-    let source = |path| Source {
-        client: ClientId::Codex,
-        kind: SourceKind::Jsonl,
-        source_id: "codex.sessions".to_owned(),
-        path,
-    };
-    let first = project_codex_native_records(
-        &super::super::native::extract_codex_native_records(&source(first_path)).unwrap(),
-        &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .unwrap()
-    .observations;
-    let second = project_codex_native_records(
-        &super::super::native::extract_codex_native_records(&source(second_path)).unwrap(),
-        &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
-    )
-    .unwrap()
-    .observations;
-    assert_ne!(first[0].observation_id(), second[0].observation_id());
 }
 
 #[test]

@@ -5,9 +5,9 @@ The I/O-free Telltale rule engine: Rule v2 (Telltale's Sigma profile) parsing
 and validation, policy and rule merging, regex compilation, and in-memory
 evaluation. The rule format is documented in
 [docs/rule-format.md](https://github.com/Dark-Roast-Cyber/telltale/blob/main/docs/rule-format.md). It does not read files,
-watch directories, or access a database. The bundled default rule document is
-embedded in the package; `config/rules/tool-call-regex.yaml` remains the
-repository source of truth.
+watch directories, or access a database. The bundled default rule document,
+`data/tool-call-regex.yaml`, is the repository source of truth and is embedded
+in the package.
 
 ```rust
 let rules = telltale_rules::load_default_rule_set()?;

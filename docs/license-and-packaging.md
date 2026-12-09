@@ -16,9 +16,9 @@ exact source and modifications. Standalone binaries retain that notice through
 The destructive Git rule's command-case distinctions are informed by
 [CC Safety Net](https://github.com/kenryu42/cc-safety-net/tree/ab95df55d26cca52f49326980be0ef9f81e1406c)
 (MIT, Copyright © 2026 J Liew). No upstream runtime is imported. Its full MIT
-notice accompanies the independently implemented rule in both
-`config/rules/tool-call-regex.yaml` and the packaged, embedded copy at
-`crates/telltale-rules/data/tool-call-regex.yaml`.
+notice accompanies the independently implemented rule in
+`crates/telltale-rules/data/tool-call-regex.yaml`, which is embedded in the
+`telltale-rules` package.
 
 ## Apache-2.0 Core Boundary
 
@@ -32,10 +32,12 @@ build, test, configure, and operate it:
   event, baseline, correlation, timeline, and deterministic review metadata code that
   ships in the core crate.
 - JSON event schemas under `schemas/`.
-- Bundled detection rules, ad-hoc examples, policy-violation examples,
-  allowlist examples, and selected configuration examples under `config/`
-  that ship in the open-source core. The release bundle is narrower and ships
-  only the reviewed deployment examples listed below.
+- Bundled detection rules in
+  `crates/telltale-rules/data/tool-call-regex.yaml`, ad-hoc examples,
+  policy-violation examples, allowlist examples, and selected configuration
+  examples under `config/` that ship in the open-source core. The release
+  bundle is narrower and ships only the reviewed deployment examples listed
+  below.
 - The rule-package format and loader, and the embedded Apache-2.0 community
   rule package (`crates/telltale-rules/data/community.package.yaml`) vendored
   from a published community detections release.

@@ -6,7 +6,7 @@ have a separate gate. Custom rule authors can use this as guidance.
 ## Required Rule Metadata
 
 Rules are written in Rule v2; the [rule format](rule-format.md) defines every
-key and what the loader checks. Every rule in `config/rules/tool-call-regex.yaml`
+key and what the loader checks. Every rule in `crates/telltale-rules/data/tool-call-regex.yaml`
 must also include the keys below, beyond what the loader requires. Keys under
 `telltale:` are shown as `telltale.<key>`. `telltale.detection_class`,
 `telltale.signal_type`, and `telltale.analytic_intent` may be omitted; the
@@ -197,7 +197,7 @@ When a rule must be retired:
 
 ## Adding a New Rule
 
-Start with the [bundled rules](../config/rules/tool-call-regex.yaml).
+Start with the [bundled rules](../crates/telltale-rules/data/tool-call-regex.yaml).
 Add coverage beside the behavior in [Detection v2](../crates/telltale-detect/src/v2/tests/)
 or the [CLI rule tests](../tests/cli/rules_config.rs). Follow the
 [validation commands](rule-format.md#validating-rules), review notices, and

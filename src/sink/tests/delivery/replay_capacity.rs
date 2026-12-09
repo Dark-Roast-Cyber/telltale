@@ -8,13 +8,14 @@ fn persistent_replay_rejects_before_append_when_pending_capacity_is_full() {
     let first = marked_event("TT_CAPACITY_SINK_FIRST_26");
     let second = marked_event("TT_CAPACITY_SINK_SECOND_26");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(
@@ -85,13 +86,14 @@ fn persistent_replay_rejects_committed_unread_jsonl_before_append() {
 
     let attempt = || {
         let mut sinks = SinkSet::new();
-        sinks.add_canonical_first_write_path_with_rotation(
+        sinks.add_canonical_first_write_path_with_rotation_and_keep(
             "jsonl",
             Box::new(LocalJsonlSink::with_rotation(
                 &log_path,
                 RotationConfig::disabled(),
             )),
             log_path.clone(),
+            None,
             None,
         );
         sinks.enable_persistent_replay_with_capacity(
@@ -153,13 +155,14 @@ fn persistent_replay_recovers_before_capacity_scan_when_unread_bytes_exceed_limi
     assert!(before.len() > 1, "synthetic record must exceed scan limit");
 
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(
@@ -221,13 +224,14 @@ fn persistent_replay_rejects_uncertain_capacity_before_append() {
     let first = marked_event("TT_CAPACITY_SINK_UNCERTAIN_FIRST_26");
     let second = marked_event("TT_CAPACITY_SINK_UNCERTAIN_SECOND_26");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(

@@ -28,13 +28,14 @@ fn admit_fresh_event_behind_backlog(
         .emit(&backlog)
         .unwrap();
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     if let Some(endpoint) = endpoint {
@@ -164,13 +165,14 @@ fn full_pending_queue_drains_before_new_admission() {
         [ScriptedOutcome::Success, ScriptedOutcome::Success],
     );
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort_with_retry("synthetic", Box::new(remote), retry_config(3, 1));
@@ -228,13 +230,14 @@ fn blocked_delivery_stays_blocked_until_release_then_drains_before_admission() {
         ],
     );
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort_with_retry("synthetic", Box::new(remote), retry_config(3, 1));
@@ -324,13 +327,14 @@ fn concurrent_same_pair_admission_is_capacity_bounded_and_cursor_consistent() {
     // Persistence-only admission cannot free capacity through predrain,
     // even when the threads acquire ownership sequentially.
     let mut first_sinks = SinkSet::new();
-    first_sinks.add_canonical_first_write_path_with_rotation(
+    first_sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     first_sinks.enable_persistent_replay_with_capacity(
@@ -340,13 +344,14 @@ fn concurrent_same_pair_admission_is_capacity_bounded_and_cursor_consistent() {
     );
 
     let mut second_sinks = SinkSet::new();
-    second_sinks.add_canonical_first_write_path_with_rotation(
+    second_sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     second_sinks.enable_persistent_replay_with_capacity(
