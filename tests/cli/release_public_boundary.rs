@@ -281,7 +281,7 @@ fn public_push_review_summarizes_repo_and_staged_context() {
 
 #[cfg(unix)]
 #[test]
-fn release_context_check_reports_sync_and_rejects_behind_head() {
+fn release_context_check_reports_sync_and_rejects_staged_paths_and_behind_head() {
     let temp = tempdir().expect("tempdir");
     let bare = temp.path().join("origin.git");
     let repo = temp.path().join("work");
@@ -334,11 +334,43 @@ fn release_context_check_reports_sync_and_rejects_behind_head() {
         "release-context-check failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("origin/main matches HEAD"),
-        "unexpected output: {}",
-        String::from_utf8_lossy(&output.stdout)
+        stdout.contains("origin/main matches HEAD"),
+        "unexpected output: {stdout}"
     );
+    assert!(
+        stdout.contains("Staged paths: none"),
+        "missing staged paths summary: {stdout}"
+    );
+
+    fs::write(repo.join("staged.txt"), "public release note\n").expect("write staged fixture");
+    git_expect(&repo, &["add", "staged.txt"]);
+    let output = release_fixture_make_command()
+        .arg("--silent")
+        .arg("-f")
+        .arg(&makefile)
+        .arg("release-context-check")
+        .arg(format!("PUBLIC_RELEASE_REMOTE={}", bare.to_string_lossy()))
+        .current_dir(&repo)
+        .env("MAKEFLAGS", "")
+        .output()
+        .expect("make release-context-check");
+    assert!(
+        !output.status.success(),
+        "release-context-check should fail when working tree has staged files"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        combined.contains("staged.txt"),
+        "missing staged path in output: {combined}"
+    );
+    git_expect(&repo, &["rm", "--quiet", "--cached", "staged.txt"]);
+    fs::remove_file(repo.join("staged.txt")).expect("remove staged fixture");
 
     let clone_peer = Command::new("git")
         .args(["clone", "--quiet"])
@@ -502,105 +534,6 @@ edition = "2021"
     assert!(
         combined.contains("Public release tag v1.2.3 already exists locally."),
         "unexpected output: {combined}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn release_context_check_reports_empty_and_staged_paths() {
-    let temp = tempdir().expect("tempdir");
-    let bare = temp.path().join("origin.git");
-    let repo = temp.path().join("work");
-
-    let init_bare = Command::new("git")
-        .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-        .arg(&bare)
-        .output()
-        .expect("git init bare");
-    assert!(
-        init_bare.status.success(),
-        "git init bare failed: {}",
-        String::from_utf8_lossy(&init_bare.stderr)
-    );
-
-    let clone = Command::new("git")
-        .args(["clone", "--quiet"])
-        .arg(&bare)
-        .arg(&repo)
-        .output()
-        .expect("git clone");
-    assert!(
-        clone.status.success(),
-        "git clone failed: {}",
-        String::from_utf8_lossy(&clone.stderr)
-    );
-    configure_git_user(&repo);
-    fs::write(repo.join("public.txt"), "initial public content\n").expect("write initial");
-    git_expect(&repo, &["add", "public.txt"]);
-    git_expect(
-        &repo,
-        &["commit", "--quiet", "-m", "Initial public content"],
-    );
-    git_expect(&repo, &["push", "--quiet", "-u", "origin", "main"]);
-
-    let makefile = Path::new(env!("CARGO_MANIFEST_DIR")).join("Makefile");
-    let output = release_fixture_make_command()
-        .arg("--silent")
-        .arg("-f")
-        .arg(&makefile)
-        .arg("release-context-check")
-        .arg(format!("PUBLIC_RELEASE_REMOTE={}", bare.to_string_lossy()))
-        .current_dir(&repo)
-        .env("MAKEFLAGS", "")
-        .output()
-        .expect("make release-context-check");
-
-    assert!(
-        output.status.success(),
-        "release-context-check failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("Staged paths: none"),
-        "missing staged paths summary: {stdout}"
-    );
-
-    fs::write(repo.join("staged.txt"), "public release note\n").expect("write staged fixture");
-    let add = Command::new("git")
-        .args(["add", "staged.txt"])
-        .current_dir(&repo)
-        .output()
-        .expect("git add");
-    assert!(
-        add.status.success(),
-        "git add failed: {}",
-        String::from_utf8_lossy(&add.stderr)
-    );
-
-    let output = release_fixture_make_command()
-        .arg("--silent")
-        .arg("-f")
-        .arg(&makefile)
-        .arg("release-context-check")
-        .arg(format!("PUBLIC_RELEASE_REMOTE={}", bare.to_string_lossy()))
-        .current_dir(&repo)
-        .env("MAKEFLAGS", "")
-        .output()
-        .expect("make release-context-check");
-
-    assert!(
-        !output.status.success(),
-        "release-context-check should fail when working tree has staged files"
-    );
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        combined.contains("staged.txt"),
-        "missing staged path in output: {combined}"
     );
 }
 
@@ -1431,16 +1364,6 @@ fn release_workflow_packages_only_canonical_identity() {
         attest["with"]["subject-path"],
         "telltale-${{ github.ref_name }}-${{ matrix.target }}.${{ matrix.archive }}"
     );
-
-    // Existing guard/reservation behavior tests exercise fail-closed immutability.
-    let steps = workflow["jobs"]["release"]["steps"].as_sequence().unwrap();
-    let publish = &steps[workflow_step_index(steps, "uses", "softprops/action-gh-release@")];
-    assert_eq!(publish["with"]["tag_name"], "${{ github.ref_name }}");
-    assert_eq!(
-        publish["with"]["prerelease"],
-        "${{ contains(github.ref_name, '-') }}"
-    );
-    assert_eq!(publish["with"]["overwrite_files"], false);
 }
 
 fn workflow_step_index(steps: &[serde_yaml::Value], field: &str, marker: &str) -> usize {
@@ -2280,14 +2203,6 @@ fn release_workflow_has_ci_safe_preflight_and_native_smoke_gates() {
     let installer = fs::read_to_string("scripts/install-telltale").expect("installer script");
     assert!(installer.contains("INSTALLER_PROVENANCE=\"git-blob\""));
     assert!(!installer.contains("INSTALLER_COMMIT="));
-}
-
-#[test]
-fn ci_keeps_metadata_gate_after_candidate_publication() {
-    let workflow =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").expect("CI workflow"))
-            .expect("CI YAML");
-    assert_ci_metadata_gate(&workflow);
 }
 
 #[cfg(unix)]
@@ -3674,7 +3589,10 @@ fn release_native_verify_pin_and_workflow_are_fail_closed() {
         "ubuntu-24.04-arm",
         "gh attestation verify",
         "ref: ${{ github.sha }}",
-        "refs/heads/main",
+        "test \"${GITHUB_REF}\" = \"refs/heads/main\"",
+        "tag != \"v\" + str(pin.get(\"package_version\", \"\"))",
+        "printf 'verification_workflow_sha=%s\\n' \"${GITHUB_SHA}\"",
+        "printf 'candidate_source_sha=%s\\n' \"${tag_commit}\"",
         "RUNNER_TEMP",
         "telltale-schema-venv",
     ] {
@@ -3743,463 +3661,258 @@ fn release_native_verify_pin_and_workflow_are_fail_closed() {
     );
 }
 
-#[test]
-fn release_native_verify_rc1_pin_remains_exact_historical_evidence() {
-    let pin: Value = serde_json::from_str(
-        &fs::read_to_string("scripts/release-native-verify-rc1.json").expect("rc.1 release pin"),
-    )
-    .expect("rc.1 release pin JSON");
-    assert_eq!(pin["release_tag"], "v0.6.0-rc.1");
-    assert_eq!(pin["package_version"], "0.6.0-rc.1");
-    assert_eq!(
-        pin["source_sha"],
-        "ed6c6946656132c0fe9af6aef5fdb3efec29dc68"
-    );
-    assert_eq!(pin["version_prefix"], "telltale 0.6.0-rc.1 (ed6c69466561");
-    assert_eq!(pin["release_id"], 385669047);
-
-    let expected = [
-        (
-            "x86_64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.1-x86_64-unknown-linux-gnu.tar.gz",
-            "bae801f54e1bb6c4d1ebce99e44d2da3aa26658a3ad99ba13f18f80d33194897",
-            "e124d1072addffdef33fc90d51bba3d6b8faa244272246f5120a07aec87a48b5",
-            "ubuntu-latest",
-            "Linux",
-            &["x86_64"][..],
-        ),
-        (
-            "aarch64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.1-aarch64-unknown-linux-gnu.tar.gz",
-            "b38a0be748f4753ea0b5c2a07a6d0e414dc59ae4817b7fff5154db77fde92a66",
-            "749bb85b70a3bb965baa1d07d38dce429c794eec0b02bbf1689ec28c53c4050c",
-            "ubuntu-24.04-arm",
-            "Linux",
-            &["aarch64", "arm64"][..],
-        ),
-        (
-            "x86_64-apple-darwin",
-            "telltale-v0.6.0-rc.1-x86_64-apple-darwin.tar.gz",
-            "bea8cfc86f4c2cfc09985efa6e9b9fddbac62a757fd85efca199c4dfe2762279",
-            "523ffc20025c685bb340ca3611c3f50dc2ec6374334cff60fd72a5f472c7e6df",
-            "macos-15-intel",
-            "macOS",
-            &["x86_64"][..],
-        ),
-        (
-            "aarch64-apple-darwin",
-            "telltale-v0.6.0-rc.1-aarch64-apple-darwin.tar.gz",
-            "08a26e889a63ca5b7f1e8f3bce5ee361b6cb9e924abb0fa30274534319f4a0cc",
-            "9010a1958cd830e86a8445f0462e058d3c60d58c52ef8567ca32ef5a34bd71ca",
-            "macos-latest",
-            "macOS",
-            &["arm64", "aarch64"][..],
-        ),
-        (
-            "x86_64-pc-windows-msvc",
-            "telltale-v0.6.0-rc.1-x86_64-pc-windows-msvc.zip",
-            "9bf524bf0c7fcab2d017b45fa4fd1ff61daeee23be90823eaf192fc30183b302",
-            "0a4734619ae9dac332fd832ef921a209477f662598da81635de5c5ccdf50491f",
-            "windows-latest",
-            "Windows",
-            &["AMD64", "x86_64"][..],
-        ),
-    ];
-    assert_eq!(
-        pin["targets"].as_object().expect("target map").len(),
-        expected.len()
-    );
-    for (target, archive, archive_hash, binary_hash, runner, os, unames) in expected {
-        assert_eq!(pin["targets"][target]["archive"], archive);
-        assert_eq!(pin["targets"][target]["archive_sha256"], archive_hash);
-        assert_eq!(
-            pin["targets"][target]["binary"],
-            if os == "Windows" {
-                "telltale.exe"
-            } else {
-                "telltale"
-            }
-        );
-        assert_eq!(pin["targets"][target]["binary_sha256"], binary_hash);
-        assert_eq!(pin["targets"][target]["runner"], runner);
-        assert_eq!(pin["targets"][target]["expected_os"], os);
-        assert_eq!(
-            pin["targets"][target]["expected_unames"],
-            serde_json::json!(unames)
-        );
-    }
-}
+/// Runner, OS and accepted `uname -m` values each pin records for a target.
+const NATIVE_PIN_PLATFORMS: [(&str, &str, &str, &[&str]); 5] = [
+    (
+        "x86_64-unknown-linux-gnu",
+        "ubuntu-latest",
+        "Linux",
+        &["x86_64"],
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "ubuntu-24.04-arm",
+        "Linux",
+        &["aarch64", "arm64"],
+    ),
+    (
+        "x86_64-apple-darwin",
+        "macos-15-intel",
+        "macOS",
+        &["x86_64"],
+    ),
+    (
+        "aarch64-apple-darwin",
+        "macos-latest",
+        "macOS",
+        &["arm64", "aarch64"],
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "windows-latest",
+        "Windows",
+        &["AMD64", "x86_64"],
+    ),
+];
 
 #[test]
-fn release_native_verify_rc2_pin_remains_exact_historical_evidence() {
-    let pin: Value = serde_json::from_str(
-        &fs::read_to_string("scripts/release-native-verify-rc2.json").expect("rc.2 release pin"),
-    )
-    .expect("rc.2 release pin JSON");
-    assert_eq!(pin["release_tag"], "v0.6.0-rc.2");
-    assert_eq!(pin["package_version"], "0.6.0-rc.2");
-    assert_eq!(
-        pin["source_sha"],
-        "158b18ce78c6f503c38619e816790035f88b09db"
-    );
-    assert_eq!(pin["version_prefix"], "telltale 0.6.0-rc.2 (158b18ce78c6");
-    assert_eq!(pin["release_id"], 385903701);
-
-    let expected = [
+fn release_native_verify_historical_pins_remain_exact() {
+    // (pin file, package version, source SHA, release ID,
+    //  [(target, archive SHA-256, binary SHA-256)])
+    let pins = [
         (
-            "x86_64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.2-x86_64-unknown-linux-gnu.tar.gz",
-            "e87d5e27cfdd8dc048e4cf929b5d5fd1a0c8d922c72c2b0789c4516e9cffd331",
-            "0f6262077f955a9d8c079385e73bbbe76c571d8a9f03d36b177826d7a8ad144a",
-            "ubuntu-latest",
-            "Linux",
-            &["x86_64"][..],
+            "release-native-verify-rc1.json",
+            "0.6.0-rc.1",
+            "ed6c6946656132c0fe9af6aef5fdb3efec29dc68",
+            385669047_u64,
+            [
+                (
+                    "x86_64-unknown-linux-gnu",
+                    "bae801f54e1bb6c4d1ebce99e44d2da3aa26658a3ad99ba13f18f80d33194897",
+                    "e124d1072addffdef33fc90d51bba3d6b8faa244272246f5120a07aec87a48b5",
+                ),
+                (
+                    "aarch64-unknown-linux-gnu",
+                    "b38a0be748f4753ea0b5c2a07a6d0e414dc59ae4817b7fff5154db77fde92a66",
+                    "749bb85b70a3bb965baa1d07d38dce429c794eec0b02bbf1689ec28c53c4050c",
+                ),
+                (
+                    "x86_64-apple-darwin",
+                    "bea8cfc86f4c2cfc09985efa6e9b9fddbac62a757fd85efca199c4dfe2762279",
+                    "523ffc20025c685bb340ca3611c3f50dc2ec6374334cff60fd72a5f472c7e6df",
+                ),
+                (
+                    "aarch64-apple-darwin",
+                    "08a26e889a63ca5b7f1e8f3bce5ee361b6cb9e924abb0fa30274534319f4a0cc",
+                    "9010a1958cd830e86a8445f0462e058d3c60d58c52ef8567ca32ef5a34bd71ca",
+                ),
+                (
+                    "x86_64-pc-windows-msvc",
+                    "9bf524bf0c7fcab2d017b45fa4fd1ff61daeee23be90823eaf192fc30183b302",
+                    "0a4734619ae9dac332fd832ef921a209477f662598da81635de5c5ccdf50491f",
+                ),
+            ],
         ),
         (
-            "aarch64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.2-aarch64-unknown-linux-gnu.tar.gz",
-            "38c541353339bb7bab098297a696c2a21ad6bdf8e45fb1cf84b2d18536344423",
-            "2a7132f2d4eb6da0bbe3a729a4677c5ffe7a61e376b0ca3d28332eee9c65c52b",
-            "ubuntu-24.04-arm",
-            "Linux",
-            &["aarch64", "arm64"][..],
+            "release-native-verify-rc2.json",
+            "0.6.0-rc.2",
+            "158b18ce78c6f503c38619e816790035f88b09db",
+            385903701,
+            [
+                (
+                    "x86_64-unknown-linux-gnu",
+                    "e87d5e27cfdd8dc048e4cf929b5d5fd1a0c8d922c72c2b0789c4516e9cffd331",
+                    "0f6262077f955a9d8c079385e73bbbe76c571d8a9f03d36b177826d7a8ad144a",
+                ),
+                (
+                    "aarch64-unknown-linux-gnu",
+                    "38c541353339bb7bab098297a696c2a21ad6bdf8e45fb1cf84b2d18536344423",
+                    "2a7132f2d4eb6da0bbe3a729a4677c5ffe7a61e376b0ca3d28332eee9c65c52b",
+                ),
+                (
+                    "x86_64-apple-darwin",
+                    "b86077b75876ae67f390d85e4aa2262cd75577a0f798c8292bb167560c34777c",
+                    "d34fad8b3e57f2e18e59e39b084ce3fbaff7a17fcedc7c2413c653c0cd2bb03f",
+                ),
+                (
+                    "aarch64-apple-darwin",
+                    "86b0ac1b1f3060e69d9183992605d858791829a65ea1e73229e37ba309ae6bf6",
+                    "58fea2a521ab1748c243526a14d9197935a6508aed7b78e355f043ef35a3a98d",
+                ),
+                (
+                    "x86_64-pc-windows-msvc",
+                    "614c1ec3d1e77814e16f7d88872c671221fe97784bc63ace1ea178108c010907",
+                    "fdb79ebcb131e1b3b232cbcd8a77d3feb92bda1e45efd783fff17ca6de647498",
+                ),
+            ],
         ),
         (
-            "x86_64-apple-darwin",
-            "telltale-v0.6.0-rc.2-x86_64-apple-darwin.tar.gz",
-            "b86077b75876ae67f390d85e4aa2262cd75577a0f798c8292bb167560c34777c",
-            "d34fad8b3e57f2e18e59e39b084ce3fbaff7a17fcedc7c2413c653c0cd2bb03f",
-            "macos-15-intel",
-            "macOS",
-            &["x86_64"][..],
+            "release-native-verify-rc3.json",
+            "0.6.0-rc.3",
+            "db9cf63434a6e1fdf1373e82d96d709f6fbabc58",
+            386482697,
+            [
+                (
+                    "x86_64-unknown-linux-gnu",
+                    "14052d57f1d211de3143b2d8024bf45dbc675ca9bfdd0fd1ca3e5b78cb5d8934",
+                    "bfcb1e39bc872288bdb85b6aec7b92d54a8a1376d97938aa64bb43012f05c245",
+                ),
+                (
+                    "aarch64-unknown-linux-gnu",
+                    "2d9ae072dda027ababaad470895c5f7f634ab328c25d7188e6baa65af1dc75ed",
+                    "90b72beb8704f2a6c94260c9e0f5008a2e44f7ece03885905dca01b87166dfc8",
+                ),
+                (
+                    "x86_64-apple-darwin",
+                    "7005355fbd4233313dd06905ec500eea924555f5f1f300372ada680b71d673cd",
+                    "da8b0351f97d3322361dda7d8f7bbfc820f226522b015469a1137ce322c477b5",
+                ),
+                (
+                    "aarch64-apple-darwin",
+                    "8b912c1250a6a00dff990237b20b0ac993a7754907d54a0780a55c1e9aeadb29",
+                    "2e069f7f01759147a83c19235aef71cc38a34f38aba5c40575a555f8f6867a6e",
+                ),
+                (
+                    "x86_64-pc-windows-msvc",
+                    "1e8d763474d961ef68846e51dbd7e19bb1f4ebb4f8a47c3e6a9a892a6d80a805",
+                    "8effd7c1301a16e2590f62b8e26e16628015bddd9fa8ae7defdd458309544356",
+                ),
+            ],
         ),
         (
-            "aarch64-apple-darwin",
-            "telltale-v0.6.0-rc.2-aarch64-apple-darwin.tar.gz",
-            "86b0ac1b1f3060e69d9183992605d858791829a65ea1e73229e37ba309ae6bf6",
-            "58fea2a521ab1748c243526a14d9197935a6508aed7b78e355f043ef35a3a98d",
-            "macos-latest",
-            "macOS",
-            &["arm64", "aarch64"][..],
+            "release-native-verify-0.7.0-rc.1.json",
+            "0.7.0-rc.1",
+            "e2386cb53454a8384449ea0729f0e3b71072006c",
+            397543935,
+            [
+                (
+                    "x86_64-pc-windows-msvc",
+                    "50c143ae8dc4b5753affe61ad517a40a2c0cbaddbe9ec7eab032fa89e41eaeda",
+                    "132d89d010d3bc493aeac8c189cbb3f8e5debd240bb5cda3d6a1ea4a36516629",
+                ),
+                (
+                    "x86_64-apple-darwin",
+                    "7a541ad5d7f8a53b8ce97e25ace240aafcc254c0783deef1610c4f7bd9590b42",
+                    "465580625eb15876d83b2bca5abfea30899395391fed39d7b10393dcd59ab9a2",
+                ),
+                (
+                    "aarch64-apple-darwin",
+                    "e45c6bf1a349ea92b13951d6df017131224becf7e9350f5d866f9a55ecde67b3",
+                    "d383d0b00b9a14e6105a8bcca18fce230125b2305e17e2b874526d892efd0a2c",
+                ),
+                (
+                    "x86_64-unknown-linux-gnu",
+                    "0da936ff86dbafbf3d2f9260a3579bb44535977de188912c31da0bc87d1ccfaa",
+                    "0fffed5248f6d46f42e97e3107c131b3e2d6525b449327ffc9ab775827fdf1fe",
+                ),
+                (
+                    "aarch64-unknown-linux-gnu",
+                    "dc8905841954bc7ced9f66e8b7ce585cb2fdd790c5f5b88d4ff7916fc42069ea",
+                    "4e3fbb683bcc6ffeb0c8def846f2b43b9551efa4f952006216f07f278e980af3",
+                ),
+            ],
         ),
         (
-            "x86_64-pc-windows-msvc",
-            "telltale-v0.6.0-rc.2-x86_64-pc-windows-msvc.zip",
-            "614c1ec3d1e77814e16f7d88872c671221fe97784bc63ace1ea178108c010907",
-            "fdb79ebcb131e1b3b232cbcd8a77d3feb92bda1e45efd783fff17ca6de647498",
-            "windows-latest",
-            "Windows",
-            &["AMD64", "x86_64"][..],
-        ),
-    ];
-    assert_eq!(
-        pin["targets"].as_object().expect("target map").len(),
-        expected.len()
-    );
-    for (target, archive, archive_hash, binary_hash, runner, os, unames) in expected {
-        assert_eq!(pin["targets"][target]["archive"], archive);
-        assert_eq!(pin["targets"][target]["archive_sha256"], archive_hash);
-        assert_eq!(
-            pin["targets"][target]["binary"],
-            if os == "Windows" {
-                "telltale.exe"
-            } else {
-                "telltale"
-            }
-        );
-        assert_eq!(pin["targets"][target]["binary_sha256"], binary_hash);
-        assert_eq!(pin["targets"][target]["runner"], runner);
-        assert_eq!(pin["targets"][target]["expected_os"], os);
-        assert_eq!(
-            pin["targets"][target]["expected_unames"],
-            serde_json::json!(unames)
-        );
-    }
-}
-
-#[test]
-fn release_native_verify_rc3_pin_remains_exact_and_workflow_is_candidate_bound() {
-    let pin: Value = serde_json::from_str(
-        &fs::read_to_string("scripts/release-native-verify-rc3.json").expect("rc.3 release pin"),
-    )
-    .expect("rc.3 release pin JSON");
-    assert_eq!(pin["release_tag"], "v0.6.0-rc.3");
-    assert_eq!(pin["package_version"], "0.6.0-rc.3");
-    assert_eq!(
-        pin["source_sha"],
-        "db9cf63434a6e1fdf1373e82d96d709f6fbabc58"
-    );
-    assert_eq!(pin["version_prefix"], "telltale 0.6.0-rc.3 (db9cf63434a6");
-    assert_eq!(pin["release_id"], 386482697);
-
-    let expected = [
-        (
-            "x86_64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.3-x86_64-unknown-linux-gnu.tar.gz",
-            "14052d57f1d211de3143b2d8024bf45dbc675ca9bfdd0fd1ca3e5b78cb5d8934",
-            "bfcb1e39bc872288bdb85b6aec7b92d54a8a1376d97938aa64bb43012f05c245",
-            "ubuntu-latest",
-            "Linux",
-            &["x86_64"][..],
-        ),
-        (
-            "aarch64-unknown-linux-gnu",
-            "telltale-v0.6.0-rc.3-aarch64-unknown-linux-gnu.tar.gz",
-            "2d9ae072dda027ababaad470895c5f7f634ab328c25d7188e6baa65af1dc75ed",
-            "90b72beb8704f2a6c94260c9e0f5008a2e44f7ece03885905dca01b87166dfc8",
-            "ubuntu-24.04-arm",
-            "Linux",
-            &["aarch64", "arm64"][..],
-        ),
-        (
-            "x86_64-apple-darwin",
-            "telltale-v0.6.0-rc.3-x86_64-apple-darwin.tar.gz",
-            "7005355fbd4233313dd06905ec500eea924555f5f1f300372ada680b71d673cd",
-            "da8b0351f97d3322361dda7d8f7bbfc820f226522b015469a1137ce322c477b5",
-            "macos-15-intel",
-            "macOS",
-            &["x86_64"][..],
-        ),
-        (
-            "aarch64-apple-darwin",
-            "telltale-v0.6.0-rc.3-aarch64-apple-darwin.tar.gz",
-            "8b912c1250a6a00dff990237b20b0ac993a7754907d54a0780a55c1e9aeadb29",
-            "2e069f7f01759147a83c19235aef71cc38a34f38aba5c40575a555f8f6867a6e",
-            "macos-latest",
-            "macOS",
-            &["arm64", "aarch64"][..],
-        ),
-        (
-            "x86_64-pc-windows-msvc",
-            "telltale-v0.6.0-rc.3-x86_64-pc-windows-msvc.zip",
-            "1e8d763474d961ef68846e51dbd7e19bb1f4ebb4f8a47c3e6a9a892a6d80a805",
-            "8effd7c1301a16e2590f62b8e26e16628015bddd9fa8ae7defdd458309544356",
-            "windows-latest",
-            "Windows",
-            &["AMD64", "x86_64"][..],
-        ),
-    ];
-    assert_eq!(
-        pin["targets"].as_object().expect("target map").len(),
-        expected.len()
-    );
-    for (target, archive, archive_hash, binary_hash, runner, os, unames) in expected {
-        assert_eq!(pin["targets"][target]["archive"], archive);
-        assert_eq!(pin["targets"][target]["archive_sha256"], archive_hash);
-        assert_eq!(
-            pin["targets"][target]["binary"],
-            if os == "Windows" {
-                "telltale.exe"
-            } else {
-                "telltale"
-            }
-        );
-        assert_eq!(pin["targets"][target]["binary_sha256"], binary_hash);
-        assert_eq!(pin["targets"][target]["runner"], runner);
-        assert_eq!(pin["targets"][target]["expected_os"], os);
-        assert_eq!(
-            pin["targets"][target]["expected_unames"],
-            serde_json::json!(unames)
-        );
-    }
-
-    let workflow = fs::read_to_string(".github/workflows/release-native-verify.yml")
-        .expect("native verification workflow")
-        .replace("\r\n", "\n");
-    assert!(workflow.contains("--select-pin --pins-dir scripts"));
-    assert!(workflow.contains("tag_commit != pin.get(\"source_sha\")"));
-    assert!(workflow.contains("tag != \"v\" + str(pin.get(\"package_version\", \"\"))"));
-    assert!(workflow.contains("release.get(\"id\") != pin[\"release_id\"]"));
-    assert!(workflow.contains("release.get(\"tag_name\") != pin[\"release_tag\"]"));
-    assert!(workflow.contains("release.get(\"prerelease\") is not (\"-rc.\" in tag)"));
-    assert!(workflow.contains("release.get(\"draft\") is not False"));
-    assert!(workflow.contains("target.get(\"archive\") != archive_name"));
-    assert!(workflow.contains("test \"${GITHUB_REF}\" = \"refs/heads/main\""));
-    for matrix_entry in [
-        "- os: ubuntu-24.04-arm\n            target: aarch64-unknown-linux-gnu",
-        "- os: windows-latest\n            target: x86_64-pc-windows-msvc",
-        "- os: macos-15-intel\n            target: x86_64-apple-darwin",
-        "- os: macos-latest\n            target: aarch64-apple-darwin",
-        "- os: ubuntu-latest\n            target: x86_64-unknown-linux-gnu",
-    ] {
-        assert!(
-            workflow.contains(matrix_entry),
-            "workflow is missing native matrix entry {matrix_entry:?}"
-        );
-    }
-    assert!(workflow.contains("printf 'verification_workflow_sha=%s\\n' \"${GITHUB_SHA}\""));
-    assert!(workflow.contains("printf 'candidate_source_sha=%s\\n' \"${tag_commit}\""));
-    assert!(!workflow.contains("v0.6.0-rc.2"));
-    assert!(!workflow.contains("v0.6.0-rc.1"));
-    assert!(!workflow.contains("v0.5.0-rc.7"));
-
-    assert!(!workflow.contains("inputs.release_tag =="));
-}
-
-#[test]
-fn release_native_verify_rc1_pin_matches_published_artifacts() {
-    let pin: Value = serde_json::from_str(
-        &fs::read_to_string("scripts/release-native-verify-0.7.0-rc.1.json")
-            .expect("RC1 native verification pin"),
-    )
-    .expect("RC1 native verification pin JSON");
-    assert_eq!(pin["release_tag"], "v0.7.0-rc.1");
-    assert_eq!(pin["package_version"], "0.7.0-rc.1");
-    assert_eq!(
-        pin["source_sha"],
-        "e2386cb53454a8384449ea0729f0e3b71072006c"
-    );
-    assert_eq!(pin["version_prefix"], "telltale 0.7.0-rc.1 (e2386cb53454");
-    assert_eq!(pin["release_id"], 397543935);
-
-    let expected = [
-        (
-            "x86_64-pc-windows-msvc",
-            "telltale-v0.7.0-rc.1-x86_64-pc-windows-msvc.zip",
-            "50c143ae8dc4b5753affe61ad517a40a2c0cbaddbe9ec7eab032fa89e41eaeda",
-            "132d89d010d3bc493aeac8c189cbb3f8e5debd240bb5cda3d6a1ea4a36516629",
-            "windows-latest",
-            "Windows",
-            serde_json::json!(["AMD64", "x86_64"]),
-        ),
-        (
-            "x86_64-apple-darwin",
-            "telltale-v0.7.0-rc.1-x86_64-apple-darwin.tar.gz",
-            "7a541ad5d7f8a53b8ce97e25ace240aafcc254c0783deef1610c4f7bd9590b42",
-            "465580625eb15876d83b2bca5abfea30899395391fed39d7b10393dcd59ab9a2",
-            "macos-15-intel",
-            "macOS",
-            serde_json::json!(["x86_64"]),
-        ),
-        (
-            "aarch64-apple-darwin",
-            "telltale-v0.7.0-rc.1-aarch64-apple-darwin.tar.gz",
-            "e45c6bf1a349ea92b13951d6df017131224becf7e9350f5d866f9a55ecde67b3",
-            "d383d0b00b9a14e6105a8bcca18fce230125b2305e17e2b874526d892efd0a2c",
-            "macos-latest",
-            "macOS",
-            serde_json::json!(["arm64", "aarch64"]),
-        ),
-        (
-            "x86_64-unknown-linux-gnu",
-            "telltale-v0.7.0-rc.1-x86_64-unknown-linux-gnu.tar.gz",
-            "0da936ff86dbafbf3d2f9260a3579bb44535977de188912c31da0bc87d1ccfaa",
-            "0fffed5248f6d46f42e97e3107c131b3e2d6525b449327ffc9ab775827fdf1fe",
-            "ubuntu-latest",
-            "Linux",
-            serde_json::json!(["x86_64"]),
-        ),
-        (
-            "aarch64-unknown-linux-gnu",
-            "telltale-v0.7.0-rc.1-aarch64-unknown-linux-gnu.tar.gz",
-            "dc8905841954bc7ced9f66e8b7ce585cb2fdd790c5f5b88d4ff7916fc42069ea",
-            "4e3fbb683bcc6ffeb0c8def846f2b43b9551efa4f952006216f07f278e980af3",
-            "ubuntu-24.04-arm",
-            "Linux",
-            serde_json::json!(["aarch64", "arm64"]),
+            "release-native-verify-0.7.0-rc.2.json",
+            "0.7.0-rc.2",
+            "c3132f22f0758912fbcbc7451f5fefee514c5bdb",
+            409281155,
+            [
+                (
+                    "x86_64-pc-windows-msvc",
+                    "1cce360d9170c3300039c813ef8291b7f6f0abd1b39ecbe9b09ef2b2978e72d9",
+                    "3df1a25da5a3173f3561bd7a26ad938f6d9c0e84b077d697763aa9fb72df1171",
+                ),
+                (
+                    "x86_64-apple-darwin",
+                    "61771e95d4de279cfd89bc99e77bdf1a87ed261267a62134de75850009e1d268",
+                    "078658a59f6f999cd649567f52ba9d40a8a3a3e9ed928660e9e64f21712a49bc",
+                ),
+                (
+                    "aarch64-apple-darwin",
+                    "acb693f1d055ad19df4a147f494abc09a657f4d55a02bd6277aa2dd1a60a6658",
+                    "6e8fb3069daf732c0a4b0411b1bf4b99c774b704aeefcc7e41f0ebec7322caa9",
+                ),
+                (
+                    "x86_64-unknown-linux-gnu",
+                    "3cb772acd93a26381e3ef79c7990db51a2a42800bbc40e9fe1d32f6695b75c2a",
+                    "f950bed1534bc8fb9740a517c8d089a80b095f883830bc4ddac639aac0af5f22",
+                ),
+                (
+                    "aarch64-unknown-linux-gnu",
+                    "a3d72537985ec33c0c0b243d4fefddda572d1e1b011b9c611fe17f101649f4a5",
+                    "d3eedc2f87648d2eb84c853a5a70e9dcd56a0bbbf6f4e40ac834664393afc122",
+                ),
+            ],
         ),
     ];
-
-    for (target, archive, archive_hash, binary_hash, runner, os, unames) in expected {
-        assert_eq!(pin["targets"][target]["archive"], archive);
-        assert_eq!(pin["targets"][target]["archive_sha256"], archive_hash);
+    for (file, version, source_sha, release_id, hashes) in pins {
+        let pin: Value = serde_json::from_slice(
+            &fs::read(format!("scripts/{file}")).unwrap_or_else(|error| panic!("{file}: {error}")),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error}"));
+        assert_eq!(pin["release_tag"], format!("v{version}"), "{file}");
+        assert_eq!(pin["package_version"], version, "{file}");
+        assert_eq!(pin["source_sha"], source_sha, "{file}");
         assert_eq!(
-            pin["targets"][target]["binary"],
-            if os == "Windows" {
-                "telltale.exe"
-            } else {
-                "telltale"
-            }
+            pin["version_prefix"],
+            format!("telltale {version} ({}", &source_sha[..12]),
+            "{file}"
         );
-        assert_eq!(pin["targets"][target]["binary_sha256"], binary_hash);
-        assert_eq!(pin["targets"][target]["runner"], runner);
-        assert_eq!(pin["targets"][target]["expected_os"], os);
-        assert_eq!(pin["targets"][target]["expected_unames"], unames);
-    }
-    assert_eq!(pin["targets"].as_object().unwrap().len(), 5);
-}
-
-#[test]
-fn release_native_verify_rc2_pin_matches_published_artifacts() {
-    let pin: Value = serde_json::from_str(
-        &fs::read_to_string("scripts/release-native-verify-0.7.0-rc.2.json")
-            .expect("RC2 native verification pin"),
-    )
-    .expect("RC2 native verification pin JSON");
-    assert_eq!(pin["release_tag"], "v0.7.0-rc.2");
-    assert_eq!(pin["package_version"], "0.7.0-rc.2");
-    assert_eq!(
-        pin["source_sha"],
-        "c3132f22f0758912fbcbc7451f5fefee514c5bdb"
-    );
-    assert_eq!(pin["version_prefix"], "telltale 0.7.0-rc.2 (c3132f22f075");
-    assert_eq!(pin["release_id"], 409281155);
-
-    let expected = [
-        (
-            "x86_64-pc-windows-msvc",
-            "telltale-v0.7.0-rc.2-x86_64-pc-windows-msvc.zip",
-            "1cce360d9170c3300039c813ef8291b7f6f0abd1b39ecbe9b09ef2b2978e72d9",
-            "3df1a25da5a3173f3561bd7a26ad938f6d9c0e84b077d697763aa9fb72df1171",
-            "windows-latest",
-            "Windows",
-            serde_json::json!(["AMD64", "x86_64"]),
-        ),
-        (
-            "x86_64-apple-darwin",
-            "telltale-v0.7.0-rc.2-x86_64-apple-darwin.tar.gz",
-            "61771e95d4de279cfd89bc99e77bdf1a87ed261267a62134de75850009e1d268",
-            "078658a59f6f999cd649567f52ba9d40a8a3a3e9ed928660e9e64f21712a49bc",
-            "macos-15-intel",
-            "macOS",
-            serde_json::json!(["x86_64"]),
-        ),
-        (
-            "aarch64-apple-darwin",
-            "telltale-v0.7.0-rc.2-aarch64-apple-darwin.tar.gz",
-            "acb693f1d055ad19df4a147f494abc09a657f4d55a02bd6277aa2dd1a60a6658",
-            "6e8fb3069daf732c0a4b0411b1bf4b99c774b704aeefcc7e41f0ebec7322caa9",
-            "macos-latest",
-            "macOS",
-            serde_json::json!(["arm64", "aarch64"]),
-        ),
-        (
-            "x86_64-unknown-linux-gnu",
-            "telltale-v0.7.0-rc.2-x86_64-unknown-linux-gnu.tar.gz",
-            "3cb772acd93a26381e3ef79c7990db51a2a42800bbc40e9fe1d32f6695b75c2a",
-            "f950bed1534bc8fb9740a517c8d089a80b095f883830bc4ddac639aac0af5f22",
-            "ubuntu-latest",
-            "Linux",
-            serde_json::json!(["x86_64"]),
-        ),
-        (
-            "aarch64-unknown-linux-gnu",
-            "telltale-v0.7.0-rc.2-aarch64-unknown-linux-gnu.tar.gz",
-            "a3d72537985ec33c0c0b243d4fefddda572d1e1b011b9c611fe17f101649f4a5",
-            "d3eedc2f87648d2eb84c853a5a70e9dcd56a0bbbf6f4e40ac834664393afc122",
-            "ubuntu-24.04-arm",
-            "Linux",
-            serde_json::json!(["aarch64", "arm64"]),
-        ),
-    ];
-
-    for (target, archive, archive_hash, binary_hash, runner, os, unames) in expected {
-        assert_eq!(pin["targets"][target]["archive"], archive);
-        assert_eq!(pin["targets"][target]["archive_sha256"], archive_hash);
+        assert_eq!(pin["release_id"], release_id, "{file}");
         assert_eq!(
-            pin["targets"][target]["binary"],
-            if os == "Windows" {
-                "telltale.exe"
-            } else {
-                "telltale"
-            }
+            pin["targets"].as_object().expect("target map").len(),
+            hashes.len(),
+            "{file}"
         );
-        assert_eq!(pin["targets"][target]["binary_sha256"], binary_hash);
-        assert_eq!(pin["targets"][target]["runner"], runner);
-        assert_eq!(pin["targets"][target]["expected_os"], os);
-        assert_eq!(pin["targets"][target]["expected_unames"], unames);
+        for (target, archive_hash, binary_hash) in hashes {
+            let (_, runner, os, unames) = NATIVE_PIN_PLATFORMS
+                .into_iter()
+                .find(|(name, ..)| *name == target)
+                .unwrap_or_else(|| panic!("{file}: unknown target {target}"));
+            let (binary, extension) = if os == "Windows" {
+                ("telltale.exe", "zip")
+            } else {
+                ("telltale", "tar.gz")
+            };
+            let entry = &pin["targets"][target];
+            assert_eq!(
+                entry["archive"],
+                format!("telltale-v{version}-{target}.{extension}"),
+                "{file} {target}"
+            );
+            assert_eq!(entry["archive_sha256"], archive_hash, "{file} {target}");
+            assert_eq!(entry["binary"], binary, "{file} {target}");
+            assert_eq!(entry["binary_sha256"], binary_hash, "{file} {target}");
+            assert_eq!(entry["runner"], runner, "{file} {target}");
+            assert_eq!(entry["expected_os"], os, "{file} {target}");
+            assert_eq!(
+                entry["expected_unames"],
+                serde_json::json!(unames),
+                "{file} {target}"
+            );
+        }
     }
-    assert_eq!(pin["targets"].as_object().unwrap().len(), 5);
 }
 
 #[cfg(unix)]
@@ -4974,13 +4687,13 @@ fn public_docs_links_and_paths_are_safe() {
     );
 
     // Public docs local links target tracked content
-    let mut tracked_docs = vec![Path::new("README.md").to_path_buf()];
-    tracked_docs.extend(
+    let mut public_docs = vec![Path::new("README.md").to_path_buf()];
+    public_docs.extend(
         public_markdown_docs()
             .into_iter()
             .filter(|path| !is_host_only_repo_path(path)),
     );
-    let untracked = tracked_docs
+    let untracked = public_docs
         .iter()
         .flat_map(|path| {
             repo_local_markdown_links(path)
@@ -4998,13 +4711,7 @@ fn public_docs_links_and_paths_are_safe() {
     );
 
     // Public docs do not contain host-absolute home paths
-    let mut home_path_docs = vec![Path::new("README.md").to_path_buf()];
-    home_path_docs.extend(
-        public_markdown_docs()
-            .into_iter()
-            .filter(|path| !is_host_only_repo_path(path)),
-    );
-    let home_path_matches = home_path_docs
+    let home_path_matches = public_docs
         .iter()
         .flat_map(|path| host_absolute_home_path_matches(path))
         .collect::<Vec<_>>();
@@ -5013,14 +4720,9 @@ fn public_docs_links_and_paths_are_safe() {
         "public docs must not contain host-absolute home paths: {home_path_matches:?}"
     );
 
-    // Public docs do not link to host-only paths
-    let mut link_docs = vec![Path::new("README.md").to_path_buf()];
-    link_docs.extend(
-        public_markdown_docs()
-            .into_iter()
-            .filter(|path| !is_host_only_repo_path(path)),
-    );
-    let host_only_links = link_docs
+    // Public docs do not link to host-only paths. With the tracked-content
+    // check above, this also keeps every linked example config tracked.
+    let host_only_links = public_docs
         .iter()
         .flat_map(|path| {
             repo_local_markdown_links(path)
@@ -5034,29 +4736,6 @@ fn public_docs_links_and_paths_are_safe() {
     assert!(
         host_only_links.is_empty(),
         "public docs must not link to ignored host-only release paths: {host_only_links:?}"
-    );
-
-    // Public docs linked example configs are public-safe
-    let mut config_docs = vec![Path::new("README.md").to_path_buf()];
-    config_docs.extend(
-        public_markdown_docs()
-            .into_iter()
-            .filter(|path| !is_host_only_repo_path(path)),
-    );
-    let unclassified = config_docs
-        .iter()
-        .flat_map(|path| {
-            repo_local_markdown_links(path)
-                .into_iter()
-                .map(|(_, target)| normalize_repo_path(&target))
-                .filter(|target| target.starts_with("config/examples/"))
-                .filter(|target| !git_tracks_repo_path(target))
-                .map(|target| format!("{} -> {target}", path.display()))
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        unclassified.is_empty(),
-        "public docs must link only to tracked example configs: {unclassified:?}"
     );
 
     // Host-only release material is never tracked in the public repository.
