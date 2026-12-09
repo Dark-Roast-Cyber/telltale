@@ -26,12 +26,19 @@ fn source(client: ClientId, source_id: &str, kind: SourceKind, path: std::path::
     }
 }
 
-fn project_claude(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
+/// Acquires `contents` written as `file_name` under the exact identity.
+fn project_as(
+    client: ClientId,
+    source_id: &str,
+    kind: SourceKind,
+    file_name: &str,
+    contents: &str,
+) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
     let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("claude-vector.jsonl");
-    fs::write(&path, contents).expect("Claude vector");
+    let path = directory.path().join(file_name);
+    fs::write(&path, contents).expect("synthetic vector");
     let result = crate::acquisition::acquire_source(
-        &source(ClientId::Claude, "claude.projects", SourceKind::Jsonl, path),
+        &source(client, source_id, kind, path),
         crate::acquisition::AcquisitionOptions::new(
             ObservedAt::new(OBSERVED_AT).expect("observed time"),
         ),
@@ -39,76 +46,56 @@ fn project_claude(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2
     .map(|batch| batch.observations)
     .map_err(|error| error.code().to_owned());
     (directory, result)
+}
+
+fn project_claude(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
+    project_as(
+        ClientId::Claude,
+        "claude.projects",
+        SourceKind::Jsonl,
+        "claude-vector.jsonl",
+        contents,
+    )
 }
 
 fn project_codex(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("codex-vector.jsonl");
-    fs::write(&path, contents).expect("Codex vector");
-    let result = crate::acquisition::acquire_source(
-        &source(ClientId::Codex, "codex.sessions", SourceKind::Jsonl, path),
-        crate::acquisition::AcquisitionOptions::new(
-            ObservedAt::new(OBSERVED_AT).expect("observed time"),
-        ),
+    project_as(
+        ClientId::Codex,
+        "codex.sessions",
+        SourceKind::Jsonl,
+        "codex-vector.jsonl",
+        contents,
     )
-    .map(|batch| batch.observations)
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
 }
 
 fn project_openclaw(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("openclaw-vector.jsonl");
-    fs::write(&path, contents).expect("OpenClaw vector");
-    let result = crate::acquisition::acquire_source(
-        &source(
-            ClientId::OpenClaw,
-            "openclaw.agents",
-            SourceKind::Jsonl,
-            path,
-        ),
-        crate::acquisition::AcquisitionOptions::new(
-            ObservedAt::new(OBSERVED_AT).expect("observed time"),
-        ),
+    project_as(
+        ClientId::OpenClaw,
+        "openclaw.agents",
+        SourceKind::Jsonl,
+        "openclaw-vector.jsonl",
+        contents,
     )
-    .map(|batch| batch.observations)
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
 }
 
 fn project_qwen(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("qwen-vector.jsonl");
-    fs::write(&path, contents).expect("Qwen vector");
-    let result = crate::acquisition::acquire_source(
-        &source(ClientId::Qwen, "qwen.projects", SourceKind::Jsonl, path),
-        crate::acquisition::AcquisitionOptions::new(
-            ObservedAt::new(OBSERVED_AT).expect("observed time"),
-        ),
+    project_as(
+        ClientId::Qwen,
+        "qwen.projects",
+        SourceKind::Jsonl,
+        "qwen-vector.jsonl",
+        contents,
     )
-    .map(|batch| batch.observations)
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
 }
 
 fn project_copilot(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let directory = tempdir().expect("tempdir");
-    let path = directory.path().join("copilot-vector.log");
-    fs::write(&path, contents).expect("Copilot vector");
-    let result = crate::acquisition::acquire_source(
-        &source(
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            path,
-        ),
-        crate::acquisition::AcquisitionOptions::new(
-            ObservedAt::new(OBSERVED_AT).expect("observed time"),
-        ),
+    project_as(
+        ClientId::Copilot,
+        "copilot.process_log",
+        SourceKind::CopilotProcessLog,
+        "copilot-vector.log",
+        contents,
     )
-    .map(|batch| batch.observations)
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
 }
 
 #[cfg(feature = "opencode-sqlite")]
@@ -493,3 +480,4 @@ mod cross_source_equivalence;
 mod declared_operations;
 #[cfg(feature = "opencode-sqlite")]
 mod opencode_sqlite;
+mod session_identity;
