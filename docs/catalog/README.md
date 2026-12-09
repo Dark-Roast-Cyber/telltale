@@ -15,6 +15,11 @@ source tables in [session sources](../session-sources.md) or the
 of identities than the registry. Regenerate with `make catalog-update` in the
 same change as the code.
 
+In `sources.json`, a source's `pattern` object names one file match:
+`extension`, `exact_file`, `nested_file` or `file_name_contains`. A
+`file_name_contains` pattern can also carry `excluded_suffix`; discovery does
+not select a file whose name ends with it.
+
 `path_roots`, `relocations` and `source_specific_discovery` are handwritten descriptions
 of the [discovery code](../../crates/telltale-discover/src/discovery.rs).
 The catalog test checks their text; [upstream format cases](../../tests/upstream_formats/README.md)
