@@ -154,6 +154,7 @@ pub struct RuleV1DetectorSessionEvaluation {
     not_applicable_count: u64,
     detector_error_count: u64,
     non_evaluation_reason_counts: BTreeMap<String, u64>,
+    matched_selector_paths: Vec<String>,
     projection: Vec<RuleV1MatchEvidence>,
 }
 
@@ -212,6 +213,10 @@ impl RuleV1DetectorSessionEvaluation {
     }
     pub fn non_evaluation_reason_counts(&self) -> &BTreeMap<String, u64> {
         &self.non_evaluation_reason_counts
+    }
+    #[cfg(test)]
+    pub(crate) fn matched_selector_paths(&self) -> &[String] {
+        &self.matched_selector_paths
     }
 }
 
@@ -562,6 +567,8 @@ fn aggregate_detector_session(
         }
         add_detector_result(&mut aggregate, result);
     }
+    aggregate.matched_selector_paths.sort();
+    aggregate.matched_selector_paths.dedup();
     Ok(aggregate)
 }
 
@@ -573,6 +580,11 @@ fn add_detector_result(
         EvaluationStatus::EvaluatedMatch => {
             aggregate.evaluated_match_count += 1;
             aggregate.outcome = max_outcome(aggregate.outcome, RuleV1DetectorOutcome::Match);
+            for path in result.matched_selector_paths() {
+                if !aggregate.matched_selector_paths.contains(path) {
+                    aggregate.matched_selector_paths.push(path.clone());
+                }
+            }
         }
         EvaluationStatus::EvaluatedNoMatch => {
             aggregate.evaluated_no_match_count += 1;

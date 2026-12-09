@@ -12,17 +12,6 @@ fn matched_atomic_rule_ids(evaluation: &RuleV1SessionEvaluation) -> Vec<&str> {
     ids
 }
 
-fn matched_selector_paths(evaluation: &RuleV1SessionEvaluation, rule_id: &str) -> Vec<String> {
-    let mut paths = evaluation
-        .projection()
-        .filter(|item| item.evidence.rule_id.as_deref() == Some(rule_id))
-        .map(|item| format!("compat.v1.{}", item.evidence.field))
-        .collect::<Vec<_>>();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
 #[test]
 fn rule_v1_export_is_effective_and_modifiers_are_not_detectors() {
     let rules = telltale_rules::load_default_rule_set().expect("bundled rules");
@@ -165,7 +154,7 @@ fn rule_v1_session_adapts_shared_modifier_risk_and_metadata_semantics() {
     assert_eq!(alpha.outcome(), RuleV1DetectorOutcome::Match);
     assert_eq!(alpha.evaluated_match_count(), 2);
     assert_eq!(
-        matched_selector_paths(&evaluation, "synthetic.alpha"),
+        alpha.matched_selector_paths(),
         ["compat.v1.assistant_context"]
     );
     assert_eq!(
