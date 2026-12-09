@@ -751,7 +751,7 @@ its SQLite/coordination sidecars. See the inventory and quiescing guidance in
 [controlled deployment](controlled-deployment.md#back-up-and-quiesce).
 The durable outbox records each present JSONL generation's file identity.
 A restore that creates new generation files is refused even if the paths
-and bytes match. In v0.8.0 and v0.8.1 this reports
+and bytes match. Since v0.8.0 this reports
 `durable JSONL generation metadata contains a missing present generation`.
 A copied backup is evidence for reconciliation, not a resumable durable set.
 
