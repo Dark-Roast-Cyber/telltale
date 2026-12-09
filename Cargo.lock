@@ -1512,10 +1512,8 @@ dependencies = [
 name = "telltale-core"
 version = "0.8.3"
 dependencies = [
- "fs4",
  "getrandom 0.4.3",
  "hex",
- "hmac",
  "jsonschema",
  "libc",
  "regex",

@@ -19,8 +19,6 @@
 //! runtime behind `telltale hooks`. It writes per-session journals and
 //! telemetry JSONL and can run a long-lived local evaluator. A host that only
 //! reads sessions can omit it with `default-features = false`.
-//! The separate, default-off `protected-assignment` feature provides a local
-//! assignment store that writes its own state when used.
 //!
 //! ```no_run
 //! use telltale_core::{Pipeline, PipelineError};
@@ -40,8 +38,6 @@ use telltale_rules::package::CommunityRules;
 pub use telltale_rules::package::{COMMUNITY_PACKAGE_ID, RulePackageSummary};
 use telltale_rules::{CompiledRuleSet, LoadedRules, RuleLoadMode};
 
-#[cfg(feature = "protected-assignment")]
-pub mod assignment;
 /// Unstable cross-crate migration seam, not a supported embedding API.
 #[doc(hidden)]
 pub mod canonical_runtime;

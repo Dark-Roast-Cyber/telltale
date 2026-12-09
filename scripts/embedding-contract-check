@@ -34,7 +34,6 @@ case "${1-}" in
 esac
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target/$target"}
 # Leave temporary storage to the platform default unless the caller selects it.
-# A target directory may have writable, non-sticky ancestors unsafe for assignment.
 printf 'External embedding contracts: '
 cargo --version
 
@@ -46,11 +45,8 @@ grep -q '^default = \["hooks"\]$' "$root/crates/telltale/Cargo.toml" || {
     echo 'telltale-core no longer enables hooks by default' >&2
     exit 1
 }
-for features in '' hooks opencode-sqlite protected-assignment \
-    opencode-sqlite,protected-assignment sqlx-sqlite \
-    opencode-sqlite,sqlx-sqlite protected-assignment,sqlx-sqlite \
-    opencode-sqlite,protected-assignment,sqlx-sqlite \
-    hooks,opencode-sqlite,protected-assignment
+for features in '' hooks opencode-sqlite sqlx-sqlite \
+    opencode-sqlite,sqlx-sqlite hooks,opencode-sqlite
 do
     printf '\nEmbedding contract features: %s\n' "${features:-none (default-features = false)}"
     set -- --locked --manifest-path "$manifest" --no-default-features
@@ -62,7 +58,7 @@ do
         *) core_graph=$(cargo tree "$@" -e normal,build --prefix none -f '{p}') ;;
     esac
     case "$features" in
-        *opencode-sqlite*|*protected-assignment*)
+        *opencode-sqlite*)
             printf '%s\n' "$core_graph" | grep -q '^rusqlite v0.32.1'
             ;;
         *)

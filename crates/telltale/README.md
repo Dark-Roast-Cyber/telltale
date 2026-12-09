@@ -16,7 +16,6 @@ outcomes, typed errors, OpenCode, inventory, and host wire guidance) lives in
 telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>" }
 # To scan OpenCode (rusqlite 0.32.1 through 0.41), add the feature inline instead:
 # telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>", features = ["opencode-sqlite"] }
-# The Linux-only assignment store is the `protected-assignment` feature.
 ```
 
 ```rust
@@ -177,42 +176,6 @@ all versions/platforms in this tranche, regardless of production scanner support
 
 Focused gate: `make session-investigation-check` (synthetic sources and fake
 executable no-launch sentinel only; no host session access).
-
-## Protected assignment (optional)
-
-The `assignment` module is available only with the default-off
-`protected-assignment` Cargo feature. Git-pinned adopters using this module
-must enable the feature when updating their revision:
-
-```toml
-[dependencies]
-telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>", features = ["protected-assignment"] }
-```
-
-Default builds retain `Pipeline` and `LocalEventFeed` but do not compile or
-expose `telltale_core::assignment`. Enabling the feature retains that module
-path and the existing store format and behavior; no state migration is needed.
-
-The opt-in `assignment` module owns a local protected-assignment SQLite store
-for Canonical Observation v2 facts that lack a stable source coordinate. It is
-not wired into production scanning or adapter projection. Callers must provide
-a separately proven, mutation-stable replay association; the store does not
-derive one from paths, timestamps, ordinals, or content. Each association also
-requires a closed, code-reviewed `AssignmentAdapterDomain` registered from
-non-sensitive adapter identifiers; unknown and dynamic source, tenant, or
-credential values are rejected. Durable assignment is currently Linux-only; other
-platforms fail closed until equivalent descriptor/ACL profiles are validated. New
-state must be created explicitly with `ProtectedAssignmentStore::initialize`;
-`open` never recreates missing authority, database, key, or receipt state.
-Domain registration does not establish replay-association readiness or enable a
-projector.
-
-Operational limits: the store targets a single local filesystem under the owning
-user's private directory; network filesystems are unsupported. Assignment and
-receipt state grows without bound and operators own capacity. Interrupted
-initialization can leave a partial store root that must be removed manually
-before reinitializing; `open` never repairs or recreates state. Replacement of
-the entire trusted store boundary by a same-UID attacker is out of scope.
 
 ## Producer provenance
 

@@ -36,7 +36,7 @@ The last 0.7 stable, v0.7.5, has a smaller surface; see
 | --- | --- | --- |
 | Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides. |
 | Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
-| Unstable | `investigation`, `assignment` (`protected-assignment`), `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
+| Unstable | `investigation`, `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
 | Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 | Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
 | Unstable | `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
@@ -149,17 +149,13 @@ Default features:
   `CapabilityNotCompiled`. A host that only reads sessions opts out:
   `telltale-core = { ..., default-features = false }`.
 
-Default-off features:
+Default-off feature:
 
 - `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
   The default normal dependency graph has no `rusqlite` and no `ruzstd`.
-- `protected-assignment`: the Linux-only store that persists observation
-  identity assignments when used; see
-  [protected assignment store](#protected-assignment-store). It also links
-  `rusqlite` but does not enable OpenCode acquisition.
 
 Cargo features are additive, so another consumer in the same build can enable
-either feature through feature unification.
+it through feature unification.
 
 > **Crates.io name warning:** the crates.io package named `telltale` is an
 > unrelated session-types crate. Do not use it for Telltale integrations.
@@ -167,7 +163,7 @@ either feature through feature unification.
 Consumers that already import `telltale::Pipeline` can alias the package during
 migration: `telltale = { package = "telltale-core", git = "…", rev = "<commit>" }`.
 
-Gates: `make embedding-contract-check` tests ten feature combinations and is
+Gates: `make embedding-contract-check` tests six feature combinations and is
 part of `ci-local`. `make embedding-msrv-check` runs the same combinations on the
 embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
 macOS and Windows; it is not a CLI MSRV promise. External coverage lives in
@@ -1392,7 +1388,7 @@ Occurrences are observation linkage, not the action API.
   still links to the full ID.
 - `occurred_at` is source time or `None`. Sources without stable coordinates fail
   acquisition with `replay_unverifiable`; these scans never mint ephemeral
-  identities or use the assignment store.
+  identities.
 - Process-chain projection emits one occurrence per supporting observation.
   Timeline indexes are kept only when evaluation retained the exact ID/index
   association; otherwise `None`. Only single-observation findings keep a source
@@ -1433,14 +1429,6 @@ separate from same-pass context; `investigate` stays content-free, and neither
 Evaluate native session sources with detailed scans instead; synthetic tests can
 write a small native fixture (for example Codex JSONL) and scan it with
 `scan_sources_detailed`.
-
-### Protected assignment store
-
-`telltale_core::assignment` compiles only with `protected-assignment`. It is
-Linux-only and fails closed elsewhere, keeps its store format and replay/privacy
-guarantees, and is not used by scans, watch, or adapter projection. See the
-[core README](../crates/telltale/README.md#protected-assignment-optional) for
-replay-association requirements and limits.
 
 ## Out-of-process path
 

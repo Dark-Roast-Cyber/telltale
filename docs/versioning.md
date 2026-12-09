@@ -67,7 +67,7 @@ The embedding crates (`telltale-schema`, `telltale-rules`, `telltale-discover`,
 dependency graph could use patched `time` releases (`>=0.3.47`); 1.89 is the
 release that carries the default `hooks` feature of `telltale-core` (see the
 [changelog](../CHANGELOG.md)). Every full CI run (the `Embedding MSRV` job) checks
-the independently locked external consumer, in all ten feature combinations
+the independently locked external consumer, in all six feature combinations
 (hooks off with `default-features = false`, and on),
 on exactly Rust 1.89.0 on Linux, macOS and Windows (`make embedding-msrv-check`).
 That lock holds the newest dependency releases Rust 1.89 can build

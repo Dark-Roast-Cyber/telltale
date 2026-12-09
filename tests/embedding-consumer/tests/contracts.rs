@@ -1171,31 +1171,3 @@ fn local_event_feed_is_bounded_read_only_and_uses_strict_event3() {
         LocalEventFeedErrorCode::InvalidLimit
     );
 }
-
-#[cfg(feature = "protected-assignment")]
-#[test]
-fn protected_assignment_public_smoke_has_no_low_level_imports() {
-    use telltale_core::assignment::{
-        AssignmentAdapterDomain, ProtectedAssignmentStore, ReplayAssociation,
-    };
-    let domain = AssignmentAdapterDomain::registered("claude_code", "claude.projects").unwrap();
-    let association = ReplayAssociation::new(domain, "synthetic:v1", b"synthetic-locator").unwrap();
-    assert!(!format!("{association:?}").contains("synthetic-locator"));
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("protected");
-    #[cfg(target_os = "linux")]
-    {
-        let mut store = ProtectedAssignmentStore::initialize(&path).unwrap();
-        store.rotate_key().unwrap();
-        drop(store);
-        drop(ProtectedAssignmentStore::open(&path).unwrap());
-    }
-    #[cfg(not(target_os = "linux"))]
-    assert_eq!(
-        ProtectedAssignmentStore::initialize(&path)
-            .err()
-            .unwrap()
-            .code(),
-        "unsupported_platform"
-    );
-}

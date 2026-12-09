@@ -94,7 +94,5 @@ models, on development builds.
 - **Hooks record feed:** macOS and Windows qualification of the persisted
   cursor and rotation recovery is pending
   ([embedding](embedding.md)).
-- **Linux-only embedding feature:** `protected-assignment` fails closed on
-  other platforms.
 - **Network filesystems** are unsupported for durable storage on every
   platform.
