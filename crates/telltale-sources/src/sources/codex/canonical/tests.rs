@@ -48,7 +48,7 @@ fn project(source: &Source) -> Vec<telltale_schema::observation::CanonicalObserv
 /// One record's own mapping error, before projection quarantines it.
 fn project_one(
     record: &super::super::native::CodexNativeRecord,
-) -> Result<(), super::CodexCanonicalError> {
+) -> Result<(), super::CanonicalError> {
     super::project_record(
         record,
         &CodexCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
@@ -95,7 +95,7 @@ fn bound_error_debug_and_display_are_content_free() {
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();
     let error = project_one(&records[0]).unwrap_err();
-    let super::CodexCanonicalError::Observation(observation) = &error else {
+    let super::CanonicalError::Observation(observation) = &error else {
         panic!("expected canonical validation")
     };
     let bound = Some(CanonicalBoundContext {

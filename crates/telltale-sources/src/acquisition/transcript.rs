@@ -454,7 +454,7 @@ fn openclaw_rows(
                 window.bytes,
             )),
     )
-    .map_err(super::map_pi_error)?;
+    .map_err(super::map_canonical_error)?;
     for unit in projection.quarantined {
         let native_id = records
             .iter()

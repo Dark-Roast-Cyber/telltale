@@ -1,21 +1,19 @@
 //! Maps native Pi entries to Canonical Observation v2. Reached only through
 //! the acquisition router.
 
-use std::fmt;
-
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability,
     CapabilityContext, CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds,
     FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation,
-    MessageRole, ObservationBody, ObservationBuilder, ObservationError, ObservationStage,
-    ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolKind,
-    ToolObservation, ToolOperation,
+    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
+    Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
 };
 
 use telltale_schema::observation::BoundedTarget;
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     BoundedRecord, ResultText, ValueBounds, bounded_records, build_fitted, declare_in,
     with_source_arguments, with_source_result,
@@ -70,49 +68,6 @@ impl PiCanonicalOptions {
     }
 }
 
-pub(crate) enum PiCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl fmt::Debug for PiCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("PiCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("PiCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for PiCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(formatter, "Pi canonical mapping failed ({code}): {detail}")
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for PiCanonicalError {}
-
-impl From<ObservationError> for PiCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct PiProjection {
     pub(crate) observations: Vec<CanonicalObservationV2>,
@@ -138,7 +93,7 @@ pub(crate) struct PiQuarantinedRecord {
 pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
-) -> Result<PiProjection, PiCanonicalError> {
+) -> Result<PiProjection, CanonicalError> {
     let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
@@ -157,8 +112,8 @@ pub(crate) fn project_pi_native_records(
                     source_sequence: record.source_sequence,
                     code,
                     bound: match &error {
-                        PiCanonicalError::Observation(error) => error.bound_context(),
-                        PiCanonicalError::Mapping { .. } => None,
+                        CanonicalError::Observation(error) => error.bound_context(),
+                        CanonicalError::Mapping { .. } => None,
                     },
                 }),
                 None => return Err(error),
@@ -172,14 +127,14 @@ pub(crate) fn project_pi_native_records(
     })
 }
 
-fn quarantine_code(error: &PiCanonicalError) -> Option<&'static str> {
+fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
     match error {
-        PiCanonicalError::Mapping { code, .. }
+        CanonicalError::Mapping { code, .. }
             if matches!(*code, "unknown_discriminator" | "unknown_content_block") =>
         {
             Some(code)
         }
-        PiCanonicalError::Observation(error) if error.code() == "unbounded_value" => {
+        CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
             Some("unbounded_value")
         }
         _ => None,
@@ -190,7 +145,7 @@ fn project_record(
     record: &PiNativeRecord,
     options: &PiCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), PiCanonicalError> {
+) -> Result<(), CanonicalError> {
     match record.discriminator.as_deref() {
         Some("message") => {}
         Some(kind)
@@ -275,7 +230,7 @@ fn emit_message(
     role: MessageRole,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), PiCanonicalError> {
+) -> Result<(), CanonicalError> {
     let mut body = MessageObservation::new(role);
     if let Some(blocks) = &record.blocks {
         if blocks
@@ -332,7 +287,7 @@ fn emit_message(
     Ok(())
 }
 
-fn content_part(block: &PiContentBlock) -> Result<Option<ContentPart>, PiCanonicalError> {
+fn content_part(block: &PiContentBlock) -> Result<Option<ContentPart>, CanonicalError> {
     match block {
         PiContentBlock::Text { text } => {
             let text = text.as_deref().ok_or_else(|| {
@@ -385,66 +340,75 @@ fn emit_tool_call(
     call: ToolCall<'_>,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), PiCanonicalError> {
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new();
-        let mut paths = Vec::new();
-        if let Some(name) = call.name {
-            body = body.with_name(name)?;
-            paths.push(("tool.name", FactProvenance::Reported));
-        }
-        if let Some(arguments) = call.arguments {
-            body =
-                with_source_arguments(options.adapter.tools, call.name, body, arguments, bounds)?;
-            paths.push(("tool.arguments", FactProvenance::Reported));
-        }
-        if paths.is_empty() {
-            return Err(mapping(
-                "invalid_tool_request",
-                "Pi tool call has no name or arguments",
-            ));
-        }
-        let body = declare_in(options.adapter.tools, body, call.namespace);
-        // Facets are never built from an argument that was replaced.
-        let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
-        let (command_admitted, path_admitted) = (admitted("command"), admitted("path"));
-        let mut builder = common_builder(
-            record,
-            options,
-            ObservationBody::Tool(body),
-            ObservationStage::ToolRequested,
-            tool_correlation(call.id)?,
-            *child_ordinal,
-        )?;
-        for (path, provenance) in paths {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-        if let Some(arguments) = call.arguments.and_then(Value::as_object) {
-            if let Some(command) = arguments
-                .get("command")
-                .and_then(Value::as_str)
-                .filter(|_| command_admitted)
-            {
-                builder = builder
-                    .facet(
-                        "command.text",
-                        SemanticFacet::new(JsonValue::string(command)),
-                    )?
-                    .fact_metadata("command.text", FactMetadata::parsed()?);
+) -> Result<(), CanonicalError> {
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body = ToolObservation::new();
+            let mut paths = Vec::new();
+            if let Some(name) = call.name {
+                body = body.with_name(name)?;
+                paths.push(("tool.name", FactProvenance::Reported));
             }
-            if let Some(path) = arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|_| path_admitted)
-            {
-                builder = builder
-                    .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
-                    .fact_metadata("resource.path", FactMetadata::parsed()?);
+            if let Some(arguments) = call.arguments {
+                body = with_source_arguments(
+                    options.adapter.tools,
+                    call.name,
+                    body,
+                    arguments,
+                    bounds,
+                )?;
+                paths.push(("tool.arguments", FactProvenance::Reported));
             }
-        }
-        Ok(builder.build()?)
-    })?;
+            if paths.is_empty() {
+                return Err(mapping(
+                    "invalid_tool_request",
+                    "Pi tool call has no name or arguments",
+                ));
+            }
+            let body = declare_in(options.adapter.tools, body, call.namespace);
+            // Facets are never built from an argument that was replaced.
+            let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
+            let (command_admitted, path_admitted) = (admitted("command"), admitted("path"));
+            let mut builder = common_builder(
+                record,
+                options,
+                ObservationBody::Tool(body),
+                ObservationStage::ToolRequested,
+                tool_correlation(call.id)?,
+                *child_ordinal,
+            )?;
+            for (path, provenance) in paths {
+                builder = builder
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
+            }
+            if let Some(arguments) = call.arguments.and_then(Value::as_object) {
+                if let Some(command) = arguments
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .filter(|_| command_admitted)
+                {
+                    builder = builder
+                        .facet(
+                            "command.text",
+                            SemanticFacet::new(JsonValue::string(command)),
+                        )?
+                        .fact_metadata("command.text", FactMetadata::parsed()?);
+                }
+                if let Some(path) = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|_| path_admitted)
+                {
+                    builder = builder
+                        .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
+                        .fact_metadata("resource.path", FactMetadata::parsed()?);
+                }
+            }
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -456,7 +420,7 @@ fn emit_tool_result(
     result: &PiToolResult,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), PiCanonicalError> {
+) -> Result<(), CanonicalError> {
     if result.is_error_present && result.is_error.is_none() {
         return Err(mapping(
             "invalid_tool_result",
@@ -469,35 +433,39 @@ fn emit_tool_result(
             "Pi tool result has no returned value or error state",
         ));
     }
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new();
-        let mut paths = Vec::new();
-        if let Some(name) = &result.name {
-            body = body.with_name(name)?;
-            paths.push(("tool.name", FactProvenance::Reported));
-        }
-        if let Some(content) = &result.content {
-            body = with_tool_result(body, content, bounds)?;
-            paths.push(("tool.result", FactProvenance::Reported));
-        }
-        if let Some(is_error) = result.is_error {
-            body = body.with_is_error(is_error);
-            paths.push(("tool.is_error", FactProvenance::Reported));
-        }
-        let mut builder = common_builder(
-            record,
-            options,
-            ObservationBody::Tool(body),
-            ObservationStage::ToolResultReturned,
-            tool_correlation(result.call_id.as_deref())?,
-            *child_ordinal,
-        )?;
-        for (path, provenance) in paths {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-        Ok(builder.build()?)
-    })?;
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body = ToolObservation::new();
+            let mut paths = Vec::new();
+            if let Some(name) = &result.name {
+                body = body.with_name(name)?;
+                paths.push(("tool.name", FactProvenance::Reported));
+            }
+            if let Some(content) = &result.content {
+                body = with_tool_result(body, content, bounds)?;
+                paths.push(("tool.result", FactProvenance::Reported));
+            }
+            if let Some(is_error) = result.is_error {
+                body = body.with_is_error(is_error);
+                paths.push(("tool.is_error", FactProvenance::Reported));
+            }
+            let mut builder = common_builder(
+                record,
+                options,
+                ObservationBody::Tool(body),
+                ObservationStage::ToolResultReturned,
+                tool_correlation(result.call_id.as_deref())?,
+                *child_ordinal,
+            )?;
+            for (path, provenance) in paths {
+                builder = builder
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
+            }
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -512,7 +480,7 @@ fn emit_bash_execution(
     bash: &PiBashExecution,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), PiCanonicalError> {
+) -> Result<(), CanonicalError> {
     let Some(command) = &bash.command else {
         return Err(mapping(
             "invalid_tool_result",
@@ -525,37 +493,42 @@ fn emit_bash_execution(
             "Pi shell execution exit code is not an integer",
         ));
     }
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new().with_operation(ToolOperation::new(ToolKind::Shell));
-        let mut paths = Vec::new();
-        if let Some(output) = &bash.output {
-            body = with_tool_result(body, output, bounds)?;
-            paths.push(("tool.result", FactProvenance::Reported));
-        }
-        if let Some(exit_code) = bash.exit_code {
-            body = body.with_exit_code(exit_code);
-            paths.push(("tool.exit_code", FactProvenance::Reported));
-        }
-        let mut builder = common_builder(
-            record,
-            options,
-            ObservationBody::Tool(body),
-            ObservationStage::ToolResultReturned,
-            None,
-            *child_ordinal,
-        )?;
-        for (path, provenance) in paths {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-        builder = builder
-            .facet(
-                "command.text",
-                SemanticFacet::new(JsonValue::string(command)),
-            )?
-            .fact_metadata("command.text", FactMetadata::reported()?);
-        Ok(builder.build()?)
-    })?;
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body =
+                ToolObservation::new().with_operation(ToolOperation::new(ToolKind::Shell));
+            let mut paths = Vec::new();
+            if let Some(output) = &bash.output {
+                body = with_tool_result(body, output, bounds)?;
+                paths.push(("tool.result", FactProvenance::Reported));
+            }
+            if let Some(exit_code) = bash.exit_code {
+                body = body.with_exit_code(exit_code);
+                paths.push(("tool.exit_code", FactProvenance::Reported));
+            }
+            let mut builder = common_builder(
+                record,
+                options,
+                ObservationBody::Tool(body),
+                ObservationStage::ToolResultReturned,
+                None,
+                *child_ordinal,
+            )?;
+            for (path, provenance) in paths {
+                builder = builder
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
+            }
+            builder = builder
+                .facet(
+                    "command.text",
+                    SemanticFacet::new(JsonValue::string(command)),
+                )?
+                .fact_metadata("command.text", FactMetadata::reported()?);
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -568,7 +541,7 @@ fn with_tool_result(
     body: ToolObservation,
     result: &Value,
     bounds: ValueBounds,
-) -> Result<ToolObservation, PiCanonicalError> {
+) -> Result<ToolObservation, CanonicalError> {
     let joined = result.as_array().and_then(|items| {
         let texts = items
             .iter()
@@ -587,13 +560,7 @@ fn with_tool_result(
     )?)
 }
 
-/// A failure of a call's observation on a value bound: [`build_fitted`] then
-/// builds it again with the call's values fitted.
-fn value_bound(error: &PiCanonicalError) -> bool {
-    matches!(error, PiCanonicalError::Observation(error) if error.bound_dimension().is_some())
-}
-
-fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, PiCanonicalError> {
+fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
     let Some(call_id) = call_id else {
         return Ok(None);
     };
@@ -609,7 +576,7 @@ fn common_builder(
     stage: ObservationStage,
     correlation: Option<CorrelationIds>,
     child_ordinal: usize,
-) -> Result<ObservationBuilder, PiCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
         options.adapter.identity.adapter_type(),
@@ -649,8 +616,4 @@ fn capabilities() -> CapabilityContext {
         .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported)
         .with_override(CapabilityId::ToolExecution, CapabilityAvailability::Unknown)
         .with_override(CapabilityId::UserContext, CapabilityAvailability::Supported)
-}
-
-fn mapping(code: &'static str, detail: &'static str) -> PiCanonicalError {
-    PiCanonicalError::Mapping { code, detail }
 }

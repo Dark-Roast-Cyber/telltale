@@ -1,8 +1,6 @@
 //! Maps envelope records to Canonical Observation v2 under the adapter's
 //! identity. Reached only through the acquisition router.
 
-use std::fmt;
-
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
@@ -11,6 +9,7 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
     with_source_result,
@@ -54,66 +53,10 @@ impl EnvelopeCanonicalOptions {
     }
 }
 
-pub(crate) enum EnvelopeCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl EnvelopeCanonicalError {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Mapping { code, .. } => code,
-            Self::Observation(error) => error.code(),
-        }
-    }
-}
-
-impl fmt::Debug for EnvelopeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("EnvelopeCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("EnvelopeCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for EnvelopeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(
-                    formatter,
-                    "envelope canonical mapping failed ({code}): {detail}"
-                )
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for EnvelopeCanonicalError {}
-
-impl From<ObservationError> for EnvelopeCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
 pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, EnvelopeCanonicalError> {
+) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
     let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
     for record in records {
         project_record(record, options, &mut observations)?;
@@ -125,7 +68,7 @@ fn project_record(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), EnvelopeCanonicalError> {
+) -> Result<(), CanonicalError> {
     if record
         .discriminator
         .as_deref()
@@ -282,7 +225,7 @@ fn is_message_discriminator(kind: &str) -> bool {
     )
 }
 
-fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, EnvelopeCanonicalError> {
+fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, CanonicalError> {
     let role = record.role.as_deref().or_else(|| {
         record.discriminator.as_deref().and_then(|kind| match kind {
             "user_message" | "user" => Some("user"),
@@ -306,7 +249,7 @@ fn build_message_body(
     options: &EnvelopeCanonicalOptions,
     role: MessageRole,
     blocks: &[ContentBlock],
-) -> Result<MessageObservation, EnvelopeCanonicalError> {
+) -> Result<MessageObservation, CanonicalError> {
     let mut body = MessageObservation::new(role);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
@@ -331,7 +274,7 @@ fn emit_message(
     role: MessageRole,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), EnvelopeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let body = build_message_body(record, options, role, &[])?;
     emit_message_body(record, options, body, child_ordinal, observations)
 }
@@ -342,7 +285,7 @@ fn emit_message_body(
     body: MessageObservation,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), EnvelopeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -371,7 +314,7 @@ fn emit_message_body(
 fn content_part(
     block: &ContentBlock,
     options: &EnvelopeCanonicalOptions,
-) -> Result<ContentPart, EnvelopeCanonicalError> {
+) -> Result<ContentPart, CanonicalError> {
     let attribute = |error| options.attribute(error, CanonicalFieldCategory::MessageContentParts);
     match block {
         ContentBlock::Text { text } => {
@@ -454,7 +397,7 @@ fn content_part(
 
 fn block_tool(
     block: &ContentBlock,
-) -> Result<Option<(ToolFields, ObservationStage)>, EnvelopeCanonicalError> {
+) -> Result<Option<(ToolFields, ObservationStage)>, CanonicalError> {
     match block {
         ContentBlock::ToolUse {
             call_id,
@@ -503,7 +446,7 @@ fn emit_generic_tool(
     options: &EnvelopeCanonicalOptions,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), EnvelopeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let fields = &record.tool;
     let has_request = fields.name.is_some() || fields.arguments_present;
     let has_result = fields.result_present || fields.error_present || fields.is_error.is_some();
@@ -543,7 +486,7 @@ fn emit_tool(
     stage: ObservationStage,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), EnvelopeCanonicalError> {
+) -> Result<(), CanonicalError> {
     if fields.is_error_present && fields.is_error.is_none() {
         return Err(mapping(
             "invalid_tool_result",
@@ -560,85 +503,87 @@ fn emit_tool(
         ));
     }
 
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new();
-        let mut metadata = Vec::new();
-        if let Some(name) = &fields.name {
-            body = body.with_name(name)?;
-            metadata.push(("tool.name", FactProvenance::Reported));
-        }
-        if let Some(arguments) = &fields.arguments {
-            body = with_declared_arguments(
-                telltale_schema::observation::ArgumentText::new(),
-                body,
-                arguments,
-                bounds,
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body = ToolObservation::new();
+            let mut metadata = Vec::new();
+            if let Some(name) = &fields.name {
+                body = body.with_name(name)?;
+                metadata.push(("tool.name", FactProvenance::Reported));
+            }
+            if let Some(arguments) = &fields.arguments {
+                body = with_declared_arguments(
+                    telltale_schema::observation::ArgumentText::new(),
+                    body,
+                    arguments,
+                    bounds,
+                )?;
+                metadata.push(("tool.arguments", FactProvenance::Reported));
+            }
+            if let Some(result) = result {
+                body = with_source_result(body, result, ResultText::Structured, bounds)?;
+                metadata.push(("tool.result", FactProvenance::Reported));
+            }
+            if let Some(is_error) = fields.is_error {
+                body = body.with_is_error(is_error);
+                metadata.push(("tool.is_error", FactProvenance::Reported));
+            }
+            if metadata.is_empty() {
+                return Err(mapping(
+                    "invalid_tool_request",
+                    "tool record has no canonical tool fact",
+                ));
+            }
+
+            // No facet is built from an argument that was replaced.
+            let replaced = replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
+            let admitted = |key: &str| !replaced.contains(&key);
+            let mut builder = common_builder(
+                record,
+                options,
+                ObservationBody::Tool(declare(options.adapter.tools, body)),
+                stage,
+                tool_correlation(fields.call_id.as_deref())?,
+                *child_ordinal,
             )?;
-            metadata.push(("tool.arguments", FactProvenance::Reported));
-        }
-        if let Some(result) = result {
-            body = with_source_result(body, result, ResultText::Structured, bounds)?;
-            metadata.push(("tool.result", FactProvenance::Reported));
-        }
-        if let Some(is_error) = fields.is_error {
-            body = body.with_is_error(is_error);
-            metadata.push(("tool.is_error", FactProvenance::Reported));
-        }
-        if metadata.is_empty() {
-            return Err(mapping(
-                "invalid_tool_request",
-                "tool record has no canonical tool fact",
-            ));
-        }
-
-        // No facet is built from an argument that was replaced.
-        let replaced = replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
-        let admitted = |key: &str| !replaced.contains(&key);
-        let mut builder = common_builder(
-            record,
-            options,
-            ObservationBody::Tool(declare(options.adapter.tools, body)),
-            stage,
-            tool_correlation(fields.call_id.as_deref())?,
-            *child_ordinal,
-        )?;
-        for (path, provenance) in metadata {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-
-        if let Some(arguments) = fields.arguments.as_ref().and_then(parsed_argument_view) {
-            if let Some(command) = argument_string(arguments, "command")
-                .filter(|_| admitted("command"))
-                .or_else(|| argument_string(arguments, "cmd").filter(|_| admitted("cmd")))
-            {
+            for (path, provenance) in metadata {
                 builder = builder
-                    .facet(
-                        "command.text",
-                        SemanticFacet::new(JsonValue::string(command)),
-                    )?
-                    .fact_metadata("command.text", FactMetadata::parsed()?);
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
             }
-            if let Some(path) = argument_string(arguments, "file_path")
-                .filter(|_| admitted("file_path"))
-                .or_else(|| argument_string(arguments, "path").filter(|_| admitted("path")))
-            {
-                builder = builder
-                    .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
-                    .fact_metadata("resource.path", FactMetadata::parsed()?);
-            }
-        }
 
-        Ok(builder.build()?)
-    })?;
+            if let Some(arguments) = fields.arguments.as_ref().and_then(parsed_argument_view) {
+                if let Some(command) = argument_string(arguments, "command")
+                    .filter(|_| admitted("command"))
+                    .or_else(|| argument_string(arguments, "cmd").filter(|_| admitted("cmd")))
+                {
+                    builder = builder
+                        .facet(
+                            "command.text",
+                            SemanticFacet::new(JsonValue::string(command)),
+                        )?
+                        .fact_metadata("command.text", FactMetadata::parsed()?);
+                }
+                if let Some(path) = argument_string(arguments, "file_path")
+                    .filter(|_| admitted("file_path"))
+                    .or_else(|| argument_string(arguments, "path").filter(|_| admitted("path")))
+                {
+                    builder = builder
+                        .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
+                        .fact_metadata("resource.path", FactMetadata::parsed()?);
+                }
+            }
+
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
 }
 
-fn tool_correlation(
-    call_id: Option<&str>,
-) -> Result<Option<CorrelationIds>, EnvelopeCanonicalError> {
+fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
     let Some(call_id) = call_id else {
         return Ok(None);
     };
@@ -654,7 +599,7 @@ fn common_builder(
     stage: ObservationStage,
     correlation: Option<CorrelationIds>,
     child_ordinal: usize,
-) -> Result<ObservationBuilder, EnvelopeCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let mut source = SourceProvenance::new(
         IngestionMode::SessionStore,
         options.adapter.identity.adapter_type(),
@@ -710,14 +655,4 @@ fn argument_string(
         .get(key)
         .and_then(serde_json::Value::as_str)
         .map(ToOwned::to_owned)
-}
-
-fn mapping(code: &'static str, detail: &'static str) -> EnvelopeCanonicalError {
-    EnvelopeCanonicalError::Mapping { code, detail }
-}
-
-/// A failure of a call's observation on a value bound: [`build_fitted`] then
-/// builds it again with the call's values fitted.
-fn value_bound(error: &EnvelopeCanonicalError) -> bool {
-    matches!(error, EnvelopeCanonicalError::Observation(error) if error.bound_dimension().is_some())
 }

@@ -23,12 +23,13 @@ use crate::tool_operation::{
     with_source_result,
 };
 
-use super::canonical::{OpenCodeCanonicalError, mapping, require_source_id, with_argument_facets};
+use super::canonical::{require_source_id, with_argument_facets};
 use super::session_message::{
     OpenCodeAssistantContent, OpenCodeAssistantTool, OpenCodeSessionMessageBody,
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
     SHELL_TOOL_NAME,
 };
+use crate::acquisition::{CanonicalError, mapping};
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
@@ -63,7 +64,7 @@ impl<'a> SessionMessageProjector<'a> {
     pub(crate) fn row(
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
-    ) -> Result<RowProjection, OpenCodeCanonicalError> {
+    ) -> Result<RowProjection, CanonicalError> {
         let id = require_source_id(record.source_id.as_deref())?;
         if !self.identities.insert(id) {
             return Err(mapping(
@@ -86,8 +87,8 @@ impl<'a> SessionMessageProjector<'a> {
         // Every entry is still checked after a value failure, so quarantine can
         // never hide a malformed or unknown entry later in the same row.
         let mut oversized = None;
-        let mut admit = |result: Result<(), OpenCodeCanonicalError>| match result {
-            Err(OpenCodeCanonicalError::Observation(error)) if is_row_value_failure(&error) => {
+        let mut admit = |result: Result<(), CanonicalError>| match result {
+            Err(CanonicalError::Observation(error)) if is_row_value_failure(&error) => {
                 oversized.get_or_insert(error);
                 Ok(())
             }
@@ -172,7 +173,7 @@ impl Context<'_> {
         text: Option<&str>,
         child: u32,
         observations: &mut Vec<CanonicalObservationV2>,
-    ) -> Result<(), OpenCodeCanonicalError> {
+    ) -> Result<(), CanonicalError> {
         let text = text.ok_or_else(|| {
             mapping(
                 "invalid_message_text",
@@ -206,7 +207,7 @@ impl Context<'_> {
         tool: &OpenCodeAssistantTool,
         child: u32,
         observations: &mut Vec<CanonicalObservationV2>,
-    ) -> Result<(), OpenCodeCanonicalError> {
+    ) -> Result<(), CanonicalError> {
         let call_id = tool
             .id
             .as_deref()
@@ -249,112 +250,124 @@ impl Context<'_> {
                 stage,
                 ObservationStage::ToolExecutionCompleted | ObservationStage::ToolResultReturned
             );
-            let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-                let mut body = ToolObservation::new().with_name(name)?;
-                let mut metadata = vec![("tool.name", FactProvenance::Reported)];
-                if let Some(input) = &tool.input {
-                    body = arguments(body, Some(name), input, bounds)?;
-                    metadata.push(("tool.arguments", FactProvenance::Reported));
-                }
-                if outcome && let Some(result) = &tool.result {
-                    body = with_tool_result(body, result, bounds)?;
-                    metadata.push(("tool.result", FactProvenance::Reported));
-                }
-                let settlement = tool.shell_settlement.as_ref().filter(|_| outcome);
-                if let Some(exit) = settlement.and_then(|settlement| settlement.exit) {
-                    body = body.with_exit_code(exit);
-                    metadata.push(("tool.exit_code", FactProvenance::Reported));
-                }
-                // An exit code alone is neither success nor failure; a reported
-                // timeout fails the call like a timed-out user shell command.
-                if outcome
-                    && (tool.status == OpenCodeToolStatus::Error
-                        || settlement.is_some_and(|settlement| settlement.timeout))
-                {
-                    body = body.with_reported_status(ToolStatus::Failed);
-                    metadata.push(("tool.reported_status", FactProvenance::Reported));
-                }
-                // No facet is built from an argument that was replaced.
-                let replaced = replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
-                // A result that is the source's error object carries the
-                // error type as a member: none is reported once it is replaced.
-                let error_type_admitted = !matches!(tool.result, Some(Value::Object(_)))
-                    || !body.bounded_member(
-                        telltale_schema::observation::BoundedTarget::Result,
-                        "type",
-                    );
-                let mut builder = self.builder(
-                    ObservationBody::Tool(declare(super::tools::TOOLS, body)),
-                    stage,
-                    child,
-                    occurred_at,
-                    CapabilityAvailability::Unknown,
-                )?;
-                for (path, provenance) in metadata {
-                    builder = builder
-                        .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-                }
-                if let Some(Value::Object(input)) = &tool.input {
-                    builder = with_argument_facets(
-                        builder,
-                        tool.input.as_ref().expect("checked"),
-                        &replaced,
+            let observation = build_fitted(
+                ValueBounds::Replace,
+                CanonicalError::is_value_bound,
+                |bounds| {
+                    let mut body = ToolObservation::new().with_name(name)?;
+                    let mut metadata = vec![("tool.name", FactProvenance::Reported)];
+                    if let Some(input) = &tool.input {
+                        body = arguments(body, Some(name), input, bounds)?;
+                        metadata.push(("tool.arguments", FactProvenance::Reported));
+                    }
+                    if outcome && let Some(result) = &tool.result {
+                        body = with_tool_result(body, result, bounds)?;
+                        metadata.push(("tool.result", FactProvenance::Reported));
+                    }
+                    let settlement = tool.shell_settlement.as_ref().filter(|_| outcome);
+                    if let Some(exit) = settlement.and_then(|settlement| settlement.exit) {
+                        body = body.with_exit_code(exit);
+                        metadata.push(("tool.exit_code", FactProvenance::Reported));
+                    }
+                    // An exit code alone is neither success nor failure; a reported
+                    // timeout fails the call like a timed-out user shell command.
+                    if outcome
+                        && (tool.status == OpenCodeToolStatus::Error
+                            || settlement.is_some_and(|settlement| settlement.timeout))
+                    {
+                        body = body.with_reported_status(ToolStatus::Failed);
+                        metadata.push(("tool.reported_status", FactProvenance::Reported));
+                    }
+                    // No facet is built from an argument that was replaced.
+                    let replaced =
+                        replaced_arguments(&body, &["command", "cmd", "file_path", "path"]);
+                    // A result that is the source's error object carries the
+                    // error type as a member: none is reported once it is replaced.
+                    let error_type_admitted = !matches!(tool.result, Some(Value::Object(_)))
+                        || !body.bounded_member(
+                            telltale_schema::observation::BoundedTarget::Result,
+                            "type",
+                        );
+                    let mut builder = self.builder(
+                        ObservationBody::Tool(declare(super::tools::TOOLS, body)),
+                        stage,
+                        child,
+                        occurred_at,
+                        CapabilityAvailability::Unknown,
                     )?;
-                    // v2 file tools name the file `path`; other tools' `path` is a
-                    // search root or working directory, not the resource acted on.
-                    if V2_FILE_TOOLS.contains(&name)
-                        && !replaced.contains(&"path")
-                        && let Some(Value::String(path)) = input.get("path")
+                    for (path, provenance) in metadata {
+                        builder = builder.fact_metadata(
+                            path,
+                            FactMetadata::new(provenance, Sensitivity::Normal)?,
+                        );
+                    }
+                    if let Some(Value::Object(input)) = &tool.input {
+                        builder = with_argument_facets(
+                            builder,
+                            tool.input.as_ref().expect("checked"),
+                            &replaced,
+                        )?;
+                        // v2 file tools name the file `path`; other tools' `path` is a
+                        // search root or working directory, not the resource acted on.
+                        if V2_FILE_TOOLS.contains(&name)
+                            && !replaced.contains(&"path")
+                            && let Some(Value::String(path)) = input.get("path")
+                        {
+                            builder = builder
+                                .facet(
+                                    "resource.path",
+                                    SemanticFacet::new(JsonValue::string(path)),
+                                )?
+                                .fact_metadata("resource.path", FactMetadata::parsed()?);
+                        }
+                    }
+                    if let Some(executed) = tool.executed {
+                        builder = builder
+                            .facet(
+                                "tool.executed",
+                                SemanticFacet::new(JsonValue::Bool(executed)),
+                            )?
+                            .fact_metadata("tool.executed", FactMetadata::reported()?);
+                    }
+                    let facts = tool.result_facts.as_deref().filter(|_| outcome);
+                    if let Some(error_type) = facts
+                        .and_then(|facts| facts.error_type.as_deref())
+                        .filter(|_| error_type_admitted)
                     {
                         builder = builder
-                            .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
-                            .fact_metadata("resource.path", FactMetadata::parsed()?);
+                            .facet(
+                                "tool.error_type",
+                                SemanticFacet::new(JsonValue::string(error_type)),
+                            )?
+                            .fact_metadata("tool.error_type", FactMetadata::reported()?);
                     }
-                }
-                if let Some(executed) = tool.executed {
-                    builder = builder
-                        .facet(
-                            "tool.executed",
-                            SemanticFacet::new(JsonValue::Bool(executed)),
-                        )?
-                        .fact_metadata("tool.executed", FactMetadata::reported()?);
-                }
-                let facts = tool.result_facts.as_deref().filter(|_| outcome);
-                if let Some(error_type) = facts
-                    .and_then(|facts| facts.error_type.as_deref())
-                    .filter(|_| error_type_admitted)
-                {
-                    builder = builder
-                        .facet(
-                            "tool.error_type",
-                            SemanticFacet::new(JsonValue::string(error_type)),
-                        )?
-                        .fact_metadata("tool.error_type", FactMetadata::reported()?);
-                }
-                if let Some(omitted) = facts.and_then(|facts| facts.omitted_bytes) {
-                    builder = builder
-                        .facet(
-                            "tool.result.omitted_bytes",
-                            SemanticFacet::new(JsonValue::Integer(
-                                i64::try_from(omitted).unwrap_or(i64::MAX),
-                            )),
-                        )?
-                        .fact_metadata(
-                            "tool.result.omitted_bytes",
-                            FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
-                        );
-                }
-                if let Some(signal) = settlement.and_then(|settlement| settlement.signal.as_deref())
-                {
-                    builder = builder
-                        .facet("tool.signal", SemanticFacet::new(JsonValue::string(signal)))?
-                        .fact_metadata("tool.signal", FactMetadata::reported()?);
-                }
-                builder = builder.correlation(
-                    CorrelationIds::new().with_call_id(CorrelationId::source_reported(call_id)?),
-                );
-                Ok(builder.build()?)
-            })?;
+                    if let Some(omitted) = facts.and_then(|facts| facts.omitted_bytes) {
+                        builder = builder
+                            .facet(
+                                "tool.result.omitted_bytes",
+                                SemanticFacet::new(JsonValue::Integer(
+                                    i64::try_from(omitted).unwrap_or(i64::MAX),
+                                )),
+                            )?
+                            .fact_metadata(
+                                "tool.result.omitted_bytes",
+                                FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+                            );
+                    }
+                    if let Some(signal) =
+                        settlement.and_then(|settlement| settlement.signal.as_deref())
+                    {
+                        builder = builder
+                            .facet("tool.signal", SemanticFacet::new(JsonValue::string(signal)))?
+                            .fact_metadata("tool.signal", FactMetadata::reported()?);
+                    }
+                    builder = builder.correlation(
+                        CorrelationIds::new()
+                            .with_call_id(CorrelationId::source_reported(call_id)?),
+                    );
+                    Ok(builder.build()?)
+                },
+            )?;
             observations.push(observation);
         }
         Ok(())
@@ -367,7 +380,7 @@ impl Context<'_> {
         &self,
         shell: &OpenCodeShell,
         observations: &mut Vec<CanonicalObservationV2>,
-    ) -> Result<(), OpenCodeCanonicalError> {
+    ) -> Result<(), CanonicalError> {
         if shell.malformed {
             return Err(mapping(
                 "invalid_shell_state",
@@ -404,61 +417,67 @@ impl Context<'_> {
         }
         for (stage, occurred_at) in stages {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
-            let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-                let mut body = arguments(
-                    ToolObservation::new().with_name(SHELL_TOOL_NAME)?,
-                    Some(SHELL_TOOL_NAME),
-                    &Value::String(command.to_owned()),
-                    bounds,
-                )?;
-                let mut metadata = vec![
-                    ("tool.name", FactProvenance::Parsed),
-                    ("tool.arguments", FactProvenance::Reported),
-                ];
-                if outcome {
-                    if let Some(output) = &shell.output {
-                        body = with_tool_result(body, &Value::String(output.clone()), bounds)?;
-                        metadata.push(("tool.result", FactProvenance::Reported));
+            let observation = build_fitted(
+                ValueBounds::Replace,
+                CanonicalError::is_value_bound,
+                |bounds| {
+                    let mut body = arguments(
+                        ToolObservation::new().with_name(SHELL_TOOL_NAME)?,
+                        Some(SHELL_TOOL_NAME),
+                        &Value::String(command.to_owned()),
+                        bounds,
+                    )?;
+                    let mut metadata = vec![
+                        ("tool.name", FactProvenance::Parsed),
+                        ("tool.arguments", FactProvenance::Reported),
+                    ];
+                    if outcome {
+                        if let Some(output) = &shell.output {
+                            body = with_tool_result(body, &Value::String(output.clone()), bounds)?;
+                            metadata.push(("tool.result", FactProvenance::Reported));
+                        }
+                        if let Some(exit) = shell.exit {
+                            body = body.with_exit_code(exit);
+                            metadata.push(("tool.exit_code", FactProvenance::Reported));
+                        }
+                        if let Some(status) = status {
+                            body = body.with_reported_status(status);
+                            metadata.push(("tool.reported_status", FactProvenance::Reported));
+                        }
                     }
-                    if let Some(exit) = shell.exit {
-                        body = body.with_exit_code(exit);
-                        metadata.push(("tool.exit_code", FactProvenance::Reported));
+                    // No facet is built from a command that was replaced, the result
+                    // conversion included.
+                    let replaced = !replaced_arguments(&body, &["command"]).is_empty();
+                    let mut builder = self.builder(
+                        ObservationBody::Tool(declare(super::tools::TOOLS, body)),
+                        stage,
+                        0,
+                        occurred_at,
+                        CapabilityAvailability::Supported,
+                    )?;
+                    for (path, provenance) in metadata {
+                        builder = builder.fact_metadata(
+                            path,
+                            FactMetadata::new(provenance, Sensitivity::Normal)?,
+                        );
                     }
-                    if let Some(status) = status {
-                        body = body.with_reported_status(status);
-                        metadata.push(("tool.reported_status", FactProvenance::Reported));
+                    if !replaced {
+                        builder = builder
+                            .facet(
+                                "command.text",
+                                SemanticFacet::new(JsonValue::string(command)),
+                            )?
+                            .fact_metadata("command.text", FactMetadata::reported()?);
                     }
-                }
-                // No facet is built from a command that was replaced, the result
-                // conversion included.
-                let replaced = !replaced_arguments(&body, &["command"]).is_empty();
-                let mut builder = self.builder(
-                    ObservationBody::Tool(declare(super::tools::TOOLS, body)),
-                    stage,
-                    0,
-                    occurred_at,
-                    CapabilityAvailability::Supported,
-                )?;
-                for (path, provenance) in metadata {
-                    builder = builder
-                        .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-                }
-                if !replaced {
-                    builder = builder
-                        .facet(
-                            "command.text",
-                            SemanticFacet::new(JsonValue::string(command)),
-                        )?
-                        .fact_metadata("command.text", FactMetadata::reported()?);
-                }
-                if let Some(shell_id) = &shell.shell_id {
-                    builder = builder.correlation(
-                        CorrelationIds::new()
-                            .with_call_id(CorrelationId::source_reported(shell_id)?),
-                    );
-                }
-                Ok(builder.build()?)
-            })?;
+                    if let Some(shell_id) = &shell.shell_id {
+                        builder = builder.correlation(
+                            CorrelationIds::new()
+                                .with_call_id(CorrelationId::source_reported(shell_id)?),
+                        );
+                    }
+                    Ok(builder.build()?)
+                },
+            )?;
             observations.push(observation);
         }
         Ok(())
@@ -471,7 +490,7 @@ impl Context<'_> {
         child: u32,
         occurred_at: Option<&str>,
         tool_execution: CapabilityAvailability,
-    ) -> Result<ObservationBuilder, OpenCodeCanonicalError> {
+    ) -> Result<ObservationBuilder, CanonicalError> {
         let source = SourceProvenance::new(
             IngestionMode::SessionStore,
             NativeSource::OPENCODE_SQLITE.adapter_type(),
@@ -504,7 +523,7 @@ fn arguments(
     name: Option<&str>,
     value: &Value,
     bounds: ValueBounds,
-) -> Result<ToolObservation, OpenCodeCanonicalError> {
+) -> Result<ToolObservation, CanonicalError> {
     Ok(with_source_arguments(
         super::tools::TOOLS,
         name,
@@ -518,12 +537,6 @@ fn with_tool_result(
     body: ToolObservation,
     value: &Value,
     bounds: ValueBounds,
-) -> Result<ToolObservation, OpenCodeCanonicalError> {
+) -> Result<ToolObservation, CanonicalError> {
     Ok(with_source_result(body, value, ResultText::Direct, bounds)?)
-}
-
-/// A failure of a call's observation on a value bound: [`build_fitted`] then
-/// builds it again with the call's values fitted.
-fn value_bound(error: &OpenCodeCanonicalError) -> bool {
-    matches!(error, OpenCodeCanonicalError::Observation(error) if error.bound_dimension().is_some())
 }

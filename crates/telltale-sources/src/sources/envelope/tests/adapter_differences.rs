@@ -111,11 +111,11 @@ fn a_message_bound_failure_names_its_field_only_for_qwen() {
         "x".repeat(65_537)
     );
     let bound = |harness: Harness| match harness.project_lines(&[&record]).unwrap_err() {
-        EnvelopeCanonicalError::Observation(error) => {
+        CanonicalError::Observation(error) => {
             assert_eq!(error.code(), "unbounded_value");
             error.bound_context().map(|context| context.category)
         }
-        EnvelopeCanonicalError::Mapping { code, .. } => panic!("unexpected mapping error {code}"),
+        CanonicalError::Mapping { code, .. } => panic!("unexpected mapping error {code}"),
     };
     assert_eq!(bound(QWEN), Some(CanonicalFieldCategory::MessageContent));
     assert_eq!(bound(OPENCLAW), None);

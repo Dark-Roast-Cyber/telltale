@@ -24,34 +24,22 @@ use crate::tool_operation::{BoundedRecord, bounded_records};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
-use crate::sources::claude::canonical::{
-    ClaudeCanonicalError, ClaudeCanonicalOptions, project_claude_native_records,
-};
+use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
 use crate::sources::claude::native::extract_claude_native_records_with_limits;
-use crate::sources::codex::canonical::{
-    CodexCanonicalError, CodexCanonicalOptions, project_codex_native_records,
-};
+use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
 use crate::sources::codex::native::extract_codex_native_records_with_limits;
-use crate::sources::copilot::canonical::{
-    CopilotCanonicalError, CopilotCanonicalOptions, project_copilot_native_events,
-};
+use crate::sources::copilot::canonical::{CopilotCanonicalOptions, project_copilot_native_events};
 use crate::sources::copilot::native::extract_copilot_native_events_with;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
-use crate::sources::envelope::canonical::{
-    EnvelopeCanonicalError, EnvelopeCanonicalOptions, project_envelope_records,
-};
+use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::extract_envelope_records_with_limits;
 #[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::canonical::{
-    OpenCodeCanonicalError, project_opencode_native_records,
-};
+use crate::sources::opencode::canonical::project_opencode_native_records;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::native::{OpenCodeNativeExtraction, extract_opencode_native_source};
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{RowProjection, SessionMessageProjector};
-use crate::sources::pi::canonical::{
-    PiCanonicalError, PiCanonicalOptions, project_pi_native_records,
-};
+use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
 use crate::sources::pi::native::extract_pi_native_records_with_limits;
 
 #[cfg(test)]
@@ -794,7 +782,7 @@ fn acquire_source_impl(
                 canonical
             };
             let projection =
-                project_claude_native_records(&records, &canonical).map_err(map_claude_error)?;
+                project_claude_native_records(&records, &canonical).map_err(map_canonical_error)?;
             let replaced = replaced_by_sequence(projection.bounded);
             let mut excluded = projection
                 .quarantined
@@ -843,7 +831,7 @@ fn acquire_source_impl(
                 &records,
                 &CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale),
             )
-            .map_err(map_codex_error)?;
+            .map_err(map_canonical_error)?;
             let replaced = replaced_by_sequence(projection.bounded);
             let mut excluded = projection
                 .quarantined
@@ -896,7 +884,7 @@ fn acquire_source_impl(
                 &EnvelopeCanonicalOptions::new(adapter, options.observed_at)
                     .with_scale(source_scale),
             )
-            .map_err(map_envelope_error)?;
+            .map_err(map_canonical_error)?;
             bounded = bounded_units(&observations);
             let mut excluded = std::collections::BTreeMap::new();
             for record in &records {
@@ -941,7 +929,7 @@ fn acquire_source_impl(
             }
             let projection =
                 project_pi_native_records(&records, &canonical.with_scale(source_scale))
-                    .map_err(map_pi_error)?;
+                    .map_err(map_canonical_error)?;
             let replaced = replaced_by_sequence(projection.bounded);
             let mut excluded = projection
                 .quarantined
@@ -1036,7 +1024,7 @@ fn acquire_source_impl(
                 &events,
                 &CopilotCanonicalOptions::new(options.observed_at),
             )
-            .map_err(map_copilot_error)?;
+            .map_err(map_canonical_error)?;
             bounded = bounded_units(&observations);
             for event in &events {
                 let CopilotNativeEvent::AccumulatedOutputItem {
@@ -1680,46 +1668,78 @@ pub(crate) fn map_observation_error(
     }
 }
 
-#[cfg(feature = "opencode-sqlite")]
-fn map_canonical_error(error: OpenCodeCanonicalError) -> AcquisitionError {
-    match error {
-        OpenCodeCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        OpenCodeCanonicalError::Observation(error) => map_observation_error(error),
+/// A source adapter's canonical mapping failure, shared by every adapter.
+/// `detail` is static adapter text for local debugging. Acquisition forwards
+/// the code and the bound coordinates alone.
+pub(crate) enum CanonicalError {
+    Mapping {
+        code: &'static str,
+        detail: &'static str,
+    },
+    Observation(telltale_schema::observation::ObservationError),
+}
+
+/// A mapping failure with its stable code.
+pub(crate) fn mapping(code: &'static str, detail: &'static str) -> CanonicalError {
+    CanonicalError::Mapping { code, detail }
+}
+
+impl CanonicalError {
+    #[cfg(test)]
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Mapping { code, .. } => code,
+            Self::Observation(error) => error.code(),
+        }
+    }
+
+    /// Whether a value exceeded a canonical bound, so the adapter may replace
+    /// it and build again.
+    pub(crate) fn is_value_bound(&self) -> bool {
+        matches!(self, Self::Observation(error) if error.bound_dimension().is_some())
     }
 }
 
-fn map_claude_error(error: ClaudeCanonicalError) -> AcquisitionError {
-    match error {
-        ClaudeCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        ClaudeCanonicalError::Observation(error) => map_observation_error(error),
+impl fmt::Debug for CanonicalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mapping { code, detail } => formatter
+                .debug_struct("CanonicalError::Mapping")
+                .field("code", code)
+                .field("detail", detail)
+                .finish(),
+            Self::Observation(error) => formatter
+                .debug_struct("CanonicalError::Observation")
+                .field("code", &error.code())
+                .field("bound_context", &error.bound_context())
+                .finish(),
+        }
     }
 }
 
-fn map_pi_error(error: PiCanonicalError) -> AcquisitionError {
-    match error {
-        PiCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        PiCanonicalError::Observation(error) => map_observation_error(error),
+impl fmt::Display for CanonicalError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mapping { code, detail } => {
+                write!(formatter, "canonical mapping failed ({code}): {detail}")
+            }
+            Self::Observation(error) => error.fmt(formatter),
+        }
     }
 }
 
-fn map_codex_error(error: CodexCanonicalError) -> AcquisitionError {
-    match error {
-        CodexCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        CodexCanonicalError::Observation(error) => map_observation_error(error),
+impl std::error::Error for CanonicalError {}
+
+impl From<telltale_schema::observation::ObservationError> for CanonicalError {
+    fn from(error: telltale_schema::observation::ObservationError) -> Self {
+        Self::Observation(error)
     }
 }
 
-fn map_envelope_error(error: EnvelopeCanonicalError) -> AcquisitionError {
+fn map_canonical_error(error: CanonicalError) -> AcquisitionError {
     match error {
-        EnvelopeCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        EnvelopeCanonicalError::Observation(error) => map_observation_error(error),
-    }
-}
-
-fn map_copilot_error(error: CopilotCanonicalError) -> AcquisitionError {
-    match error {
-        CopilotCanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
-        CopilotCanonicalError::Observation(error) => map_observation_error(error),
+        CanonicalError::Mapping { code, .. } => AcquisitionError::CanonicalMapping { code },
+        CanonicalError::Observation(error) => map_observation_error(error),
     }
 }
 

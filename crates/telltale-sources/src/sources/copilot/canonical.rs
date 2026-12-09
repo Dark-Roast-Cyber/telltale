@@ -1,18 +1,17 @@
 //! Maps native Copilot process-log events to Canonical Observation v2.
 //! Reached only through the acquisition router.
 
-use std::fmt;
-
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     BoundedTarget, CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability,
     CapabilityContext, CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds,
     FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation,
-    MessageRole, ObservationBody, ObservationBuilder, ObservationError, ObservationStage,
-    ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
+    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
+    Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
     with_searchable_text, with_source_result,
@@ -31,66 +30,10 @@ impl CopilotCanonicalOptions {
     }
 }
 
-pub(crate) enum CopilotCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl CopilotCanonicalError {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Mapping { code, .. } => code,
-            Self::Observation(error) => error.code(),
-        }
-    }
-}
-
-impl fmt::Debug for CopilotCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("CopilotCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("CopilotCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for CopilotCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(
-                    formatter,
-                    "Copilot canonical mapping failed ({code}): {detail}"
-                )
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for CopilotCanonicalError {}
-
-impl From<ObservationError> for CopilotCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
 pub(crate) fn project_copilot_native_events(
     events: &[CopilotNativeEvent],
     options: &CopilotCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, CopilotCanonicalError> {
+) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
     let mut observations = crate::acquisition::CanonicalCollector::default();
     for event in events {
         match event {
@@ -150,7 +93,7 @@ fn project_item(
     item: &CopilotOutputItem,
     options: &CopilotCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CopilotCanonicalError> {
+) -> Result<(), CanonicalError> {
     match item.item_type.as_deref() {
         None | Some("") | Some("reasoning") => Ok(()),
         Some("function_call") => {
@@ -173,7 +116,7 @@ fn project_function_call(
     item: &CopilotOutputItem,
     options: &CopilotCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CopilotCanonicalError> {
+) -> Result<(), CanonicalError> {
     let has_name = item.name.as_deref().is_some_and(|value| !value.is_empty());
     let has_arguments = item
         .arguments
@@ -186,69 +129,73 @@ fn project_function_call(
         ));
     }
 
-    let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-        let mut body = ToolObservation::new();
-        let mut metadata = Vec::new();
-        if has_name {
-            body = body.with_name(item.name.as_deref().expect("checked"))?;
-            metadata.push(("tool.name", FactProvenance::Reported));
-        }
-        if has_arguments {
-            let arguments = item.arguments.as_deref().expect("checked");
-            if let Ok(value) = serde_json::from_str::<Value>(arguments) {
-                body = with_declared_arguments(
-                    telltale_schema::observation::ArgumentText::new(),
-                    body,
-                    &value,
-                    bounds,
-                )?;
-                metadata.push(("tool.arguments", FactProvenance::Parsed));
-            } else {
-                // Request text that is no JSON is one string value, kept
-                // whole or replaced whole.
-                body = with_declared_arguments(
-                    telltale_schema::observation::ArgumentText::new(),
-                    body,
-                    &normalized(arguments),
-                    bounds,
-                )?;
-                metadata.push(("tool.arguments", FactProvenance::Reported));
+    let observation = build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| {
+            let mut body = ToolObservation::new();
+            let mut metadata = Vec::new();
+            if has_name {
+                body = body.with_name(item.name.as_deref().expect("checked"))?;
+                metadata.push(("tool.name", FactProvenance::Reported));
             }
-            // Searchable text is the raw request; it is never kept beside
-            // arguments whose values were replaced, and is omitted (and
-            // recorded) when it alone is over its bound.
-            if body.bounded_values().is_empty() {
-                body = with_searchable_text(
-                    body,
-                    BoundedTarget::SearchableArguments,
-                    arguments,
-                    bounds,
-                )?;
-                if body.searchable_arguments().is_some() {
-                    metadata.push(("tool.searchable_arguments", FactProvenance::Reported));
+            if has_arguments {
+                let arguments = item.arguments.as_deref().expect("checked");
+                if let Ok(value) = serde_json::from_str::<Value>(arguments) {
+                    body = with_declared_arguments(
+                        telltale_schema::observation::ArgumentText::new(),
+                        body,
+                        &value,
+                        bounds,
+                    )?;
+                    metadata.push(("tool.arguments", FactProvenance::Parsed));
+                } else {
+                    // Request text that is no JSON is one string value, kept
+                    // whole or replaced whole.
+                    body = with_declared_arguments(
+                        telltale_schema::observation::ArgumentText::new(),
+                        body,
+                        &normalized(arguments),
+                        bounds,
+                    )?;
+                    metadata.push(("tool.arguments", FactProvenance::Reported));
+                }
+                // Searchable text is the raw request; it is never kept beside
+                // arguments whose values were replaced, and is omitted (and
+                // recorded) when it alone is over its bound.
+                if body.bounded_values().is_empty() {
+                    body = with_searchable_text(
+                        body,
+                        BoundedTarget::SearchableArguments,
+                        arguments,
+                        bounds,
+                    )?;
+                    if body.searchable_arguments().is_some() {
+                        metadata.push(("tool.searchable_arguments", FactProvenance::Reported));
+                    }
                 }
             }
-        }
 
-        // No facet is built from an argument that was replaced.
-        let replaced = replaced_arguments(&body, &["command", "cmd", "path", "file_path"]);
-        let mut builder = common_builder(
-            session_id,
-            ordinal,
-            timestamp,
-            ObservationBody::Tool(declare(super::tools::TOOLS, body)),
-            ObservationStage::ToolRequested,
-            0,
-            item.call_id.as_deref(),
-            options,
-        )?;
-        for (path, provenance) in metadata {
-            builder =
-                builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
-        }
-        add_argument_facets(&mut builder, item.arguments.as_deref(), &replaced)?;
-        Ok(builder.build()?)
-    })?;
+            // No facet is built from an argument that was replaced.
+            let replaced = replaced_arguments(&body, &["command", "cmd", "path", "file_path"]);
+            let mut builder = common_builder(
+                session_id,
+                ordinal,
+                timestamp,
+                ObservationBody::Tool(declare(super::tools::TOOLS, body)),
+                ObservationStage::ToolRequested,
+                0,
+                item.call_id.as_deref(),
+                options,
+            )?;
+            for (path, provenance) in metadata {
+                builder = builder
+                    .fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
+            }
+            add_argument_facets(&mut builder, item.arguments.as_deref(), &replaced)?;
+            Ok(builder.build()?)
+        },
+    )?;
     observations.push(observation)?;
 
     if item
@@ -257,23 +204,31 @@ fn project_function_call(
         .is_some_and(|value| !value.is_empty())
     {
         let message = normalized(item.message.as_deref().expect("checked"));
-        let observation = build_fitted(ValueBounds::Replace, value_bound, |bounds| {
-            let body =
-                with_source_result(ToolObservation::new(), &message, ResultText::Direct, bounds)?;
-            let builder = common_builder(
-                session_id,
-                ordinal,
-                timestamp,
-                ObservationBody::Tool(body),
-                ObservationStage::ToolResultReturned,
-                1,
-                item.call_id.as_deref(),
-                options,
-            )?;
-            Ok(builder
-                .fact_metadata("tool.result", FactMetadata::reported()?)
-                .build()?)
-        })?;
+        let observation = build_fitted(
+            ValueBounds::Replace,
+            CanonicalError::is_value_bound,
+            |bounds| {
+                let body = with_source_result(
+                    ToolObservation::new(),
+                    &message,
+                    ResultText::Direct,
+                    bounds,
+                )?;
+                let builder = common_builder(
+                    session_id,
+                    ordinal,
+                    timestamp,
+                    ObservationBody::Tool(body),
+                    ObservationStage::ToolResultReturned,
+                    1,
+                    item.call_id.as_deref(),
+                    options,
+                )?;
+                Ok(builder
+                    .fact_metadata("tool.result", FactMetadata::reported()?)
+                    .build()?)
+            },
+        )?;
         observations.push(observation)?;
     }
     Ok(())
@@ -295,7 +250,7 @@ fn project_message(
     item: &CopilotOutputItem,
     options: &CopilotCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CopilotCanonicalError> {
+) -> Result<(), CanonicalError> {
     if item.role.as_deref() != Some("assistant") {
         return Err(mapping(
             "unsupported_role",
@@ -362,7 +317,7 @@ fn common_builder(
     child_ordinal: u32,
     call_id: Option<&str>,
     options: &CopilotCanonicalOptions,
-) -> Result<ObservationBuilder, CopilotCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let source = SourceProvenance::new(
         IngestionMode::SessionStore,
         NativeSource::COPILOT_PROCESS_LOG.adapter_type(),
@@ -390,7 +345,7 @@ fn add_argument_facets(
     builder: &mut ObservationBuilder,
     arguments: Option<&str>,
     replaced: &[&str],
-) -> Result<(), CopilotCanonicalError> {
+) -> Result<(), CanonicalError> {
     let Some(arguments) = arguments else {
         return Ok(());
     };
@@ -437,16 +392,6 @@ fn capabilities() -> CapabilityContext {
             CapabilityAvailability::Unsupported,
         )
         .with_override(CapabilityId::ToolExecution, CapabilityAvailability::Unknown)
-}
-
-fn mapping(code: &'static str, detail: &'static str) -> CopilotCanonicalError {
-    CopilotCanonicalError::Mapping { code, detail }
-}
-
-/// A failure of a call's observation on a value bound: [`build_fitted`] then
-/// builds it again with the call's values fitted.
-fn value_bound(error: &CopilotCanonicalError) -> bool {
-    matches!(error, CopilotCanonicalError::Observation(error) if error.bound_dimension().is_some())
 }
 
 #[cfg(test)]

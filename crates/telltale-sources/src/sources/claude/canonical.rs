@@ -2,19 +2,18 @@
 //! per-unit quarantine and replacement of over-bound tool values. Reached only
 //! through the acquisition router.
 
-use std::fmt;
-
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, ContentPart,
     ContentPartKind, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
     IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
-    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceTimestamp, ToolObservation,
+    ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp,
+    ToolObservation,
 };
 
 use telltale_schema::observation::{CanonicalBoundContext, CanonicalFieldCategory};
 
+use crate::acquisition::{CanonicalError, mapping};
 use crate::tool_operation::{
     BoundedRecord, ResultText, ToolSpec, ValueBounds, bounded_records, build_fitted, declare,
     table, with_source_arguments, with_source_result,
@@ -83,62 +82,6 @@ impl ClaudeCanonicalOptions {
     }
 }
 
-pub(crate) enum ClaudeCanonicalError {
-    Mapping {
-        code: &'static str,
-        detail: &'static str,
-    },
-    Observation(ObservationError),
-}
-
-impl ClaudeCanonicalError {
-    #[cfg(test)]
-    pub(crate) fn code(&self) -> &'static str {
-        match self {
-            Self::Mapping { code, .. } => code,
-            Self::Observation(error) => error.code(),
-        }
-    }
-}
-
-impl fmt::Debug for ClaudeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => formatter
-                .debug_struct("ClaudeCanonicalError::Mapping")
-                .field("code", code)
-                .field("detail", detail)
-                .finish(),
-            Self::Observation(error) => formatter
-                .debug_struct("ClaudeCanonicalError::Observation")
-                .field("code", &error.code())
-                .finish(),
-        }
-    }
-}
-
-impl fmt::Display for ClaudeCanonicalError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Mapping { code, detail } => {
-                write!(
-                    formatter,
-                    "Claude canonical mapping failed ({code}): {detail}"
-                )
-            }
-            Self::Observation(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for ClaudeCanonicalError {}
-
-impl From<ObservationError> for ClaudeCanonicalError {
-    fn from(error: ObservationError) -> Self {
-        Self::Observation(error)
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct ClaudeProjection {
     pub(crate) observations: Vec<CanonicalObservationV2>,
@@ -163,7 +106,7 @@ pub(crate) struct ClaudeQuarantinedRecord {
 pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
-) -> Result<ClaudeProjection, ClaudeCanonicalError> {
+) -> Result<ClaudeProjection, CanonicalError> {
     let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
@@ -182,8 +125,8 @@ pub(crate) fn project_claude_native_records(
                     source_sequence: record.source_sequence,
                     code,
                     bound: match &error {
-                        ClaudeCanonicalError::Observation(error) => error.bound_context(),
-                        ClaudeCanonicalError::Mapping { .. } => None,
+                        CanonicalError::Observation(error) => error.bound_context(),
+                        CanonicalError::Mapping { .. } => None,
                     },
                 }),
                 None => return Err(error),
@@ -197,14 +140,14 @@ pub(crate) fn project_claude_native_records(
     })
 }
 
-fn quarantine_code(error: &ClaudeCanonicalError) -> Option<&'static str> {
+fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
     match error {
-        ClaudeCanonicalError::Mapping { code, .. }
+        CanonicalError::Mapping { code, .. }
             if matches!(*code, "unknown_discriminator" | "unknown_content_block") =>
         {
             Some(code)
         }
-        ClaudeCanonicalError::Observation(error) if error.code() == "unbounded_value" => {
+        CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
             Some("unbounded_value")
         }
         _ => None,
@@ -236,7 +179,7 @@ fn project_record(
     record: &ClaudeNativeRecord,
     options: &ClaudeCanonicalOptions,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), ClaudeCanonicalError> {
+) -> Result<(), CanonicalError> {
     if record.is_bookkeeping {
         return Ok(());
     }
@@ -347,7 +290,7 @@ fn project_record(
     Ok(())
 }
 
-fn canonical_role(record: &ClaudeNativeRecord) -> Result<MessageRole, ClaudeCanonicalError> {
+fn canonical_role(record: &ClaudeNativeRecord) -> Result<MessageRole, CanonicalError> {
     let role = record.role.as_deref().or_else(|| {
         record.discriminator.as_deref().and_then(|kind| match kind {
             "user_message" | "user" => Some("user"),
@@ -373,7 +316,7 @@ fn build_message_body(
     record: &ClaudeNativeRecord,
     role: MessageRole,
     blocks: &[ClaudeContentBlock],
-) -> Result<MessageObservation, ClaudeCanonicalError> {
+) -> Result<MessageObservation, CanonicalError> {
     let mut body = MessageObservation::new(role);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
@@ -389,7 +332,7 @@ fn build_message_body(
     Ok(body)
 }
 
-fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, ClaudeCanonicalError> {
+fn content_part(block: &ClaudeContentBlock) -> Result<ContentPart, CanonicalError> {
     match block {
         ClaudeContentBlock::Text { text } => {
             let text = text.as_deref().ok_or_else(|| {
@@ -462,7 +405,7 @@ fn emit_message(
     blocks: Option<&[ClaudeContentBlock]>,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), ClaudeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let empty = [];
     let body = build_message_body(record, role, blocks.unwrap_or(&empty))?;
     emit_message_body(record, options, body, child_ordinal, observations)
@@ -474,7 +417,7 @@ fn emit_message_body(
     body: MessageObservation,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), ClaudeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -506,10 +449,10 @@ fn emit_tool(
     block: &ClaudeContentBlock,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), ClaudeCanonicalError> {
+) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         options.value_bounds,
-        |error| matches!(error, ClaudeCanonicalError::Observation(error) if error.bound_dimension().is_some()),
+        CanonicalError::is_value_bound,
         |bounds| tool_observation(record, options, block, *child_ordinal, bounds),
     )?;
     observations.push(observation)?;
@@ -523,7 +466,7 @@ fn tool_observation(
     block: &ClaudeContentBlock,
     child_ordinal: usize,
     bounds: ValueBounds,
-) -> Result<CanonicalObservationV2, ClaudeCanonicalError> {
+) -> Result<CanonicalObservationV2, CanonicalError> {
     let ToolBody {
         body,
         facts,
@@ -587,7 +530,7 @@ fn tool_body(
     block: &ClaudeContentBlock,
     options: &ClaudeCanonicalOptions,
     bounds: ValueBounds,
-) -> Result<ToolBody, ClaudeCanonicalError> {
+) -> Result<ToolBody, CanonicalError> {
     match block {
         ClaudeContentBlock::ToolUse { id: _, name, input } => {
             let name = name
@@ -664,9 +607,7 @@ fn tool_body(
     }
 }
 
-fn tool_call_id(
-    block: &ClaudeContentBlock,
-) -> Result<Option<CorrelationIds>, ClaudeCanonicalError> {
+fn tool_call_id(block: &ClaudeContentBlock) -> Result<Option<CorrelationIds>, CanonicalError> {
     let value = match block {
         ClaudeContentBlock::ToolUse { id, .. } => id.as_deref(),
         ClaudeContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.as_deref(),
@@ -685,7 +626,7 @@ fn common_builder(
     stage: ObservationStage,
     correlation: Option<CorrelationIds>,
     child_ordinal: usize,
-) -> Result<ObservationBuilder, ClaudeCanonicalError> {
+) -> Result<ObservationBuilder, CanonicalError> {
     let mut source_provenance = SourceProvenance::new(
         IngestionMode::SessionStore,
         options.adapter.0,
@@ -758,10 +699,6 @@ fn joined_text_result(content: &serde_json::Value) -> Option<serde_json::Value> 
         )
         .collect::<Option<Vec<_>>>()?;
     (!texts.is_empty()).then(|| serde_json::Value::String(texts.join("\n")))
-}
-
-fn mapping(code: &'static str, detail: &'static str) -> ClaudeCanonicalError {
-    ClaudeCanonicalError::Mapping { code, detail }
 }
 
 #[cfg(test)]
