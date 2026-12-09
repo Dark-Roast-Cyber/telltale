@@ -418,7 +418,7 @@ fn explicit_root_ignores_claude_config_dir() {
 }
 
 #[test]
-fn excluded_suffix_files_are_not_sources_in_either_walk() {
+fn excluded_archive_names_are_not_sources_in_either_walk() {
     let temp = tempdir().expect("tempdir");
     let home = temp.path().join("home");
     let sessions = home.join(".openclaw/agents/main/sessions");
@@ -431,13 +431,28 @@ fn excluded_suffix_files_are_not_sources_in_either_walk() {
         "session-e.jsonl.reset.2026-10-13T00-00-00.000Z.0123456789abcdef0123456789abcdef.zst",
         "cold/session-f.jsonl.zst",
         "session-g.zst.jsonl",
+        // Plain archives of agent-store rows, and the staged copy of one,
+        // carry a generation.
+        "session-h.jsonl.deleted.2026-10-13T00-00-00.000Z.0123456789abcdef0123456789abcdef",
+        "session-i.jsonl.reset.2026-10-13T00-00-00Z.0123456789abcdef0123456789abcdef",
+        "session-j.jsonl.deleted.2026-10-13T00-00-00.000Z.0123456789abcdef0123456789abcdef.01234567-89ab-4def-8123-456789abcdef.jsonl-stage",
+        // Not a generation: too short, not lowercase hexadecimal, or not
+        // after an archive reason.
+        "session-k.jsonl.deleted.2026-10-13T00-00-00.000Z.0123456789abcdef",
+        "session-l.jsonl.reset.2026-10-13T00-00-00.000Z.0123456789ABCDEF0123456789ABCDEF",
+        "session-m.jsonl.0123456789abcdef0123456789abcdef",
+        "0123456789abcdef0123456789abcdef.jsonl.deleted.2026-10-13T00-00-00.000Z",
     ] {
         fs::write(sessions.join(name), b"{}\n").expect("session file");
     }
     let expected = [
+        "0123456789abcdef0123456789abcdef.jsonl.deleted.2026-10-13T00-00-00.000Z",
         "session-a.jsonl",
         "session-b.jsonl.deleted.2026-10-13T00-00-00.000Z",
         "session-g.zst.jsonl",
+        "session-k.jsonl.deleted.2026-10-13T00-00-00.000Z.0123456789abcdef",
+        "session-l.jsonl.reset.2026-10-13T00-00-00.000Z.0123456789ABCDEF0123456789ABCDEF",
+        "session-m.jsonl.0123456789abcdef0123456789abcdef",
     ];
     let names = |sources: Vec<telltale_schema::source::Source>| {
         let mut names: Vec<_> = sources
