@@ -169,6 +169,24 @@ fn openclaw_reads_a_session_in_seq_order_with_redaction_and_opt_in_results() {
     );
 }
 
+/// The text form of [`tool_call_text`]: the JSON of the call's arguments.
+#[test]
+fn openclaw_tool_call_text_is_the_reported_arguments() {
+    let store = Store::new(SCHEMA);
+    store.tool(1);
+    let changed = store
+        .connection
+        .execute(
+            "UPDATE transcript_events SET event_json = replace(event_json, ?1, ?2) \
+             WHERE instr(event_json, ?1)",
+            [tool_call_text::CASE_ARGUMENTS, &tool_call_text::reported()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "arguments in row");
+    let page = read(&store.source, &options()).unwrap();
+    tool_call_text::check_calls(&page, &[tool_call_text::CANONICAL], "openclaw.sqlite");
+}
+
 #[test]
 fn openclaw_pages_across_windows_with_stable_cursors() {
     let store = Store::new(SCHEMA);
