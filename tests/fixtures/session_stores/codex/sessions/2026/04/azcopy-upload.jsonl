@@ -1,0 +1,3 @@
+{"type":"session_meta","session_id":"azcopy-upload","timestamp":"2026-04-03T11:20:00Z","payload":{"source":"cli","model_provider":"fixture-provider","agent_nickname":"fixture-agent","model":"fixture-model"}}
+{"type":"event_msg","timestamp":"2026-04-03T11:20:01Z","payload":{"type":"user_message","message":"Synthetic fixture: copy the report directory to storage."}}
+{"type":"event_msg","timestamp":"2026-04-03T11:20:02Z","payload":{"type":"tool_call","tool_name":"bash","command":"azcopy copy ./fixture-reports https://fixture.blob.core.windows.net/reports --recursive","message":"Copy a synthetic directory."}}

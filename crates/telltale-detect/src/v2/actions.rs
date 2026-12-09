@@ -543,9 +543,17 @@ pub(crate) fn compile(
                 // command stage for the HTTP rules), so each exclusion applies
                 // to its native field whatever the session scope. Recorded
                 // exclusions must keep judging the recorded text, not the
-                // quote-free reading used by their selection.
+                // quote-free reading used by their selection. A rule read by
+                // whole fields has no stage unit, so its exclusion segment
+                // scope still finds the statement each exclusion judges.
+                let stages = reads_command_stages(&rule.id);
                 for matcher in &mut content.matchers {
-                    if matcher.scope != telltale_rules::MatchScope::RecordedExclusion {
+                    let kept = match matcher.scope {
+                        telltale_rules::MatchScope::RecordedExclusion => true,
+                        telltale_rules::MatchScope::ExclusionSegment => !stages,
+                        _ => false,
+                    };
+                    if !kept {
                         matcher.scope = telltale_rules::MatchScope::Field;
                     }
                 }
@@ -1938,6 +1946,14 @@ fn command_extent(view: &ActionView, index: usize) -> Range<usize> {
     }
 }
 
+/// The bundled rules whose native predicate reads one command stage at a time.
+fn reads_command_stages(id: &str) -> bool {
+    matches!(
+        id,
+        "network.download" | "exfil.outbound_upload" | "exfil.encoded_http"
+    )
+}
+
 /// Fields a native predicate selects: a command stage, or a whole field at 0.
 /// A predicate over one command stage, path token or key reference of a
 /// whole field also returns that occurrence, so the hit can be placed there.
@@ -1947,10 +1963,7 @@ fn native_fields<'a>(
     budget: &mut RetentionBudget,
 ) -> Result<Vec<NativeField<'a>>, ProcessingError> {
     let mut selected = Vec::new();
-    if matches!(
-        id,
-        "network.download" | "exfil.outbound_upload" | "exfil.encoded_http"
-    ) {
+    if reads_command_stages(id) {
         for (index, (span, tokens)) in view.stage_spans.iter().zip(&view.commands).enumerate() {
             let stage = &view.text("command")[span.clone()];
             let matches = match id {

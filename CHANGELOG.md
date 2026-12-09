@@ -38,6 +38,14 @@
   variables. A match alone adds no score and hooks do not ask; the first
   two supply the credential step of `chain.harvest_then_exfil` and
   `chain.credential_then_publish`.
+- Rules: `exfil.azcopy_upload`, an experimental, informational, zero-point
+  hunt rule, marks AzCopy uploads on the timeline
+  ([#363](https://github.com/Dark-Roast-Cyber/telltale/issues/363)). It
+  matches an AzCopy `copy` or `sync`, under any alias, whose source is a
+  local path or standard input; downloads, service-to-service copies, help
+  output and text that only names the command do not match. A match alone
+  adds no score and hooks do not ask; it supplies the exfiltration step of
+  `chain.harvest_then_exfil` and `chain.secret_then_network`.
 - `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
   beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
   and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
