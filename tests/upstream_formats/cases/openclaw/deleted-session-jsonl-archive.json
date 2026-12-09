@@ -1,0 +1,39 @@
+{
+  "description": "A runtime without zstd writes deletion and reset archives as plain JSONL: the session's transcript_events rows, one per line, in <sessionId>.jsonl.<deleted|reset>.<timestamp>.<generation>, where the generation is 32 lowercase hexadecimal digits.",
+  "harness": "openclaw",
+  "upstream": [
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/docs/reference/session-management-compaction/maintenance.md#L34-L43",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-accessor.sqlite-archive.worker.ts#L165-L280",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-accessor.sqlite-archive.worker.ts#L334-L349",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-accessor.sqlite-archive-artifact.ts#L31-L72",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-accessor.sqlite-transcript-state.ts#L79-L81",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/artifacts.ts#L10-L32"
+  ],
+  "status": "known_gap",
+  "note": "The rows are Pi-format session entries, not the envelope records openclaw.agents reads: it selects each archive and rejects it with unknown_discriminator, with or without a session header, so nothing is read from it. session-c is the control: a transcript renamed by file-backed OpenClaw has no generation and still yields its two records.",
+  "discover": {
+    "client": "openclaw",
+    "files": {
+      ".openclaw/agents/main/sessions/session-a.jsonl.deleted.2026-10-13T00-00-00.000Z.0123456789abcdef0123456789abcdef": {
+        "jsonl": [
+          {"type": "session", "version": 3, "id": "session-a", "timestamp": "2026-10-12T10:00:00.000Z", "cwd": "/synthetic/work"},
+          {"type": "message", "id": "e1", "parentId": null, "timestamp": "2026-10-12T10:00:01.000Z", "message": {"role": "user", "content": "List the synthetic workspace.", "timestamp": 1791799201000}},
+          {"type": "message", "id": "e2", "parentId": "e1", "timestamp": "2026-10-12T10:00:02.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Listing."}, {"type": "toolCall", "id": "call-1", "name": "exec", "arguments": {"command": "ls -la"}}], "provider": "synthetic", "model": "synthetic-model", "stopReason": "toolUse", "timestamp": 1791799202000}}
+        ]
+      },
+      ".openclaw/agents/main/sessions/session-b.jsonl.reset.2026-10-13T00-00-00.000Z.fedcba9876543210fedcba9876543210": {
+        "jsonl": [
+          {"type": "message", "id": "e1", "parentId": null, "timestamp": "2026-10-12T10:00:01.000Z", "message": {"role": "user", "content": "List the synthetic workspace.", "timestamp": 1791799201000}}
+        ]
+      },
+      ".openclaw/agents/main/sessions/session-c.jsonl.deleted.2026-07-01T00-00-00.000Z": {
+        "fixture": "tests/fixtures/session_stores/openclaw/agents/project-a/session-a.jsonl.deleted"
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 3,
+    "min_records": 2,
+    "failure_codes": ["unknown_discriminator"]
+  }
+}
