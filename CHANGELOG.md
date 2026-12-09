@@ -67,10 +67,11 @@
   Cargo feature and the `telltale_core::assignment` module
   (`ProtectedAssignmentStore` and its types) are removed. Scans, watch and
   hooks never used them. Embedders that enabled the feature drop
-  `features = ["protected-assignment"]`; an existing store directory is no
-  longer read and can be deleted. Sources without stable coordinates still
-  fail closed with `replay_unverifiable`. Removals like this normally wait for
-  a minor release; 0.8.0 is recent enough that this one ships in 0.8.x.
+  `features = ["protected-assignment"]`. The new build leaves an existing
+  store directory untouched; keep it if you may roll back to a build that
+  used it. Sources without stable coordinates still fail closed with
+  `replay_unverifiable`. Removals like this normally wait for a minor release;
+  0.8.0 is recent enough that this one ships in 0.8.x.
 
 ## 0.8.3 — published stable (2026-12-09)
 

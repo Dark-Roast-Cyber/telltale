@@ -57,7 +57,7 @@ still apply to any canary:
 | Configuration | Newer keys (such as `delivery:`) are rejected by the older release and must be restored or removed on rollback. |
 | Scanner state | State schema 1.0 round-tripped release → development → release with a synthetic fixture. Backup is still mandatory. |
 | Durable outbox | The older release does not read it. Quarantine it rather than merging. |
-| Protected assignment store | Removed. A store directory from an older build with the `protected-assignment` feature is no longer read and can be deleted. |
+| Protected assignment store | Removed. The new build leaves a store directory from an older build with the `protected-assignment` feature untouched. Keep it if rollback to a build that used it is possible: that build needs its ledger and keys to replay assigned identities. |
 | Environment file, service and timer | Compatible. Preserve exact prior bytes and enabled/active state, and restore them exactly. |
 | Installer and package | Development-archive validation runs before any lock, unit, schedule or binary mutation; failed smoke restores the prior binary and units. A development archive is local evidence, not a Release asset. |
 
