@@ -291,13 +291,22 @@ fn evidence_digests_must_be_64_lowercase_hex_characters() {
         "a".repeat(65),
         "g".repeat(64),
     ] {
-        assert!(EvidenceReference::hash(&digest).is_err());
-        assert!(EvidenceReference::hash(format!("sha256:{digest}")).is_err());
-        assert!(EvidenceReference::redacted_excerpt(format!("redacted:{digest}")).is_err());
+        for rejected in [
+            EvidenceReference::hash(&digest),
+            EvidenceReference::hash(format!("sha256:{digest}")),
+            EvidenceReference::redacted_excerpt(format!("redacted:{digest}")),
+        ] {
+            assert_eq!(
+                rejected.expect_err("malformed digest").code(),
+                "invalid_evidence_reference"
+            );
+        }
     }
     let digest = "0123456789abcdef".repeat(4);
     assert!(EvidenceReference::hash(&digest).is_ok());
+    assert!(EvidenceReference::hash(format!("sha256:{digest}")).is_ok());
     assert!(EvidenceReference::hash(format!("hmac-sha256:v1:{digest}")).is_ok());
+    assert!(EvidenceReference::hash(format!("hmac-sha256:assignment-v1:{digest}")).is_ok());
     assert!(EvidenceReference::redacted_excerpt(format!("redacted:{digest}")).is_ok());
 }
 

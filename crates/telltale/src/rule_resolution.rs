@@ -9,8 +9,8 @@
 //! host resolve the same content the same way.
 //!
 //! The tier contract is tested through both callers: the CLI loaders in the
-//! root crate's `src/rules/tests/` (`tier_resolution.rs`, `overrides.rs`) and
-//! the embedding builder in `src/tests/rule_content/` of this crate.
+//! repository root's `src/rules/tests/tier_resolution.rs` and `overrides.rs`,
+//! and the embedding builder in `crates/telltale/src/tests/rule_content/`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
