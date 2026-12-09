@@ -1,9 +1,9 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use tempfile::{TempDir, tempdir};
 
@@ -14,6 +14,30 @@ const SCRIPTS: [&str; 3] = [
 ];
 
 const PROVENANCE: &str = r#"{"schema":"producer_provenance_manifest","version":1,"producer_manifest_id":"sha256:0000000000000000000000000000000000000000000000000000000000000000","telltale_version":"synthetic","event3":{"schema_version":"3.0","schema_sha256":"9014a15c010bc613b4deb7e0195ec56f702e9e950fb13a12c6937a733e38d754"},"rules":{},"risk_thresholds":{},"operational_alert_thresholds":{},"suppression":{"canonicalization":"suppression-v1-effective-v1","state":"none","fingerprint":null,"count":0},"features":{"emit_activity":false,"emit_session_risk_summary":false,"baseline_deviation_scoring":false,"process_chain_detections":false,"install_inventory":false,"install_inventory_interval_seconds":0}}"#;
+
+/// Installs an executable through a child process, so this process never holds
+/// a writable descriptor for it. A child forked by another test thread would
+/// inherit such a descriptor and keep it until its own exec, and running the
+/// file in that window fails with `ETXTBSY`.
+fn write_executable(path: &Path, contents: &[u8]) {
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start executable writer");
+    writer
+        .stdin
+        .take()
+        .expect("executable writer stdin")
+        .write_all(contents)
+        .expect("send executable contents");
+    assert!(
+        writer.wait().expect("wait for executable writer").success(),
+        "install {}",
+        path.display()
+    );
+}
 
 fn fixture() -> TempDir {
     let dir = tempdir().unwrap();
@@ -32,7 +56,11 @@ fn fixture() -> TempDir {
     ] {
         let dest = dir.path().join(path);
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        fs::copy(root.join(path), dest).unwrap();
+        if path.starts_with("scripts/") {
+            write_executable(&dest, &fs::read(root.join(path)).unwrap());
+        } else {
+            fs::copy(root.join(path), dest).unwrap();
+        }
     }
     fs::create_dir(dir.path().join("bin")).unwrap();
     fs::create_dir(dir.path().join("tmp")).unwrap();
@@ -64,8 +92,7 @@ fi
         ),
     ] {
         let path = dir.path().join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, script.as_bytes());
     }
     dir
 }
@@ -245,8 +272,7 @@ fi
         ),
     ] {
         let path = dir.path().join("bin").join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&path, script.as_bytes());
     }
     let script = "scripts/embedding-contract-check";
 
