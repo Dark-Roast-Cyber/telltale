@@ -86,7 +86,7 @@ scans and resume tokens, `SourceScan` without `bounded_units()` or
 compatibility and unstable entries above except `rule_resolution`. Its Rust
 API names a rule compile error `RuleV1CompileError`.
 
-New in 0.8 (published v0.8.0 and v0.8.1), and not in v0.7.5:
+New in 0.8 (published v0.8.0, v0.8.1 and v0.8.3), and not in v0.7.5:
 
 - `SourceScan::bounded_units()`, `SourceScan::action_records_v2()`,
   `ActionRecordV2`, and `ActionFinding::destination_facts()` with
