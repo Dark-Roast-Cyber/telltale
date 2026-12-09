@@ -36,10 +36,10 @@ fn canonical_detection(
 }
 
 #[test]
-fn historical_summary_and_timeline_terminalize_event_type_and_severity() {
+fn summary_and_timeline_terminalize_event_type_and_severity() {
     let marker = "CONTROLLED_HISTORICAL_LABEL_SECRET";
     let historical = serde_json::json!({
-        "schema_version": "1.0",
+        "schema_version": "3.0",
         "event_id": "historical-labels",
         "timestamp": "2026-05-01T00:00:00Z",
         "event_type": format!("event-{marker}"),
@@ -82,10 +82,10 @@ fn historical_summary_and_timeline_terminalize_event_type_and_severity() {
 }
 
 #[test]
-fn historical_timeline_preserves_outer_summary_semantics() {
+fn timeline_keeps_unknown_severity_out_of_risk_bands() {
     let severity = "historical-custom-severity";
-    let historical = serde_json::json!({
-        "schema_version": "1.0",
+    let event = serde_json::json!({
+        "schema_version": "3.0",
         "event_id": "historical-summary-semantics",
         "timestamp": "2026-05-01T00:00:00Z",
         "event_type": "activity",
@@ -96,30 +96,18 @@ fn historical_timeline_preserves_outer_summary_semantics() {
         "rule_ids": [],
         "categories": [],
         "evidence": [],
-        "triage": {"verdict": "benign"},
     });
-    let timelines = build_session_timelines(&[&historical]);
-    let timeline = timelines.first().expect("historical timeline");
+    let timelines = build_session_timelines(&[&event]);
+    let timeline = timelines.first().expect("timeline");
 
     assert_eq!(
         timeline["max_severity"],
         opaque_identifier("severity", severity)
     );
     assert_eq!(timeline["risk_summary"]["max_severity"], "informational");
-    assert_eq!(timeline["has_triage"], true);
+    assert_eq!(timeline["has_triage"], false);
     assert_eq!(timeline["risk_summary"]["triage_ran"], false);
-    assert_eq!(timeline["record_status"], "historical");
-
-    let native = canonical_detection(
-        "telltale-00000000-0000-4000-8000-000000000003",
-        "historical-summary-session",
-        "codex",
-        "gpt-5",
-        "openai",
-        "2026-05-01T00:01:00Z",
-    );
-    let mixed = build_session_timelines(&[&historical, &native]);
-    assert_eq!(mixed[0]["record_status"], "mixed");
+    assert_eq!(timeline["record_status"], "native");
 }
 
 #[test]

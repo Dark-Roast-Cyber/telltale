@@ -13,11 +13,9 @@ use crate::event::{
     is_canonical_opaque_identifier_for_kind, is_canonical_sha256_hex, opaque_identifier,
     parse_event_timestamp, sanitize_serialized_event, terminal_historical_identifier,
     terminal_historical_product_metadata, terminal_historical_rule_identifier,
-    terminal_historical_session_id, terminal_identifier, terminal_product_metadata,
-    terminal_rule_identifier, terminal_session_id, validate_historical_risk_accounting,
-    validate_historical_rule_ids, validate_risk_accounting_scope, validate_rule_ids,
+    terminal_historical_session_id, terminal_identifier, validate_historical_risk_accounting,
+    validate_historical_rule_ids,
 };
-use crate::scoring::{RiskAccountingError, canonicalize_contributions};
 
 pub(crate) struct ExportConfig<'a> {
     pub(crate) log_path: &'a Path,
@@ -47,8 +45,6 @@ struct ExportSummaryCounts {
 struct EventBackedTimelineSummary {
     detection_count: usize,
     max_severity: String,
-    has_triage: bool,
-    record_status: &'static str,
     risk_summary: serde_json::Value,
 }
 
@@ -241,62 +237,28 @@ fn validate_imported_event_accounting(
     events: &[serde_json::Value],
 ) -> Result<(), Box<dyn std::error::Error>> {
     for event in events {
-        let schema_version = event
-            .get("schema_version")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("event is missing schema_version")?;
         let event_type = event
             .get("event_type")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        if schema_version != "2.0" && schema_version != "3.0"
-            || !matches!(
-                event_type,
-                "activity" | "detection" | "session_risk_summary" | "process_chain"
-            )
-        {
-            if schema_version == "2.0" || schema_version == "3.0" {
-                let rule_ids = imported_rule_ids(event)?;
-                if schema_version == "3.0" {
-                    validate_historical_rule_ids(&rule_ids)?;
-                } else {
-                    validate_rule_ids(&rule_ids)?;
-                }
-            }
+        let rule_ids = imported_rule_ids(event)?;
+        validate_historical_rule_ids(&rule_ids)?;
+        if !matches!(
+            event_type,
+            "activity" | "detection" | "session_risk_summary" | "process_chain"
+        ) {
             continue;
         }
-        let rule_ids = imported_rule_ids(event)?;
-        if schema_version == "3.0" {
-            validate_historical_rule_ids(&rule_ids)?;
-        } else {
-            validate_rule_ids(&rule_ids)?;
-        }
-        let raw = event
-            .get("risk_contributions")
-            .ok_or("risk-bearing event is missing risk_contributions")?
-            .clone();
-        let contributions = if schema_version == "3.0" {
-            historical_contributions(&raw)?
-        } else {
-            serde_json::from_value(raw)?
-        };
+        let contributions = historical_contributions(
+            event
+                .get("risk_contributions")
+                .ok_or("risk-bearing event is missing risk_contributions")?,
+        )?;
         let declared = event
             .get("risk_score")
             .and_then(serde_json::Value::as_u64)
             .ok_or("risk-bearing event has an invalid risk_score")?;
-        if schema_version == "3.0" {
-            validate_historical_risk_accounting(event_type, &rule_ids, &contributions, declared)?;
-            continue;
-        }
-        let canonical = canonicalize_contributions(contributions.clone())?;
-        if contributions != canonical {
-            return Err(RiskAccountingError::NonCanonicalContributions.into());
-        }
-        validate_risk_accounting_scope(event_type, &rule_ids, &canonical)?;
-        let computed = crate::scoring::checked_risk_sum(&canonical)?;
-        if declared != computed {
-            return Err(RiskAccountingError::ScoreMismatch { declared, computed }.into());
-        }
+        validate_historical_risk_accounting(event_type, &rule_ids, &contributions, declared)?;
     }
     Ok(())
 }
@@ -328,13 +290,8 @@ fn correlation_events_from_filtered(
             event.get("event_type").and_then(serde_json::Value::as_str) == Some("detection")
         })
         .map(|event| {
-            let mut parsed = event_from_json_value(event)?;
-            if !is_canonical_historical_event(event)
-                && let Some(parsed) = parsed.as_mut()
-            {
-                terminalize_noncanonical_correlation_input(parsed);
-            }
-            parsed.ok_or_else(|| "correlation input event is not schema-shaped".into())
+            event_from_json_value(event)?
+                .ok_or_else(|| "correlation input event is not schema-shaped".into())
         })
         .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
 
@@ -354,36 +311,6 @@ fn historical_contributions(
         .map(telltale_schema::scoring::historical_risk_contribution)
         .collect::<Result<Vec<_>, _>>()
         .map_err(Into::into)
-}
-
-fn is_canonical_historical_event(event: &serde_json::Value) -> bool {
-    event
-        .get("schema_version")
-        .and_then(serde_json::Value::as_str)
-        == Some("3.0")
-}
-
-fn terminalize_noncanonical_correlation_input(event: &mut Event) {
-    event.client = terminal_identifier("client", &event.client);
-    event.agent = event
-        .agent
-        .as_deref()
-        .map(|value| terminal_product_metadata("agent", value));
-    event.model = event
-        .model
-        .as_deref()
-        .map(|value| terminal_product_metadata("model", value));
-    event.provider = event
-        .provider
-        .as_deref()
-        .map(|value| terminal_product_metadata("provider", value));
-    event.session_id = terminal_session_id(&event.session_id);
-    event.event_id = terminal_identifier("event", &event.event_id);
-    event.rule_ids = event
-        .rule_ids
-        .iter()
-        .map(|value| terminal_identifier("rule", value))
-        .collect();
 }
 
 fn print_export_events(
@@ -585,18 +512,6 @@ fn format_timeline_entry_text(entry: &serde_json::Value) -> String {
             }
         }
     }
-    if let Some(triage) = entry.get("triage") {
-        let verdict = json_str(triage, "verdict").unwrap_or("unknown");
-        let confidence = triage
-            .get("confidence")
-            .and_then(|value| value.as_f64())
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "unknown".to_string());
-        let reason = json_str(triage, "reason").unwrap_or("unavailable");
-        output.push_str(&format!(
-            "  Triage: {verdict} confidence={confidence} reason={reason}\n"
-        ));
-    }
     if let Some(response) = entry.get("response") {
         if let Some(action) = json_str(response, "recommended_action") {
             output.push_str(&format!(
@@ -684,15 +599,12 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
 
         // Extract session metadata from the first event.
         let first = session_events.first();
-        let agent = first
-            .and_then(|e| e.get("agent").and_then(|v| v.as_str()))
-            .map(|value| terminal_timeline_product_metadata(first, "agent", value));
-        let model = first
-            .and_then(|e| e.get("model").and_then(|v| v.as_str()))
-            .map(|value| terminal_timeline_product_metadata(first, "model", value));
-        let provider = first
-            .and_then(|e| e.get("provider").and_then(|v| v.as_str()))
-            .map(|value| terminal_timeline_product_metadata(first, "provider", value));
+        let metadata = |kind: &str| {
+            first
+                .and_then(|event| json_str(event, kind))
+                .map(|value| terminal_historical_product_metadata(kind, value))
+        };
+        let (agent, model, provider) = (metadata("agent"), metadata("model"), metadata("provider"));
 
         // Build timeline entries.
         let entries: Vec<serde_json::Value> = session_events
@@ -747,23 +659,13 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                                     .and_then(|value| value.as_str())
                                     .map(terminal_timeline_evidence_hash);
                                 Some(serde_json::json!({
-                                    "field": terminal_timeline_identifier(event, "evidence-field", field),
+                                    "field": terminal_historical_identifier("evidence-field", field),
                                     "hash": hash,
                                 }))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
-
-                // Historical triage is retained only as a derived export view;
-                // native 3.0 events never carry this field.
-                let triage = event.get("triage").map(|t| {
-                    serde_json::json!({
-                        "verdict": t.get("verdict").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                        "confidence": t.get("confidence").and_then(|v| v.as_f64()),
-                        "reason": t.get("reason").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                    })
-                });
 
                 // Response summary.
                 let response = event.get("response").map(|r| {
@@ -777,19 +679,19 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
 
                 let mut entry = serde_json::json!({
                     "index": index,
-                    "timestamp": terminal_timeline_timestamp(event, &timestamp),
+                    "timestamp": terminal_timeline_timestamp(&timestamp),
                     "event_type": event_type,
                     "severity": severity,
                 });
 
                 if let Some(tool) = tool_name {
-                    entry["tool_name"] = serde_json::Value::String(terminal_timeline_identifier(event, "tool", tool));
+                    entry["tool_name"] = serde_json::Value::String(terminal_historical_identifier("tool", tool));
                 }
                 if !rule_ids.is_empty() {
-                    entry["rule_ids"] = serde_json::json!(terminal_timeline_identifiers(event, "rule", &rule_ids));
+                    entry["rule_ids"] = serde_json::json!(terminal_timeline_identifiers("rule", &rule_ids));
                 }
                 if !categories.is_empty() {
-                    entry["categories"] = serde_json::json!(terminal_timeline_identifiers(event, "category", &categories));
+                    entry["categories"] = serde_json::json!(terminal_timeline_identifiers("category", &categories));
                 }
                 if let Some(anchors) = event
                     .get("timeline_anchors")
@@ -797,14 +699,11 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                     .filter(|value| !value.as_array().is_some_and(Vec::is_empty))
                 {
                     let mut anchors = anchors.clone();
-                    sanitize_timeline_anchors(&mut anchors, event);
+                    sanitize_timeline_anchors(&mut anchors);
                     entry["timeline_anchors"] = anchors;
                 }
                 if !evidence_summary.is_empty() {
                     entry["evidence"] = serde_json::json!(evidence_summary);
-                }
-                if let Some(t) = triage {
-                    entry["triage"] = t;
                 }
                 if let Some(r) = response {
                     entry["response"] = r;
@@ -818,19 +717,17 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
 
         let timeline = serde_json::json!({
             "event_type": "timeline",
-            "session_id": terminal_timeline_session_id(first, &session_id),
-            "client": first.map_or_else(
-                || terminal_identifier("client", &client),
-                |event| terminal_timeline_identifier(event, "client", &client),
-            ),
+            "session_id": terminal_historical_session_id(&session_id),
+            "client": terminal_historical_identifier("client", &client),
             "agent": agent,
             "model": model,
             "provider": provider,
             "entry_count": entries.len(),
             "detection_count": summary.detection_count,
             "max_severity": summary.max_severity,
-            "has_triage": summary.has_triage,
-            "record_status": summary.record_status,
+            // Event 3.0 carries no triage; both fields are fixed for consumers.
+            "has_triage": false,
+            "record_status": "native",
             "risk_summary": summary.risk_summary,
             "entries": entries,
         });
@@ -841,41 +738,11 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
     timelines
 }
 
-fn terminal_timeline_session_id(event: Option<&&serde_json::Value>, value: &str) -> String {
-    if event.is_some_and(|event| is_canonical_historical_event(event)) {
-        terminal_historical_session_id(value)
-    } else {
-        terminal_session_id(value)
-    }
-}
-
-fn terminal_timeline_product_metadata(
-    event: Option<&&serde_json::Value>,
-    kind: &str,
-    value: &str,
-) -> String {
-    if event.is_some_and(|event| is_canonical_historical_event(event)) {
-        terminal_historical_product_metadata(kind, value)
-    } else {
-        terminal_product_metadata(kind, value)
-    }
-}
-
-fn terminal_timeline_timestamp(event: &serde_json::Value, value: &str) -> String {
+fn terminal_timeline_timestamp(value: &str) -> String {
     if parse_event_timestamp(value).is_some() {
         value.to_string()
-    } else if is_canonical_historical_event(event) {
+    } else {
         terminal_historical_identifier("invalid-timestamp", value)
-    } else {
-        opaque_identifier("invalid-timestamp", value)
-    }
-}
-
-fn terminal_timeline_identifier(event: &serde_json::Value, kind: &str, value: &str) -> String {
-    if is_canonical_historical_event(event) {
-        terminal_historical_identifier(kind, value)
-    } else {
-        terminal_identifier(kind, value)
     }
 }
 
@@ -887,36 +754,24 @@ fn terminal_timeline_evidence_hash(value: &str) -> String {
     }
 }
 
-fn terminal_timeline_summary_identifier(
-    event: &serde_json::Value,
-    kind: &str,
-    value: &str,
-) -> String {
-    if is_canonical_historical_event(event) && is_canonical_opaque_identifier_for_kind(kind, value)
-    {
+fn terminal_timeline_summary_identifier(kind: &str, value: &str) -> String {
+    if is_canonical_opaque_identifier_for_kind(kind, value) {
         value.to_string()
     } else {
         terminal_identifier("risk-summary", value)
     }
 }
 
-fn terminal_timeline_identifiers(
-    event: &serde_json::Value,
-    kind: &str,
-    values: &[&str],
-) -> Vec<String> {
+fn terminal_timeline_identifiers(kind: &str, values: &[&str]) -> Vec<String> {
     values
         .iter()
-        .map(|value| terminal_timeline_identifier(event, kind, value))
+        .map(|value| terminal_historical_identifier(kind, value))
         .collect()
 }
 
-fn sanitize_timeline_anchors(anchors: &mut serde_json::Value, event: &serde_json::Value) {
+fn sanitize_timeline_anchors(anchors: &mut serde_json::Value) {
     let mut wrapper = serde_json::json!({
-        "schema_version": event
-            .get("schema_version")
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::String("3.0".to_string())),
+        "schema_version": crate::event::NATIVE_SCHEMA_VERSION,
         "timeline_anchors": anchors.clone(),
     });
     sanitize_serialized_event(&mut wrapper);
@@ -943,7 +798,7 @@ fn sanitize_timeline_anchors(anchors: &mut serde_json::Value, event: &serde_json
                 let serde_json::Value::String(value) = value else {
                     continue;
                 };
-                *value = terminal_timeline_identifier(event, kind, value);
+                *value = terminal_historical_identifier(kind, value);
             }
         }
     }
@@ -956,19 +811,10 @@ fn build_event_backed_timeline_summary(
     let mut detection_count = 0_usize;
     let mut timeline_max_severity = None;
     let mut risk_max_severity = "informational".to_string();
-    let mut has_triage = false;
-    let mut triage_ran = false;
-    let mut saw_native = false;
-    let mut saw_historical = false;
     let mut rule_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut category_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for event in session_events {
-        if event.get("schema_version").and_then(|value| value.as_str()) == Some("3.0") {
-            saw_native = true;
-        } else {
-            saw_historical = true;
-        }
         if let Some(severity) = event
             .get("severity")
             .and_then(|value| value.as_str())
@@ -986,30 +832,23 @@ fn build_event_backed_timeline_summary(
                 risk_max_severity = severity;
             }
         }
-        let event_triage_ran = triage_ran_from_event(event);
-        has_triage |= event_triage_ran;
-
         match event.get("event_type").and_then(|value| value.as_str()) {
             Some("activity") if tool_call_count.is_none() => {
                 tool_call_count = extract_tool_call_count(event);
             }
             Some("detection") => {
                 detection_count += 1;
-                triage_ran |= event_triage_ran;
-
                 if let Some(values) = event.get("rule_ids").and_then(|value| value.as_array()) {
                     for value in values.iter().filter_map(|value| value.as_str()) {
                         *rule_counts
-                            .entry(terminal_timeline_summary_identifier(event, "rule", value))
+                            .entry(terminal_timeline_summary_identifier("rule", value))
                             .or_insert(0) += 1;
                     }
                 }
                 if let Some(values) = event.get("categories").and_then(|value| value.as_array()) {
                     for value in values.iter().filter_map(|value| value.as_str()) {
                         *category_counts
-                            .entry(terminal_timeline_summary_identifier(
-                                event, "category", value,
-                            ))
+                            .entry(terminal_timeline_summary_identifier("category", value))
                             .or_insert(0) += 1;
                     }
                 }
@@ -1024,20 +863,13 @@ fn build_event_backed_timeline_summary(
         "top_rule_ids": ranked_summary_values(rule_counts),
         "top_categories": ranked_summary_values(category_counts),
         "max_severity": risk_max_severity,
-        "triage_ran": triage_ran,
+        "triage_ran": false,
     });
-    let record_status = match (saw_native, saw_historical) {
-        (true, false) => "native",
-        (false, true) => "historical",
-        _ => "mixed",
-    };
     EventBackedTimelineSummary {
         detection_count,
         max_severity: timeline_max_severity
             .map(|(_, severity)| severity)
             .unwrap_or_else(|| "informational".to_string()),
-        has_triage,
-        record_status,
         risk_summary,
     }
 }
@@ -1072,14 +904,6 @@ fn extract_tool_call_count(event: &serde_json::Value) -> Option<u64> {
         .and_then(|value| value.as_str())
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())?;
     counts.get("tool_call").and_then(|value| value.as_u64())
-}
-
-fn triage_ran_from_event(event: &serde_json::Value) -> bool {
-    event
-        .get("triage")
-        .and_then(|value| value.get("verdict"))
-        .and_then(|value| value.as_str())
-        .is_some_and(|verdict| !matches!(verdict, "pending" | "not_required" | "config_missing"))
 }
 
 fn severity_rank(severity: &str) -> u8 {
@@ -1118,14 +942,9 @@ fn event_from_json_value(
     let Some(risk_score) = event.get("risk_score").and_then(|value| value.as_u64()) else {
         return Ok(None);
     };
-    let raw_contributions = event
-        .get("risk_contributions")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!([]));
-    let risk_contributions = if is_canonical_historical_event(event) {
-        historical_contributions(&raw_contributions)?
-    } else {
-        serde_json::from_value(raw_contributions)?
+    let risk_contributions = match event.get("risk_contributions") {
+        Some(raw) => historical_contributions(raw)?,
+        None => Vec::new(),
     };
 
     Ok(Some(Event {
@@ -1181,13 +1000,13 @@ fn event_from_json_value(
         session_id: session_id.to_string(),
         source_path_hash: optional_string(event, "source_path_hash"),
         tool_name: optional_string(event, "tool_name"),
-        rule_ids: string_array(event, "rule_ids"),
-        categories: string_array(event, "categories"),
-        detection_classes: string_array(event, "detection_classes"),
-        signal_types: string_array(event, "signal_types"),
-        analytic_intents: string_array(event, "analytic_intents"),
-        atlas_tags: string_array(event, "atlas_tags"),
-        tags: string_array(event, "tags"),
+        rule_ids: json_string_array(event, "rule_ids"),
+        categories: json_string_array(event, "categories"),
+        detection_classes: json_string_array(event, "detection_classes"),
+        signal_types: json_string_array(event, "signal_types"),
+        analytic_intents: json_string_array(event, "analytic_intents"),
+        atlas_tags: json_string_array(event, "atlas_tags"),
+        tags: json_string_array(event, "tags"),
         evidence: Vec::new(),
         timeline_anchors: Vec::new(),
         response: None,
@@ -1214,7 +1033,7 @@ fn event_from_json_value(
         informational: event.get("informational").and_then(|value| value.as_bool()),
         confidence: optional_string(event, "confidence"),
         detection_reason: optional_string(event, "detection_reason"),
-        mitre_attack_techniques: string_array(event, "mitre_attack_techniques"),
+        mitre_attack_techniques: json_string_array(event, "mitre_attack_techniques"),
         risk_entity_type: optional_string(event, "risk_entity_type"),
         risk_entity_value: optional_string(event, "risk_entity_value"),
         process: None,
@@ -1226,20 +1045,6 @@ fn optional_string(event: &serde_json::Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(|value| value.as_str())
         .map(str::to_string)
-}
-
-fn string_array(event: &serde_json::Value, key: &str) -> Vec<String> {
-    event
-        .get(key)
-        .and_then(|value| value.as_array())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn lowercase_set(values: &[String]) -> BTreeSet<String> {
@@ -1369,11 +1174,7 @@ fn export_summary_counts(events: &[&serde_json::Value]) -> ExportSummaryCounts {
         if let Some(values) = event.get("rule_ids").and_then(|value| value.as_array()) {
             for value in values.iter().filter_map(|value| value.as_str()) {
                 *rule_ids
-                    .entry(if is_canonical_historical_event(event) {
-                        terminal_historical_rule_identifier(value)
-                    } else {
-                        terminal_rule_identifier(value)
-                    })
+                    .entry(terminal_historical_rule_identifier(value))
                     .or_insert(0_usize) += 1;
             }
         }
