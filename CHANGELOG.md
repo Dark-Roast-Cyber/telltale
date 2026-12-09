@@ -4,6 +4,13 @@
 
 ---
 
+## Unreleased
+
+- `telltale config validate` no longer warns about `insecure_skip_verify` on
+  an `outputs.d` sink with `enabled: false`, which never connects. Enabled
+  sinks warn as before. The `allow_insecure_http` and inline-secret warnings
+  are unchanged.
+
 ## 0.8.3 — published stable (2026-12-09)
 
 0.8.3 replaces `v0.8.2`, which was tagged but never released. It contains

@@ -1605,7 +1605,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
     output_warnings.extend(
         output_specs
             .iter()
-            .filter(|spec| spec.has_insecure_tls())
+            .filter(|spec| spec.enabled && spec.has_insecure_tls())
             .map(|spec| {
                 format!(
                     "sink '{}' disables TLS certificate verification (insecure_skip_verify)",

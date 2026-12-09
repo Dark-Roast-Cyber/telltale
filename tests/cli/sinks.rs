@@ -1606,6 +1606,60 @@ sinks:
 }
 
 #[test]
+fn config_validate_warns_about_skipped_tls_verification_only_for_enabled_sinks() {
+    let temp = tempdir().expect("tempdir");
+    let config_dir = temp.path().join("conf");
+    let outputs_dir = config_dir.join("outputs.d");
+    fs::create_dir_all(&outputs_dir).expect("outputs.d");
+    fs::write(
+        outputs_dir.join("outputs.yaml"),
+        r#"
+version: 1
+sinks:
+  - name: local
+    type: jsonl
+  - name: lab-enabled
+    type: splunk_hec
+    endpoint: https://splunk.example.invalid:8088/services/collector
+    token: inline-lab-token
+    tls:
+      insecure_skip_verify: true
+  - name: lab-disabled
+    type: elastic_bulk
+    enabled: false
+    endpoint: https://elastic.example.invalid:9200
+    tls:
+      insecure_skip_verify: true
+"#,
+    )
+    .expect("write outputs yaml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["config", "validate", "--config-dir"])
+        .arg(&config_dir)
+        .output()
+        .expect("run telltale");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value =
+        serde_json::from_slice(&output.stdout).expect("config validate json output");
+    let sinks = report["outputs"]["sinks"].as_array().expect("sinks");
+    assert_eq!(sinks[2]["name"], "lab-disabled");
+    assert_eq!(sinks[2]["enabled"], false);
+    assert_eq!(
+        report["outputs"]["warnings"],
+        serde_json::json!([
+            "sink 'lab-enabled' has an inline secret; prefer {env: NAME} or {file: PATH} references",
+            "sink 'lab-enabled' disables TLS certificate verification (insecure_skip_verify)",
+        ])
+    );
+}
+
+#[test]
 fn config_validate_omits_hostile_sink_names_from_json_and_warnings() {
     let temp = tempdir().expect("tempdir");
     let config_dir = temp.path().join("conf");
