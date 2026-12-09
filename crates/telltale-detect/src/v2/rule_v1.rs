@@ -892,14 +892,7 @@ fn required_capabilities(rule: &RuleV1CompatibilityRule) -> Vec<CapabilityId> {
 }
 
 fn severity(value: &str) -> Result<Severity, RuleCompileError> {
-    match value {
-        "informational" => Ok(Severity::Informational),
-        "low" => Ok(Severity::Low),
-        "medium" => Ok(Severity::Medium),
-        "high" => Ok(Severity::High),
-        "critical" => Ok(Severity::Critical),
-        _ => Err(RuleCompileError::InvalidSeverity),
-    }
+    Severity::parse(value).ok_or(RuleCompileError::InvalidSeverity)
 }
 
 #[cfg(test)]

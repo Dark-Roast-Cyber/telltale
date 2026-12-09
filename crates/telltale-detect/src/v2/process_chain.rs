@@ -611,14 +611,7 @@ fn correlation_dedupe_key(rule_id: &str, session_scope: &str) -> Result<String, 
 }
 
 fn severity(value: &str) -> Result<Severity, DetectionError> {
-    match value {
-        "informational" => Ok(Severity::Informational),
-        "low" => Ok(Severity::Low),
-        "medium" => Ok(Severity::Medium),
-        "high" => Ok(Severity::High),
-        "critical" => Ok(Severity::Critical),
-        _ => Err(DetectionError::InvalidMetadata),
-    }
+    Severity::parse(value).ok_or(DetectionError::InvalidMetadata)
 }
 
 fn confidence(value: &str) -> Result<Confidence, DetectionError> {

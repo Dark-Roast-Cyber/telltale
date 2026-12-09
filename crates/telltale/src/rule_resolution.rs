@@ -7,6 +7,10 @@
 //! only reads the paths it is given. [`crate::Pipeline::builder`] passes its
 //! documents as text through the same resolution, so the CLI and an embedding
 //! host resolve the same content the same way.
+//!
+//! The tier contract is tested through both callers: the CLI loaders in the
+//! root crate's `src/rules/tests/` (`tier_resolution.rs`, `overrides.rs`) and
+//! the embedding builder in `src/tests/rule_content/` of this crate.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
