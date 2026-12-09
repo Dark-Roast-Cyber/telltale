@@ -10476,6 +10476,13 @@ impl HeartbeatStore {
         }
     }
 
+    /// A watchable store directory that holds no session.
+    fn without_sources(durable: bool) -> Self {
+        let store = Self::new(durable);
+        fs::remove_file(store.sessions.join("uc001-positive.jsonl")).expect("empty the store");
+        store
+    }
+
     /// `log` replaces the routine JSONL path (a `--history` pass needs its own).
     fn command_with_log(&self, args: &[&str], log: &Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
@@ -10749,6 +10756,104 @@ fn scan_health_from_a_status_change_resets_the_heartbeat_interval() {
         &store.scan_appended(&hour),
         "old marker remains due on reenable",
     );
+}
+
+/// The inventory change each `health` event reports, in order.
+fn health_inventory_changes(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|event| event["event_type"] == "health")
+        .map(|event| {
+            event["evidence"]
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item["field"] == "source_inventory_change")
+                })
+                .and_then(|item| item["redacted_value"].as_str())
+                .expect("health inventory change")
+        })
+        .collect()
+}
+
+const EMPTY_BASELINE: &str = "baseline=true; added=0; removed=0; unchanged=0";
+
+#[test]
+fn scan_without_sources_writes_health_only_on_the_first_run_and_inventory_changes() {
+    for durable in [false, true] {
+        let store = HeartbeatStore::without_sources(durable);
+        assert_eq!(
+            health_inventory_changes(&store.scan_appended(&[])),
+            [EMPTY_BASELINE]
+        );
+        for _ in 0..2 {
+            assert_eq!(store.scan_appended(&[]), Vec::<Value>::new());
+        }
+
+        // The second pass brings the removed source back.
+        let source = store.sessions.join("added.jsonl");
+        for _ in 0..2 {
+            fs::write(&source, b"").expect("add source");
+            assert_eq!(
+                health_inventory_changes(&store.scan_appended(&[])),
+                ["baseline=false; added=1; removed=0; unchanged=0"]
+            );
+            fs::remove_file(&source).expect("remove source");
+            assert_eq!(
+                health_inventory_changes(&store.scan_appended(&[])),
+                ["baseline=false; added=0; removed=1; unchanged=0"]
+            );
+            assert_eq!(store.scan_appended(&[]), Vec::<Value>::new());
+        }
+    }
+}
+
+#[test]
+fn scan_without_sources_writes_the_heartbeat_only_when_due() {
+    let store = HeartbeatStore::without_sources(false);
+    let interval = ["--health-heartbeat-interval-seconds", "3600"];
+    assert_eq!(
+        health_inventory_changes(&store.scan_appended(&interval)),
+        [EMPTY_BASELINE]
+    );
+    let recorded = store.heartbeat().expect("first health starts the interval");
+
+    assert_eq!(store.scan_appended(&interval), Vec::<Value>::new());
+    assert_eq!(store.heartbeat(), Some(recorded));
+
+    store.set_heartbeat(recorded - 3_600_000);
+    let due = store.scan_appended(&interval);
+    assert_single_heartbeat(&due, "due heartbeat without sources");
+    assert_eq!(
+        health_inventory_changes(&due),
+        ["baseline=false; added=0; removed=0; unchanged=0"]
+    );
+    assert_eq!(store.scan_appended(&interval), Vec::<Value>::new());
+}
+
+#[test]
+fn watch_without_sources_writes_health_only_for_its_first_full_scan() {
+    let _watch_guard = watch_process_guard();
+    let store = HeartbeatStore::without_sources(false);
+    let watch = WatchProcess::spawn(store.command(&[
+        "watch",
+        "--initial-scan",
+        "--iterations",
+        "1",
+        "--debounce-ms",
+        "100",
+        "--min-scan-interval-ms",
+        "0",
+    ]));
+    // Not a session file: it forces a full scan and leaves the inventory empty.
+    fs::write(store.sessions.join("unindexed.txt"), b"synthetic").expect("unindexed file");
+    let summaries = watch.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
+    for summary in &summaries {
+        assert_eq!(summary["source_discovery"]["basis"], "current_full_scan");
+    }
+    assert_eq!(health_inventory_changes(&store.events()), [EMPTY_BASELINE]);
 }
 
 #[test]

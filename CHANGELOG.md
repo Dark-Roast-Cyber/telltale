@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+- A scanner that finds no sources no longer writes a `source_discovery`
+  `health` event on every full scan. It writes one on the first run and one
+  each time the source inventory changes, like any other scanner. A source that
+  comes back after the last one was removed is reported as `added`, not as a new
+  baseline. If you used the repeated event to see that a scanner is alive, turn
+  on the [liveness heartbeat](docs/telemetry-output.md#liveness-heartbeat).
 - **NOTE: breaking change in a patch release.** `telltale-detect` no longer
   exports the native `MatcherSpec` operator engine: `MatcherSpec`,
   `MatcherOperator` and its `Operator` alias, `CompiledMatcher`,

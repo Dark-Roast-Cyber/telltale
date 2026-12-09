@@ -98,10 +98,15 @@ impl ScanState {
     }
 
     pub(crate) fn load_snapshot(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self::load_saved(path)?.unwrap_or_default())
+    }
+
+    /// The saved state, or `None` when no scan has saved any.
+    pub(crate) fn load_saved(path: &Path) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         if is_missing(path)? {
-            Ok(Self::default())
+            Ok(None)
         } else {
-            parse_native_state(&read_snapshot(path)?)
+            parse_native_state(&read_snapshot(path)?).map(Some)
         }
     }
 
@@ -350,9 +355,12 @@ impl ScanState {
             .filter(|snapshot| &snapshot.key == key)
     }
 
+    /// `first_run` means no scan has saved state yet. Empty observations do
+    /// not show that: an earlier scan may have found no sources.
     pub fn source_inventory_change_summary(
         &self,
         current_sources: &[Source],
+        first_run: bool,
     ) -> SourceInventoryChangeSummary {
         let previous_keys = self
             .source_observations
@@ -385,7 +393,7 @@ impl ScanState {
         }
 
         SourceInventoryChangeSummary {
-            baseline: previous_keys.is_empty(),
+            baseline: first_run,
             added: added.len() as u32,
             removed: removed.len() as u32,
             unchanged: unchanged as u32,
