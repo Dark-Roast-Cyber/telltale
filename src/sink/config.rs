@@ -455,6 +455,36 @@ fn parse_sink_spec(value: serde_yaml::Value) -> Result<SinkSpec, String> {
     })
 }
 
+/// Register the canonical JSONL sink. `name` is omitted for the legacy
+/// default, whose sink identity stays `local`.
+fn add_jsonl_sink(
+    sinks: &mut SinkSet,
+    name: Option<&str>,
+    path: &Path,
+    rotation: RotationConfig,
+    durable: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rotation_keep = durable
+        .then(|| rotation.is_enabled().then_some(rotation.keep))
+        .flatten();
+    let mut sink = LocalJsonlSink::with_rotation(path, rotation);
+    if let Some(name) = name {
+        sink = sink.with_name(name);
+    }
+    if durable {
+        sink = sink.with_durable_rotation();
+    }
+    let rotation_namespace = sink.rotation_namespace()?;
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
+        "jsonl",
+        Box::new(sink),
+        path,
+        rotation_namespace,
+        rotation_keep,
+    );
+    Ok(())
+}
+
 /// Sink-relevant values resolved from CLI flags and env, overlaid on the
 /// outputs config.
 pub struct CliSinkOverrides<'a> {
@@ -558,33 +588,15 @@ fn build_sink_set_with_presence_and_delivery_with_activation(
     };
 
     let mut sinks = SinkSet::new();
+    let durable = delivery.policy == ConfigDeliveryPolicy::Durable;
     if !outputs_config_present {
-        let sink = LocalJsonlSink::with_rotation(cli.log_path, cli.rotation.clone());
-        let rotation_keep = (delivery.policy == ConfigDeliveryPolicy::Durable
-            && cli.rotation.is_enabled())
-        .then_some(cli.rotation.keep);
-        let sink = if delivery.policy == ConfigDeliveryPolicy::Durable {
-            sink.with_durable_rotation()
-        } else {
-            sink
-        };
-        let rotation_namespace = sink.rotation_namespace()?;
-        if let Some(rotation_keep) = rotation_keep {
-            sinks.add_canonical_first_write_path_with_rotation_and_keep(
-                "jsonl",
-                Box::new(sink),
-                cli.log_path,
-                rotation_namespace,
-                Some(rotation_keep),
-            );
-        } else {
-            sinks.add_canonical_first_write_path_with_rotation(
-                "jsonl",
-                Box::new(sink),
-                cli.log_path,
-                rotation_namespace,
-            );
-        }
+        add_jsonl_sink(
+            &mut sinks,
+            None,
+            cli.log_path,
+            cli.rotation.clone(),
+            durable,
+        )?;
     } else {
         for spec in specs.iter().filter(|spec| spec.enabled) {
             // The CLI flags own this reserved name: the flag-built sink below
@@ -607,24 +619,7 @@ fn build_sink_set_with_presence_and_delivery_with_activation(
                             keep: rotation.keep.unwrap_or(cli.rotation.keep),
                         },
                     };
-                    let rotation_keep = rotation.is_enabled().then_some(rotation.keep);
-                    let sink =
-                        LocalJsonlSink::with_rotation(path.clone(), rotation).with_name(&spec.name);
-                    let sink = if delivery.policy == ConfigDeliveryPolicy::Durable {
-                        sink.with_durable_rotation()
-                    } else {
-                        sink
-                    };
-                    let rotation_namespace = sink.rotation_namespace()?;
-                    sinks.add_canonical_first_write_path_with_rotation_and_keep(
-                        "jsonl",
-                        Box::new(sink),
-                        path,
-                        rotation_namespace,
-                        (delivery.policy == ConfigDeliveryPolicy::Durable)
-                            .then_some(rotation_keep)
-                            .flatten(),
-                    );
+                    add_jsonl_sink(&mut sinks, Some(&spec.name), &path, rotation, durable)?;
                 }
                 SinkKind::SplunkHec(hec) => {
                     validate_http_endpoint(

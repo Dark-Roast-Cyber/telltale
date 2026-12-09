@@ -338,30 +338,11 @@ struct ScanExecutionArgs {
     #[arg(long)]
     allow_fixtures: bool,
 
-    /// YAML rule file to add. Repeat to load multiple files in addition to bundled rules.
-    #[arg(long = "rules")]
-    rule_paths: Vec<PathBuf>,
+    #[command(flatten)]
+    rules: RuleConfigCliArgs,
 
     #[command(flatten)]
-    local_config: LocalConfigCliArgs,
-
-    /// Do not load bundled defaults (core rules and the embedded community package).
-    /// Managed packs and installed packages remain active; --rules files stay additive.
-    #[arg(long)]
-    no_default_rules: bool,
-
-    /// Do not load community rules, embedded or installed, and use bundled core rules.
-    /// Overrides rules.community in settings.d and TELLTALE_COMMUNITY_RULES.
-    #[arg(long)]
-    no_community_rules: bool,
-
-    /// YAML policy file that selects active rule categories and rule ids.
-    #[arg(long)]
-    policy: Option<PathBuf>,
-
-    /// YAML allowlist file that marks matching detections as suppressed.
-    #[arg(long)]
-    allowlist: Option<PathBuf>,
+    allowlist: AllowlistCliArgs,
 
     /// Opt in to bounded risk-score modifiers for model baseline deviations in activity events.
     /// Has effect only when activity events are emitted. Same as
@@ -494,30 +475,11 @@ enum ConfigCommand {
 
 #[derive(Debug, ClapArgs)]
 struct ConfigRuleCliArgs {
-    /// YAML rule file to add. Repeat to load multiple files in addition to bundled rules.
-    #[arg(long = "rules")]
-    rule_paths: Vec<PathBuf>,
+    #[command(flatten)]
+    rules: RuleConfigCliArgs,
 
     #[command(flatten)]
-    local_config: LocalConfigCliArgs,
-
-    /// Do not load bundled defaults (core rules and the embedded community package).
-    /// Managed packs and installed packages remain active; --rules files stay additive.
-    #[arg(long)]
-    no_default_rules: bool,
-
-    /// Do not load community rules, embedded or installed, and use bundled core rules.
-    /// Overrides rules.community in settings.d and TELLTALE_COMMUNITY_RULES.
-    #[arg(long)]
-    no_community_rules: bool,
-
-    /// YAML policy file that selects active rule categories and rule ids.
-    #[arg(long)]
-    policy: Option<PathBuf>,
-
-    /// YAML allowlist file that marks matching detections as suppressed.
-    #[arg(long)]
-    allowlist: Option<PathBuf>,
+    allowlist: AllowlistCliArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -614,6 +576,13 @@ struct RuleConfigCliArgs {
     policy: Option<PathBuf>,
 }
 
+#[derive(Debug, ClapArgs)]
+struct AllowlistCliArgs {
+    /// YAML allowlist file that marks matching detections as suppressed.
+    #[arg(long)]
+    allowlist: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Default, ClapArgs)]
 struct LocalConfigCliArgs {
     /// Local Telltale config root. Repeat to load multiple roots instead of default local roots.
@@ -690,21 +659,18 @@ impl ScanExecutionArgs {
         let state_origin = path_origin(self.state_path.as_deref(), paths::STATE_PATH_ENV);
         let log_path = paths::resolve_log_path(path_profile, self.log_path);
         let state_path = paths::resolve_state_path(path_profile, self.state_path);
-        let settings = self
-            .local_config
-            .load_settings(crate::settings::CliSettings {
-                no_community_rules: self.no_community_rules,
-                log_rotate_max_size: self.log_rotate_max_size,
-                log_rotate_keep: self.log_rotate_keep,
-                log_rotate_disabled: self.log_rotate_disabled,
-                install_inventory_interval_seconds: self.install_inventory_interval_seconds,
-                install_inventory_disabled: self.install_inventory_disabled,
-                health_heartbeat_interval_seconds: self.health_heartbeat_interval_seconds,
-                emit_activity: self.emit_activity,
-                emit_session_risk_summary: self.emit_session_risk_summary,
-                baseline_deviation_scoring: self.baseline_deviation_scoring,
-                ..cli
-            })?;
+        let settings = self.rules.load_settings(crate::settings::CliSettings {
+            log_rotate_max_size: self.log_rotate_max_size,
+            log_rotate_keep: self.log_rotate_keep,
+            log_rotate_disabled: self.log_rotate_disabled,
+            install_inventory_interval_seconds: self.install_inventory_interval_seconds,
+            install_inventory_disabled: self.install_inventory_disabled,
+            health_heartbeat_interval_seconds: self.health_heartbeat_interval_seconds,
+            emit_activity: self.emit_activity,
+            emit_session_risk_summary: self.emit_session_risk_summary,
+            baseline_deviation_scoring: self.baseline_deviation_scoring,
+            ..cli
+        })?;
         let rotation = settings.rotation();
         let project_config_paths = if self.project_config_paths.is_empty() {
             crate::projects::project_config_paths_from_env()
@@ -712,10 +678,10 @@ impl ScanExecutionArgs {
             self.project_config_paths
         };
         let resolved_config = resolve_scan_config(
-            &self.local_config,
-            &self.rule_paths,
-            self.policy.as_deref(),
-            self.allowlist.as_deref(),
+            &self.rules.local_config,
+            &self.rules.rule_paths,
+            self.rules.policy.as_deref(),
+            self.allowlist.allowlist.as_deref(),
             community_rules(settings.community_rules.value),
         )?;
         let loaded_outputs = sink_config::load_outputs_config_with_delivery(
@@ -746,7 +712,7 @@ impl ScanExecutionArgs {
             &sink_set,
         );
         let mut effective_configuration = effective_configuration_base(
-            &self.local_config,
+            &self.rules.local_config,
             EffectiveConfigurationPaths {
                 profile: path_profile,
                 log_path: &log_path,
@@ -755,7 +721,7 @@ impl ScanExecutionArgs {
                 state_origin,
             },
             &resolved_config,
-            self.no_default_rules,
+            self.rules.no_default_rules,
             &project_config_paths,
             outputs,
         );
@@ -770,7 +736,7 @@ impl ScanExecutionArgs {
             summary: self.summary,
             allow_fixtures: self.allow_fixtures,
             resolved_config,
-            rule_load_mode: rule_load_mode(self.no_default_rules),
+            rule_load_mode: rule_load_mode(self.rules.no_default_rules),
             clients: self.clients,
             project_config_paths,
             effective_configuration,
@@ -1393,28 +1359,30 @@ fn rule_load_mode(no_default_rules: bool) -> RuleLoadMode {
 }
 
 impl RuleConfigCliArgs {
-    fn resolve(&self) -> Result<ResolvedRuleConfig, Box<dyn std::error::Error>> {
-        let settings = self
-            .local_config
+    fn load_settings(
+        &self,
+        cli: crate::settings::CliSettings,
+    ) -> Result<crate::settings::Settings, Box<dyn std::error::Error>> {
+        self.local_config
             .load_settings(crate::settings::CliSettings {
                 no_community_rules: self.no_community_rules,
-                ..Default::default()
-            })?;
+                ..cli
+            })
+    }
+
+    fn resolve(&self) -> Result<ResolvedRuleConfig, Box<dyn std::error::Error>> {
+        let settings = self.load_settings(Default::default())?;
         let discovered = crate::config::discover_local_config_files(
             &self.local_config.config_dirs,
             self.local_config.no_local_config,
             crate::config::LocalConfigDiscoveryKind::Rules,
         )?;
-        let rule_pack_paths = RulePackPaths {
-            organization: discovered.organization_rule_paths.clone(),
-            deployment: discovered.deployment_rule_paths.clone(),
-            local: discovered.local_rule_paths.clone(),
-            packages: discovered.rule_package_paths.clone(),
-            community: community_rules(settings.community_rules.value),
-        };
         Ok(ResolvedRuleConfig {
             explicit_rule_paths: self.rule_paths.clone(),
-            rule_pack_paths,
+            rule_pack_paths: discovered_rule_pack_paths(
+                &discovered,
+                community_rules(settings.community_rules.value),
+            ),
             override_paths: discovered.override_paths.clone(),
             policy_path: crate::config::resolve_policy_path(
                 self.policy.as_deref(),
@@ -1456,13 +1424,7 @@ fn resolve_scan_config(
     )?;
     let effective_rule_paths =
         crate::config::effective_rule_paths(&discovered.rule_paths, rule_paths);
-    let rule_pack_paths = RulePackPaths {
-        organization: discovered.organization_rule_paths.clone(),
-        deployment: discovered.deployment_rule_paths.clone(),
-        local: discovered.local_rule_paths.clone(),
-        packages: discovered.rule_package_paths.clone(),
-        community,
-    };
+    let rule_pack_paths = discovered_rule_pack_paths(&discovered, community);
     let policy_path = crate::config::resolve_policy_path(policy, &discovered.policy_paths)?;
     let allowlist_path =
         crate::config::resolve_allowlist_path(allowlist, &discovered.allowlist_paths)?;
@@ -1502,16 +1464,25 @@ fn resolve_scan_config(
     })
 }
 
+fn discovered_rule_pack_paths(
+    discovered: &crate::config::LocalConfigFiles,
+    community: CommunityRules,
+) -> RulePackPaths {
+    RulePackPaths {
+        organization: discovered.organization_rule_paths.clone(),
+        deployment: discovered.deployment_rule_paths.clone(),
+        local: discovered.local_rule_paths.clone(),
+        packages: discovered.rule_package_paths.clone(),
+        community,
+    }
+}
+
 impl ConfigRuleCliArgs {
     fn load_settings(
         &self,
         cli: crate::settings::CliSettings,
     ) -> Result<crate::settings::Settings, Box<dyn std::error::Error>> {
-        self.local_config
-            .load_settings(crate::settings::CliSettings {
-                no_community_rules: self.no_community_rules,
-                ..cli
-            })
+        self.rules.load_settings(cli)
     }
 
     fn resolve_rules(
@@ -1520,10 +1491,10 @@ impl ConfigRuleCliArgs {
     ) -> Result<(ResolvedScanConfig, crate::rules::RuleResolution), Box<dyn std::error::Error>>
     {
         let resolved_config = resolve_scan_config(
-            &self.local_config,
-            &self.rule_paths,
-            self.policy.as_deref(),
-            self.allowlist.as_deref(),
+            &self.rules.local_config,
+            &self.rules.rule_paths,
+            self.rules.policy.as_deref(),
+            self.allowlist.allowlist.as_deref(),
             community_rules(settings.community_rules.value),
         )?;
         let resolution =
@@ -1531,7 +1502,7 @@ impl ConfigRuleCliArgs {
                 &resolved_config.rule_pack_paths,
                 &resolved_config.explicit_rule_paths,
                 resolved_config.policy_path.as_deref(),
-                rule_load_mode(self.no_default_rules),
+                rule_load_mode(self.rules.no_default_rules),
                 &resolved_config.override_paths,
                 &[],
             )?;
@@ -1643,14 +1614,14 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
         serde_json::to_string(&serde_json::json!({
             "status": "ok",
             "rule_count": rule_set.rule_count(),
-            "default_rules": !config.no_default_rules,
+            "default_rules": !config.rules.no_default_rules,
             "policy_name": rule_set.policy_name().map(|name| opaque_identifier("policy", name)),
             "local_config": {
-                "enabled": !config.local_config.no_local_config,
-                "explicit_config_dirs": if config.local_config.no_local_config {
+                "enabled": !config.rules.local_config.no_local_config,
+                "explicit_config_dirs": if config.rules.local_config.no_local_config {
                     Vec::<String>::new()
                 } else {
-                    display_paths(&config.local_config.config_dirs)
+                    display_paths(&config.rules.local_config.config_dirs)
                 },
                 "discovered_rule_count": resolved_config.discovered.rule_paths.len(),
                 "discovered_override_count": resolved_config.discovered.override_paths.len(),
@@ -1676,9 +1647,9 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
             },
             "rules": {
                 "paths": display_paths(&resolved_config.rule_paths),
-                "explicit_count": config.rule_paths.len(),
+                "explicit_count": config.rules.rule_paths.len(),
                 "discovered_count": resolved_config.discovered.rule_paths.len(),
-                "community": community_rules_name(resolved_config.rule_pack_paths.community, config.no_default_rules),
+                "community": community_rules_name(resolved_config.rule_pack_paths.community, config.rules.no_default_rules),
                 "package_paths": display_paths(&resolved_config.rule_pack_paths.packages),
                 "packages": rule_diagnostics["packages"],
                 "provenance": rule_diagnostics["provenance"],

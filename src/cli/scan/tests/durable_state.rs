@@ -40,13 +40,14 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
 
     let delivery_calls = Arc::new(AtomicUsize::new(0));
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort(

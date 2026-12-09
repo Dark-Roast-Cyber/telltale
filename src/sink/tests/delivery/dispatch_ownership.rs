@@ -122,13 +122,14 @@ fn durable_dispatch_bounds_each_sink_and_leaves_replayable_work() {
     let log_path = directory.path().join("events.jsonl");
     let outbox_path = directory.path().join("private-outbox/outbox.sqlite");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     let (first, first_calls) =

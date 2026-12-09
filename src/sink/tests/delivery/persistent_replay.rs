@@ -61,10 +61,11 @@ fn persistent_replay_persists_canonical_jsonl_and_outbox_before_delivery() {
     let event = make_health_event();
     let sink = LocalJsonlSink::with_rotation(&log_path, RotationConfig::disabled());
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(sink),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(
@@ -109,13 +110,14 @@ fn persistent_replay_classifies_unresolvable_rollback_journal_without_mutation()
     let second = make_health_event();
     let (remote, calls) = ScriptedDurableSink::new("remote", [ScriptedOutcome::Success]);
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             &log_path,
             RotationConfig::disabled(),
         )),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort_with_retry("synthetic", Box::new(remote), retry_config(3, 1));
@@ -224,10 +226,11 @@ fn persistent_replay_delivers_canonical_jsonl_only_once() {
     let event = make_health_event();
     let sink = LocalJsonlSink::with_rotation(&log_path, RotationConfig::disabled());
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(sink),
         log_path.clone(),
+        None,
         None,
     );
     sinks.enable_persistent_replay_with_capacity(
@@ -258,10 +261,11 @@ fn persistent_replay_survives_best_effort_failure_after_state_handoff() {
     let (remote, _) = FailingSink::new("best-effort-remote");
     let (durable, _) = RecordingSink::new("durable-remote");
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(canonical),
         log_path.clone(),
+        None,
         None,
     );
     sinks.add_best_effort("synthetic", Box::new(remote));

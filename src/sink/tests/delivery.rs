@@ -355,13 +355,14 @@ impl EventSink for ControlledDurableSink {
 
 fn paired_sink_set(log: &Path, outbox: &Path, remote: Box<dyn EventSink + Send + Sync>) -> SinkSet {
     let mut sinks = SinkSet::new();
-    sinks.add_canonical_first_write_path_with_rotation(
+    sinks.add_canonical_first_write_path_with_rotation_and_keep(
         "jsonl",
         Box::new(LocalJsonlSink::with_rotation(
             log,
             RotationConfig::disabled(),
         )),
         log.to_path_buf(),
+        None,
         None,
     );
     sinks.add_best_effort("synthetic", remote);

@@ -393,22 +393,6 @@ impl SinkSet {
         );
     }
 
-    pub(crate) fn add_canonical_first_write_path_with_rotation(
-        &mut self,
-        transport: &'static str,
-        sink: Box<dyn EventSink + Send + Sync>,
-        path: impl Into<std::path::PathBuf>,
-        rotation_namespace: Option<RotationNamespace>,
-    ) {
-        self.add_canonical_first_write_path_with_rotation_and_keep(
-            transport,
-            sink,
-            path,
-            rotation_namespace,
-            None,
-        );
-    }
-
     pub(crate) fn add_canonical_first_write_path_with_rotation_and_keep(
         &mut self,
         transport: &'static str,
