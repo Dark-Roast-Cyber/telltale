@@ -18,8 +18,9 @@ pub(crate) struct EnvelopeAdapter {
     pub(crate) identity: NativeSource,
     pub(crate) tools: &'static [crate::tool_operation::ToolSpec],
     /// Record types that are session events, not turns: known, accounted as
-    /// other records and never projected. `session_meta` is one for every
-    /// adapter.
+    /// other records and never projected. Never list `session_meta` here:
+    /// every adapter already knows it, accounts it as session metadata and
+    /// never projects it.
     pub(crate) session_event_types: &'static [&'static str],
     /// Blocks of a record with no `content` array, read from the selected
     /// envelope. `None` leaves the record without blocks.

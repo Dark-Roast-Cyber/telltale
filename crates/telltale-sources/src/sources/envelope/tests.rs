@@ -36,6 +36,7 @@ pub(crate) const OPENCLAW: Harness = Harness {
     client: ClientId::OpenClaw,
     adapter: &crate::sources::openclaw::native::ADAPTER,
 };
+mod acquisition;
 mod adapter_differences;
 mod payload;
 
