@@ -85,6 +85,13 @@
   reads those rows while the session is in the agent store. The source
   catalog records the exclusion as `excluded_suffix`, and
   `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
+- `copilot.process_log` reads a tool request whose arguments text holds a
+  line break, such as JSON spread over several lines. One such request used
+  to fail the whole log with `invalid_body`, so a scan detected nothing in it
+  and `Pipeline::read_session_records` returned no records. JSON spread
+  over lines now reads as it would on one line; other text keeps its line
+  breaks in `tool.arguments` and has no `tool.searchable_arguments`. Requests
+  without a line break are unchanged.
 - **NOTE: breaking change in a patch release.** The bundled default rules now
   live only in the binary. `config/rules/tool-call-regex.yaml` is removed from
   the repository and from the `telltale-cli` crate package (release archives

@@ -1,6 +1,8 @@
 //! Maps native Copilot process-log events to Canonical Observation v2.
 //! Reached only through the acquisition router.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
@@ -141,11 +143,12 @@ fn project_function_call(
             }
             if has_arguments {
                 let arguments = item.arguments.as_deref().expect("checked");
-                if let Ok(value) = serde_json::from_str::<Value>(arguments) {
+                let json = serde_json::from_str::<Value>(arguments).ok();
+                if let Some(value) = &json {
                     body = with_declared_arguments(
                         telltale_schema::observation::ArgumentText::new(),
                         body,
-                        &value,
+                        value,
                         bounds,
                     )?;
                     metadata.push(("tool.arguments", FactProvenance::Parsed));
@@ -163,11 +166,13 @@ fn project_function_call(
                 // Searchable text is the raw request; it is never kept beside
                 // arguments whose values were replaced, and is omitted (and
                 // recorded) when it alone is over its bound.
-                if body.bounded_values().is_empty() {
+                if body.bounded_values().is_empty()
+                    && let Some(text) = searchable_request(arguments, json.is_some())
+                {
                     body = with_searchable_text(
                         body,
                         BoundedTarget::SearchableArguments,
-                        arguments,
+                        &text,
                         bounds,
                     )?;
                     if body.searchable_arguments().is_some() {
@@ -232,6 +237,17 @@ fn project_function_call(
         observations.push(observation)?;
     }
     Ok(())
+}
+
+/// The request as searchable text, which holds no line break. In JSON a line
+/// break is only whitespace between tokens, so a space reads the same. Lines
+/// of other text are never joined: that request has no searchable text, and
+/// selectors read it from the arguments, which hold it as written.
+fn searchable_request(arguments: &str, json: bool) -> Option<Cow<'_, str>> {
+    if !arguments.contains(['\r', '\n']) {
+        return Some(Cow::Borrowed(arguments));
+    }
+    json.then(|| Cow::Owned(arguments.replace(['\r', '\n'], " ")))
 }
 
 /// A Copilot text the observation stores whole, normalized as it stores it,

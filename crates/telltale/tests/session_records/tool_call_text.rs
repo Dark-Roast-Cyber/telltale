@@ -24,6 +24,9 @@ const PATCH: &str = "*** Begin Patch\n*** Add File: notes.md\n+synthetic\n*** En
 /// A Copilot request whose text is no JSON.
 const NOT_JSON: &str = "echo synthetic 'words";
 
+/// The same with a line break, which the log holds as an escape.
+const NOT_JSON_LINES: &str = "echo synthetic\necho 'words";
+
 /// The arguments every object-valued case holds.
 pub(super) const CASE_ARGUMENTS: &str = r#"{"command":"echo synthetic"}"#;
 
@@ -57,11 +60,14 @@ fn body(case: &Case) -> String {
             ));
         }
         "copilot.process_log" => {
-            let call = json!([{"type":"function_call","id":"c2","call_id":"call-2","name":"bash",
-                "arguments":NOT_JSON,"status":"completed"}]);
-            body.push_str(&format!(
-                "2026-11-20T10:00:02.000Z [INFO] Accumulated output items (1): {call}\n"
-            ));
+            // The model's JSON can be spread over lines too.
+            let spread = reported().replace(", ", ",\n");
+            for arguments in [NOT_JSON, NOT_JSON_LINES, &spread] {
+                let call = json!([{"type":"function_call","name":"bash","arguments":arguments}]);
+                body.push_str(&format!(
+                    "2026-11-20T10:00:02.000Z [INFO] Accumulated output items (1): {call}\n"
+                ));
+            }
         }
         _ => {}
     }
@@ -79,7 +85,7 @@ fn expected(source_id: &str) -> Vec<&'static str> {
             PATCH,
             r#"{"queries":["first query","second query"],"query":"synthetic query","type":"search"}"#,
         ],
-        "copilot.process_log" => vec![CANONICAL, NOT_JSON],
+        "copilot.process_log" => vec![CANONICAL, NOT_JSON, NOT_JSON_LINES, CANONICAL],
         _ => vec![CANONICAL],
     }
 }
