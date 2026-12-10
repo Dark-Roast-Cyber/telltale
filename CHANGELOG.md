@@ -4,6 +4,20 @@
 
 ---
 
+## Unreleased
+
+- Reading session records is no longer slow on crafted text. A long run of
+  characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
+  percent escape such as `%20` in it took time with the square of its length:
+  about 4 seconds for a 64 KB message, and most of a minute for a session file
+  under 1 MB. In a full transcript (`SessionRecordText::Full`), so did one long
+  line with many URLs, at a lower cost. Anything that writes text an agent
+  reads can put such a run in a session. This concerned
+  `Pipeline::read_session_records` and `telltale investigate transcript`. Both
+  kinds of text now take time in proportion to their length. Scans already
+  bound this work. Redacted text, record keys and the work an evaluation is
+  charged are unchanged.
+
 ## 0.8.4 — published stable (2026-12-10)
 
 0.8.4 redacts credentials that stayed readable directly after an escape or a

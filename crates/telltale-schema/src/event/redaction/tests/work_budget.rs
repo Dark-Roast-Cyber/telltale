@@ -63,16 +63,42 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
     assert!(sanitized.len() <= 512);
 }
 
-/// Masking can leave one long word of markers. A search that reads on to the
-/// end of the word at each of its parts takes the square of its length.
+/// Four times the text takes about four times the reading, not sixteen times,
+/// whichever way each part of a long text could have the rest read again.
 #[test]
-fn encoded_url_search_stops_where_no_scheme_can_continue() {
-    for part in ["token:[redacted-secret];", "."] {
-        let text = format!("%41 {}", part.repeat(120_000 / part.len()));
-        let started = std::time::Instant::now();
-        assert!(super::super::find_encoded_url_candidate(&text, 0, &[]).is_none());
-        let elapsed = started.elapsed();
-        assert!(elapsed.as_secs() < 5, "{part}: {elapsed:?}");
+fn encoded_url_search_reads_in_proportion_to_the_text() {
+    let dashes = format!("%41glpat-{}", "-".repeat(40));
+    let refused_cuts = format!(") word {}", "/a%20 ".repeat(50));
+    for (start, parts, end) in [
+        ("", vec!["."], "%20"),
+        ("", vec!["a+b-"], "%3A%2F%20"),
+        ("", vec![&dashes], ""),
+        ("", vec!["%252541."], ""),
+        ("", vec!["token:[redacted-secret];"], "%41"),
+        // Many literal URLs before many starts, or before many candidates.
+        ("", vec!["//h ", "-"], "%20"),
+        ("", vec!["//h x%3A//h "], ""),
+        // The same search in a part of a URL.
+        ("https://h.example.invalid/?q=", vec!["%41."], ""),
+        // One line, cut into many chunks, at the first space tried or not.
+        ("", vec!["word a%20b "], ""),
+        ("", vec![&refused_cuts], ""),
+    ] {
+        let steps = |bytes: usize| {
+            let mut text = start.to_owned();
+            for part in &parts {
+                text.push_str(&part.repeat(bytes / parts.len() / part.len()));
+            }
+            text.push_str(end);
+            let count = || super::super::URL_SEARCH_STEPS.with(std::cell::Cell::get);
+            let before = count();
+            super::super::redact_multiline_full(&text);
+            count() - before
+        };
+        let (short, long) = (steps(15_000), steps(60_000));
+        assert!(short > 15_000, "{parts:?}: {short}");
+        assert!(long < 5 * short, "{parts:?}: {short}, then {long}");
+        assert!(long < 50 * 60_000, "{parts:?}: {long}");
     }
 }
 

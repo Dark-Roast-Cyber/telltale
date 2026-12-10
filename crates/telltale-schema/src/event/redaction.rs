@@ -1288,6 +1288,8 @@ struct AssignmentScan {
     end: usize,
     scanned: String,
     spans: Vec<(usize, usize)>,
+    /// The start of the last chunk, and where that is in `scanned`.
+    reached: (usize, usize),
 }
 
 impl<'a> MultilineSource<'a> {
@@ -1422,16 +1424,18 @@ impl<'a> MultilineSource<'a> {
         // after it.
         let scan_end = self.assignment_reach(base + window);
         self.cache_assignment_scan(base, scan_end);
-        let scan = self.scan.take().expect("assignment scan is cached");
+        let mut scan = self.scan.take().expect("assignment scan is cached");
         // Offset of `base` in the scanned text (split-invariance at a space).
-        let base_at = if scan.origin == base {
-            Some(0)
-        } else {
-            let before = self.passed_range(scan.origin, base);
-            scan.scanned
-                .starts_with(before.as_str())
-                .then_some(before.len())
-        };
+        // Read on from the last chunk: from the origin, a long line would be
+        // read once for each of its chunks.
+        let (reached, reached_at) = scan.reached;
+        let before = self.passed_range(reached, base);
+        let base_at = scan.scanned[reached_at..]
+            .starts_with(before.as_str())
+            .then_some(reached_at + before.len());
+        if let Some(base_at) = base_at {
+            scan.reached = (base, base_at);
+        }
         let cut =
             base_at.and_then(|base_at| self.probe_intraline_runs(base, &runs, &scan, base_at));
         self.scan = Some(scan);
@@ -1502,6 +1506,7 @@ impl<'a> MultilineSource<'a> {
                 end,
                 scanned,
                 spans,
+                reached: (base, 0),
             });
         }
     }
@@ -1515,11 +1520,22 @@ impl<'a> MultilineSource<'a> {
         base_at: usize,
     ) -> Option<MultilineChunk<'a>> {
         let scanned = &scan.scanned[base_at..];
-        for &(start, resume) in runs.iter().rev().take(MAX_CUT_PROBES) {
-            let left = self.passed_range(base, start);
+        let runs = &runs[runs.len().saturating_sub(MAX_CUT_PROBES)..];
+        // The left sides of all cuts, read once: each ends at a space, so it
+        // is a prefix of the next (split-invariance at a space).
+        let mut lefts = String::new();
+        let mut left_ends = Vec::with_capacity(runs.len());
+        let mut read = base;
+        for &(start, _) in runs {
+            lefts.push_str(&self.passed_range(read, start));
+            left_ends.push(lefts.len());
+            read = start;
+        }
+        for (&(start, resume), &left_end) in runs.iter().zip(&left_ends).rev() {
+            let left = &lefts[..left_end];
             // Split-invariance at a space: the left side is a prefix of the
             // scanned text, so span offsets apply to it.
-            if !scanned.starts_with(left.as_str()) {
+            if !scanned.starts_with(left) {
                 continue;
             }
             let Some(first_next) = scanned[left.len()..].trim_start().chars().next() else {
@@ -1528,8 +1544,8 @@ impl<'a> MultilineSource<'a> {
             let at = base_at + left.len();
             if first_next != '\\'
                 && !scan.spans.iter().any(|(from, to)| *from < at && at < *to)
-                && !separator_before(&left)
-                && word_guards_allow_cut(&left)
+                && !separator_before(left)
+                && word_guards_allow_cut(left)
             {
                 return Some(MultilineChunk::Cut {
                     end: start,
@@ -3500,39 +3516,91 @@ fn find_encoded_url_candidate(
     if !has_percent_escape(&text[offset..]) {
         return None;
     }
-    let (mut head_end, mut last_percent) = (offset, None);
+    // The last run of scheme characters, for each number of decodings. A later
+    // start before its end has the same end: no start lies inside an escape,
+    // since what precedes the rest of one is `%` or a hex digit and so no
+    // boundary. Each character is then read once, not once for every start.
+    let mut runs = [(offset, false); MAX_PERCENT_DECODE_DEPTH + 1];
     for (relative_start, _) in text[offset..].char_indices() {
         let start = offset + relative_start;
-        if literal_urls
-            .iter()
-            .any(|(url_start, url_end)| *url_start <= start && start < *url_end)
-            || !encoded_url_candidate_boundary(text, start)
-        {
+        if inside_literal_url(literal_urls, start) || !encoded_url_candidate_boundary(text, start) {
             continue;
         }
-
-        // A scheme up to its `://` holds only these characters, encoded or
-        // not. Looking no further spares most long words a scan from every
-        // start; a long run of these characters is still read again.
-        if start >= head_end {
-            head_end = text[start..]
-                .find(|character: char| {
-                    !character.is_ascii_alphanumeric() && !"%:/+.-".contains(character)
-                })
-                .map_or(text.len(), |length| start + length);
-            last_percent = text[start..head_end].rfind('%').map(|at| start + at);
+        let mut starts_url = |passes: usize| {
+            let (end, separated) = &mut runs[passes];
+            if start >= *end {
+                (*end, *separated) = scheme_run(text.as_bytes(), start, passes);
+            }
+            *separated
+                && decoded_byte(text.as_bytes(), start, passes)
+                    .is_some_and(|(byte, _)| byte.is_ascii_alphabetic())
+        };
+        if starts_url(0) || !(1..=MAX_PERCENT_DECODE_DEPTH).any(&mut starts_url) {
+            continue;
         }
-        let head = &text[start..head_end];
-        if last_percent.is_some_and(|at| at >= start)
-            && url_prefix_and_authority(head).is_none()
-            && decode_url_candidate_until_scheme(head).is_some()
-        {
-            let end = encoded_url_candidate_end(text, start);
-            let decoded = decode_url_candidate_until_scheme(&text[start..end])?;
+        let end = encoded_url_candidate_end(text, start);
+        if let Some(decoded) = decode_url_candidate_until_scheme(&text[start..end]) {
             return Some((start, end, decoded));
         }
     }
     None
+}
+
+/// Whether `at` lies in one of `literal_urls`, which are in order and apart.
+fn inside_literal_url(literal_urls: &[(usize, usize)], at: usize) -> bool {
+    let next = literal_urls.partition_point(|(_, end)| {
+        #[cfg(test)]
+        URL_SEARCH_STEPS.with(|steps| steps.set(steps.get() + 1));
+        *end <= at
+    });
+    literal_urls
+        .get(next)
+        .is_some_and(|(start, _)| *start <= at)
+}
+
+/// Where the scheme characters from `start` on end in `text` decoded `passes`
+/// times, as an offset in `text` itself, and whether `://` follows them.
+fn scheme_run(text: &[u8], start: usize, passes: usize) -> (usize, bool) {
+    let mut end = start;
+    while let Some((byte, next)) = decoded_byte(text, end, passes)
+        && is_url_scheme_byte(byte)
+    {
+        end = next;
+    }
+    let mut after = end;
+    let separated = b"://".iter().all(|expected| {
+        decoded_byte(text, after, passes).is_some_and(|(byte, next)| {
+            after = next;
+            byte == *expected
+        })
+    });
+    (end, separated)
+}
+
+/// The byte that [`percent_decode_once`], applied `passes` times, makes of
+/// what stands at `at`, and the offset after that. Only ASCII bytes are the
+/// same: that function also replaces invalid UTF-8.
+fn decoded_byte(text: &[u8], at: usize, passes: usize) -> Option<(u8, usize)> {
+    let Some(passes) = passes.checked_sub(1) else {
+        #[cfg(test)]
+        URL_SEARCH_STEPS.with(|steps| steps.set(steps.get() + 1));
+        return text.get(at).map(|byte| (*byte, at + 1));
+    };
+    let (byte, next) = decoded_byte(text, at, passes)?;
+    if byte == b'%'
+        && let Some((high, next)) = decoded_byte(text, next, passes)
+        && let Some((low, next)) = decoded_byte(text, next, passes)
+        && let (Some(high), Some(low)) = (hex_value(high), hex_value(low))
+    {
+        return Some((high * 16 + low, next));
+    }
+    Some((byte, next))
+}
+
+// What `find_encoded_url_candidate` read on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    static URL_SEARCH_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn encoded_url_candidate_boundary(text: &str, start: usize) -> bool {
@@ -3709,8 +3777,11 @@ fn has_supported_absolute_url_prefix(url: &str) -> bool {
 
 fn is_supported_url_scheme(scheme: &str) -> bool {
     let mut bytes = scheme.bytes();
-    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic()) && bytes.all(is_url_scheme_byte)
+}
+
+fn is_url_scheme_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-')
 }
 
 fn split_url_trailing_punctuation(url: &str) -> (&str, &str) {
