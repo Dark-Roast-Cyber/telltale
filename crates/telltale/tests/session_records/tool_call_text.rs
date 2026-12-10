@@ -121,3 +121,66 @@ fn tool_call_text_form_is_fixed_for_every_file_source() {
         }
     }
 }
+
+/// A token on its own line of a multi-line argument directly follows the
+/// escaped line break in the call's JSON text. One in colored or encoded text
+/// follows another sequence that ends in a letter.
+#[test]
+fn a_token_after_an_escape_in_call_text_is_redacted() {
+    let tail = "FAKEsynthetic0".repeat(3);
+    // Each sequence as the argument holds it and as its JSON text does.
+    let sequences = [
+        ("\n", r"\n"),
+        ("\u{1b}[32m", r"\u001b[32m"),
+        (r"\033[0;1m", r"\\033[0;1m"),
+        (r"\u{1b}[0m", r"\\u{1b}[0m"),
+        ("\u{1b}(B", r"\u001b(B"),
+        ("[1;38;5;12m", "[1;38;5;12m"),
+        (r"\x0a", r"\\x0a"),
+        ("%0A", "%0A"),
+    ];
+    for (prefix, (sequence, shown)) in ["gho_", "github_pat_", "npm_", "hf_", "sk-proj-"]
+        .into_iter()
+        .flat_map(|prefix| sequences.map(|sequence| (prefix, sequence)))
+    {
+        // Cut to a length every family accepts.
+        let lines = format!("first line{sequence}{prefix}{}\nlast line", &tail[..36]);
+        let masked = format!(r"first line{shown}[redacted-secret]\nlast line");
+        let claude = jsonl(&[
+            json!({"type":"assistant","sessionId":"synthetic-claude","uuid":"a1","timestamp":"2026-11-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Write","input":{"content":lines,"mode":"synthetic"}}]}}),
+        ]);
+        let codex = jsonl(&[
+            json!({"type":"session_meta","timestamp":"2026-11-20T10:00:00Z","payload":{"id":"synthetic-codex","session_id":"synthetic-codex"}}),
+            json!({"type":"response_item","timestamp":"2026-11-20T10:00:01Z","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":lines}}}),
+        ]);
+        for (client, body, expected) in [
+            (
+                ClientId::Claude,
+                claude,
+                format!(r#"{{"content":"{masked}","mode":"synthetic"}}"#),
+            ),
+            (
+                ClientId::Codex,
+                codex,
+                format!(r#"{{"query":"{masked}","type":"search"}}"#),
+            ),
+        ] {
+            let case = cases()
+                .into_iter()
+                .find(|case| case.client == client)
+                .unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let path = write(root.path(), case.relative, &body);
+            let source = source(case.client, case.source_id, case.kind, path);
+            for (mode, options) in [
+                ("bounded", transcript(None)),
+                ("full", SessionRecordOptions::full_transcript()),
+            ] {
+                let label = format!("{} {prefix} after {shown} [{mode}]", case.id);
+                let page =
+                    read(&source, &options).unwrap_or_else(|code| panic!("{label}: read: {code}"));
+                check_calls(&page, &[&expected], &label);
+            }
+        }
+    }
+}

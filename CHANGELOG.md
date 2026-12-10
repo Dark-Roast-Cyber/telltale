@@ -52,6 +52,36 @@
   `linked_entry_index` changes: both records were already read by detection,
   and Event 3.0, scores, and the ordinals and record keys of
   `Pipeline::read_session_records` are unchanged.
+- Security: a credential directly after an escape or a color code is now
+  redacted. The letter or digit that ends the sequence hid where the token
+  began, so it stayed readable, most often at the start of a line in JSON
+  text (`\n`), such as the body of a file-write tool call. The positions are
+  JSON escapes (`\n`, `\t`, `\uXXXX`), character escapes (`\x0a`, `\0`,
+  `\012`), percent escapes (`%0A`), terminal control sequences (`ESC[32m`,
+  `ESC(B`) with the escape character raw or written `\u001b`, `\u{1b}`,
+  `\x1b`, `\033`, `\e` or `^[`, and colors that lost it (`[32m`). Affected
+  were GitHub (`gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab
+  (`glpat-` and every other `gl…-` prefix), npm (`npm_`) and Hugging Face
+  (`hf_`) tokens, `sk-` keys such as `sk-proj-` and `sk-ant-`, Slack `xoxc-`,
+  `xoxd-` and `xoxe-` tokens, `Bearer` and `Basic` values, and some
+  single-case runs of 20 or more letters. Event 3.0 evidence and
+  session-record text now redact them, and a path directly after one. Text
+  built so that this masking never settles, or makes it several times as long,
+  is left as before. Two kinds of text stay: an ordinary word after `Basic` or
+  `Bearer` where the sequence is not a JSON escape, such as a colored heading,
+  and what follows a link that ends in either word. Rule matches, scores and
+  evidence hashes are unchanged. The `record_key` of an affected record
+  changes, so a saved cursor on one fails once as
+  `session_record_cursor_changed`: read that session again from the beginning.
+  The first scan after the upgrade can emit an affected detection once more,
+  with the token masked. Events already written are not rewritten, and a stored
+  action or hooks record that still shows such a token no longer validates, so
+  qualify producer and consumer privacy pins together.
+- Action and hooks records with a `file://` path in their evidence now
+  validate. Redaction added a `]` to the path marker on every further reading,
+  so consumers rejected them (`invalid_action_record`). For the same reason a
+  session record with such a path was withheld whole; it now shows its text,
+  and its `record_key` changes.
 - `telltale config validate` no longer warns about `insecure_skip_verify` on
   an `outputs.d` sink with `enabled: false`, which never connects. Enabled
   sinks warn as before. The `allow_insecure_http` and inline-secret warnings

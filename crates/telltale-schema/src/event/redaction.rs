@@ -3,6 +3,7 @@
 //! encoded and nested ones, are redacted with bounded decoding. Also owns the
 //! controlled-marker checks that privacy tests use as their oracle.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -23,6 +24,7 @@ const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
 const REDACTED_SECRET: &str = "[redacted-secret]";
 const REDACTED_URL: &str = "[redacted-url]";
 const SENSITIVE_PATH: &str = "[sensitive-path]";
+const ENCODED_BLOB: &str = "[encoded-blob]";
 const DIAGNOSTIC_PATH: &str = "<path>";
 /// Every marker the sanitizer writes in place of text. An Event 3 evidence
 /// cut never keeps part of one. None holds `[` or `<` after its first byte.
@@ -36,7 +38,7 @@ const REPLACEMENT_MARKERS: [&str; 13] = [
     "[package-manager-command]",
     "[startup-target]",
     "[encoded-decoder]",
-    "[encoded-blob]",
+    ENCODED_BLOB,
     "[nested-url]",
     TRUNCATED_TAIL_MARKER,
     TRUNCATED_SUFFIX,
@@ -144,51 +146,143 @@ static STARTUP_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
 static ENCODED_DECODER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bbase64\s+(-d|--decode)\b").expect("encoded decoder regex"));
 
-static CREDENTIAL_GH_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bgh[pousr]_[A-Za-z0-9_-]{16,}\b").expect("credential regex")
-});
-
-static CREDENTIAL_SK_KEY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bsk-[A-Za-z0-9_-]{16,}\b").expect("credential regex"));
-
-static CREDENTIAL_AKIA_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bAKIA[0-9A-Z]{16}\b").expect("credential regex"));
-
-static CREDENTIAL_XOX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bxox[abcdeprs]-[A-Za-z0-9-]{20,}\b").expect("credential regex")
-});
-
+const GH_TOKEN: &str = r"gh[pousr]_[A-Za-z0-9_-]{16,}\b";
+const SK_KEY: &str = r"sk-[A-Za-z0-9_-]{16,}\b";
+const XOX_TOKEN: &str = r"xox[abcdeprs]-[A-Za-z0-9-]{20,}\b";
+/// Every documented GitLab token prefix.
+macro_rules! gitlab_prefix {
+    () => {
+        r"gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|wt|soat|ffct)-"
+    };
+}
 /// Vendor tokens the encoded-blob rule cannot reach: a `_` before the body
 /// leaves no word boundary to start at, and a `-` or `_` inside the body ends
 /// the run early. Each alternative is a documented vendor prefix followed by
 /// a body too long to be an identifier that merely starts the same way
 /// (`npm_config_registry`, `hf_hub_download`, `github_pat_rotation_policy`).
-static CREDENTIAL_VENDOR_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(?:",
-        // GitLab: every documented token prefix.
-        r"gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_-]{20,}",
-        // GitHub fine-grained personal access token.
-        r"|github_pat_[A-Za-z0-9]{20,}[A-Za-z0-9_]*",
-        // Hugging Face and npm access tokens.
-        r"|(?:hf|npm)_[A-Za-z0-9]{30,}",
-        r")\b",
+const VENDOR_TOKEN: &str = concat!(
+    r"(?:",
+    gitlab_prefix!(),
+    r"[A-Za-z0-9_-]{20,}",
+    // GitHub fine-grained personal access token.
+    r"|github_pat_[A-Za-z0-9]{20,}[A-Za-z0-9_]*",
+    // Hugging Face and npm access tokens.
+    r"|(?:hf|npm)_[A-Za-z0-9]{30,}",
+    r")\b",
+);
+const BEARER_VALUE: &str = r"(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]{8,}(?:=+|\b)";
+
+/// `token`, in any case, at a word boundary.
+fn credential_regex(token: &str) -> Regex {
+    Regex::new(&format!(r"(?i)\b{token}")).expect("credential regex")
+}
+
+/// A run the encoded-blob rule reads.
+const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}\b";
+
+/// A JSON escape that ends in a letter or digit. JSON text holds a line break
+/// as `\n` and may hold any character as `\uXXXX`. (`\"`, `\\` and `\/` end in
+/// a word boundary.)
+const JSON_ESCAPE: &str = r"\\(?:[bfnrt]|u[0-9A-Fa-f]{4})";
+/// The other sequences that stand for characters outside the word after them
+/// yet end in a letter or digit: character escapes of shells and C-like
+/// source (`\x0a`, `\012`, `\0`, `\a`, `\v`), percent escapes (`%0A`), and
+/// terminal control sequences: `ESC[32m` and the like, character set
+/// selections (`ESC(B`), and colors that lost their escape character
+/// (`[32m`). That character is raw or spelled `\u001b`, `\u{1b}`, `\x1b`,
+/// `\033`, `\e` or `^[`. The parameter bound, far above what a color needs,
+/// keeps a failed match short.
+const OTHER_ESCAPE: &str = concat!(
+    r"(?:",
+    r"\\(?:[av]|x[0-9A-Fa-f]{2}|0?[0-7]{1,3})",
+    r"|%[0-9A-Fa-f]{2}",
+    r"|(?:\x1b|\^\[|\\(?:u001[Bb]|u\{0{0,4}1[Bb]\}|x1[Bb]|0?33|[Ee]))",
+    r"(?:\[[0-9:;<=>?]{0,64}[A-Za-z]|[()*+][0-9A-Za-z])",
+    r"|\[[:;]{0,64}[0-9][0-9:;]{0,64}m",
+    r")",
+);
+
+/// What the passes before [`redact_escaped_credentials`] may have written over
+/// part of a credential.
+const INNER_MARKER: &str = r"(?:\[(?:redacted-secret|encoded-blob|sensitive-path)\]|<path>)";
+/// Prefixes of tokens those passes may mask from their middle on, such as the
+/// blob in `glpat-[encoded-blob]`.
+const HYPHENATED_PREFIX: &str =
+    concat!(r"(?:gh[pousr]_|sk-|xox[abcdeprs]-|", gitlab_prefix!(), r")",);
+
+/// A credential directly after an escape, which leaves no word boundary there
+/// for the patterns above, in text every other pass has read. A token goes
+/// with all that is joined to it. AWS keys and JWTs are absent because their
+/// high-confidence patterns need no boundary and match them whole. Use
+/// [`is_escaped_credential`] on a match.
+static ESCAPED_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    // An ASCII boundary also ends a token before a letter of another script.
+    let tokens = [GH_TOKEN, SK_KEY, XOX_TOKEN, VENDOR_TOKEN]
+        .join("|")
+        .replace(r"\b", r"(?-u:\b)");
+    // Masked in part by another pass: from its middle, or only up to its first
+    // `_` or `-`, as a `ghp_` token is.
+    let joined = r"[A-Za-z0-9_-]";
+    let partly_masked =
+        format!(r"{HYPHENATED_PREFIX}{joined}*{INNER_MARKER}|\[redacted-secret\][_-]");
+    // As [`BEARER_VALUE`], but may hold markers and end in any character that
+    // does not end a sentence or a label.
+    let any = r"[A-Za-z0-9._~+/=:-]";
+    let last = r"[A-Za-z0-9_~+/=-]";
+    let value = format!(
+        r"(?:{any}*{INNER_MARKER}|{any}{{7,}}{last})(?:(?:{any}|{INNER_MARKER})*(?:{last}|{INNER_MARKER}))?"
+    );
+    Regex::new(&format!(
+        r"(?P<escape>{JSON_ESCAPE}|(?P<other>{OTHER_ESCAPE}))(?i:(?:{partly_masked}|{tokens})(?:{joined}|{INNER_MARKER})*|(?P<scheme>(?:Bearer|Basic)\s+)(?P<value>{value}))"
     ))
-    .expect("credential regex")
+    .expect("escaped credential regex")
 });
+
+/// Whether `text` may hold a [`JSON_ESCAPE`] or [`OTHER_ESCAPE`]. Most text
+/// does not, and needs neither escape pattern. `[` is common in JSON, so it
+/// counts only as the end of `^[` or the start of a color.
+fn may_hold_escape(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let starts_color = |rest: &[u8]| {
+        rest.iter()
+            .find(|byte| !matches!(byte, b'0'..=b'9' | b':' | b';'))
+            .is_some_and(|byte| *byte == b'm')
+    };
+    bytes.iter().enumerate().any(|(at, byte)| match byte {
+        b'\\' | b'%' | b'\x1b' => true,
+        b'[' => bytes[..at].ends_with(b"^") || starts_color(&bytes[at + 1..]),
+        _ => false,
+    })
+}
+
+static ESCAPED_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?P<escape>{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<run>{BLOB_RUN})"
+    ))
+    .expect("escaped blob regex")
+});
+
+static CREDENTIAL_GH_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(GH_TOKEN));
+
+static CREDENTIAL_SK_KEY_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(SK_KEY));
+
+static CREDENTIAL_AKIA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bAKIA[0-9A-Z]{16}\b").expect("credential regex"));
+
+static CREDENTIAL_XOX_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(XOX_TOKEN));
+
+static CREDENTIAL_VENDOR_TOKEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| credential_regex(VENDOR_TOKEN));
 
 static CREDENTIAL_JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
         .expect("credential regex")
 });
 
-static CREDENTIAL_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]{8,}(?:=+|\b)")
-        .expect("credential regex")
-});
+static CREDENTIAL_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(BEARER_VALUE));
 
 static ENCODED_BLOB_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[A-Za-z0-9+/]{20,}={0,2}\b").expect("encoded blob regex"));
+    LazyLock::new(|| Regex::new(&format!(r"\b{BLOB_RUN}")).expect("encoded blob regex"));
 
 static HIGH_CONFIDENCE_GH_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)ghp_[A-Za-z0-9]{8,}").expect("credential marker regex"));
@@ -245,12 +339,9 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        let normalized = Self::try_sanitize_uncut(context, text, charge)?;
-        Ok(truncate_utf8_bytes(
-            &normalized,
-            max_output_bytes(context),
-            TRUNCATED_SUFFIX,
-        ))
+        Self::try_sanitize_cut(context, text, charge, |text| {
+            truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
+        })
     }
 
     /// [`Self::try_sanitize`] for an Event 3 evidence value, with the same
@@ -264,19 +355,18 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        let normalized = Self::try_sanitize_uncut(context, text, charge)?;
-        Ok(truncate_outside_markers(
-            &normalized,
-            max_output_bytes(context),
-        ))
+        Self::try_sanitize_cut(context, text, charge, |text| {
+            truncate_outside_markers(text, max_output_bytes(context))
+        })
     }
 
-    /// Sanitized text before the output cut, with every charge of
+    /// Sanitized text cut by `cut`, with every charge of
     /// [`Self::try_sanitize`].
-    fn try_sanitize_uncut<E>(
+    fn try_sanitize_cut<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
+        cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         charge(text.len().min(MAX_INPUT_BYTES))?;
         let bounded = bounded_input(text);
@@ -286,25 +376,115 @@ impl PrivacySanitizer {
         } else {
             bounded.text
         };
-        let redacted = redact_bounded(context, redacted, charge)?;
+        let (redacted, settled) = redact_bounded(context, redacted, charge)?;
 
         charge(redacted.len())?;
-        let normalized = if context == SanitizationContext::CommandResult {
-            redacted
-        } else {
-            redacted
-                .split_whitespace()
-                .take(MAX_EVIDENCE_TOKENS)
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
+        let normalized = normalize_whitespace(context, &redacted);
         charge(normalized.len())?;
-        Ok(normalized)
+        let mut kept = cut(&normalized);
+        // Text that did not settle whole can settle once its end is gone, and
+        // readers of action records accept only text redaction leaves as it is.
+        // What the passes alone would still change is left as they left it.
+        let rounds = if settled { 0 } else { MAX_SETTLING_ROUNDS };
+        for _ in 0..rounds {
+            let first = read_once(context, &kept);
+            if cut(&normalize_whitespace(context, &first)) != kept {
+                break;
+            }
+            let (masked, _) = mask_after_escapes(context, first);
+            let next = cut(&normalize_whitespace(context, &masked));
+            if next == kept {
+                break;
+            }
+            kept = next;
+        }
+        Ok(kept)
     }
 }
 
-/// Every pattern pass, in order, over text already within the input bound.
+/// The words of `text` up to the limit, joined by single spaces. A command
+/// result keeps its own whitespace.
+fn normalize_whitespace(context: SanitizationContext, text: &str) -> String {
+    if context == SanitizationContext::CommandResult {
+        return text.to_owned();
+    }
+    text.split_whitespace()
+        .take(MAX_EVIDENCE_TOKENS)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Redacts text already within the input bound: every pass of [`run_passes`],
+/// then [`mask_after_escapes`] over what they left. Only the first reading
+/// is charged, so a source's work budget buys the same evaluation either way;
+/// [`MAX_SETTLING_ROUNDS`] bounds the others.
 fn redact_bounded<E>(
+    context: SanitizationContext,
+    text: String,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<(String, bool), E> {
+    Ok(mask_after_escapes(
+        context,
+        run_passes(context, text, charge)?,
+    ))
+}
+
+/// [`redact_after_escapes`] over `first`, a first reading by [`run_passes`],
+/// and whether the text settled.
+///
+/// A marker can itself be read as the start of something, such as a path or
+/// the name of a secret. So where the last pass masks text, or a marker came
+/// to stand before a path, all passes read the result again until none
+/// changes it. The last pass acts from the second reading on, so it does not
+/// take away what the others see only once a marker is in place.
+///
+/// Text built to change on every reading stays as first read. Any other
+/// answer would let it choose what else is hidden.
+fn mask_after_escapes(context: SanitizationContext, first: String) -> (String, bool) {
+    let masked = redact_after_escapes(&first);
+    if masked == first && !marker_precedes_path(&first) {
+        return (first, true);
+    }
+    let settled = settle(&first, MAX_SETTLING_ROUNDS, |text| {
+        let once = read_once(context, text);
+        if once == first {
+            masked.to_string()
+        } else {
+            redact_after_escapes(&once).into_owned()
+        }
+    });
+    match settled {
+        Some(text) => (text, true),
+        None => (first, false),
+    }
+}
+
+/// `text` once `read` leaves it unchanged, if it does within `rounds` readings
+/// of [`MAX_SETTLING_BYTES`] together.
+fn settle(text: &str, rounds: usize, read: impl Fn(&str) -> String) -> Option<String> {
+    let mut text = text.to_owned();
+    let mut unread = MAX_SETTLING_BYTES;
+    for _ in 0..rounds {
+        unread = unread.checked_sub(text.len())?;
+        let next = read(&text);
+        if next == text {
+            return Some(text);
+        }
+        text = next;
+    }
+    None
+}
+
+/// [`run_passes`] without a charge.
+fn read_once(context: SanitizationContext, text: &str) -> String {
+    let Ok(redacted) = run_passes(context, text.to_owned(), &mut |_| {
+        Ok::<_, std::convert::Infallible>(())
+    });
+    redacted
+}
+
+/// Every pass but the last, in order.
+fn run_passes<E>(
     context: SanitizationContext,
     mut redacted: String,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
@@ -412,6 +592,103 @@ fn redact_bounded<E>(
     charge(redacted.len().saturating_mul(4))?;
     redacted = redact_encoded_blobs_outside_urls(&redacted);
     Ok(redacted)
+}
+
+/// Masks what directly follows an escape: credentials, and runs the
+/// encoded-blob rule reads.
+fn redact_after_escapes(text: &str) -> Cow<'_, str> {
+    if !may_hold_escape(text) {
+        return Cow::Borrowed(text);
+    }
+    let masked = redact_escaped_credentials(text);
+    let blobs = outside_urls(&masked, mask_blobs_after_escapes);
+    if blobs == masked {
+        masked
+    } else {
+        Cow::Owned(blobs)
+    }
+}
+
+/// Whether the marker of a secret stands directly before what may be a path.
+/// No path starts inside a word, so one directly after a credential shows
+/// only once a marker replaced it. (`//` starts a URL.)
+fn marker_precedes_path(text: &str) -> bool {
+    text.match_indices(REDACTED_SECRET).any(|(at, marker)| {
+        let rest = &text[at + marker.len()..];
+        rest.starts_with(['/', '~']) && !rest.starts_with("//")
+    })
+}
+
+/// Mask the credentials [`ESCAPED_CREDENTIAL_RE`] finds. The escape stays, and
+/// so do `Bearer` or `Basic` and the space after it: without that space, a URL
+/// before the escape would run on into the text after the credential.
+fn redact_escaped_credentials(text: &str) -> Cow<'_, str> {
+    ESCAPED_CREDENTIAL_RE.replace_all(text, |captures: &regex::Captures<'_>| {
+        if is_escaped_credential(text, captures) {
+            let scheme = captures.name("scheme").map_or("", |scheme| scheme.as_str());
+            format!("{}{scheme}{REDACTED_SECRET}", &captures["escape"])
+        } else {
+            captures[0].to_string()
+        }
+    })
+}
+
+/// Whether an [`ESCAPED_CREDENTIAL_RE`] match in `text` is a credential still
+/// to mask. All are but a value that already is all markers, and two kinds of
+/// ordinary text after an [`OTHER_ESCAPE`]: prose such as the colored heading
+/// `Basic configuration`, and the last word of a link
+/// (`https://host/Visual%20Basic`) with the text after the link. A rejected
+/// match hides no other, since no escape starts inside a credential.
+fn is_escaped_credential(text: &str, captures: &regex::Captures<'_>) -> bool {
+    let (Some(scheme), Some(value)) = (captures.name("scheme"), captures.name("value")) else {
+        return true;
+    };
+    if is_all_markers(value.as_str()) {
+        return false;
+    }
+    let Some(escape) = captures.name("other") else {
+        return true;
+    };
+    let in_link = escape.as_str().starts_with('%') && ends_inside_url(&text[..escape.start()]);
+    !in_link && !is_authorization_prose(scheme.as_str(), value.as_str())
+}
+
+fn is_all_markers(mut text: &str) -> bool {
+    while let Some(rest) = REPLACEMENT_MARKERS
+        .iter()
+        .find_map(|marker| text.strip_prefix(marker))
+    {
+        text = rest;
+    }
+    text.is_empty()
+}
+
+/// Whether `text` ends inside a URL as [`URL_RE`] bounds one. Reads back to
+/// the nearest space or quote only.
+fn ends_inside_url(text: &str) -> bool {
+    text.rsplit(|character: char| {
+        character.is_whitespace() || matches!(character, '<' | '>' | '"' | '\'')
+    })
+    .next()
+    .is_some_and(|run| run.contains("//"))
+}
+
+/// Whether `value` after `Basic` or `Bearer` reads as prose: an ordinary word,
+/// which is an optional capital and then lowercase letters, shorter than a run
+/// the encoded-blob rule reads. Words joined by hyphens count after `Basic`
+/// only, whose credential is base64 and holds none.
+fn is_authorization_prose(scheme: &str, value: &str) -> bool {
+    const MAX_PROSE_BYTES: usize = 19;
+    let word = |part: &str| {
+        part.starts_with(|first: char| first.is_ascii_alphabetic())
+            && part[1..].bytes().all(|byte| byte.is_ascii_lowercase())
+    };
+    value.len() <= MAX_PROSE_BYTES
+        && if scheme.trim_end().eq_ignore_ascii_case("basic") {
+            value.split('-').all(word)
+        } else {
+            word(value)
+        }
 }
 
 /// Compatibility wrapper for existing evidence callers.
@@ -628,6 +905,8 @@ struct Chunked {
 struct Piece {
     source: std::ops::Range<usize>,
     body: std::ops::Range<usize>,
+    /// The chunk as one reading leaves it, before [`mask_after_escapes`].
+    once: String,
 }
 
 /// Redact text longer than one chunk, chunk by chunk, stopping once `body`
@@ -656,12 +935,16 @@ fn redact_chunks(
     let mut pieces = Vec::new();
     let mut push = |chunked: &mut Chunked, range: std::ops::Range<usize>| {
         let start = chunked.body.len();
+        let first = read_once(SanitizationContext::Evidence, &source[range.clone()]);
+        let once = collapse_intraline_whitespace(&first);
+        let (masked, _) = mask_after_escapes(SanitizationContext::Evidence, first);
         chunked
             .body
-            .push_str(&redact_multiline_chunk(&source[range.clone()]));
+            .push_str(&collapse_intraline_whitespace(&masked));
         pieces.push(Piece {
             source: range,
             body: start..chunked.body.len(),
+            once,
         });
     };
     let mut base = 0;
@@ -703,18 +986,23 @@ fn redact_chunks(
     chunked
 }
 
-/// Defense in depth for the cut guards: two adjacent chunks redacted by one
-/// sanitizer call must give their two outputs joined. Where they do not, a
-/// cut was not as safe as its guards claim, and the text is withheld from
-/// the first chunk of that pair on, since a value split at the cut could
-/// show its first part in that chunk. Each check is one call over at most
-/// two chunks of input. A construct wider than two chunks is checked only
-/// in part.
+/// Defense in depth for the cut guards: two adjacent chunks read as one must
+/// give their two readings joined. Where they do not, a cut was not as safe
+/// as its guards claim, and the text is withheld from the first chunk of that
+/// pair on, since a value split at the cut could show its first part in that
+/// chunk. Each check is one reading of at most two chunks of input. A
+/// construct wider than two chunks is checked only in part. What
+/// [`mask_after_escapes`] does is left out: it reads each chunk as often as
+/// that chunk needs, which says nothing about the cut.
 fn first_unequal_cut(source: &str, body: &str, pieces: &[Piece]) -> Option<usize> {
     pieces.windows(2).find_map(|pair| {
-        let joined = redact_multiline_chunk(&source[pair[0].source.start..pair[1].source.end]);
-        let shown = &body[pair[0].body.start..pair[1].body.end];
-        (joined.trim() != shown.trim()).then_some(pair[0].body.start)
+        let (first, second) = (&pair[0], &pair[1]);
+        let both = &source[first.source.start..second.source.end];
+        let together =
+            collapse_intraline_whitespace(&read_once(SanitizationContext::Evidence, both));
+        let join = &body[first.body.end..second.body.start];
+        let apart = [&first.once, join, &second.once].concat();
+        (together.trim() != apart.trim()).then_some(first.body.start)
     })
 }
 
@@ -771,7 +1059,7 @@ fn redact_then_fit(mut text: String, truncated: bool, maximum: usize) -> (String
     for _ in 0..MAX_MULTILINE_FIXED_POINT_ROUNDS {
         let again = redact_multiline_chunk(&text);
         if again == text {
-            return fit_multiline(&text, truncated, maximum);
+            return fit_multiline(text, truncated, maximum);
         }
         text = again;
     }
@@ -803,11 +1091,9 @@ fn normalize_newlines_bounded(text: &str, limit: usize) -> (String, bool) {
 /// One sanitizer call over a chunk within the input bound, then the
 /// transcript whitespace rule.
 fn redact_multiline_chunk(chunk: &str) -> String {
-    let redacted = redact_bounded(SanitizationContext::Evidence, chunk.to_owned(), &mut |_| {
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .unwrap_or_else(|never| match never {});
-    collapse_intraline_whitespace(&redacted)
+    let first = read_once(SanitizationContext::Evidence, chunk);
+    let (masked, _) = mask_after_escapes(SanitizationContext::Evidence, first);
+    collapse_intraline_whitespace(&masked)
 }
 
 /// The URL passes of [`redact_bounded`], which every later pass reads.
@@ -826,32 +1112,37 @@ fn collapse_intraline_whitespace(text: &str) -> String {
 }
 
 /// Cut fully redacted text to `maximum`, never through a marker, and mark a
-/// cut or earlier truncation with the truncation suffix. A cut that is not a
-/// fixed point of the sanitizer (the suffix completes a pattern) backs off to
-/// the previous word boundary; with nothing left, only the suffix remains.
-fn fit_multiline(text: &str, truncated: bool, maximum: usize) -> (String, bool) {
+/// cut or earlier truncation with the truncation suffix. A cut that the passes
+/// read otherwise (the suffix completes a pattern) backs off to the previous
+/// word boundary; with nothing left, only the suffix remains. A cut that only
+/// [`mask_after_escapes`] changes is masked and fitted again, since text that
+/// settles only once it is cut would do so at every boundary.
+fn fit_multiline(mut text: String, truncated: bool, maximum: usize) -> (String, bool) {
     if !truncated && text.len() <= maximum {
-        return (text.to_owned(), false);
+        return (text, false);
     }
-    let suffix_room = TRUNCATED_SUFFIX.len() + 1;
-    let mut end = if text.len() + suffix_room <= maximum {
-        text.len()
-    } else if maximum > suffix_room {
-        floor_char_boundary(text, maximum - suffix_room)
-    } else {
-        0
-    };
+    let room = maximum.saturating_sub(TRUNCATED_SUFFIX.len() + 1);
+    let mut end = floor_char_boundary(&text, room);
     for _ in 0..MAX_FIT_ATTEMPTS {
-        end = before_open_marker(text, end);
+        end = before_open_marker(&text, end);
         let kept = text[..end].trim_end();
         if kept.is_empty() {
             break;
         }
         let fitted = format!("{kept} {TRUNCATED_SUFFIX}");
-        if redact_multiline_chunk(&fitted) == fitted {
+        let first = read_once(SanitizationContext::Evidence, &fitted);
+        if collapse_intraline_whitespace(&first) != fitted {
+            end = previous_word_boundary(&text, end);
+            continue;
+        }
+        let (masked, _) = mask_after_escapes(SanitizationContext::Evidence, first);
+        let masked = collapse_intraline_whitespace(&masked);
+        if masked == fitted {
             return (fitted, true);
         }
-        end = previous_word_boundary(text, end);
+        text = masked;
+        text.truncate(text.trim_end_matches(TRUNCATED_SUFFIX).len());
+        end = floor_char_boundary(&text, room);
     }
     (withheld(maximum), true)
 }
@@ -1812,7 +2103,7 @@ fn redact_region<E>(
     region: &str,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
-    let redacted = redact_bounded(SanitizationContext::Evidence, region.to_owned(), charge)?;
+    let (redacted, _) = redact_bounded(SanitizationContext::Evidence, region.to_owned(), charge)?;
     charge(redacted.len())?;
     Ok(redacted.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -2245,6 +2536,17 @@ pub(crate) fn contains_high_confidence_credential_marker(text: &str) -> bool {
 /// Classifies source-controlled credential material before values are admitted
 /// to structured metadata or retained after URL component decoding.
 pub(crate) fn contains_credential_material(text: &str) -> bool {
+    contains_credential_at_boundary(text)
+        || ESCAPED_CREDENTIAL_RE
+            .captures_iter(text)
+            .any(|captures| is_escaped_credential(text, &captures))
+}
+
+/// [`contains_credential_material`] without credentials directly after an
+/// escape. URL paths and values use this one: they are replaced whole, which
+/// can take away the start of the next secret (`Bearer`, `-----BEGIN`), while
+/// [`redact_escaped_credentials`] masks such a credential in place.
+fn contains_credential_at_boundary(text: &str) -> bool {
     contains_high_confidence_credential_marker(text)
         || CREDENTIAL_GH_TOKEN_RE.is_match(text)
         || CREDENTIAL_SK_KEY_RE.is_match(text)
@@ -3142,6 +3444,11 @@ fn find_escaped_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
     None
 }
 
+/// Rounds [`mask_after_escapes`] reads a text again. Ordinary text needs three.
+const MAX_SETTLING_ROUNDS: usize = 3;
+/// Bytes [`settle`] reads in all its rounds. Masking many short values can make
+/// text four times as long.
+const MAX_SETTLING_BYTES: usize = 6 * MAX_INPUT_BYTES;
 const MAX_PERCENT_DECODE_DEPTH: usize = 2;
 const MAX_NESTED_URL_DEPTH: usize = 2;
 
@@ -3193,6 +3500,7 @@ fn find_encoded_url_candidate(
     if !has_percent_escape(&text[offset..]) {
         return None;
     }
+    let (mut head_end, mut last_percent) = (offset, None);
     for (relative_start, _) in text[offset..].char_indices() {
         let start = offset + relative_start;
         if literal_urls
@@ -3203,12 +3511,24 @@ fn find_encoded_url_candidate(
             continue;
         }
 
-        let end = encoded_url_candidate_end(text, start);
-        let candidate = &text[start..end];
-        if candidate.contains('%')
-            && url_prefix_and_authority(candidate).is_none()
-            && let Some(decoded) = decode_url_candidate_until_scheme(candidate)
+        // A scheme up to its `://` holds only these characters, encoded or
+        // not. Looking no further spares most long words a scan from every
+        // start; a long run of these characters is still read again.
+        if start >= head_end {
+            head_end = text[start..]
+                .find(|character: char| {
+                    !character.is_ascii_alphanumeric() && !"%:/+.-".contains(character)
+                })
+                .map_or(text.len(), |length| start + length);
+            last_percent = text[start..head_end].rfind('%').map(|at| start + at);
+        }
+        let head = &text[start..head_end];
+        if last_percent.is_some_and(|at| at >= start)
+            && url_prefix_and_authority(head).is_none()
+            && decode_url_candidate_until_scheme(head).is_some()
         {
+            let end = encoded_url_candidate_end(text, start);
+            let decoded = decode_url_candidate_until_scheme(&text[start..end])?;
             return Some((start, end, decoded));
         }
     }
@@ -3395,7 +3715,9 @@ fn is_supported_url_scheme(scheme: &str) -> bool {
 
 fn split_url_trailing_punctuation(url: &str) -> (&str, &str) {
     let mut end = url.len();
-    while !url[..end].ends_with(REDACTED_SECRET)
+    while ![REDACTED_SECRET, "/[sensitive-path]"]
+        .iter()
+        .any(|marker| url[..end].ends_with(marker))
         && end > 0
         && matches!(
             url.as_bytes()[end - 1],
@@ -3518,7 +3840,7 @@ fn redact_url_component<E>(
 ) -> Result<String, E> {
     let decoded = decode_url_component_for_inspection(value, charge)?;
     charge(decoded.len().saturating_mul(16))?;
-    if contains_credential_material(&decoded) {
+    if contains_credential_at_boundary(&decoded) {
         return Ok(REDACTED_SECRET.to_string());
     }
     if depth >= MAX_NESTED_URL_DEPTH && URL_RE.is_match(&decoded) {
@@ -3554,7 +3876,7 @@ fn redact_url_path<E>(
     }
     let decoded = decode_url_component_for_inspection(value, charge)?;
     charge(decoded.len().saturating_mul(16))?;
-    if contains_credential_material(&decoded) {
+    if contains_credential_at_boundary(&decoded) {
         return Ok(path_component_replacement(value, REDACTED_SECRET));
     }
     if depth >= MAX_NESTED_URL_DEPTH && URL_RE.is_match(&decoded) {
@@ -3683,14 +4005,19 @@ fn redact_paths(text: &str, marker: &str) -> String {
 }
 
 fn redact_encoded_blobs_outside_urls(text: &str) -> String {
+    outside_urls(text, mask_encoded_blobs)
+}
+
+/// `text` with `mask` applied between its URLs.
+fn outside_urls<'t>(text: &'t str, mask: impl Fn(&'t str) -> Cow<'t, str>) -> String {
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;
     for url in URL_RE.find_iter(text) {
-        redacted.push_str(&mask_encoded_blobs(&text[offset..url.start()]));
+        redacted.push_str(&mask(&text[offset..url.start()]));
         redacted.push_str(url.as_str());
         offset = url.end();
     }
-    redacted.push_str(&mask_encoded_blobs(&text[offset..]));
+    redacted.push_str(&mask(&text[offset..]));
     redacted
 }
 
@@ -3700,13 +4027,29 @@ fn redact_encoded_blobs_outside_urls(text: &str) -> String {
 /// a reviewer what the action did. This is a heuristic, not a decoder:
 /// encoded data that is mixed case, has fewer than two digits and no `+`, `/`
 /// or `=` is kept.
-fn mask_encoded_blobs(text: &str) -> std::borrow::Cow<'_, str> {
+fn mask_encoded_blobs(text: &str) -> Cow<'_, str> {
     ENCODED_BLOB_RE.replace_all(text, |captures: &regex::Captures<'_>| {
         let token = &captures[0];
         if looks_encoded(token) {
-            "[encoded-blob]".to_string()
+            ENCODED_BLOB.to_string()
         } else {
             token.to_string()
+        }
+    })
+}
+
+/// Masks the runs directly after an escape that [`mask_encoded_blobs`] kept.
+/// It reads the escape's last letters and digits as part of the run, which
+/// can make a single-case run look mixed case, so judge the run alone. The
+/// marker replaces those letters and digits, as it does there.
+fn mask_blobs_after_escapes(text: &str) -> Cow<'_, str> {
+    ESCAPED_BLOB_RE.replace_all(text, |captures: &regex::Captures<'_>| {
+        if looks_encoded(&captures["run"]) {
+            let escape =
+                captures["escape"].trim_end_matches(|end: char| end.is_ascii_alphanumeric());
+            format!("{escape}{ENCODED_BLOB}")
+        } else {
+            captures[0].to_string()
         }
     })
 }

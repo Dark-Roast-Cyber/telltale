@@ -306,3 +306,35 @@ fn ordinary_url_and_dsn_paths_remain_analytically_useful() {
         "decoded authority bytes are classification-only"
     );
 }
+
+/// Consumers accept only text that redaction leaves unchanged, and the `]` of
+/// a path marker looks like punctuation after the URL.
+#[test]
+fn a_masked_file_url_reads_the_same_again() {
+    for (input, expected) in [
+        (
+            "see file:///home/fake/notes.txt and more",
+            "see file:///[sensitive-path] and more",
+        ),
+        (
+            "(file:///home/fake/notes.txt), more",
+            "(file:///[sensitive-path]), more",
+        ),
+        (
+            "<file://host/share/x?page=2> and file:///",
+            "<file:///[sensitive-path]?page=2> and file:///[sensitive-path]",
+        ),
+        (
+            r"file:///home/fake/notes.txt x\ngho_FAKEsynthetic0FAKEsynthetic0",
+            r"file:///[sensitive-path] x\n[redacted-secret]",
+        ),
+    ] {
+        assert_eq!(redact_sensitive_text(input), expected);
+        assert_eq!(redact_sensitive_text(expected), expected);
+    }
+    // After anything but a file URL's `/`, the `]` is punctuation.
+    assert_eq!(
+        redact_sensitive_text("//[fakesecretvalue[sensitive-path]"),
+        "[redacted-url]]"
+    );
+}

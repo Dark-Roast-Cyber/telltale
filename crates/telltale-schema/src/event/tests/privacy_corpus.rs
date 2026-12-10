@@ -581,3 +581,68 @@ fn direct_event_serialization_sanitizes_raw_text_and_preserves_fields() {
         "valid RFC3339 event_time values are terminally unchanged"
     );
 }
+
+/// Evidence taken from JSON text holds a line break as the escape `\n`, so a
+/// token at the start of a line directly follows its letter. Colored and
+/// encoded text puts other sequences that end in a letter before one.
+#[test]
+fn serialized_evidence_masks_tokens_after_an_escape() {
+    let body = "FAKEsynthetic0".repeat(3);
+    let escapes = [
+        r"\n",
+        "\u{1b}[32m",
+        r"\u001b[0;1m",
+        "\u{1b}(B",
+        "^[[32m",
+        "[32m",
+        r"\x0a",
+        r"\0",
+        "%0A",
+    ];
+    for (prefix, escape) in ["gho_", "github_pat_", "glpat-", "npm_", "hf_", "sk-proj-"]
+        .into_iter()
+        .flat_map(|prefix| escapes.map(|escape| (prefix, escape)))
+    {
+        let token = format!("{prefix}{}", &body[..36]);
+        let raw = format!(r#"{{"content":"first{escape}{token}\nlast"}}"#);
+        let expected = format!(r#"{{"content":"first{escape}[redacted-secret]\nlast"}}"#);
+        // One field for each sanitizer context terminal evidence selects.
+        let fields = ["text", "arguments", "error", "file_path", "url"];
+        let event = activity_event(ActivityEventInput {
+            client: ClientId::Claude,
+            agent: None,
+            model: None,
+            provider: None,
+            session_id: "opaque-session".to_string(),
+            source_path_hash: "source-hash".to_string(),
+            tool_name: None,
+            tags: Vec::new(),
+            evidence: fields
+                .iter()
+                .map(|field| Evidence {
+                    field: (*field).to_string(),
+                    redacted_value: raw.clone(),
+                    hash: Some(evidence_hash(&raw)),
+                    rule_id: None,
+                })
+                .collect(),
+            risk_contributions: Vec::new(),
+            event_time: None,
+        })
+        .expect("activity event");
+
+        let bytes = serde_json::to_vec(&event.emittable()).expect("serialize event");
+        let markers = [ControlledMarker {
+            id: "escaped-token",
+            value: &body[..36],
+        }];
+        check_serialized_event_markers(&bytes, prefix, &markers).expect("token masked");
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).expect("event JSON");
+        for (index, field) in fields.iter().enumerate() {
+            let evidence = &wire["evidence"][index];
+            assert_eq!(evidence["redacted_value"], expected, "{prefix} in {field}");
+            // The hash covers the raw value, so stricter text keeps it.
+            assert_eq!(evidence["hash"], evidence_hash(&raw), "{prefix} in {field}");
+        }
+    }
+}
