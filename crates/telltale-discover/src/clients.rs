@@ -22,13 +22,28 @@ pub enum SourcePattern {
     /// An exact file name directly inside each immediate child directory.
     NestedFile(&'static str),
     FileNameContains(&'static str),
-    /// A file name that contains `contains` and does not end with
-    /// `excluded_suffix`: files the harness keeps beside its sources in a
-    /// container the source's reader does not read.
+    /// A file name that contains `contains`, except the files the harness keeps
+    /// beside its sources in a form the source's reader does not read: names
+    /// ending with `excluded_suffix`, and names in which one of the
+    /// `excluded_hex32_after` markers is followed by a `.`-separated part of
+    /// exactly 32 lowercase hexadecimal digits.
     FileNameContainsExcept {
         contains: &'static str,
         excluded_suffix: &'static str,
+        excluded_hex32_after: &'static [&'static str],
     },
+}
+
+/// Whether `name` has one of `markers` and, after its last occurrence, a
+/// `.`-separated part of exactly 32 lowercase hexadecimal digits.
+pub(crate) fn has_hex32_after(name: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|marker| {
+        name.rsplit_once(marker).is_some_and(|(_, rest)| {
+            rest.split('.').any(|part| {
+                part.len() == 32 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        })
+    })
 }
 
 /// An environment variable the harness reads to move a source. Its value names

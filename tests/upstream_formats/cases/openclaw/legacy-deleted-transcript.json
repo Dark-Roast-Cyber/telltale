@@ -1,0 +1,28 @@
+{
+  "description": "File-backed OpenClaw (v2026.7.1) renames a deleted or reset session's JSONL transcript to <sessionId>.jsonl.<deleted|reset>.<timestamp>, without a generation.",
+  "harness": "openclaw",
+  "upstream": [
+    "https://github.com/openclaw/openclaw/blob/2d2ddc43d0dcf71f31283d780f9fe9ff4cc04fe4/src/gateway/session-transcript-files.fs.ts#L357-L373",
+    "https://github.com/openclaw/openclaw/blob/2d2ddc43d0dcf71f31283d780f9fe9ff4cc04fe4/src/config/sessions/artifacts.ts#L9-L22",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/gateway/session-transcript-files.fs.ts#L241-L249",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/session-accessor.sqlite-archive-artifact.ts#L111-L133",
+    "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/commands/doctor-session-canonical-keys.ts#L414-L432"
+  ],
+  "status": "out_of_scope",
+  "note": "Older OpenClaw JSONL formats are legacy and not under development: the file stays selected and is rejected at its session header with unknown_discriminator, like a transcript that was not renamed. At v2026.10.2 the canonical-key repair of openclaw doctor writes agent-store rows under the same name shape; on a runtime without zstd neither name nor content tells that archive from a renamed transcript, so it has this outcome too.",
+  "discover": {
+    "client": "openclaw",
+    "files": {
+      ".openclaw/agents/main/sessions/session-legacy.jsonl.deleted.2026-07-01T00-00-00.000Z": {
+        "jsonl": [
+          {"type": "session", "version": 3, "id": "session-legacy", "cwd": "/synthetic/work", "timestamp": "2026-07-01T00:00:00.000Z"},
+          {"type": "message", "id": "e1", "parentId": null, "timestamp": "2026-07-01T00:00:01.000Z", "message": {"role": "user", "content": [{"type": "text", "text": "List the synthetic workspace."}]}}
+        ]
+      }
+    }
+  },
+  "expect": {
+    "selected_sources": 1,
+    "failure_codes": ["unknown_discriminator"]
+  }
+}

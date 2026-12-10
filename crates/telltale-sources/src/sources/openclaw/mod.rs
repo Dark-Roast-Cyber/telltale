@@ -31,9 +31,16 @@ pub(crate) const SOURCES: &[ClientSourceDef] = &[
         // and `cold/*.jsonl.zst` hold agent-store rows, not this source's
         // records (src/config/sessions/archive-compression.ts#L22-L34 and
         // session-accessor.sqlite-archive-artifact.ts#L31-L72 at b8952d47).
+        // A runtime without zstd writes the first kind as plain JSONL. Those
+        // always carry the 32-digit transcript generation
+        // (session-accessor.sqlite-archive.worker.ts#L334-L349), which the
+        // transcripts that file-backed releases renamed to
+        // `<sessionId>.jsonl.<reason>.<timestamp>` never had
+        // (src/gateway/session-transcript-files.fs.ts#L357-L373 at v2026.7.1).
         pattern: SourcePattern::FileNameContainsExcept {
             contains: ".jsonl",
             excluded_suffix: ".zst",
+            excluded_hex32_after: &[".jsonl.deleted.", ".jsonl.reset."],
         },
         recursive: true,
         project_relative_path: None,

@@ -167,6 +167,7 @@ fn registry_matches_expected_snapshot() {
         SourcePattern::FileNameContainsExcept {
             contains: ".jsonl",
             excluded_suffix: ".zst",
+            excluded_hex32_after: &[".jsonl.deleted.", ".jsonl.reset."],
         },
         true,
         None,

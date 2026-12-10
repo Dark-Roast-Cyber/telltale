@@ -76,7 +76,12 @@ fn pattern_json(pattern: SourcePattern) -> Value {
         SourcePattern::FileNameContainsExcept {
             contains,
             excluded_suffix,
-        } => json!({"file_name_contains": contains, "excluded_suffix": excluded_suffix}),
+            excluded_hex32_after,
+        } => json!({
+            "file_name_contains": contains,
+            "excluded_suffix": excluded_suffix,
+            "excluded_hex32_after": excluded_hex32_after,
+        }),
         other => panic!("describe source pattern {other:?} in tests/catalog.rs"),
     }
 }
