@@ -63,6 +63,19 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
     assert!(sanitized.len() <= 512);
 }
 
+/// Masking can leave one long word of markers. A search that reads on to the
+/// end of the word at each of its parts takes the square of its length.
+#[test]
+fn encoded_url_search_stops_where_no_scheme_can_continue() {
+    for part in ["token:[redacted-secret];", "."] {
+        let text = format!("%41 {}", part.repeat(120_000 / part.len()));
+        let started = std::time::Instant::now();
+        assert!(super::super::find_encoded_url_candidate(&text, 0, &[]).is_none());
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs() < 5, "{part}: {elapsed:?}");
+    }
+}
+
 #[test]
 fn work_budget_percent_fast_path_preserves_synthetic_redaction_outputs() {
     use sha2::{Digest, Sha256};

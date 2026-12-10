@@ -466,10 +466,12 @@ fn unequal_cuts_withhold_from_the_first_chunk_of_the_pair() {
             Piece {
                 source: 0..cut,
                 body: first..first_end,
+                once: body[first..first_end].to_owned(),
             },
             Piece {
                 source: resume..source.len(),
                 body: second..body.len(),
+                once: body[second..].to_owned(),
             },
         ];
         (body, pieces, first)
