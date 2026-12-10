@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-cli"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "base64",
  "clap",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-core"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "getrandom 0.4.3",
  "hex",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-detect"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "hex",
  "regex",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-discover"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "libc",
  "rustix",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-inference"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-rules"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "hex",
  "regex",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-schema"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "hex",
  "hmac",
@@ -1609,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "telltale-sources"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "hex",
  "libc",

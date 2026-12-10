@@ -34,7 +34,7 @@ The last 0.7 stable, v0.7.5, has a smaller surface; see
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides. |
+| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
 | Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
 | Unstable | `investigation`, `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
 | Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
@@ -103,7 +103,8 @@ New in 0.8 (published v0.8.0, v0.8.1 and v0.8.3), and not in v0.7.5:
   `rule_resolution` module.
 - The `telltale-discover` crate.
 
-The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes.
+The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes of
+0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md).
 Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
 their records are historical (see the [changelog](../CHANGELOG.md) and the
 [v0.7.3 native verification record](release-verification-v0.7.3.md)). This
@@ -128,8 +129,9 @@ coverage. Inventory is independent of token counters.
 
 The crates are not on crates.io yet. Depend on `telltale-core` from Git and pin
 a revision, not a branch; update the pin deliberately and rerun your tests. See
-[versioning](versioning.md), the [0.7.0 migration guide](migrations/0.7.0.md) and
-the [0.8.0 migration guide](migrations/0.8.0.md) before upgrading.
+[versioning](versioning.md), the [0.7.0 migration guide](migrations/0.7.0.md),
+the [0.8.0 migration guide](migrations/0.8.0.md) and the
+[changelog](../CHANGELOG.md) before upgrading.
 
 ```toml
 [dependencies]

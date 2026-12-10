@@ -1,57 +1,19 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.3`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.3) is the current stable release, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is the previous stable, published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.4` is prepared stable source only (not tagged or published). [`v0.8.3`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.3) is the current stable release, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is the previous stable, published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.4 — prepared stable (not tagged or published)
 
-- A scanner that finds no sources no longer writes a `source_discovery`
-  `health` event on every full scan. It writes one on the first run and one
-  each time the source inventory changes, like any other scanner. A source that
-  comes back after the last one was removed is reported as `added`, not as a new
-  baseline. If you used the repeated event to see that a scanner is alive, turn
-  on the [liveness heartbeat](docs/telemetry-output.md#liveness-heartbeat).
-- **NOTE: breaking change in a patch release.** `telltale-detect` no longer
-  exports the native `MatcherSpec` operator engine: `MatcherSpec`,
-  `MatcherOperator` and its `Operator` alias, `CompiledMatcher`,
-  `MatcherEvaluation`, `MAX_MATCHER_DEPTH`, `MAX_MATCHER_BRANCHES`, and
-  `ObservationMatchSpec` with its `ObservationMatchContent` alias. The
-  `DetectionError` variants only that engine returned are gone too:
-  `InvalidOperator`, `InvalidValue`, `InvalidPattern`, `PatternTooLong`,
-  `EmptyBooleanGroup`, `BooleanDepthExceeded` and `BooleanBranchLimit` (codes
-  `invalid_operator`, `invalid_value`, `invalid_pattern`, `pattern_too_long`,
-  `empty_boolean_group`, `boolean_depth_exceeded` and `boolean_branch_limit`).
-  No rule matched through the engine: Rule v1 compilation used it only to
-  check targets and collect required capabilities, which it now does through
-  the selector registry. Rule v2 rules compile and match exactly as before,
-  with unchanged fingerprints, semantic identities and required capabilities,
-  and a rule with more than 64 matchers is still rejected. Build detectors
-  from rules with `compile_rule_v1` instead. Removals like this normally wait
-  for a minor release; 0.8.0 is recent enough that this one ships in 0.8.x.
-- Codex `web.search` extension items are no longer quarantined as
-  `unsupported_completed_item`. When the rollout also holds the model's
-  `web.run` call with the same call id earlier in the rollout, the item
-  repeats that call: it is checked and counted but not projected, and the
-  call's own output, when present, is its one linked result. Only records
-  before the item decide, so appending to a rollout never changes the
-  decision. Otherwise, as for a search made from a code-mode script or an
-  item that precedes its call, the item is the only record of the search
-  and maps to one `web_search` tool result with no matching request and no
-  success claim. In both cases a `web.search` item with an unknown action
-  is quarantined as `unknown_discriminator`, and a malformed one fails the
-  source. In `Pipeline::read_session_records`, a projected item adds one
-  tool-result record, so later ordinals in that rollout are one higher.
-  Existing record keys do not change.
-- The investigation timeline (`SessionInvestigator`) now links a tool call to
-  its results when the harness stores more than one result record for that
-  call, as Codex does for a direct MCP or command call: the completed item and
-  the call's output. The call links to its first result and each result links
-  to the call; before, none of them was linked. A call id with several calls,
-  or with a result before its call, still links nothing. Only
-  `linked_entry_index` changes: both records were already read by detection,
-  and Event 3.0, scores, and the ordinals and record keys of
-  `Pipeline::read_session_records` are unchanged.
+0.8.4 redacts credentials that stayed readable directly after an escape or a
+color code. It also contains four breaking changes, listed below: check them
+before upgrading if you embed the crates, pass `config/rules/tool-call-regex.yaml`,
+or store session-record cursors. If you store action or hooks records, read
+[Compatibility and operator impact](#compatibility-and-operator-impact) first.
+
+### Security
+
 - Security: a credential directly after an escape or a color code is now
   redacted. The letter or digit that ends the sequence hid where the token
   began, so it stayed readable, most often at the start of a line in JSON
@@ -69,8 +31,10 @@
   built so that this masking never settles, or makes it several times as long,
   is left as before. Two kinds of text stay: an ordinary word after `Basic` or
   `Bearer` where the sequence is not a JSON escape, such as a colored heading,
-  and what follows a link that ends in either word. Rule matches, scores and
-  evidence hashes are unchanged. The `record_key` of an affected record
+  and what follows a link that ends in either word. Not yet recognized are an
+  encoded space after either word (`Bearer%20<value>`) and a URL-encoded JSON
+  escape before a token (`%5Cn`). Rule matches, scores and evidence hashes are
+  unchanged. The `record_key` of an affected record
   changes, so a saved cursor on one fails once as
   `session_record_cursor_changed`: read that session again from the beginning.
   The first scan after the upgrade can emit an affected detection once more,
@@ -82,56 +46,26 @@
   so consumers rejected them (`invalid_action_record`). For the same reason a
   session record with such a path was withheld whole; it now shows its text,
   and its `record_key` changes.
-- `telltale config validate` no longer warns about `insecure_skip_verify` on
-  an `outputs.d` sink with `enabled: false`, which never connects. Enabled
-  sinks warn as before. The `allow_insecure_http` and inline-secret warnings
-  are unchanged.
-- Rules: three experimental, zero-point hunt rules mark Git forge credential
-  access on the timeline ([#372](https://github.com/Dark-Roast-Cyber/telltale/issues/372)).
-  `credential.git_forge_harvest` matches a read, copy, encoding or send of a
-  Git or GitHub/GitLab CLI credential store (`~/.git-credentials`,
-  `~/.config/git/credentials`, a checkout's `git-credentials-<uuid>.config`,
-  the `gh` `hosts.yml` or the `glab` `config.yml`).
-  `credential.git_forge_token_read` matches a token display that names no
-  store: the persisted checkout authorization header, a credential helper
-  `fill` or `get`, or `gh`/`glab auth status --show-token`.
-  `credential.git_forge_token_request` marks `gh auth token`,
-  `glab config get token` and GitHub Actions OIDC or runtime token
-  variables. A match alone adds no score and hooks do not ask; the first
-  two supply the credential step of `chain.harvest_then_exfil` and
-  `chain.credential_then_publish`.
-- Rules: `exfil.azcopy_upload`, an experimental, informational, zero-point
-  hunt rule, marks AzCopy uploads on the timeline
-  ([#363](https://github.com/Dark-Roast-Cyber/telltale/issues/363)). It
-  matches an AzCopy `copy` or `sync`, under any alias, whose source is a
-  local path or standard input; downloads, service-to-service copies, help
-  output and text that only names the command do not match. A match alone
-  adds no score and hooks do not ask; it supplies the exfiltration step of
-  `chain.harvest_then_exfil` and `chain.secret_then_network`.
-- `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
-  beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
-  and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
-  failure for each one. Their content is still not read; `openclaw.sqlite`
-  reads those rows while the session is in the agent store. The source
-  catalog records the exclusion as `excluded_suffix`, and
-  `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
-- `openclaw.agents` no longer selects the plain JSONL deletion and reset
-  archives an OpenClaw runtime without zstd writes
-  (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.<generation>`), so a scan no
-  longer reports an `unknown_discriminator` failure for each one. They hold
-  agent-store rows that `openclaw.sqlite` reads while the session is in the
-  store; a session created and deleted between two scans is still not read.
-  Transcripts that older OpenClaw releases renamed to
-  `<sessionId>.jsonl.<deleted|reset>.<timestamp>`, without a generation, are
-  selected as before. The source catalog records the exclusion as
-  `excluded_hex32_after`, a field of `FileNameContainsExcept`.
-- `copilot.process_log` reads a tool request whose arguments text holds a
-  line break, such as JSON spread over several lines. One such request used
-  to fail the whole log with `invalid_body`, so a scan detected nothing in it
-  and `Pipeline::read_session_records` returned no records. JSON spread
-  over lines now reads as it would on one line; other text keeps its line
-  breaks in `tool.arguments` and has no `tool.searchable_arguments`. Requests
-  without a line break are unchanged.
+
+### Breaking changes
+
+- **NOTE: breaking change in a patch release.** `telltale-detect` no longer
+  exports the native `MatcherSpec` operator engine: `MatcherSpec`,
+  `MatcherOperator` and its `Operator` alias, `CompiledMatcher`,
+  `MatcherEvaluation`, `MAX_MATCHER_DEPTH`, `MAX_MATCHER_BRANCHES`, and
+  `ObservationMatchSpec` with its `ObservationMatchContent` alias. The
+  `DetectionError` variants only that engine returned are gone too:
+  `InvalidOperator`, `InvalidValue`, `InvalidPattern`, `PatternTooLong`,
+  `EmptyBooleanGroup`, `BooleanDepthExceeded` and `BooleanBranchLimit` (codes
+  `invalid_operator`, `invalid_value`, `invalid_pattern`, `pattern_too_long`,
+  `empty_boolean_group`, `boolean_depth_exceeded` and `boolean_branch_limit`).
+  No rule matched through the engine: Rule v1 compilation used it only to
+  check targets and collect required capabilities, which it now does through
+  the selector registry. Rule v2 rules compile and match exactly as before,
+  with unchanged fingerprints, semantic identities and required capabilities,
+  and a rule with more than 64 matchers is still rejected. Build detectors
+  from rules with `compile_rule_v1` instead. Removals like this normally wait
+  for a minor release; 0.8.0 is recent enough that this one ships in 0.8.x.
 - **NOTE: breaking change in a patch release.** The bundled default rules now
   live only in the binary. `config/rules/tool-call-regex.yaml` is removed from
   the repository and from the `telltale-cli` crate package (release archives
@@ -167,6 +101,115 @@
   detection and Event 3.0 are unchanged. The form is now documented as part
   of the Supported session-record contract. Changes like this normally wait
   for a minor release; 0.8.0 is recent enough that this one ships in 0.8.x.
+
+### New experimental rules
+
+- Rules: three experimental, zero-point hunt rules mark Git forge credential
+  access on the timeline ([#372](https://github.com/Dark-Roast-Cyber/telltale/issues/372)).
+  `credential.git_forge_harvest` matches a read, copy, encoding or send of a
+  Git or GitHub/GitLab CLI credential store (`~/.git-credentials`,
+  `~/.config/git/credentials`, a checkout's `git-credentials-<uuid>.config`,
+  the `gh` `hosts.yml` or the `glab` `config.yml`).
+  `credential.git_forge_token_read` matches a token display that names no
+  store: the persisted checkout authorization header, a credential helper
+  `fill` or `get`, or `gh`/`glab auth status --show-token`.
+  `credential.git_forge_token_request` marks `gh auth token`,
+  `glab config get token` and GitHub Actions OIDC or runtime token
+  variables. A match alone adds no score and hooks do not ask; the first
+  two supply the credential step of `chain.harvest_then_exfil` and
+  `chain.credential_then_publish`.
+- Rules: `exfil.azcopy_upload`, an experimental, informational, zero-point
+  hunt rule, marks AzCopy uploads on the timeline
+  ([#363](https://github.com/Dark-Roast-Cyber/telltale/issues/363)). It
+  matches an AzCopy `copy` or `sync`, under any alias, whose source is a
+  local path or standard input; downloads, service-to-service copies, help
+  output and text that only names the command do not match. A match alone
+  adds no score and hooks do not ask; it supplies the exfiltration step of
+  `chain.harvest_then_exfil` and `chain.secret_then_network`.
+
+### Other changes and fixes
+
+- Two unreferenced draft schemas, `detection-content-v2-draft` and
+  `telemetry-profile-draft`, are removed from `schemas/`.
+- A scanner that finds no sources no longer writes a `source_discovery`
+  `health` event on every full scan. It writes one on the first run and one
+  each time the source inventory changes, like any other scanner. A source that
+  comes back after the last one was removed is reported as `added`, not as a new
+  baseline. If you used the repeated event to see that a scanner is alive, turn
+  on the [liveness heartbeat](docs/telemetry-output.md#liveness-heartbeat).
+- Codex `web.search` extension items are no longer quarantined as
+  `unsupported_completed_item`. When the rollout also holds the model's
+  `web.run` call with the same call id earlier in the rollout, the item
+  repeats that call: it is checked and counted but not projected, and the
+  call's own output, when present, is its one linked result. Only records
+  before the item decide, so appending to a rollout never changes the
+  decision. Otherwise, as for a search made from a code-mode script or an
+  item that precedes its call, the item is the only record of the search
+  and maps to one `web_search` tool result with no matching request and no
+  success claim. In both cases a `web.search` item with an unknown action
+  is quarantined as `unknown_discriminator`, and a malformed one fails the
+  source. In `Pipeline::read_session_records`, a projected item adds one
+  tool-result record, so later ordinals in that rollout are one higher.
+  Existing record keys do not change.
+- The investigation timeline (`SessionInvestigator`) now links a tool call to
+  its results when the harness stores more than one result record for that
+  call, as Codex does for a direct MCP or command call: the completed item and
+  the call's output. The call links to its first result and each result links
+  to the call; before, none of them was linked. A call id with several calls,
+  or with a result before its call, still links nothing. Only
+  `linked_entry_index` changes: both records were already read by detection,
+  and Event 3.0, scores, and the ordinals and record keys of
+  `Pipeline::read_session_records` are unchanged.
+- `telltale config validate` no longer warns about `insecure_skip_verify` on
+  an `outputs.d` sink with `enabled: false`, which never connects. Enabled
+  sinks warn as before. The `allow_insecure_http` and inline-secret warnings
+  are unchanged.
+- `openclaw.agents` no longer selects the zstd archives OpenClaw keeps
+  beside its sessions (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.zst`
+  and `cold/*.jsonl.zst`), so a scan no longer reports a `source_read`
+  failure for each one. Their content is still not read; `openclaw.sqlite`
+  reads those rows while the session is in the agent store. The source
+  catalog records the exclusion as `excluded_suffix`, and
+  `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
+- `openclaw.agents` no longer selects the plain JSONL deletion and reset
+  archives an OpenClaw runtime without zstd writes
+  (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.<generation>`), so a scan no
+  longer reports an `unknown_discriminator` failure for each one. They hold
+  agent-store rows that `openclaw.sqlite` reads while the session is in the
+  store; a session created and deleted between two scans is still not read.
+  Transcripts that older OpenClaw releases renamed to
+  `<sessionId>.jsonl.<deleted|reset>.<timestamp>`, without a generation, are
+  selected as before. The source catalog records the exclusion as
+  `excluded_hex32_after`, a field of `FileNameContainsExcept`.
+- `copilot.process_log` reads a tool request whose arguments text holds a
+  line break, such as JSON spread over several lines. One such request used
+  to fail the whole log with `invalid_body`, so a scan detected nothing in it
+  and `Pipeline::read_session_records` returned no records. JSON spread
+  over lines now reads as it would on one line; other text keeps its line
+  breaks in `tool.arguments` and has no `tool.searchable_arguments`. Requests
+  without a line break are unchanged.
+
+### Compatibility and operator impact
+
+- **Event 3.0 is unchanged.** Scanner state stays version `1.0`.
+- **Rule set.** The four new bundled rules change the bundled rule set's
+  fingerprint and every `semantic_identity` that includes it, once. Treat it
+  as a semantic rebaseline, like any rule change. A Git forge credential read
+  or an AzCopy upload that completes a chain now adds that chain's points,
+  which can turn a hooks ask into a deny: `cat ~/.git-credentials` followed by
+  a file upload now scores 95. Disable the rules by name if you do not want
+  them.
+- **Stored records.** Stored Event 3.0 events still parse, but keep any
+  credential they already show. Stored action and hooks records that show one
+  are now rejected on readback (`unredacted_text`, or `invalid_action_record`
+  for an action inside a hooks record). In both cases, rotate the credential
+  and restrict or delete the stored copy; do not edit a record to make it
+  validate.
+- **Session-record cursors.** Drop a saved cursor that fails as
+  `session_record_cursor_changed` and read that session again from the
+  beginning.
+- The Rust 1.89 minimum for embedders is unchanged. Crates.io publication
+  remains deferred.
 
 ## 0.8.3 — published stable (2026-12-09)
 
