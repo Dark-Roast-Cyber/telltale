@@ -82,8 +82,8 @@ Known gaps:
 - A session whose header names a different session than its rows fails the
   whole store as conflicting ownership.
 - Live-store validation was limited to controlled lab sessions.
-- Transcript archives are not read. When a session is deleted, or
-  its history is reclaimed under the disk budget, OpenClaw writes the
+- Generation-suffixed transcript archives and cold storage are not read.
+  When a session is deleted, or its history is reclaimed under the disk budget, OpenClaw writes the
   session's `transcript_events` rows to its sessions directory as
   `<sessionId>.jsonl.<deleted|reset>.<timestamp>.<generation>.zst`, or
   without `.zst` as plain JSONL when its runtime lacks zstd. Its opt-in cold

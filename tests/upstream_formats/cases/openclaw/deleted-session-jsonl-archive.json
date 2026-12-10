@@ -10,7 +10,7 @@
     "https://github.com/openclaw/openclaw/blob/b8952d477f0c932d8ddc6da5c89cab5a169b6ff1/src/config/sessions/artifacts.ts#L10-L32"
   ],
   "status": "known_gap",
-  "note": "An archive is a derived copy of Pi-format rows openclaw.sqlite reads while the session is in the store, not the envelope records openclaw.agents reads. openclaw.agents does not select a name with a generation, so an archive is neither a source nor a read failure, and a session created and deleted between two scans is not read. session-c is the control: a transcript renamed by file-backed OpenClaw has no generation, stays selected and yields its two records.",
+  "note": "An archive is a derived copy of Pi-format rows openclaw.sqlite reads while the session is in the store, not the envelope records openclaw.agents reads. openclaw.agents does not select a name with a generation, so an archive is neither a source nor a read failure, and a session created and deleted between two scans is not read. session-c is the control: a name without a generation, the shape file-backed OpenClaw gave renamed transcripts, stays selected; its envelope-format content yields two records (a Pi-format transcript under such a name fails as unknown_discriminator, see legacy-deleted-transcript.json).",
   "discover": {
     "client": "openclaw",
     "files": {
