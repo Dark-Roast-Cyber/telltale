@@ -30,7 +30,8 @@ pub struct TimelineEntry {
     pub timestamp: Option<String>,
     pub tool_name: Option<String>,
     pub call_id: Option<String>,
-    /// Index of the linked tool call/result when the source exposes a call id.
+    /// When the source exposes a call id: for a tool call, the index of its
+    /// first result; for a result, the index of its call.
     pub linked_entry_index: Option<usize>,
 }
 
@@ -116,34 +117,7 @@ pub fn build_content_free_canonical_timeline(
             linked_entry_index: None,
         });
     }
-    // Only one call and one later result may link. Repeated lifecycle stages or
-    // reused call IDs are not guessed into pairs.
-    let mut counts = BTreeMap::<&str, (usize, usize)>::new();
-    for entry in &entries {
-        if let Some(id) = entry.call_id.as_deref() {
-            let count = counts.entry(id).or_default();
-            match entry.kind {
-                TimelineEntryKind::ToolCall => count.0 += 1,
-                TimelineEntryKind::ToolResult => count.1 += 1,
-                _ => {}
-            }
-        }
-    }
-    let ambiguous = counts
-        .into_iter()
-        .filter(|(_, v)| *v != (1, 1))
-        .map(|(k, _)| k.to_owned())
-        .collect::<std::collections::BTreeSet<_>>();
-    link_tool_pairs(&mut entries);
-    for entry in &mut entries {
-        if entry
-            .call_id
-            .as_ref()
-            .is_some_and(|id| ambiguous.contains(id))
-        {
-            entry.linked_entry_index = None;
-        }
-    }
+    link_calls_to_results(&mut entries);
     let entries = entries
         .into_iter()
         .map(|entry| ExportedTimelineEntry {
@@ -194,34 +168,40 @@ fn exported_entry_type(kind: &TimelineEntryKind) -> &'static str {
     }
 }
 
-fn link_tool_pairs(entries: &mut [TimelineEntry]) {
-    let mut calls_by_id = BTreeMap::new();
-    let mut links = Vec::new();
-
+/// Links the one call under a call id to the results after it: the call to its
+/// first result, and each result to the call. A harness can store more than
+/// one result record for one call, and each can carry content the other lacks,
+/// so none of them is ignored. An id with no call, with several calls (each
+/// repeated lifecycle stage, like each reuse of the id, is another call), or
+/// with a result before its call is not guessed into links.
+fn link_calls_to_results(entries: &mut [TimelineEntry]) {
+    let mut by_id = BTreeMap::<&str, (Vec<usize>, Vec<usize>)>::new();
     for entry in entries.iter() {
-        let Some(call_id) = entry.call_id.as_ref() else {
+        let Some(call_id) = entry.call_id.as_deref() else {
             continue;
         };
-
+        let (calls, results) = by_id.entry(call_id).or_default();
         match entry.kind {
-            TimelineEntryKind::ToolCall => {
-                calls_by_id.entry(call_id.clone()).or_insert(entry.index);
-            }
-            TimelineEntryKind::ToolResult => {
-                if let Some(call_index) = calls_by_id.get(call_id) {
-                    links.push((*call_index, entry.index));
-                }
-            }
+            TimelineEntryKind::ToolCall => calls.push(entry.index),
+            TimelineEntryKind::ToolResult => results.push(entry.index),
             _ => {}
         }
     }
-
-    for (call_index, result_index) in links {
-        if let Some(call) = entries.get_mut(call_index) {
-            call.linked_entry_index = Some(result_index);
-        }
-        if let Some(result) = entries.get_mut(result_index) {
-            result.linked_entry_index = Some(call_index);
+    // Indexes are in timeline order, so the first result bounds the others.
+    let links = by_id
+        .into_values()
+        .filter_map(|(calls, results)| match (&calls[..], &results[..]) {
+            ([call], [first, ..]) if call < first => Some((*call, results)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (call, results) in links {
+        entries[call].linked_entry_index = results.first().copied();
+        for result in results {
+            entries[result].linked_entry_index = Some(call);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

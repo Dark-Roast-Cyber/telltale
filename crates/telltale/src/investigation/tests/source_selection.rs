@@ -32,6 +32,45 @@ fn investigation_jsonl_is_content_free_and_preserves_artifacts() {
     assert!(!source.path.with_extension("jsonl-wal").exists());
 }
 
+/// Codex stores a direct command's completed item and its output, two result
+/// records for one call.
+#[test]
+fn investigation_links_a_call_to_each_of_its_results() {
+    let item = concat!(
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",",
+        "\"thread_id\":\"synthetic-session\",\"turn_id\":\"turn-a\",\"item\":{",
+        "\"type\":\"CommandExecution\",\"id\":\"EXPLICIT_CALL_CANARY\",",
+        "\"command\":[\"synthetic-tool\"],\"status\":\"completed\",",
+        "\"aggregated_output\":\"OUTPUT_CANARY\",\"exit_code\":0}}}\n"
+    );
+    let [meta, call, output] = JSONL.split_inclusive('\n').collect::<Vec<_>>()[..] else {
+        panic!("three records")
+    };
+    for records in [[meta, call, item, output], [meta, call, output, item]] {
+        let dir = tempdir();
+        let source = codex(dir.path(), &records.concat());
+        let input = event(&source, "synthetic-session");
+        let backend = SessionInvestigator::new(InvestigationConfig::new(dir.path()));
+        let result = backend.investigate(&input);
+        let InvestigationResult::Found(found) = &result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(
+            found
+                .timeline
+                .entries
+                .iter()
+                .map(|entry| (entry.event_type, entry.linked_entry_index))
+                .collect::<Vec<_>>(),
+            [
+                ("tool_call", Some(1)),
+                ("tool_result", Some(0)),
+                ("tool_result", Some(0)),
+            ]
+        );
+    }
+}
+
 #[test]
 fn investigation_exact_identity_and_known_source_loss() {
     let dir = tempdir();
