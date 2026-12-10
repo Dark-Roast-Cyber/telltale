@@ -18,8 +18,9 @@ format.
   and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357).
 - The workspace is prepared at stable `0.8.4`, a patch release that is not yet
   tagged or published and requires its own exact-source qualification.
-  `v0.8.3` stays the current stable until `v0.8.4` is published. 0.8.4
-  contains breaking changes; see the [CHANGELOG](../CHANGELOG.md).
+  `v0.8.3` stays the current stable until `v0.8.4` is published. By
+  maintainer decision, 0.8.4 contains breaking changes; see the
+  [CHANGELOG](../CHANGELOG.md).
 - `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has
   no Release: its release workflow stopped at the dependency audit, before
   any build, because crates.io had yanked serde 1.0.229. The tag is not
