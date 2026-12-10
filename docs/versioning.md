@@ -7,20 +7,16 @@ format.
 
 ## Current Series
 
-- `v0.8.3` is the current stable GitHub Release; `v0.8.1` is the previous stable.
+- `v0.8.4` is the current stable GitHub Release; `v0.8.3` is the previous stable.
   The 0.8 line replaces Rule v1 with Rule v2; see the
   [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from 0.7.x, and
   the [0.7 migration guide](migrations/0.7.0.md) before upgrading from 0.6.x.
-- `v0.8.3` is a patch release tagged at
-  `6988b3d25d21d7b829743cff0138534a238559da`. For verification results
-  and open qualification gates, see the
-  [v0.8.3 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.3)
+- `v0.8.4` is a patch release tagged at
+  `4d89853e24a273c91cce84c3ac47497506c96f51`. By maintainer decision it
+  contains breaking changes; see the [CHANGELOG](../CHANGELOG.md). For
+  verification results and open qualification gates, see the
+  [v0.8.4 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.4)
   and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357).
-- The workspace is prepared at stable `0.8.4`, a patch release that is not yet
-  tagged or published and requires its own exact-source qualification.
-  `v0.8.3` stays the current stable until `v0.8.4` is published. By
-  maintainer decision, 0.8.4 contains breaking changes; see the
-  [CHANGELOG](../CHANGELOG.md).
 - `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has
   no Release: its release workflow stopped at the dependency audit, before
   any build, because crates.io had yanked serde 1.0.229. The tag is not
