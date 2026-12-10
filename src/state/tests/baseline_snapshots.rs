@@ -243,7 +243,7 @@ fn summarizes_source_inventory_changes_without_paths() {
             .to_path_buf(),
     };
 
-    let first = state.source_inventory_change_summary(&[source_a.clone(), source_b.clone()]);
+    let first = state.source_inventory_change_summary(&[source_a.clone(), source_b.clone()], true);
     assert!(first.baseline);
     assert_eq!(first.added, 2);
     assert_eq!(first.removed, 0);
@@ -251,7 +251,7 @@ fn summarizes_source_inventory_changes_without_paths() {
     assert_eq!(first.hash.len(), 64);
 
     state.observe_sources(&[source_a.clone(), source_b], 1_000);
-    let second = state.source_inventory_change_summary(std::slice::from_ref(&source_a));
+    let second = state.source_inventory_change_summary(std::slice::from_ref(&source_a), false);
     assert!(!second.baseline);
     assert_eq!(second.added, 0);
     assert_eq!(second.removed, 1);
@@ -259,9 +259,18 @@ fn summarizes_source_inventory_changes_without_paths() {
     assert_eq!(second.hash.len(), 64);
 
     state.replace_source_observations(std::slice::from_ref(&source_a), 2_000);
-    let third = state.source_inventory_change_summary(std::slice::from_ref(&source_a));
+    let third = state.source_inventory_change_summary(std::slice::from_ref(&source_a), false);
     assert!(!third.baseline);
     assert_eq!(third.added, 0);
     assert_eq!(third.removed, 0);
     assert_eq!(third.unchanged, 1);
+
+    // An earlier scan that found nothing leaves no observations either.
+    state.replace_source_observations(&[], 3_000);
+    let empty = state.source_inventory_change_summary(&[], false);
+    assert!(!empty.baseline);
+    assert_eq!((empty.added, empty.removed, empty.unchanged), (0, 0, 0));
+    let returned = state.source_inventory_change_summary(&[source_a], false);
+    assert!(!returned.baseline);
+    assert_eq!(returned.added, 1);
 }

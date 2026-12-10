@@ -394,11 +394,13 @@ fn run_scan_with_recorder(
     let rule_count = rule_set.rule_count();
     let active_policy_name = rule_set.policy_name().map(str::to_string);
     let allowlist = load_allowlist(config.execution.allowlist_path)?;
-    let mut state = if config.history {
-        ScanState::default()
+    let saved_state = if config.history {
+        None
     } else {
-        ScanState::load_snapshot(config.execution.state_path)?
+        ScanState::load_saved(config.execution.state_path)?
     };
+    let first_run = saved_state.is_none();
+    let mut state = saved_state.unwrap_or_default();
     let state_probe = match save_policy {
         StateSavePolicy::Always => None,
         StateSavePolicy::OnChange => Some(StateChangeProbe::capture(&state)),
@@ -578,7 +580,7 @@ fn run_scan_with_recorder(
     let source_inventory_change = if targeted || config.history {
         None
     } else {
-        Some(state.source_inventory_change_summary(&sources))
+        Some(state.source_inventory_change_summary(&sources, first_run))
     };
 
     let op_config = config.execution.operational_alerts;
