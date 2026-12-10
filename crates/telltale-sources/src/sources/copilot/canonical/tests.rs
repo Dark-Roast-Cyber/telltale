@@ -475,6 +475,85 @@ fn unsupported_message_shapes_and_completed_status_fail_or_remain_non_results() 
     assert_eq!(observations[0].stage(), ObservationStage::ToolRequested);
 }
 
+/// The CLI logs each output item with `JSON.stringify` (read in the official
+/// 1.0.21, 1.0.36, 1.0.48 and 1.0.60 packages), so an item never spans log
+/// lines, but `arguments` is the model's own text and can hold line breaks.
+/// Such a request reads as the same request on one line, and the rest of the
+/// log is read.
+#[test]
+fn requests_with_line_breaks_are_read_with_the_rest_of_the_log() {
+    use crate::acquisition::{AcquisitionOptions, acquire_source};
+    use serde_json::json;
+    use telltale_schema::observation::FactProvenance;
+
+    const JSON: &str = r#"{ "command": "echo first\nsecond", "path": "/synthetic/file" }"#;
+    const TEXT: &str = "echo first\necho second";
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("line-breaks.log");
+    let mut log = "Workspace initialized: line-breaks (checkpoints: 0)\n".to_owned();
+    for arguments in [
+        &JSON.replace(", ", ",\n ").replace("{ ", "{\r\n "),
+        TEXT,
+        JSON,
+    ] {
+        let items = json!([{"type": "function_call", "name": "bash", "arguments": arguments}]);
+        log.push_str(&format!("Accumulated output items (1): {items}\n"));
+    }
+    assert_eq!(log.lines().count(), 4, "one log line per frame");
+    fs::write(&path, log).unwrap();
+
+    let batch = acquire_source(
+        &source(path),
+        AcquisitionOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
+    )
+    .unwrap();
+    assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+    let [broken, text, one_line] = batch.observations.as_slice() else {
+        panic!("expected every request")
+    };
+    let tool = |observation: &telltale_schema::observation::CanonicalObservationV2| {
+        let ObservationBody::Tool(tool) = observation.body() else {
+            panic!("expected tool")
+        };
+        tool.clone()
+    };
+    let command = |observation: &telltale_schema::observation::CanonicalObservationV2| {
+        observation
+            .facets()
+            .get("command.text")
+            .map(|facet| facet.value().clone())
+    };
+
+    // In JSON the line breaks are only whitespace between tokens.
+    assert_eq!(tool(broken).arguments(), tool(one_line).arguments());
+    assert_eq!(
+        command(broken),
+        Some(JsonValue::string("echo first\nsecond"))
+    );
+    assert_eq!(command(broken), command(one_line));
+    assert_eq!(
+        tool(broken).searchable_arguments(),
+        Some(r#"{   "command": "echo first\nsecond",  "path": "/synthetic/file" }"#)
+    );
+    assert_eq!(tool(one_line).searchable_arguments(), Some(JSON));
+    for observation in [broken, one_line] {
+        assert_eq!(
+            observation.fact_metadata()["tool.searchable_arguments"].provenance(),
+            FactProvenance::Reported
+        );
+    }
+
+    // Other text keeps its line breaks in the arguments, where selectors read
+    // it, and has no searchable copy with joined lines.
+    assert_eq!(tool(text).arguments(), Some(&JsonValue::string(TEXT)));
+    assert_eq!(tool(text).searchable_arguments(), None);
+    assert!(
+        !text
+            .fact_metadata()
+            .contains_key("tool.searchable_arguments")
+    );
+}
+
 #[test]
 fn malformed_unknown_and_unscoped_output_fail_without_payloads() {
     let directory = tempdir().unwrap();

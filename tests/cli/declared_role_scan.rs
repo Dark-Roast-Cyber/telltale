@@ -263,11 +263,15 @@ fn the_claude_reference_reads_the_same_text_as_nothing() {
 
 /// Copilot CLI writes its calls to a project process log, arguments as text.
 fn copilot(name: &str, arguments: Value) -> BTreeSet<String> {
+    copilot_text(name, &arguments.to_string())
+}
+
+fn copilot_text(name: &str, arguments: &str) -> BTreeSet<String> {
     let temp = tempdir().unwrap();
     let project = temp.path().join("project");
     fs::create_dir_all(project.join("logs/copilot")).unwrap();
     let item = serde_json::json!([{"type": "function_call", "id": "c1", "call_id": "call-1",
-        "name": name, "status": "completed", "arguments": arguments.to_string()}]);
+        "name": name, "status": "completed", "arguments": arguments}]);
     let log = format!(
         "2026-04-27T16:16:57.841Z [INFO] Workspace initialized: roles (checkpoints: 0)\n\
          2026-04-27T16:17:17.990Z [INFO] Accumulated output items (1): {item}\n\
@@ -309,5 +313,21 @@ fn copilot_authored_and_replaced_keys_read_as_the_claude_reference() {
     }
     // A shell tool still runs its command.
     let found = copilot("bash", serde_json::json!({"command": SHELL}));
+    assert!(found.contains("exfil.outbound_upload"), "{found:?}");
+}
+
+/// A request text with line breaks, as a model may write its arguments, is
+/// scanned like the same request on one line.
+#[test]
+fn copilot_requests_with_line_breaks_read_as_on_one_line() {
+    let arguments = serde_json::json!({"command": SHELL, "description": "synthetic"});
+    let one_line = copilot("bash", arguments.clone());
+    assert!(one_line.contains("exfil.outbound_upload"), "{one_line:?}");
+    let spread = serde_json::to_string_pretty(&arguments).unwrap();
+    assert!(spread.contains('\n'));
+    assert_eq!(copilot_text("bash", &spread), one_line);
+
+    // Text that is no JSON keeps its lines.
+    let found = copilot_text("bash", &format!("set -e\n{SHELL}"));
     assert!(found.contains("exfil.outbound_upload"), "{found:?}");
 }
