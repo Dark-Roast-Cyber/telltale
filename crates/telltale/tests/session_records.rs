@@ -954,6 +954,23 @@ mod opencode {
         );
     }
 
+    /// The text form of [`tool_call_text`]: the JSON of the call's input.
+    #[test]
+    fn opencode_tool_call_text_is_the_reported_arguments() {
+        let store = Store::new(SCHEMA);
+        store.tool(1);
+        let changed = store
+            .connection
+            .execute(
+                "update session_message set data = replace(data, ?1, ?2) where instr(data, ?1)",
+                [tool_call_text::CASE_ARGUMENTS, &tool_call_text::reported()],
+            )
+            .unwrap();
+        assert_eq!(changed, 1, "arguments in row");
+        let page = read(&store.source, &options()).unwrap();
+        tool_call_text::check_calls(&page, &[tool_call_text::CANONICAL], "opencode.sqlite");
+    }
+
     #[test]
     fn opencode_without_a_stable_order_fails_closed() {
         let store = Store::new(SCHEMA);
@@ -1239,6 +1256,9 @@ fn long_text(label: &str) -> String {
 
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
+
+#[path = "session_records/tool_call_text.rs"]
+mod tool_call_text;
 
 #[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/openclaw.rs"]
