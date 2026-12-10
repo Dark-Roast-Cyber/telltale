@@ -76,6 +76,7 @@ pub(crate) fn supported_clients() -> &'static [ClientDef] {
                 pattern: SourcePattern::FileNameContainsExcept {
                     contains: ".jsonl",
                     excluded_suffix: ".zst",
+                    excluded_hex32_after: &[".jsonl.deleted.", ".jsonl.reset."],
                 },
                 recursive: true,
                 project_relative_path: None,

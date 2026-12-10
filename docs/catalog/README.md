@@ -17,8 +17,10 @@ same change as the code.
 
 In `sources.json`, a source's `pattern` object names one file match:
 `extension`, `exact_file`, `nested_file` or `file_name_contains`. A
-`file_name_contains` pattern can also carry `excluded_suffix`; discovery does
-not select a file whose name ends with it.
+`file_name_contains` pattern can also carry `excluded_suffix` and
+`excluded_hex32_after`. Discovery does not select a file whose name ends with
+the suffix, or one whose name has a listed marker followed by a `.`-separated
+part of exactly 32 lowercase hexadecimal digits.
 
 `path_roots`, `relocations` and `source_specific_discovery` are handwritten descriptions
 of the [discovery code](../../crates/telltale-discover/src/discovery.rs).

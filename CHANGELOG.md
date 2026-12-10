@@ -85,6 +85,16 @@
   reads those rows while the session is in the agent store. The source
   catalog records the exclusion as `excluded_suffix`, and
   `telltale_discover::clients::SourcePattern` gains `FileNameContainsExcept`.
+- `openclaw.agents` no longer selects the plain JSONL deletion and reset
+  archives an OpenClaw runtime without zstd writes
+  (`<sessionId>.jsonl.<deleted|reset>.<timestamp>.<generation>`), so a scan no
+  longer reports an `unknown_discriminator` failure for each one. They hold
+  agent-store rows that `openclaw.sqlite` reads while the session is in the
+  store; a session created and deleted between two scans is still not read.
+  Transcripts that older OpenClaw releases renamed to
+  `<sessionId>.jsonl.<deleted|reset>.<timestamp>`, without a generation, are
+  selected as before. The source catalog records the exclusion as
+  `excluded_hex32_after`, a field of `FileNameContainsExcept`.
 - **NOTE: breaking change in a patch release.** The bundled default rules now
   live only in the binary. `config/rules/tool-call-regex.yaml` is removed from
   the repository and from the `telltale-cli` crate package (release archives

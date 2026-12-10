@@ -86,6 +86,10 @@
       "fixture_relative_path": "openclaw/agents",
       "kind": "jsonl",
       "pattern": {
+        "excluded_hex32_after": [
+          ".jsonl.deleted.",
+          ".jsonl.reset."
+        ],
         "excluded_suffix": ".zst",
         "file_name_contains": ".jsonl"
       },

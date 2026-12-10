@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
-use crate::clients::{ClientDef, ClientSourceDef, PathRoot, Relocation, SourcePattern};
+use crate::clients::{
+    ClientDef, ClientSourceDef, PathRoot, Relocation, SourcePattern, has_hex32_after,
+};
 use crate::layout::{self, StoreFiles};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
@@ -231,10 +233,12 @@ fn bounded_node(
                 SourcePattern::FileNameContainsExcept {
                     contains,
                     excluded_suffix,
-                } => path
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .is_some_and(|v| v.contains(contains) && !v.ends_with(excluded_suffix)),
+                    excluded_hex32_after,
+                } => path.file_name().and_then(|v| v.to_str()).is_some_and(|v| {
+                    v.contains(contains)
+                        && !v.ends_with(excluded_suffix)
+                        && !has_hex32_after(v, excluded_hex32_after)
+                }),
             }
         };
         if matched {
@@ -1416,12 +1420,16 @@ fn discover_matching_paths(
         SourcePattern::FileNameContainsExcept {
             contains,
             excluded_suffix,
+            excluded_hex32_after,
         } => {
             let mut paths = files_with_name_containing(root, contains, recursive, context, mode)?;
             paths.retain(|path| {
                 path.file_name()
                     .and_then(|name| name.to_str())
-                    .is_some_and(|name| !name.ends_with(excluded_suffix))
+                    .is_some_and(|name| {
+                        !name.ends_with(excluded_suffix)
+                            && !has_hex32_after(name, excluded_hex32_after)
+                    })
             });
             Ok(paths)
         }
