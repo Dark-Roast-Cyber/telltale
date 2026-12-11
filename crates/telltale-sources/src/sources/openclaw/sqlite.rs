@@ -38,7 +38,9 @@ use crate::source_read::SourceReadError;
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
 };
-use crate::sources::opencode::session_message::compares_bytes;
+use crate::sources::opencode::session_message::{
+    commit_with, compares_bytes, is_reported_as_stored,
+};
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
 
@@ -82,11 +84,11 @@ pub(crate) struct OpenClawSqliteRead {
     pub(crate) bytes: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
-    /// Each row's stored `seq`, by the store-wide sequence number its entry
-    /// has here. `None` for every row of a session that does not hold distinct
-    /// non-negative integers, as its transcript read requires, or whose id the
-    /// read may not compare by its bytes.
-    pub(crate) stored_seqs: Vec<Option<u64>>,
+    /// When asked for, each row's stored `seq`, by the store-wide sequence
+    /// number its entry has here. `None` for every row of a session that does
+    /// not hold distinct non-negative integers, as its transcript read
+    /// requires, or whose id that read does not find by its bytes.
+    pub(crate) stored_seqs: Option<Vec<Option<u64>>>,
 }
 
 struct Row {
@@ -98,6 +100,7 @@ struct Row {
 
 pub(crate) fn extract_openclaw_sqlite_records(
     source: &Source,
+    with_seqs: bool,
 ) -> Result<OpenClawSqliteRead, SourceReadError> {
     // Opened like the OpenCode scan reader: discovery has already resolved
     // the path without following links. SQLITE_OPEN_NOFOLLOW would also
@@ -106,15 +109,16 @@ pub(crate) fn extract_openclaw_sqlite_records(
         Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
-    let rows = read_rows(&snapshot, source)?;
-    let by_bytes = compares_bytes(&snapshot, "transcript_events").unwrap_or(false);
-    snapshot.commit()?;
+    let rows = read_rows(&snapshot, source, with_seqs)?;
+    let by_bytes = commit_with(snapshot, |snapshot| {
+        with_seqs && compares_bytes(snapshot, "transcript_events").unwrap_or(false)
+    })?;
 
     let mut read = OpenClawSqliteRead {
         records: Vec::new(),
         bytes: 0,
         quarantined: Vec::new(),
-        stored_seqs: Vec::with_capacity(rows.0.len()),
+        stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
     };
     let mut sequence = 0u64;
     let mut index = 0;
@@ -125,12 +129,14 @@ pub(crate) fn extract_openclaw_sqlite_records(
             .position(|row| row.session_id != session_id)
             .map_or(rows.0.len(), |offset| index + offset);
         let session = &rows.0[index..end];
-        // Rows come in `seq` order, so equal ones are neighbors.
-        let ordered = by_bytes
-            && session.iter().all(|row| row.seq.is_some())
-            && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
-        read.stored_seqs
-            .extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
+        if let Some(stored_seqs) = &mut read.stored_seqs {
+            // Rows come in `seq` order, so equal ones are neighbors.
+            let ordered = by_bytes
+                && is_reported_as_stored(&session_id)
+                && session.iter().all(|row| row.seq.is_some())
+                && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
+            stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
+        }
         let mut values = Vec::new();
         let mut first = sequence;
         for row in session {
@@ -184,18 +190,25 @@ fn check_columns(snapshot: &Connection) -> Result<(), SourceReadError> {
     }
 }
 
-fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize), SourceReadError> {
+/// Every row in `(session_id, seq)` order, its `seq` only `with_seqs`, and the
+/// entry bytes read.
+fn read_rows(
+    snapshot: &Connection,
+    source: &Source,
+    with_seqs: bool,
+) -> Result<(Vec<Row>, usize), SourceReadError> {
     check_columns(snapshot)?;
 
     let record_bytes = i64::try_from(PRODUCTION_RECORD_BYTES).unwrap_or(i64::MAX);
-    let mut statement = snapshot.prepare(
+    let seq = if with_seqs { "seq" } else { "NULL" };
+    let mut statement = snapshot.prepare(&format!(
         "SELECT session_id, \
                 CASE WHEN length(CAST(event_json AS BLOB)) <= ?1 THEN event_json END, \
                 event_json IS NOT NULL, \
                 CASE WHEN length(CAST(event_zstd AS BLOB)) <= ?1 THEN CAST(event_zstd AS BLOB) END, \
-                event_zstd IS NOT NULL, seq \
-         FROM transcript_events ORDER BY session_id, seq",
-    )?;
+                event_zstd IS NOT NULL, {seq} \
+         FROM transcript_events ORDER BY session_id, seq"
+    ))?;
     let mut query = statement.query([record_bytes])?;
     let mut rows = Vec::new();
     let mut bytes = 0usize;

@@ -97,10 +97,15 @@ fn request(batch: &AcquisitionBatch, anchor: usize) -> Option<usize> {
     if !batch.progress.is_window() {
         return None;
     }
+    // A request has a position only where its row is the one row of its session
+    // with its sequence. Row ids do not tell rows apart: they are normalized.
     let entry = |index: usize| {
         let observation = &batch.observations[index];
-        let row = observation.source().native_id()?;
-        Some((row, observation.identity_basis().child_ordinal()))
+        Some((
+            observation.session_id()?.value(),
+            observation.source().source_sequence()?,
+            observation.identity_basis().child_ordinal(),
+        ))
     };
     // A row without a position is in no proved order, and its coordinates can
     // equal another's once normalized.

@@ -1151,7 +1151,8 @@ fn acquire_source_impl(
 }
 
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
-/// added to `quarantined` and each row's stored `seq` in `stored_seqs`.
+/// added to `quarantined` and, when `options` ask for transcript positions,
+/// each row's stored `seq` in `stored_seqs`.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
@@ -1166,14 +1167,16 @@ fn openclaw_sqlite_records(
     ),
     AcquisitionError,
 > {
-    let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(source).map_err(
-        |error| match error {
-            SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
-            _ => AcquisitionError::SourceRead,
-        },
-    )?;
+    let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(
+        source,
+        options.transcript_positions.is_some(),
+    )
+    .map_err(|error| match error {
+        SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
+        _ => AcquisitionError::SourceRead,
+    })?;
     quarantined.extend(read.quarantined);
-    *stored_seqs = Some(read.stored_seqs);
+    *stored_seqs = read.stored_seqs;
     Ok((
         read.records,
         read.bytes,

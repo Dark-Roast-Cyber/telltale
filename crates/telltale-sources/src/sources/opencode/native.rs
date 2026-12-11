@@ -1,9 +1,11 @@
 //! Crate-private OpenCode SQLite message and tool-state structures, and their
 //! bounded extraction.
 
+use std::collections::BTreeSet;
+
 use super::session_message::{
-    NativeSchema, OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
-    select_native_schema,
+    NativeSchema, OpenCodeSessionMessageExtraction, commit_with, extract_session_messages,
+    ordered_sessions, select_native_schema,
 };
 use crate::acquisition::{
     AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
@@ -310,21 +312,22 @@ fn extract_opencode_native_source_admitted(
     let snapshot = conn.transaction()?;
     // Schema selection is the first read of the snapshot, so a concurrent
     // migration cannot split selection from the rows it governs.
-    let extraction = match select_native_schema(&snapshot)? {
+    match select_native_schema(&snapshot)? {
         NativeSchema::Legacy => {
-            OpenCodeNativeExtraction::Legacy(extract_legacy_schema(&snapshot, options, admission)?)
+            let extraction = extract_legacy_schema(&snapshot, options, admission)?;
+            snapshot.commit()?;
+            Ok(OpenCodeNativeExtraction::Legacy(extraction))
         }
         NativeSchema::SessionMessages => {
             let mut extraction = extract_session_messages(&snapshot, options, admission)?;
-            if let Some(budget) = transcript_order {
-                extraction.ordered_sessions =
-                    ordered_sessions(&snapshot, &extraction.records, budget);
-            }
-            OpenCodeNativeExtraction::SessionMessages(extraction)
+            extraction.ordered_sessions = commit_with(snapshot, |snapshot| {
+                transcript_order.map_or_else(BTreeSet::new, |budget| {
+                    ordered_sessions(snapshot, &extraction.records, budget)
+                })
+            })?;
+            Ok(OpenCodeNativeExtraction::SessionMessages(extraction))
         }
-    };
-    snapshot.commit()?;
-    Ok(extraction)
+    }
 }
 
 fn extract_legacy_schema(

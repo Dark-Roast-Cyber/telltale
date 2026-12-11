@@ -344,17 +344,46 @@ fn an_opencode_row_with_an_unrepresentable_position_is_not_linked() {
     tools[0] = running("c1", "echo needle one");
     tools.push(running("c2", "echo needle two"));
     store.assistant("ses_a", 7, T0, &tools);
-    store.assistant("ses_b", 7, T0, &[running("c1", "echo needle")]);
+    for (session, seq, id) in [("ses_a", 6, "c0"), ("ses_a", 8, "c3"), ("ses_b", 7, "c1")] {
+        store.assistant(session, seq, T0, &[running(id, "echo needle")]);
+    }
     let found = scan(&store.source);
-    assert_eq!(found.action_findings.len(), 3);
-    assert!(unlinked(&found, "ses_a"));
-    assert!(!unlinked(&found, "ses_b"));
-    let mut options = transcript(None);
-    options.session_id = Some("ses_a".to_owned());
+    assert_eq!(found.action_findings.len(), 5);
     assert_eq!(
-        read(&store.source, &options).err(),
-        Some("transcript_order_unavailable")
+        placed(&store.source, &found),
+        places(&[
+            ("ses_a", "c0", 6_291_472),
+            ("ses_a", "c3", 8_388_624),
+            ("ses_b", "c1", 7_340_048),
+        ])
     );
+    assert!(unnumbered(&store.source, "ses_a"));
+}
+
+/// Whether the reader refuses the session because it cannot number a row.
+fn unnumbered(source: &Source, session: &str) -> bool {
+    let mut options = transcript(None);
+    options.session_id = Some(session.to_owned());
+    read(source, &options).err() == Some("transcript_order_unavailable")
+}
+
+/// An ordinal has room for a `seq` below 2^44.
+#[test]
+fn a_row_whose_seq_no_ordinal_can_hold_is_not_linked() {
+    const LAST: i64 = (1 << 44) - 1;
+    for (seq, linked) in [(LAST, true), (LAST + 1, false)] {
+        let store = opencode();
+        store.assistant("ses_a", seq, T0, &[running("c1", "echo needle")]);
+        assert_eq!(!unlinked(&scan(&store.source), "ses_a"), linked, "OpenCode");
+        assert_eq!(!unnumbered(&store.source, "ses_a"), linked, "OpenCode");
+
+        let store = openclaw("");
+        store.header(FIRST);
+        let call = [("c1", "echo needle")];
+        store.entry(FIRST, &seq.to_string(), Some("e1"), &call);
+        assert_eq!(!unlinked(&scan(&store.source), FIRST), linked, "OpenClaw");
+        assert_eq!(!unnumbered(&store.source, FIRST), linked, "OpenClaw");
+    }
 }
 
 /// Reads that share a budget prove orders only while it lasts; a session
@@ -579,19 +608,274 @@ fn an_openclaw_session_without_distinct_seqs_is_not_linked() {
     }
 }
 
+/// A store whose session id column is declared with `column`.
+fn openclaw(column: &str) -> Store {
+    Store::new(
+        ClientId::OpenClaw,
+        &format!(
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL {column}, \
+             seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, \
+             event_zstd BLOB);"
+        ),
+    )
+}
+
 #[test]
 fn an_openclaw_store_that_compares_ids_by_another_collation_is_not_linked() {
     for (column, linked) in [("", true), ("COLLATE NOCASE", false)] {
-        let store = Store::new(
-            ClientId::OpenClaw,
-            &format!(
-                "CREATE TABLE transcript_events (session_id TEXT NOT NULL {column}, \
-                 seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, \
-                 event_zstd BLOB);"
-            ),
-        );
+        let store = openclaw(column);
         store.header(FIRST);
         store.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
         assert_eq!(!unlinked(&scan(&store.source), FIRST), linked, "{column}");
+    }
+}
+
+/// Makes SQLite fail a query as it does when memory runs out, which also ends
+/// the read transaction.
+mod out_of_memory {
+    use std::cell::Cell;
+    use std::ffi::{CStr, c_char, c_int};
+
+    use rusqlite::ffi;
+
+    thread_local! {
+        static ARGUMENT: Cell<Option<&'static CStr>> = const { Cell::new(None) };
+    }
+
+    /// Runs `scan` while SQL `lower(argument)` fails on this thread.
+    pub(super) fn in_lower<T>(argument: &'static CStr, scan: impl FnOnce() -> T) -> T {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        // SAFETY: `install` is an extension entry point and is never unloaded.
+        INSTALL.call_once(|| unsafe {
+            assert_eq!(ffi::sqlite3_auto_extension(Some(install)), ffi::SQLITE_OK);
+        });
+        ARGUMENT.set(Some(argument));
+        let result = scan();
+        ARGUMENT.set(None);
+        result
+    }
+
+    unsafe extern "C" fn install(
+        connection: *mut ffi::sqlite3,
+        _: *mut *mut c_char,
+        _: *const ffi::sqlite3_api_routines,
+    ) -> c_int {
+        let flags = ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC;
+        let data = std::ptr::null_mut();
+        let name = c"lower".as_ptr();
+        // SAFETY: SQLite passes a live connection; the name and the function
+        // are static.
+        unsafe {
+            ffi::sqlite3_create_function_v2(
+                connection,
+                name,
+                1,
+                flags,
+                data,
+                Some(lower),
+                None,
+                None,
+                None,
+            )
+        }
+    }
+
+    unsafe extern "C" fn lower(
+        context: *mut ffi::sqlite3_context,
+        _: c_int,
+        values: *mut *mut ffi::sqlite3_value,
+    ) {
+        // SAFETY: SQLite passes one value, whose text it ends with a NUL and
+        // keeps for this call, and copies the answer.
+        unsafe {
+            let text = ffi::sqlite3_value_text(*values);
+            if text.is_null() {
+                return;
+            }
+            let text = CStr::from_ptr(text.cast());
+            if ARGUMENT.get() == Some(text) {
+                return ffi::sqlite3_result_error_nomem(context);
+            }
+            let lower = text.to_bytes().to_ascii_lowercase();
+            let length = c_int::try_from(lower.len()).unwrap();
+            let copied = ffi::SQLITE_TRANSIENT();
+            ffi::sqlite3_result_text(context, lower.as_ptr().cast(), length, copied);
+        }
+    }
+}
+
+/// What a scan delivers besides links: its event kinds, its quarantine and
+/// each action's identity.
+fn delivered(scan: &SourceScan) -> (Vec<String>, usize, Vec<String>) {
+    let events = scan.events.iter().map(|event| event.event_type.clone());
+    let actions = scan.action_findings.iter();
+    (
+        events.collect(),
+        scan.quarantined().len(),
+        actions
+            .map(|action| action.coordinate().as_str().to_owned())
+            .collect(),
+    )
+}
+
+/// `found` lacks the links that `whole` has for `session`, and nothing else.
+fn assert_only_links_lost(whole: &SourceScan, found: &SourceScan, session: &str) {
+    assert!(!unlinked(whole, session), "{session}");
+    assert!(unlinked(found, session), "{session}");
+    assert_eq!(delivered(found), delivered(whole), "{session}");
+    assert_eq!(
+        found.resume_token().map(ResumeToken::as_str),
+        whole.resume_token().map(ResumeToken::as_str),
+        "{session}"
+    );
+}
+
+/// SQLite ends the read transaction on some errors. One in the order proof
+/// costs the links and not the scan.
+#[test]
+fn an_error_in_the_order_proof_costs_only_the_links() {
+    let opencode = opencode();
+    opencode.assistant("ses_a", 7, T0, &[running("c1", "echo needle")]);
+    let openclaw = openclaw("");
+    openclaw.header(FIRST);
+    openclaw.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
+    for (store, session, table) in [
+        (opencode, "ses_a", c"session_message"),
+        (openclaw, FIRST, c"transcript_events"),
+    ] {
+        let whole = scan(&store.source);
+        let found = out_of_memory::in_lower(table, || scan(&store.source));
+        assert_only_links_lost(&whole, &found, session);
+    }
+}
+
+/// Gives the root page of the index `name` a type that no page has.
+fn damage(store: &Store, name: &str) {
+    use std::io::{Seek, SeekFrom, Write};
+    let offset = "select (rootpage - 1) * page_size from sqlite_master, pragma_page_size \
+                  where name = ?1";
+    let offset = store
+        .connection
+        .query_row(offset, [name], |row| row.get::<_, i64>(0))
+        .unwrap();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(&store.source.path)
+        .unwrap();
+    file.seek(SeekFrom::Start(offset.try_into().unwrap()))
+        .unwrap();
+    file.write_all(&[0xff]).unwrap();
+}
+
+/// SQLite does not end the transaction for a damaged page, but refuses to
+/// commit it. Only the order proof reads the index of an OpenCode store.
+/// OpenClaw's rows are read through theirs, so there the scan fails, as it
+/// does without links.
+#[test]
+fn a_damaged_index_costs_a_scan_only_what_was_read_through_it() {
+    let store = opencode();
+    store.assistant("ses_a", 7, T0, &[running("c1", "echo needle")]);
+    let whole = scan(&store.source);
+    damage(&store, "session_message_session_seq_idx");
+    assert_only_links_lost(&whole, &scan(&store.source), "ses_a");
+
+    let store = Store::new(
+        ClientId::OpenClaw,
+        "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
+         event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
+         PRIMARY KEY (session_id, seq)) STRICT;",
+    );
+    store.header(FIRST);
+    store.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
+    damage(&store, "sqlite_autoindex_transcript_events_1");
+    let source = std::slice::from_ref(&store.source);
+    let options = DetailedEvaluationOptions::default();
+    for scans in [
+        pipeline().scan_sources_detailed(source, &options),
+        pipeline().scan_sources_with_occurrences(source),
+    ] {
+        assert!(scans.unwrap()[0].failure().is_some());
+    }
+}
+
+/// The reader looks for an id that is reported as a hash among the ids of
+/// `session_v2`, and for any other in the message rows.
+#[test]
+fn an_opencode_session_the_reader_does_not_find_is_not_linked() {
+    for (session, listed, linked) in [
+        (MIXED_CASE, true, true),
+        (MIXED_CASE, false, false),
+        ("ses_a", false, true),
+    ] {
+        let store = opencode();
+        store.assistant(session, 7, T0, &[running("c1", "echo needle")]);
+        if !listed {
+            let delete = "delete from session_v2";
+            store.connection.execute(delete, []).unwrap();
+        }
+        let found = scan(&store.source);
+        let reported = terminal_session_id(session);
+        assert_eq!(!unlinked(&found, &reported), linked, "{session} {listed}");
+        assert_eq!(store.calls(&reported).len(), usize::from(linked));
+    }
+}
+
+/// Only the entry that holds a request has its later stages: not the first
+/// entry of the next row, even where the two ids are equal once normalized or
+/// the next row is another session's with the same `seq`.
+#[test]
+fn an_opencode_stage_is_not_linked_to_the_request_of_another_row() {
+    for [call_row, shell_row] in [
+        [("ses_a", "m1", 7), ("ses_a", "m2", 8)],
+        [("ses_a", "m\u{e9}", 7), ("ses_a", "me\u{301}", 8)],
+        [("ses_a", "m1", 7), ("ses_b", "m2", 7)],
+    ] {
+        let store = opencode();
+        let call = json!({"agent":"build","model":{"id":"m","providerID":"p"},
+            "content":[running("c1", "echo needle")],"time":{"created":T0}});
+        let shell = json!({"shellID":"c1","command":"echo needle","status":"exited","exit":0,
+            "output":{"output":RESULT_MARKER},"time":{"created":T0,"completed":T0 + 1}});
+        for ((session, id, seq), kind, data) in
+            [(call_row, "assistant", call), (shell_row, "shell", shell)]
+        {
+            let sql = "insert into session_message values (?1, ?2, ?3, ?4, 0, ?5, ?6)";
+            let row = rusqlite::params![id, session, kind, seq, T0, data.to_string()];
+            store.connection.execute(sql, row).unwrap();
+        }
+        let found = scan(&store.source);
+        assert!(found.action_findings.len() > 1);
+        for action in &found.action_findings {
+            let request = action.stage().as_str() == "requested";
+            assert_eq!(
+                action.session_record_link().is_some(),
+                request,
+                "{shell_row:?}: {}",
+                action.stage().as_str()
+            );
+        }
+    }
+}
+
+/// The reader finds a session by the id an action reports, which is
+/// normalized. A stored id that is not has no records under it.
+#[test]
+fn a_session_stored_under_another_form_of_its_id_is_not_linked() {
+    let store = opencode();
+    for (session, linked) in [("ses_\u{e9}", true), ("ses_e\u{301}", false)] {
+        store.assistant(session, 7, T0, &[running("c1", "echo needle")]);
+        let found = scan(&store.source);
+        assert_eq!(found.action_findings.len(), 1);
+        let action = &found.action_findings[0];
+        assert_eq!(action.session_record_link().is_some(), linked, "OpenCode");
+        let delete = "delete from session_message";
+        store.connection.execute(delete, []).unwrap();
+
+        let store = openclaw("");
+        store.header(session);
+        store.entry(session, "3", Some("e3"), &[("c1", "echo needle")]);
+        let found = scan(&store.source);
+        assert_eq!(found.action_findings.len(), 1);
+        let action = &found.action_findings[0];
+        assert_eq!(action.session_record_link().is_some(), linked, "OpenClaw");
     }
 }

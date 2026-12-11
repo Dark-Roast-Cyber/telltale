@@ -1062,8 +1062,11 @@ Compare the ordinal and, where the link has one, the key, among records of the
 same source and session. Calls that look alike can share a key, an ordinal can
 name another record once a store is rewritten, and `opencode.sqlite` and
 `openclaw.sqlite` number each session on their own. The link does not depend on
-read options: a read whose `content`, `since` or `until` leaves the record out
-has no match, and the link is still set.
+`content`, `since` or `until`: a read that leaves the record out has no match,
+and the link is still set. Leave `max_source_bytes` at its default, because a
+lower one also loads less of the tool results that Claude stores in files of
+their own. A record with very many of them can then be quarantined in one read
+and not in the other, which shifts every ordinal after it.
 
 `record_key()` is `None` for a call that the scan's limit on redacted text does
 not hold (see below). The ordinal does not depend on that limit, and it is just
@@ -1088,10 +1091,15 @@ The link is `None` for:
   its own, a message, or a command the user ran;
 - a hook journal, and so every hooks evaluation: journals are not transcripts;
 - a session of either SQLite store whose rows do not each hold a distinct
-  non-negative integer `seq`, or whose table declares a collation;
-- an `opencode.sqlite` store with the legacy schema or without its unique
-  index on `(session_id, seq)`, and a message with an entry past the positions
-  an ordinal can number;
+  non-negative integer `seq`, whose stored id is not in Unicode NFC, or whose
+  table declares a collation;
+- a row of either store with a `seq` of 2^44 or more, and an `opencode.sqlite`
+  message with an entry past the positions an ordinal can number: a read that
+  reaches such a row fails as `transcript_order_unavailable`;
+- an `opencode.sqlite` store with the legacy schema, without its unique index
+  on `(session_id, seq)`, or with a damaged one;
+- an `opencode.sqlite` session whose id is reported as a hash and has no row in
+  `session_v2`, where the reader looks for it;
 - a call without a name and without arguments, for which the reader has no
   record;
 - an `opencode.sqlite` session past the 500,000 rows that one scan checks for

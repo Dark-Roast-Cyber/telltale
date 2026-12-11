@@ -393,6 +393,42 @@ fn copilot_requests_with_line_breaks_are_linked() {
     );
 }
 
+/// A record that is not read takes no ordinal, and a call with a replaced
+/// argument keeps its own: both reads number them alike.
+#[test]
+fn calls_around_a_quarantined_record_and_a_replaced_argument_are_linked() {
+    let mut replaced = call("c2", "echo needle two");
+    replaced["input"]["synthetic_note"] = json!("z".repeat(5_000));
+    let (_root, source) = claude(&[
+        row(
+            "s",
+            "a1",
+            "assistant",
+            json!([call("c1", "echo needle one")]),
+        ),
+        json!({"type":"synthetic-future-record","sessionId":"s","uuid":"x"}),
+        row("s", "a2", "assistant", json!([replaced])),
+        row(
+            "s",
+            "a3",
+            "assistant",
+            json!([call("c3", "echo needle last")]),
+        ),
+    ]);
+    let scan = scan(&source);
+    assert_eq!(scan.quarantined().len(), 1);
+    assert_eq!(scan.bounded_units().len(), 1);
+    assert_eq!(
+        placed(&source, &scan),
+        places(&[("s", "c1", 1), ("s", "c2", 3), ("s", "c3", 5)])
+    );
+    let calls = calls(&source, &transcript(None));
+    for (action, word) in actions(&scan, COMMAND).iter().zip(["one", "two", "last"]) {
+        let text = joined(action, &calls);
+        assert!(text.contains(word) && !text.contains("zzzz"), "{word}");
+    }
+}
+
 /// The key is computed over redacted text, so both sides have to redact a
 /// credential directly after an escape alike.
 #[test]
