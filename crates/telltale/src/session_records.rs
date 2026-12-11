@@ -15,8 +15,8 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{
-    parse_event_timestamp, redact_multiline_bounded, redact_multiline_full, terminal_session_id,
-    terminal_tool_label,
+    parse_event_timestamp, redact_multiline_bounded, redact_multiline_full,
+    terminal_historical_session_id, terminal_session_id, terminal_tool_label,
 };
 use telltale_schema::observation::{
     BoundedTarget, CanonicalObservationV2, IngestionMode, JsonValue, MessageRole, ObservationBody,
@@ -29,6 +29,9 @@ use telltale_sources::acquisition::{
 };
 
 use crate::{Pipeline, PipelineError};
+
+mod action_link;
+pub(crate) use action_link::link_actions;
 
 /// Default and largest redacted text bytes per record.
 pub const DEFAULT_SESSION_RECORD_MAX_BYTES: usize = 4_096;
@@ -170,8 +173,10 @@ pub struct SessionRecordOptions {
     pub since: Option<String>,
     /// Exclusive RFC 3339 upper bound on `occurred_at`.
     pub until: Option<String>,
-    /// Only records of this session (raw or terminal form). Required for
-    /// stores read per session (`opencode.sqlite`, `openclaw.sqlite`).
+    /// Only records of this session: its raw id, or the id that records,
+    /// events and actions report for it. Text in the form of a reported hash
+    /// is always taken as one. Required for stores read per session
+    /// (`opencode.sqlite`, `openclaw.sqlite`).
     pub session_id: Option<String>,
     /// Records per page, `1..=4096`.
     pub max_records: usize,
@@ -400,7 +405,11 @@ pub fn read_session_records(
     options: &SessionRecordOptions,
 ) -> Result<SessionRecordPage, PipelineError> {
     let (since, until) = validate_options(options)?;
-    let session = options.session_id.as_deref().map(terminal_session_id);
+    // An id that output already hashed stays as it is.
+    let session = options
+        .session_id
+        .as_deref()
+        .map(terminal_historical_session_id);
     let resolved;
     let source = if options.root.is_some() {
         source

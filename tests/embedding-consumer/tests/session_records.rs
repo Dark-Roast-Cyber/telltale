@@ -3,8 +3,8 @@
 use std::fs;
 
 use telltale_core::{
-    ClientId, Pipeline, SessionRecordContent, SessionRecordKind, SessionRecordOptions,
-    SessionRecordText, Source, SourceKind,
+    ClientId, DetailedEvaluationOptions, Pipeline, SessionRecordContent, SessionRecordKind,
+    SessionRecordOptions, SessionRecordText, Source, SourceKind,
 };
 
 #[test]
@@ -97,4 +97,74 @@ fn external_consumer_reads_a_full_transcript() {
     assert!(!record.truncated());
     assert!(record.text().len() > 8 * 1024);
     assert!(record.text().ends_with("[redacted-secret] and the end"));
+}
+
+#[test]
+fn external_consumer_joins_actions_to_their_tool_call_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let call = |id: &str, command: &str| {
+        serde_json::json!({"type":"assistant","sessionId":"embed-sess","uuid":id,
+            "timestamp":"2026-11-20T10:00:00Z","message":{"role":"assistant","content":[
+                {"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}})
+    };
+    // Two equal calls, and two whose arguments are too long for both to get a key.
+    let long = format!("echo needle {}", "word ".repeat(8_000));
+    let rows = [
+        call("c1", "echo needle"),
+        call("c2", "echo needle"),
+        call("c3", &long),
+        call("c4", &long),
+    ];
+    fs::write(&path, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".to_owned(),
+        kind: SourceKind::Jsonl,
+        path,
+    };
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(
+            "title: Synthetic test\nid: 67c36ba2-d168-44a2-8728-d37afc7d975c\n\
+             name: synthetic.link.command\ntaxonomy: telltale\nlogsource:\n    \
+             product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        \
+             tool.command|contains: needle\n    condition: selection\nlevel: low\ntelltale:\n    \
+             category: synthetic\n    score: 1\n    explanation: Synthetic test.\n",
+        )
+        .build()
+        .unwrap();
+    let page = pipeline
+        .read_session_records(&source, &SessionRecordOptions::full_transcript())
+        .unwrap();
+    let scan = pipeline
+        .scan_sources_detailed(&[source], &DetailedEvaluationOptions::default())
+        .unwrap()
+        .remove(0);
+    let mut joined = scan
+        .action_findings
+        .iter()
+        .map(|action| {
+            let link = action.session_record_link().expect("linked");
+            let record = page
+                .records()
+                .iter()
+                .position(|record| {
+                    record.ordinal() == link.ordinal()
+                        && record.kind() == SessionRecordKind::ToolCall
+                        && link
+                            .record_key()
+                            .is_none_or(|key| key == record.record_key())
+                })
+                .expect("the call's record");
+            // Without a key, a store rewritten since the scan goes unnoticed.
+            (record, link.record_key().is_some())
+        })
+        .collect::<Vec<_>>();
+    joined.sort_unstable();
+    assert_eq!(
+        joined,
+        [(0, true), (1, true), (2, true), (3, false)],
+        "every call is placed, the last by its ordinal alone"
+    );
 }

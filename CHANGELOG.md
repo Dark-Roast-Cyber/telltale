@@ -24,6 +24,34 @@
   minute. This concerned `Pipeline::read_session_records` and
   `telltale investigate transcript`. Redacted text, record keys and the work an
   evaluation is charged are unchanged.
+- A session's records are found by the id that output reports for it. An id
+  that is not all lowercase, such as an ordinary OpenCode id, is reported as a
+  hash. `Pipeline::read_session_records` and `telltale investigate transcript
+  --session` hashed that hash again and returned no records, and `--session`
+  did so for the raw id too. Both now take either form, as documented. Text in
+  the form of a reported hash always names the session with that hash: a session
+  stored under such text is found by the id reported for it, and no longer in
+  place of the other one. An empty `--session` is now refused
+  (`pipeline_invalid_options`); it used to print no records.
+- An OpenCode or OpenClaw SQLite store in which only the query planner's
+  statistics are damaged is now scanned. It used to fail as unreadable.
+- Embedding: `ActionFinding::session_record_link()` names the session record of
+  the tool request an action is on
+  ([#409](https://github.com/Dark-Roast-Cyber/telltale/issues/409)). Its
+  `ordinal()` and `record_key()` are the ones `Pipeline::read_session_records`
+  returns for that call, so a host can place an action in a transcript without
+  comparing times. However many calls have an action, each link has the ordinal.
+  Keys have a limit: one scan of a source computes them for calls with up to
+  64 KiB of arguments in total, about 300 short commands. Past that
+  `record_key()` is `None`: the position is exact, but a store rewritten since
+  the scan is then not noticed. An action on an OpenCode call's
+  execution or result links to its request. Every other action has no link, such
+  as one on a result stored on its own or on a message, and so does a source
+  without a provable order, such as a hook journal or a legacy OpenCode store;
+  see
+  [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
+  Existing ordinals, record keys, action records, Event 3 and resume tokens do
+  not change.
 
 ## 0.8.4 — published stable (2026-12-10)
 

@@ -56,8 +56,9 @@ pub use accounting::{
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub use transcript::{
-    MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptReadOptions,
-    acquire_transcript, message_text as transcript_message_text,
+    MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
+    TranscriptPositions, TranscriptReadOptions, acquire_transcript,
+    message_text as transcript_message_text,
 };
 
 pub struct AcquisitionBatch {
@@ -79,6 +80,10 @@ pub struct AcquisitionBatch {
     /// How far this source's bounds scale with the bytes read: a JSONL session
     /// source's whole read, otherwise the floor.
     pub source_scale: SourceScale,
+    /// Where each observation stands in its session's transcript, when
+    /// [`AcquisitionOptions::with_transcript_positions`] asked for it.
+    #[doc(hidden)]
+    pub transcript_positions: TranscriptPositions,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -553,11 +558,27 @@ pub fn acquire_resumable(
 #[derive(Clone)]
 pub struct AcquisitionOptions {
     pub observed_at: ObservedAt,
+    transcript_positions: Option<TranscriptOrderBudget>,
 }
 
 impl AcquisitionOptions {
     pub fn new(observed_at: ObservedAt) -> Self {
-        Self { observed_at }
+        Self {
+            observed_at,
+            transcript_positions: None,
+        }
+    }
+
+    /// Also report [`AcquisitionBatch::transcript_positions`], spending
+    /// `order` on the proof they need. It changes nothing else of an
+    /// acquisition, its failures included: a position that cannot be proved is
+    /// left out.
+    #[doc(hidden)]
+    pub fn with_transcript_positions(self, order: &TranscriptOrderBudget) -> Self {
+        Self {
+            transcript_positions: Some(order.clone()),
+            ..self
+        }
     }
 }
 
@@ -833,6 +854,8 @@ fn acquire_source_impl(
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
     let mut source_scale = SourceScale::FLOOR;
+    // The stored `seq` of each row of an OpenClaw store, by `source_sequence`.
+    let mut stored_seqs = None;
     let observations = match reader {
         ClientId::Claude => {
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
@@ -949,7 +972,7 @@ fn acquire_source_impl(
                     .map_err(|error| map_source_read(error, access))?;
                 (records, bytes, PiCanonicalOptions::new(options.observed_at))
             } else {
-                openclaw_sqlite_records(source, &options, &mut quarantined)?
+                openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?
             };
             source_scale = SourceScale::for_source_bytes(bytes);
             let canonical = canonical.with_scale(source_scale);
@@ -1106,6 +1129,16 @@ fn acquire_source_impl(
     });
     accounting.tool_table = crate::tool_operation::count(source.client, &observations);
     Ok(AcquisitionBatch {
+        // Hook journals are not transcripts.
+        transcript_positions: if options.transcript_positions.is_none() || hook_journal {
+            TranscriptPositions::Unknown
+        } else {
+            stored_seqs.map_or(TranscriptPositions::Index, |seqs| {
+                TranscriptPositions::Rows(transcript::openclaw_positions(&observations, |row| {
+                    seqs.get(usize::try_from(row).ok()?).copied().flatten()
+                }))
+            })
+        },
         observations,
         progress: AcquisitionProgress::None,
         // Quarantined units were counted as records but not as activity.
@@ -1118,12 +1151,14 @@ fn acquire_source_impl(
 }
 
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
-/// added to `quarantined`.
+/// added to `quarantined` and, when `options` ask for transcript positions,
+/// each row's stored `seq` in `stored_seqs`.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
+    stored_seqs: &mut Option<Vec<Option<u64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1132,13 +1167,16 @@ fn openclaw_sqlite_records(
     ),
     AcquisitionError,
 > {
-    let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(source).map_err(
-        |error| match error {
-            SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
-            _ => AcquisitionError::SourceRead,
-        },
-    )?;
+    let read = crate::sources::openclaw::sqlite::extract_openclaw_sqlite_records(
+        source,
+        options.transcript_positions.is_some(),
+    )
+    .map_err(|error| match error {
+        SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
+        _ => AcquisitionError::SourceRead,
+    })?;
     quarantined.extend(read.quarantined);
+    *stored_seqs = read.stored_seqs;
     Ok((
         read.records,
         read.bytes,
@@ -1152,6 +1190,7 @@ fn openclaw_sqlite_records(
     _: &Source,
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
+    _: &mut Option<Vec<Option<u64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1211,8 +1250,9 @@ pub fn acquire_opencode_sqlite(
     #[cfg(feature = "opencode-sqlite")]
     {
         use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
+        let order = options.transcript_positions.as_ref();
         let extraction =
-            extract_opencode_native_source(source, read).map_err(|error| match error {
+            extract_opencode_native_source(source, read, order).map_err(|error| match error {
                 // A resumed read that selected more rows than its limit: recoverable
                 // by a fresh bootstrap read, unlike an unreadable source.
                 SourceReadError::Bounded(BoundedReadError::LimitExceeded) => {
@@ -1226,6 +1266,8 @@ pub fn acquire_opencode_sqlite(
         let mut quarantined = Vec::new();
         let mut bounded = Vec::new();
         let mut message_overlap_from = None;
+        // Stays empty for the legacy schema, which orders nothing per session.
+        let mut positions = Vec::new();
         let (observations, progress) = match extraction {
             OpenCodeNativeExtraction::Legacy(extraction) => {
                 for record in &extraction.records {
@@ -1459,6 +1501,17 @@ pub fn acquire_opencode_sqlite(
                                     tool.contribution_strings.iter().map(String::as_str),
                                 )?;
                             }
+                            let row = session
+                                .filter(|id| extraction.ordered_sessions.contains(*id))
+                                .and_then(|_| {
+                                    transcript::opencode_row_positions(record.seq, &observations)
+                                });
+                            match row {
+                                Some(row) => positions.extend(row.into_iter().map(Some)),
+                                None => {
+                                    positions.resize(positions.len() + observations.len(), None);
+                                }
+                            }
                             for observation in observations {
                                 collector
                                     .push(observation)
@@ -1496,6 +1549,9 @@ pub fn acquire_opencode_sqlite(
             message_overlap_from,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
+            transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {
+                TranscriptPositions::Rows(positions)
+            }),
             accounting,
         })
     }

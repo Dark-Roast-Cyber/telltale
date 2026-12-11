@@ -396,3 +396,26 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
         BoundDimension::StringBytes
     );
 }
+
+/// Only an error of the proof itself may leave a read without its transaction:
+/// one that ended before means the rows are not one snapshot.
+#[test]
+fn a_read_survives_losing_its_transaction_only_to_its_proof() {
+    use super::super::super::session_message::commit_with;
+    let mut connection = Connection::open_in_memory().unwrap();
+    let mut proved = |lost_before: bool, lost_in_proof: bool| {
+        let snapshot = connection.transaction().unwrap();
+        if lost_before {
+            snapshot.execute_batch("rollback").unwrap();
+        }
+        commit_with(snapshot, |snapshot| {
+            if lost_in_proof {
+                snapshot.execute_batch("rollback").unwrap();
+            }
+            7
+        })
+    };
+    assert_eq!(proved(false, false).unwrap(), 7);
+    assert_eq!(proved(false, true).unwrap(), 0);
+    assert!(proved(true, false).is_err());
+}

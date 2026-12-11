@@ -201,6 +201,7 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
+            transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations: vec![message("one", Some("s"))],
             progress: AcquisitionProgress::None,

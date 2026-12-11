@@ -68,6 +68,45 @@ fn with_results(root: Option<&Path>) -> SessionRecordOptions {
     value
 }
 
+/// A session id like the ones OpenCode gives: not all lowercase, so records
+/// and actions report it as a hash.
+const MIXED_CASE: &str = "ses_synthetic0001MixedCaseId";
+
+fn by_session(source: &Source, session: &str) -> SessionRecordPage {
+    let mut options = with_results(None);
+    options.session_id = Some(session.to_owned());
+    read(source, &options).unwrap()
+}
+
+/// The id that the records of [`MIXED_CASE`] report, which finds them too.
+fn reported_id(source: &Source) -> String {
+    let page = by_session(source, MIXED_CASE);
+    let reported = page.records().first().expect("records by raw id");
+    let reported = reported.session_id().unwrap().to_owned();
+    assert_ne!(reported, MIXED_CASE, "{}", source.source_id);
+    let by_reported = by_session(source, &reported);
+    assert!(by_reported == page, "{}: records", source.source_id);
+    reported
+}
+
+/// `add` stores a session under an id, with one prompt. One stored under the
+/// text that another reports is found by the id it reports itself, and never
+/// in place of the other.
+fn check_a_session_stored_under_a_reported_id(source: &Source, add: impl Fn(&str, &str)) {
+    let texts = |session: &str| {
+        let page = by_session(source, session);
+        let texts = page.records().iter().map(|record| record.text().to_owned());
+        texts.collect::<Vec<_>>()
+    };
+    add(MIXED_CASE, "mine");
+    let reported = reported_id(source);
+    add(&reported, "theirs");
+    assert_eq!(texts(MIXED_CASE), ["mine"], "{}", source.source_id);
+    assert_eq!(texts(&reported), ["mine"], "{}", source.source_id);
+    let theirs = telltale_schema::event::terminal_session_id(&reported);
+    assert_eq!(texts(&theirs), ["theirs"], "{}", source.source_id);
+}
+
 fn kinds(page: &SessionRecordPage) -> Vec<SessionRecordKind> {
     page.records().iter().map(|record| record.kind()).collect()
 }
@@ -305,6 +344,37 @@ fn every_registered_transcript_identity_reads_in_both_modes() {
             }
         }
     }
+}
+
+#[test]
+fn a_session_is_found_by_its_raw_and_its_reported_id() {
+    for case in cases() {
+        let root = tempfile::tempdir().unwrap();
+        let renamed = |text: &str| text.replace(case.session, MIXED_CASE);
+        let path = write(root.path(), &renamed(case.relative), &renamed(&case.body));
+        let source = source(case.client, case.source_id, case.kind, path);
+        reported_id(&source);
+        let whole = read(&source, &with_results(None)).unwrap();
+        assert!(by_session(&source, MIXED_CASE) == whole, "{}", case.id);
+    }
+}
+
+#[test]
+fn a_jsonl_session_stored_under_a_reported_id_is_another_session() {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(root.path(), "session.jsonl", "");
+    let source = source(
+        ClientId::Claude,
+        "claude.projects",
+        SourceKind::Jsonl,
+        path.clone(),
+    );
+    check_a_session_stored_under_a_reported_id(&source, |session, text| {
+        let row = json!({"type":"user","sessionId":session,"uuid":text,
+            "message":{"role":"user","content":text}});
+        let rows = fs::read_to_string(&path).unwrap() + &jsonl(&[row]);
+        fs::write(&path, rows).unwrap();
+    });
 }
 
 /// A Codex rollout that holds a turn imported from another session.
@@ -1084,6 +1154,30 @@ mod opencode {
     }
 
     #[test]
+    fn an_opencode_session_is_found_by_its_raw_and_its_reported_id() {
+        let store = Store::new(SCHEMA);
+        check_a_session_stored_under_a_reported_id(&store.source, |session, text| {
+            store
+                .connection
+                .execute(
+                    "insert into session_v2 (id, project_id, slug, directory, version, time_created, time_updated)
+                     values (?1, 'prj_synthetic', 'synthetic', '/synthetic', '2.0.27', 0, 0)",
+                    [session],
+                )
+                .unwrap();
+            let data = json!({"text":text,"time":{"created":T0}}).to_string();
+            store
+                .connection
+                .execute(
+                    "insert into session_message (id, session_id, type, seq, time_created, time_updated, data)
+                     values (?1, ?2, 'user', 1, 0, 0, ?3)",
+                    [text, session, &data],
+                )
+                .unwrap();
+        });
+    }
+
+    #[test]
     fn opencode_session_lookup_is_bounded_and_fails_closed() {
         let store = Store::new(SCHEMA);
         store.user(1, "synthetic prompt");
@@ -1253,6 +1347,9 @@ fn long_text(label: &str) -> String {
         secret()
     )
 }
+
+#[path = "session_records/action_links.rs"]
+mod action_links;
 
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;

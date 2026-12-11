@@ -308,6 +308,16 @@ fn openclaw_session_filter_and_missing_session() {
 }
 
 #[test]
+fn an_openclaw_session_is_found_by_its_raw_and_its_reported_id() {
+    let store = Store::new(SCHEMA);
+    check_a_session_stored_under_a_reported_id(&store.source, |session, text| {
+        store.event(session, 0, &header(session));
+        let prompt = json!({"role":"user","content":text,"timestamp":1});
+        store.event(session, 1, &entry(1, prompt));
+    });
+}
+
+#[test]
 fn openclaw_without_a_stable_order_fails_closed() {
     let store = Store::new(UNKEYED);
     store.user(1, "synthetic prompt");

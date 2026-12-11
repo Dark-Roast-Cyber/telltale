@@ -4,6 +4,8 @@
 //! is the one place that dispatches to them.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::{
@@ -68,6 +70,61 @@ pub struct TranscriptBatch {
     /// Store bytes a windowed read loaded; 0 for a whole-source read, which
     /// [`TranscriptReadOptions::max_source_bytes`] bounds as a whole.
     pub bytes_read: usize,
+}
+
+/// Where each observation of an acquisition stands in its session's transcript:
+/// the position [`acquire_transcript`] gives it, which a scan links actions by.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[doc(hidden)]
+pub enum TranscriptPositions {
+    /// Not asked for, or a hook journal, which is no transcript.
+    #[default]
+    Unknown,
+    /// A source read whole: the observation's index.
+    Index,
+    /// Store rows: one entry per observation, `None` where the read does not
+    /// prove the order of its session or cannot number its whole row, and no
+    /// entry for a store that has no order.
+    Rows(Vec<Option<u64>>),
+}
+
+impl TranscriptPositions {
+    /// The position of the acquisition's observation at `index`.
+    pub fn get(&self, index: usize) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Index => Some(index as u64),
+            Self::Rows(positions) => positions.get(index).copied().flatten(),
+        }
+    }
+}
+
+/// Stored rows one scan may look at to prove the order of its sessions.
+/// Clones share what is left, so a scan that reads its source again, as it
+/// does with a smaller window, gets no new allowance.
+#[derive(Clone, Debug)]
+#[doc(hidden)]
+pub struct TranscriptOrderBudget(Arc<AtomicU32>);
+
+impl TranscriptOrderBudget {
+    pub fn new(rows: u32) -> Self {
+        Self(Arc::new(AtomicU32::new(rows)))
+    }
+
+    pub fn left(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub fn spend(&self, rows: u32) {
+        self.0
+            .store(self.left().saturating_sub(rows), Ordering::Relaxed);
+    }
+}
+
+impl Default for TranscriptOrderBudget {
+    fn default() -> Self {
+        Self::new(500_000)
+    }
 }
 
 /// The text a transcript shows for a message: its text parts joined by
@@ -158,7 +215,6 @@ const STORE_WINDOW_ROWS: usize = 256;
 #[cfg(feature = "opencode-sqlite")]
 const STORE_WINDOW_BYTES: usize = 32 * 1024 * 1024;
 /// A store position is `seq << 20 | the observation's place in its row`.
-#[cfg(feature = "opencode-sqlite")]
 const POSITION_ROW_SHIFT: u32 = 20;
 
 /// Read one source's transcript with production semantics, opened without
@@ -185,42 +241,47 @@ pub fn acquire_transcript(
     }
     let batch = acquire_source_impl(
         source,
-        options,
+        options.with_transcript_positions(&TranscriptOrderBudget::default()),
         SourceAccess::Anchored(AnchoredRead {
             root: read.root,
             max_bytes: read.max_source_bytes,
         }),
     )?;
+    let positions = batch.transcript_positions;
     let entries = batch
         .observations
         .into_iter()
         .enumerate()
-        .map(|(index, observation)| TranscriptEntry {
-            position: index as u64,
-            harness_output: match observation.body() {
-                ObservationBody::Message(message) => {
-                    let text = message_text(message);
-                    match source.client {
-                        ClientId::Claude => {
-                            crate::sources::claude::canonical::is_harness_output_message(
-                                &observation,
-                                &text,
-                            )
+        .map(|(index, observation)| {
+            Ok(TranscriptEntry {
+                position: positions
+                    .get(index)
+                    .ok_or(AcquisitionError::TranscriptOrderUnavailable)?,
+                harness_output: match observation.body() {
+                    ObservationBody::Message(message) => {
+                        let text = message_text(message);
+                        match source.client {
+                            ClientId::Claude => {
+                                crate::sources::claude::canonical::is_harness_output_message(
+                                    &observation,
+                                    &text,
+                                )
+                            }
+                            ClientId::Codex => {
+                                crate::sources::codex::canonical::is_harness_output_message(
+                                    &observation,
+                                    &text,
+                                )
+                            }
+                            _ => false,
                         }
-                        ClientId::Codex => {
-                            crate::sources::codex::canonical::is_harness_output_message(
-                                &observation,
-                                &text,
-                            )
-                        }
-                        _ => false,
                     }
-                }
-                _ => false,
-            },
-            observation,
+                    _ => false,
+                },
+                observation,
+            })
         })
-        .collect();
+        .collect::<Result<_, AcquisitionError>>()?;
     Ok(TranscriptBatch {
         entries,
         quarantined: batch.quarantined,
@@ -323,8 +384,34 @@ fn store_read_error(error: crate::source_read::SourceReadError) -> AcquisitionEr
     }
 }
 
-/// Stages of one OpenCode tool keep their slots as the row is updated in
-/// place: a position is `seq << 20 | content index << 4 | stage slot`.
+/// Positions of one OpenCode row's observations, or none when any of them has
+/// no position: the reader refuses such a row whole. Stages of one tool keep
+/// their slots as the row is updated in place: a position is
+/// `seq << 20 | content index << 4 | stage slot`.
+#[cfg(feature = "opencode-sqlite")]
+pub(super) fn opencode_row_positions(
+    seq: u64,
+    observations: &[CanonicalObservationV2],
+) -> Option<Vec<u64>> {
+    let mut previous_child = None;
+    let mut slot = 0u64;
+    observations
+        .iter()
+        .map(|observation| {
+            let child = observation.identity_basis().child_ordinal();
+            if previous_child == Some(child) {
+                slot += 1;
+            } else {
+                previous_child = Some(child);
+                slot = 0;
+            }
+            (child < 1 << 16 && slot < 1 << 4)
+                .then(|| store_position(seq, u64::from(child) << 4 | slot))
+                .flatten()
+        })
+        .collect()
+}
+
 #[cfg(feature = "opencode-sqlite")]
 fn opencode_rows(
     source: &Source,
@@ -367,26 +454,9 @@ fn opencode_rows(
         };
         match projector.row(record).map_err(super::map_canonical_error)? {
             RowProjection::Mapped(observations) => {
-                let mut previous_child = None;
-                let mut slot = 0u64;
-                for observation in observations {
-                    let child = observation.identity_basis().child_ordinal();
-                    if previous_child == Some(child) {
-                        slot += 1;
-                    } else {
-                        previous_child = Some(child);
-                        slot = 0;
-                    }
-                    let position = (child < 1 << 16 && slot < 1 << 4)
-                        .then(|| store_position(record.seq, u64::from(child) << 4 | slot))
-                        .flatten()
-                        .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
-                    entries.push(TranscriptEntry {
-                        position,
-                        observation,
-                        harness_output: false,
-                    });
-                }
+                let positions = opencode_row_positions(record.seq, &observations)
+                    .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
+                entries.extend(store_entries(positions, observations));
             }
             RowProjection::Quarantined(error) => {
                 quarantined.push(unit(error.code(), error.bound_context()));
@@ -398,10 +468,45 @@ fn opencode_rows(
     Ok((entries, quarantined, more, rows.bytes))
 }
 
-/// OpenClaw rows hold Pi entries and are never updated: a position is
-/// `seq << 20 | the observation's index among its row's`. A row that is not
-/// read (oversized, or a frame that is not decoded) is a quarantined unit that
-/// keeps its `seq`, so it shifts no other row's positions.
+#[cfg(feature = "opencode-sqlite")]
+fn store_entries(
+    positions: Vec<u64>,
+    observations: Vec<CanonicalObservationV2>,
+) -> impl Iterator<Item = TranscriptEntry> {
+    positions
+        .into_iter()
+        .zip(observations)
+        .map(|(position, observation)| TranscriptEntry {
+            position,
+            observation,
+            harness_output: false,
+        })
+}
+
+/// Positions of OpenClaw observations, whose rows hold Pi entries and are
+/// never updated: `seq << 20 | the observation's index among its row's`.
+/// `seq` gives the stored `seq` of the row with a `source_sequence`. A row that
+/// is not read (oversized, or a frame that is not decoded) is a quarantined
+/// unit that keeps its `seq`, so it shifts no other row's positions.
+pub(super) fn openclaw_positions(
+    observations: &[CanonicalObservationV2],
+    seq: impl Fn(u64) -> Option<u64>,
+) -> Vec<Option<u64>> {
+    let mut previous: Option<(u64, u64)> = None;
+    observations
+        .iter()
+        .map(|observation| {
+            let row = observation.source().source_sequence()?;
+            let index = match previous {
+                Some((last, index)) if last == row => index + 1,
+                _ => 0,
+            };
+            previous = Some((row, index));
+            store_position(seq(row)?, index)
+        })
+        .collect()
+}
+
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_rows(
     source: &Source,
@@ -469,30 +574,16 @@ fn openclaw_rows(
             bound: unit.bound,
         });
     }
-    let mut entries = Vec::with_capacity(projection.observations.len());
-    let mut previous: Option<(u64, u64)> = None;
-    for observation in projection.observations {
-        let seq = observation
-            .source()
-            .source_sequence()
-            .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
-        let index = match previous {
-            Some((row, index)) if row == seq => index + 1,
-            _ => 0,
-        };
-        previous = Some((seq, index));
-        entries.push(TranscriptEntry {
-            position: store_position(seq, index)
-                .ok_or(AcquisitionError::TranscriptOrderUnavailable)?,
-            observation,
-            harness_output: false,
-        });
-    }
+    // This read numbers each entry by its own `seq`.
+    let positions = openclaw_positions(&projection.observations, Some)
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
+    let entries = store_entries(positions, projection.observations).collect();
     let more = window.more.then(|| window.rows.last().map(|last| last.seq));
     Ok((entries, quarantined, more, window.bytes))
 }
 
-#[cfg(feature = "opencode-sqlite")]
 fn store_position(seq: u64, within_row: u64) -> Option<u64> {
     (seq < 1 << (64 - POSITION_ROW_SHIFT) && within_row < 1 << POSITION_ROW_SHIFT)
         .then_some(seq << POSITION_ROW_SHIFT | within_row)
