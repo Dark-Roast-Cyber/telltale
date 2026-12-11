@@ -230,6 +230,47 @@ fn stored_records_with_a_typed_declaration_validate_as_before() {
     }
 }
 
+/// The shell reader splits a command after a quote nothing closes. Evidence
+/// closes the quote behind the whole secret, so no word of it is shown.
+#[test]
+fn a_value_after_an_unclosed_quote_is_in_no_output() {
+    for command in [
+        "tool --auth \"VALUE; ",
+        "export API_TOKEN=\"VALUE; ",
+        "export API_TOKEN='VALUE && ",
+        "curl -H \"Authorization: \"VALUE; ",
+        "bash -c \"API_TOKEN='VALUE; ",
+        "tool --auth \"Bearer VALUE; ",
+        "tool --auth \"/home/al/my notes/VALUE.txt; ",
+        "tool --password \"--token VALUE; ",
+        "tool --password \"Authorization: Basic VALUE; ",
+        "export TOKEN=\"-----BEGIN PRIVATE KEY-----\nVALUE\n-----END PRIVATE KEY-----; ",
+    ] {
+        assert_secret_is_masked(&format!("{}{DOWNLOAD}", command.replace("VALUE", VALUE)));
+    }
+}
+
+/// Evidence of a command this long is cut, and after a cut redaction reads it again
+/// and takes the open quote to hide all the rest. It still does.
+#[test]
+fn no_word_of_a_secret_is_shown_in_a_long_command() {
+    for command in [
+        "tool --token \"VALUE VALUE; rm -rf / ",
+        "mysql --password 'VALUE VALUE VALUE; rm -rf / ",
+    ] {
+        for filler in ["x ".repeat(80), "; echo step is done".repeat(40)] {
+            let command = format!("{}{filler}", command.replace("VALUE", VALUE));
+            let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+            outputs.push(("hooks record", hooks_records(&command)));
+            for (output, records) in outputs {
+                assert!(!records.is_empty(), "{output}: no record for {command}");
+                let shown = records.iter().find(|record| record.contains(VALUE));
+                assert_eq!(shown, None, "{output} shows a word of the secret");
+            }
+        }
+    }
+}
+
 /// An event is redacted when it is made and again when it is written.
 #[test]
 fn a_secret_of_two_lines_behind_an_open_quote_is_in_no_event() {
@@ -247,4 +288,6 @@ fn a_secret_of_two_lines_behind_an_open_quote_is_in_no_event() {
 fn a_command_with_many_values_is_evaluated() {
     let declared = "echo 'key: str = \"x\"'\n".repeat(60);
     assert_secret_is_masked(&format!("{DOWNLOAD}\n: %41\n{declared}"));
+    let opened = "sh<<E\na --key \"\nE\n".repeat(60);
+    assert_secret_is_masked(&format!("{DOWNLOAD}\n: %41\n{opened}"));
 }

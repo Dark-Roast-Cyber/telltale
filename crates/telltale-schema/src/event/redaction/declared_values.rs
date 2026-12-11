@@ -325,7 +325,7 @@ fn closing_quote(text: &str, inner: usize, first: usize, quote: &str) -> Option<
 }
 
 /// The end of the word at `start`: before a blank, or what ends a command.
-fn word_end(text: &str, start: usize) -> usize {
+pub(super) fn word_end(text: &str, start: usize) -> usize {
     text[start..]
         .find(|character: char| character.is_whitespace() || ";|&".contains(character))
         .map_or(text.len(), |length| start + length)
@@ -379,6 +379,6 @@ pub(super) fn shows(text: &str, readable: impl Fn(char) -> bool) -> bool {
     false
 }
 
-fn is_quote(character: char) -> bool {
+pub(super) fn is_quote(character: char) -> bool {
     matches!(character, '"' | '\'')
 }

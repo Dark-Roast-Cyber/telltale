@@ -721,6 +721,10 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   never shown: a label that would mask them (`--password`, `key =`, `Bearer`,
   the start of a path with spaces) may lie before the cut. Evidence can therefore be empty, with
   `elided_before` set.
+- Where a command opens a quote before a secret's value and never closes it, the
+  evidence masks the quote and the first word after it, and shows the rest of the
+  command as redaction leaves it. A hit that starts or ends inside what is masked
+  has no `highlight()`.
 - `highlight()` is the UTF-8 byte range of the hit in `redacted_value()`, set
   only when the position is exact: redacting the text before, at and after the
   hit separately gives the same text. It is `None` when redaction joins the hit

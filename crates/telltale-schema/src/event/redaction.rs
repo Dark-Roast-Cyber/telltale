@@ -13,7 +13,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
-use cover::{End, carried, cover, joined};
+use cover::{End, carried, cover, joined, opened_values};
 use declared_values::{declared_values, quoted_value_end};
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -1871,6 +1871,19 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
+        Self::try_sanitize_split_excerpt(text, &[], hit, charge)
+    }
+
+    /// [`Self::try_sanitize_excerpt`] for a command a shell reader has put line
+    /// breaks into, at `breaks`. Where one stands behind a quote that opens a
+    /// secret's value, the first word after it is masked too.
+    #[doc(hidden)]
+    pub fn try_sanitize_split_excerpt<E>(
+        text: &str,
+        breaks: &[usize],
+        hit: Option<Range<usize>>,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<EvidenceExcerpt, E> {
         let hit = hit.filter(|hit| {
             hit.start < hit.end
                 && hit.end <= text.len()
@@ -1968,7 +1981,16 @@ impl PrivacySanitizer {
 
         // Only now is anything covered. The values are found in the lines of the
         // region, since the excerpt may not hold what tells them.
-        let mut spans = joined(&lines, declared_values(&lines));
+        let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
+        let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
+        let mut spans = declared_values(&lines);
+        spans.extend(opened_values(
+            region,
+            breaks.map(|at| at - start),
+            &lines,
+            free,
+        ));
+        let mut spans = joined(&lines, spans);
         if open_to > start {
             let Ok(shown) = shown_from(region, open_to.min(end) - start, &redacted, &mut uncharged);
             spans.push(0..shown);

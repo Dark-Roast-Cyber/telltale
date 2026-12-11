@@ -43,8 +43,10 @@
 
 use std::ops::Range;
 
-use super::declared_values::{covered, declared_values, shows};
-use super::{EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS};
+use super::declared_values::{covered, declared_values, is_quote, shows, word_end};
+use super::{
+    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
+};
 
 /// The readings of a text before it is left as it was.
 const MAX_ROUNDS: usize = 8;
@@ -249,4 +251,57 @@ pub(super) fn joined(lines: &str, spans: Vec<Range<usize>>) -> Vec<Range<usize>>
         .into_iter()
         .map(|span| joined_at(span.start, false)..joined_at(span.end, true))
         .collect()
+}
+
+/// The first word behind each of `breaks`, with the quote before it, where a shell
+/// reader put a line break into `region` behind a quote that opens a secret's value.
+/// `lines` is what `read` makes of `region`.
+///
+/// One more reading finds them all: it has a `\r` in place of these breaks, which
+/// the passes take for the same.
+pub(super) fn opened_values(
+    region: &str,
+    breaks: impl Iterator<Item = usize>,
+    lines: &str,
+    read: impl Fn(&str) -> String,
+) -> Vec<Range<usize>> {
+    let same_breaks = |text: &str| text.replace('\r', "\n");
+    let mut marked = None;
+    let mut read_to = 0;
+    let mut names_secret = false;
+    for at in breaks {
+        let opens = region.as_bytes().get(at) == Some(&b'\n') && region[..at].ends_with(is_quote);
+        if !opens || at < read_to {
+            continue;
+        }
+        // With nothing but quotes since the last break, the name is the same.
+        let name = region[read_to..at].trim_end_matches(is_assignment_syntax);
+        if !name.is_empty() {
+            names_secret =
+                ends_with_guard_word(&region[..read_to + name.len()], &SECRET_KEY_WORD_RE);
+        }
+        read_to = at;
+        if names_secret {
+            marked.get_or_insert_with(|| same_breaks(region).into_bytes())[at] = b'\r';
+        }
+    }
+    let Some(marked) = marked.and_then(|marked| String::from_utf8(marked).ok()) else {
+        return Vec::new();
+    };
+    let marked = read(&marked);
+    if same_breaks(&marked) != same_breaks(lines) {
+        return Vec::new();
+    }
+    let opened = marked.match_indices('\r').filter_map(|(at, _)| {
+        let name = marked[..at].strip_suffix(REDACTED_SECRET)?;
+        let start = name.trim_end_matches(|c| is_quote(c) || c == '\\').len();
+        let word = at + marked[at..].find(|c: char| !c.is_whitespace())?;
+        Some(start..word_end(&marked, word))
+    });
+    opened.collect()
+}
+
+/// What can stand between a secret's name and its value.
+fn is_assignment_syntax(character: char) -> bool {
+    character.is_whitespace() || is_quote(character) || matches!(character, '=' | ':' | '\\')
 }

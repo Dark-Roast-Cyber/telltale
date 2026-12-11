@@ -58,6 +58,20 @@
   so a saved cursor on one fails once as `session_record_cursor_changed`: read
   that session again from the beginning. The first scan after the upgrade can
   emit an affected detection once more, with the value masked.
+- Security: action and hooks records no longer show the first word of a secret
+  after a quote that the command never closes, as in
+  `export API_TOKEN="…; curl …`. Telltale reads such a command in two parts, and
+  the evidence showed the line break between them, where redaction ends a value.
+  Event 3.0 evidence and session-record text were not affected. The quote and
+  the first word after it are now masked, in addition to all that redaction
+  hides there. The other words of such a secret stay as redaction leaves them,
+  as does the rest of the command: readable, unless the evidence was cut and
+  the quote hides them. Records of commands without such a quote are not
+  changed by this, and matches are where they were. A match that starts or ends
+  inside what is masked no longer has a highlight. Most stored records
+  that show such a value already failed validation (`unredacted_text`), but one
+  after `--auth` or a similar name passes: rotate the credential, and restrict
+  or delete the stored copy.
 - Reading session records is no longer slow on crafted text. A long run of
   characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
   percent escape such as `%20` in it took time with the square of its length:
