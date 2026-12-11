@@ -15,7 +15,7 @@ mod cover;
 mod declared_values;
 mod shown_words;
 use cover::{End, carried, cover, joined, opened_values};
-use declared_values::{quoted_value_end, uncovered_values};
+use declared_values::{Source, quoted_value_end, uncovered_values};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -404,14 +404,15 @@ impl PrivacySanitizer {
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
-        let mut spans = uncovered_values(&lines);
+        let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
+        let mut spans = uncovered_values(&lines, &source);
         if context != SanitizationContext::CommandResult {
             spans = joined(&lines, spans);
         }
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, read, |_| ()).text)
+        Ok(cover(end, spans, None, &source, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -880,8 +881,10 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
-/// [`cover`] for session text. `read` gets it without the suffix of a cut.
+/// [`cover`] for session text that the passes made of `source`. `read` gets it
+/// without the suffix of a cut.
 fn cover_multiline(
+    source: &str,
     text: String,
     truncated: bool,
     read: impl Fn(&str, bool) -> (String, bool),
@@ -894,7 +897,8 @@ fn cover_multiline(
         let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
         read(kept.map_or(text, str::trim_end), truncated)
     };
-    let covered = cover(End::Final(end), Vec::new(), None, read, |_| ());
+    let source = Source::new(source);
+    let covered = cover(End::Final(end), Vec::new(), None, &source, read, |_| ());
     (covered.text, covered.elided_after)
 }
 
@@ -954,7 +958,8 @@ fn redact_multiline_full_with_limits(
 ) -> (String, bool) {
     let passes = |text: &str| redact_multiline_full_uncovered(text, chunk_limit, input_limit);
     let (body, truncated) = passes(text);
-    cover_multiline(body, truncated, |text, truncated| {
+    let source = &text[..floor_char_boundary(text, input_limit)];
+    cover_multiline(source, body, truncated, |text, truncated| {
         let (mut body, cut) = passes(text);
         if truncated && !cut {
             mark_truncated(&mut body);
@@ -1115,9 +1120,10 @@ fn redact_multiline_with_limits(
     input_limit: usize,
 ) -> (String, bool) {
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
+    let source = &text[..floor_char_boundary(text, input_limit)];
     let (text, truncated) =
         redact_multiline_uncovered(text, max_output_bytes, chunk_limit, input_limit);
-    cover_multiline(text, truncated, |text, truncated| {
+    cover_multiline(source, text, truncated, |text, truncated| {
         redact_then_fit(text.to_owned(), truncated, maximum)
     })
 }
@@ -1987,7 +1993,8 @@ impl PrivacySanitizer {
         // region, since the excerpt may not hold what tells them.
         let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
         let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
-        let mut spans = uncovered_values(&lines);
+        let source = Source::new(region);
+        let mut spans = uncovered_values(&lines, &source);
         spans.extend(opened_values(
             region,
             breaks.map(|at| at - start),
@@ -2014,6 +2021,7 @@ impl PrivacySanitizer {
             End::Final(found),
             spans,
             shown,
+            &source,
             read,
             EvidenceExcerpt::fit,
         ))

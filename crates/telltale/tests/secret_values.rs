@@ -155,6 +155,58 @@ fn a_value_declared_with_a_type_is_in_no_output_of_a_command() {
     }
 }
 
+/// A value behind a prefix or in a call, after `:=`, or of a subscript that
+/// names a secret.
+#[test]
+fn a_value_in_another_spelling_is_in_no_output_of_a_command() {
+    for command in [
+        "echo 'password = b\"VALUE\"' >> settings; ",
+        "echo 'password = SecretStr(\"VALUE\")' >> settings; ",
+        "echo 'token = Some(String::from(\"VALUE\"))' >> settings; ",
+        "echo 'password := \"VALUE\"' >> settings; ",
+        "echo 'os.environ[\"PASSWORD\"] = \"VALUE\"' >> settings; ",
+        "PASSWORD=$'VALUE' ",
+        "echo 'token: str=\"VALUE /srv/x\"' >> settings; ",
+    ] {
+        assert_secret_is_masked(&format!("{}{DOWNLOAD}", command.replace("VALUE", VALUE)));
+    }
+}
+
+/// A value on the line after `name:`. Session records keep the line break, after
+/// which the passes read no more of the name's value.
+#[test]
+fn a_value_on_the_line_after_its_name_is_in_no_output_about_the_command() {
+    let command = format!("password:\n  SecretStr(\"{VALUE}\"); {DOWNLOAD}");
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+    outputs.retain(|(output, _)| !output.ends_with("session record"));
+    outputs.push(("hooks record", hooks_records(&command)));
+    for (output, records) in outputs {
+        assert!(
+            !records.iter().any(|record| record.contains(VALUE)),
+            "{output} shows the value"
+        );
+        assert!(
+            records.iter().any(|record| record.contains("| bash")),
+            "{output} hides the download"
+        );
+    }
+}
+
+/// The name a getter reads is no secret's value, and every output about the
+/// command still shows it.
+#[test]
+fn the_name_a_getter_reads_is_in_every_output_of_a_command() {
+    let command = format!("echo 'password = os.getenv(\"DB_LOGIN\")' >> settings; {DOWNLOAD}");
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+    outputs.push(("hooks record", hooks_records(&command)));
+    for (output, records) in outputs {
+        assert!(
+            records.iter().any(|record| record.contains("DB_LOGIN")),
+            "{output} hides the name: {records:?}"
+        );
+    }
+}
+
 /// A flag's word can end a longer one, and a string type can follow it. The flag
 /// still masks all it did, and readers accept the record.
 #[test]

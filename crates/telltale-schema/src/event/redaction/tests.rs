@@ -334,6 +334,7 @@ mod marker_checker;
 mod multiline;
 mod multiline_full;
 mod secrets;
+mod spellings;
 mod truncation;
 mod typed_declarations;
 mod unc_paths;

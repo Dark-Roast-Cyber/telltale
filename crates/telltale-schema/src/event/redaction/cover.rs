@@ -46,7 +46,7 @@
 use std::ops::Range;
 
 use super::declared_values::{
-    covered, is_assignment_syntax, is_quote, shows, uncovered_values, word_end,
+    Source, covered, is_assignment_syntax, is_quote, shows, uncovered_values, word_end,
 };
 use super::shown_words::ShownWords;
 use super::{
@@ -65,13 +65,14 @@ pub(super) enum End {
 }
 
 /// The text with a marker over each of `spans` and over every other declared value
-/// in it, and over each word that is not among `shown`. `read` is all the passes do
-/// to such a text, with its cut, and whether it was cut. `fit` brings a covered
-/// text back to its size.
+/// in it, and over each word that is not among `shown`. `source` is the text that
+/// the passes read. `read` is all the passes do to such a text, with its cut,
+/// and whether it was cut. `fit` brings a covered text back to its size.
 pub(super) fn cover(
     end: End,
     spans: Vec<Range<usize>>,
     shown: Option<&ShownWords>,
+    source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
@@ -80,7 +81,8 @@ pub(super) fn cover(
         End::ReadAgain(end) => (end, true),
     };
     let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
-    if spans.is_empty() && uncovered_values(&end.text).is_empty() && hidden(&end.text).is_empty() {
+    let uncovered = |text: &str| uncovered_values(text, source);
+    if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }
     let settle = |mut spans: Vec<Range<usize>>| {
@@ -100,7 +102,7 @@ pub(super) fn cover(
             // Once joined, lines no longer tell where a value ends. So what they
             // told is covered first.
             if spans.is_empty() {
-                spans = uncovered_values(&found.text);
+                spans = uncovered(&found.text);
             }
             let mut marker = REDACTED_SECRET;
             if let Some(shown) = shown.filter(|_| spans.is_empty()) {

@@ -5,13 +5,13 @@ use super::*;
 const VALUE: &str = "FAKEhunter2value";
 
 /// `template` with a value for `{V}` and the marker for `{S}`.
-fn filled(template: &str) -> String {
+pub(super) fn filled(template: &str) -> String {
     template
         .replace("{V}", VALUE)
         .replace("{S}", "[redacted-secret]")
 }
 
-fn assert_reads(template: &str, expected: &str) {
+pub(super) fn assert_reads(template: &str, expected: &str) {
     let text = filled(template);
     let redacted = redact_sensitive_text(&text);
     assert_eq!(redacted, filled(expected), "{text}");

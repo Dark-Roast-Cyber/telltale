@@ -1,6 +1,7 @@
 //! The last step of redaction: what it covers, and that it changes nothing else.
 
 use super::super::cover::{End, carried, cover};
+use super::super::declared_values::Source;
 use super::*;
 
 const SECRET: &str = "[redacted-secret]";
@@ -174,7 +175,8 @@ fn a_text_that_never_settles_stays_as_it_was() {
             (format!("{text}{more}"), false)
         };
         let told = std::iter::once(0..1).collect();
-        let covered = cover(End::Final(end), told, None, read, |_| ());
+        let source = Source::new(text);
+        let covered = cover(End::Final(end), told, None, &source, read, |_| ());
         assert_eq!(covered.text, expected);
     }
 }

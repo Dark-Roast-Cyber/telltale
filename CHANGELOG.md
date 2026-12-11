@@ -39,18 +39,20 @@
   (`{ a: string }`). The value ends where it does without a type, so the start
   of an expression in its place is masked too (`os.getenv(`), and a quote that
   it never closes masks the rest of its line: evidence can show less of such a
-  command than before. After a colon without a type, a quoted value directly
-  behind what redaction masks is masked too: `password: b"…"`,
-  `password: SecretStr("…")`, `password: ["…"]`, the first quoted argument of a
-  call (`Key: fmt.Sprintf("…", x)`), and the first key of an object
-  (`password: {"a": "…"}`), whose value stays readable. Not yet recognized are a
-  value behind a prefix or inside a call after a type (`password: str = b"…"`)
-  or after `=` alone (`password = SecretStr("…")`), one in a list or an object
-  after a type, an SQL `DEFAULT '…'`, what follows an escaped quote inside a
-  value in single quotes (`'it\'s'`), the words after the first in backticks,
-  and in JSON text a tab or line break written as an escape (`\t`, `\n`) before
-  the colon or right before the `=`; and without a type, a value after `:=`
-  (`password := "…"`) or in triple quotes (`password = """…"""`). Rule matches,
+  command than before. Of a prefix before a literal, or a call that only holds
+  one (see below), only the literal is masked (`password: str = b"…"`,
+  `password: str = SecretStr("…")`). After a
+  colon without a type, a quoted value directly behind what redaction masks is
+  masked too: `password: b"…"`, `password: SecretStr("…")`, `password: ["…"]`,
+  and the first key of an object (`password: {"a": "…"}`), whose value stays
+  readable. The literal of another call stays readable there
+  (`Key: fmt.Sprintf("…", x)`, `'token': parsed.get('…')`, see below).
+  Not yet recognized are one in a list or an object after a type, an SQL
+  `DEFAULT '…'`, what follows an escaped quote inside a value in single quotes
+  (`'it\'s'`), the words after the first in backticks, and in JSON text a tab
+  or line break written as an escape (`\t`, `\n`) before the colon or right
+  before the `=`; and without a type, a value in triple quotes
+  (`password = """…"""`). Rule matches,
   scores and evidence hashes are unchanged. Records already written are not
   rewritten and keep validating as before, also those that show such a value:
   search stored output for declarations with a type, rotate a credential that
@@ -80,6 +82,52 @@
   or an escaped quote in a secret, rotate the credential, and restrict or
   delete the copy. The `record_key` of an affected session record changes, with
   the same effects as for the declarations above.
+- Security: more spellings of a secret's value are now redacted. A literal
+  behind a prefix or in a call that only holds it, after a secret's name and
+  `=` or a blank (`password = b"…"`, `PASSWORD=$'…'`, `--password @"…"`,
+  `password = SecretStr("…")`, `password = []byte("…")`): redaction masked the
+  prefix or the call and left the literal behind it readable. A value after
+  `:=` (`password := "…"`, `password := []byte("…")`, or `TOKEN := …` alone at
+  the end of its line): redaction took the `=` for the value. The value of a
+  subscript that names a secret in quotes (`os.environ["PASSWORD"] = "…"`,
+  `$config['password'] = '…'`, `headers["X-Api-Key"] = "…"`), which redaction
+  did not read. Each was readable in Event 3.0 evidence, action records, hooks
+  records and session-record text. The step that runs last now masks it. A
+  prefix has at most three characters (`b`, `rb`, `u8`, `N`, `@`, `$`). A call
+  only holds a value when it is a secret's type (`SecretStr`, `SecretBytes`,
+  `Secret`, `SecretString`, also with `::new` or `::from`), a conversion
+  (`String::from`, `str`, `bytes`, `[]byte`), `Some` or `Ok`, or one of these
+  inside another (`Some(String::from("…"))`); its literal is masked and the
+  call stays readable. The literal of any other call stays readable, also after
+  a colon: the name a getter reads (`os.getenv("…")`), an encoding, a tuple's
+  first item. Redaction masks the call's name after `=` or a colon, so the step
+  reads it in the text before redaction; a literal that the same text holds
+  after a secret's name in such a call or behind a prefix is masked behind any
+  other call too. A literal directly behind the masked part counts when it is
+  closed, in single quotes only without blanks, and not before a `]`, `:` or
+  `=`, where it is a key. After a colon it can stand on a later line, and it is
+  masked unless the text before redaction holds it after a secret's name and a
+  colon only behind another call; where that text does not show it so (a line
+  break or a leading path in it, a URL's user name), it is masked as before.
+  After `=` or a blank, where another rule masked part of it (a path), it
+  counts when the text before redaction holds such a literal after a secret's
+  name, with other text in place of each marker. Of more than 64 such literals
+  in a text, none is compared that way. After `:=` an unquoted value counts
+  only as the last word of its line; evidence joins its lines, so a word alone
+  at the end of a field counts too. `TOKEN := $(shell …)` stays readable, as
+  `TOKEN = $(shell …)` does after its first word. Still readable: a literal in
+  another call (`Buffer.from("…")`, `vault.Secret("…")`) or behind a longer
+  word (`--token text="…"`), a literal behind a prefix that the text cuts off
+  before its closing quote, a second literal (`f("user", "…")`, `"a" "…"`), a
+  literal in backticks in a call, a subscript with a name without quotes or
+  before a `:` (`config[password] = "…"`), a secret's name passed to a call
+  (`setenv("PASSWORD", "…")`), `?=`, `+=`, `||=` and a comparison
+  (`password == "…"`, `token=="…"`). Rule matches,
+  scores and evidence hashes are unchanged. Records already written are not
+  rewritten and keep validating as before, also those that show such a value:
+  search stored output for these spellings, rotate the credential, and restrict
+  or delete the copy. The `record_key` of an affected session record changes,
+  with the same effects as for the declarations above.
 - Security: action and hooks records no longer show the first word of a secret
   after a quote that the command never closes, as in
   `export API_TOKEN="…; curl …`. Telltale reads such a command in two parts, and
