@@ -194,13 +194,18 @@ fn result(id: &str) -> Value {
     json!({"type":"tool_result","tool_use_id":id,"content":RESULT_MARKER})
 }
 
-/// A Codex rollout of session `s`, every item at the same second.
+/// A paginated Codex rollout of session `s`, every item at the same second.
 fn codex(lines: &[Value]) -> (tempfile::TempDir, Source) {
     let root = tempfile::tempdir().unwrap();
-    let mut body = jsonl(&[
-        json!({"type":"session_meta","timestamp":"2026-11-20T10:00:00Z","payload":{"id":"s","session_id":"s"}}),
-    ]);
-    body.push_str(&jsonl(lines));
+    let mut rows = vec![
+        json!({"type":"session_meta","timestamp":"2026-11-20T10:00:00Z",
+            "payload":{"id":"s","session_id":"s","history_mode":"paginated"}}),
+    ];
+    rows.extend_from_slice(lines);
+    for (ordinal, row) in rows.iter_mut().enumerate() {
+        row["ordinal"] = json!(ordinal);
+    }
+    let body = jsonl(&rows);
     let path = write(
         root.path(),
         ".codex/sessions/2026/11/20/rollout-synthetic.jsonl",

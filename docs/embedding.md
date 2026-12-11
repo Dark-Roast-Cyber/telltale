@@ -849,7 +849,7 @@ then set fields.
 | `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
-| `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash for an id that is not all lowercase; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
+| `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash unless the raw id is at most 128 lowercase letters, digits, `_`, `-`, `.` and `:` and holds nothing like a credential; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
 | `root` | none | the approved discovery root of the source |
 
 Out-of-range options fail as `InvalidOptions` before any source I/O.
@@ -1068,7 +1068,7 @@ lower one also loads less of the tool results that Claude stores in files of
 their own. A record with very many of them can then be quarantined in one read
 and not in the other, which shifts every ordinal after it.
 
-`record_key()` is `None` for a call that the scan's limit on redacted text does
+`record_key()` is `None` for a call that the scan's limit on argument text does
 not hold (see below). The ordinal does not depend on that limit, and it is just
 as exact: in the store as the scan read it, the record at that position is the
 call. What is missing is the check. If the store was rewritten between the scan
@@ -1108,8 +1108,8 @@ The link is `None` for:
 
 Every other call gets its ordinal, however many have an action. Only keys have a
 limit, because they take redacted text: one scan of a source computes them for
-calls with up to 64 KiB of arguments in total, which is about 300 short commands
-or a handful of file writes. A call that does not fit what is left has a link
+calls with up to 64 KiB of arguments in total, counted before redaction, which
+is about 300 short commands or a handful of file writes. A call that does not fit what is left has a link
 without a key, and a shorter one after it can still have one. Only calls with an
 action count, each once and in the order of `action_findings`. One stored
 without arguments takes nothing from the limit, so it always has a key.

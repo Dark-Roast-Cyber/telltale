@@ -62,7 +62,7 @@ fn unlinked(scan: &SourceScan, session: &str) -> bool {
         .iter()
         .filter(|action| action.session_id() == Some(session))
         .peekable();
-    assert!(actions.peek().is_some(), "{session}: actions");
+    assert!(actions.peek().is_some(), "the session has actions");
     actions.all(|action| action.session_record_link().is_none())
 }
 
