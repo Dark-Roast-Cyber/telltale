@@ -22,8 +22,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    EVENT3_MAX_INPUT_BYTES, Event3Family, Event3Record, parse_event_timestamp,
-    redact_sensitive_text, terminal_historical_session_id, terminal_historical_tool_label,
+    EVENT3_MAX_INPUT_BYTES, Event3Family, Event3Record, PrivacySanitizer, SanitizationContext,
+    parse_event_timestamp, terminal_historical_session_id, terminal_historical_tool_label,
     validate_rule_ids,
 };
 use crate::observation::{
@@ -430,9 +430,11 @@ impl ActionRecordV1 {
                 return Err(semantic("invalid_time_or_tool"));
             }
         }
-        // The producer redacts all three with the evidence sanitizer this
-        // function wraps; it is idempotent, so redacted text is a fixed point.
-        let redacted = |text: &str| redact_sensitive_text(text) == text;
+        // The producer redacts all three with the evidence sanitizer, and its
+        // passes leave what they redacted as it is.
+        let redacted = |text: &str| {
+            PrivacySanitizer::passes_leave_unchanged(SanitizationContext::Evidence, text)
+        };
         if !self
             .context
             .iter()

@@ -1,0 +1,252 @@
+//! The last step of every path that redacts a text: a marker over what the
+//! passes leave readable of a declared secret (see [`super::declared_values`]).
+//!
+//! A marker hides what a later reading of the passes would act on: a quote that
+//! pairs with another, a name, a line break. So nothing is covered before the
+//! passes are done with a text, and a covered text goes only to readings that
+//! keep it as it is. Main's passes read their own output in these places:
+//!
+//! - inside one reading, after escapes are decoded (`mask_after_escapes`). The
+//!   step comes after all readings.
+//! - Event evidence, diagnostics and context
+//!   ([`PrivacySanitizer::try_sanitize`](super::PrivacySanitizer::try_sanitize)):
+//!   the lines are joined, the text is cut to its size, and read again until it
+//!   settles. The step comes after that.
+//! - Excerpts in action and hooks records
+//!   ([`PrivacySanitizer::try_sanitize_excerpt`](super::PrivacySanitizer::try_sanitize_excerpt)):
+//!   the window around the match is cut out and, if that cut anything, read again.
+//!   The step comes after that.
+//! - Bounded session text: each cut is read again as it is fitted to its size
+//!   (`redact_then_fit`, `fit_multiline`). The step comes after the last.
+//! - Full session text: the chunks are joined at cuts that read the same
+//!   (`first_unequal_cut`). The step comes after the join.
+//! - An event is redacted again when it is written (`terminal_evidence`,
+//!   `emitted_rationale`), and a reader of action and hooks records refuses a text
+//!   that the passes change (`unredacted_text`, `passes_leave_unchanged`), without
+//!   this step: it judges a record written before as then. Both read the end of a
+//!   path.
+//!
+//! So [`cover`] reads an event's text until the passes change nothing more, then
+//! covers, reads, and covers again until neither changes anything, and the second
+//! redaction and the readers of records take the result as it is. An excerpt or
+//! session text is covered at once: reading it first would mask more of a
+//! command, and nothing reads such a text again but those readers. If the text
+//! does not settle, it stays as the passes leave it. So no path shows anything,
+//! and no reader refuses anything, that it did not without this step.
+//!
+//! The values are looked up where their lines are still apart, and the ranges
+//! follow the text through what the passes do to it later.
+//!
+//! None of this is charged to a work budget: it reads no text the passes were not
+//! charged for, each a fixed number of times, and only where there is something to
+//! cover. Sharing the budget, it could fail an evaluation that passes without it.
+
+use std::ops::Range;
+
+use super::declared_values::{covered, declared_values, shows};
+use super::{EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS};
+
+/// The readings of a text before it is left as it was.
+const MAX_ROUNDS: usize = 8;
+
+/// A text at the end of a path's passes.
+pub(super) enum End {
+    /// It is shown as it is.
+    Final(EvidenceExcerpt),
+    /// The passes read it again before it is shown.
+    ReadAgain(EvidenceExcerpt),
+}
+
+/// The text with a marker over each of `spans` and over every other declared value
+/// in it. `read` is all the passes do to such a text, with its cut, and whether it
+/// was cut. `fit` brings a covered text back to its size.
+pub(super) fn cover(
+    end: End,
+    spans: Vec<Range<usize>>,
+    read: impl Fn(&str, bool) -> (String, bool),
+    fit: impl Fn(&mut EvidenceExcerpt),
+) -> EvidenceExcerpt {
+    let (end, again) = match end {
+        End::Final(end) => (end, false),
+        End::ReadAgain(end) => (end, true),
+    };
+    if spans.is_empty() && declared_values(&end.text).is_empty() {
+        return end;
+    }
+    let settle = |mut spans: Vec<Range<usize>>| {
+        let mut found = end.clone();
+        let mut again = again;
+        for _ in 0..MAX_ROUNDS {
+            if again {
+                let (text, cut) = read(&found.text, found.elided_after);
+                if text != found.text {
+                    spans = carried(&found.text, &text, spans);
+                    found.change(text);
+                    found.elided_after |= cut;
+                    continue;
+                }
+            }
+            again = true;
+            // Once joined, lines no longer tell where a value ends. So what they
+            // told is covered first.
+            if spans.is_empty() {
+                spans = declared_values(&found.text);
+            }
+            if spans.is_empty() {
+                return Some(found);
+            }
+            found.mask(std::mem::take(&mut spans));
+            fit(&mut found);
+        }
+        None
+    };
+    // A reader of `end` has only its text to go by, so that has to fail too.
+    let told = !spans.is_empty();
+    let alone = || told.then(|| settle(Vec::new())).flatten();
+    settle(spans).or_else(alone).unwrap_or_else(|| end.clone())
+}
+
+impl EvidenceExcerpt {
+    /// Put a marker over each of `spans`.
+    fn mask(&mut self, mut spans: Vec<Range<usize>>) {
+        // One marker does for a value whose rest already has one.
+        for span in &mut spans {
+            if self.text[span.end..].starts_with(REDACTED_SECRET) {
+                span.end += REDACTED_SECRET.len();
+            }
+        }
+        self.change(covered(&self.text, &merged(spans)));
+    }
+
+    /// Take `text` for what this one has become. A highlight that started or ended
+    /// in what went behind a marker is gone.
+    fn change(&mut self, text: String) {
+        self.highlight = self.highlight.take().and_then(|at| {
+            let kept = Kept::between(&self.text, &text);
+            let now = kept.place(at.start).ok()?..kept.place(at.end).ok()?;
+            (now.start < now.end).then_some(now)
+        });
+        self.text = text;
+    }
+}
+
+/// `spans` in order, with those that touch as one.
+fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.sort_unstable_by_key(|span| span.start);
+    spans.dedup_by(|next, span| {
+        let touch = next.start <= span.end;
+        if touch {
+            span.end = span.end.max(next.end);
+        }
+        touch
+    });
+    spans
+}
+
+/// The parts of a text that the passes left alone, and where they were before. The
+/// passes only put markers into a text, so what is in no part went behind one, or
+/// was cut off.
+struct Kept<'a> {
+    to: &'a str,
+    /// The offset before, and the range now.
+    parts: Vec<(usize, Range<usize>)>,
+}
+
+impl<'a> Kept<'a> {
+    fn between(from: &str, to: &'a str) -> Self {
+        let mut parts = Vec::new();
+        let (mut read_to, mut kept_to) = (0, 0);
+        // Where a marker starts or ends since the last part.
+        let mut edges = vec![0];
+        let markers = to.match_indices(['[', '<']).filter_map(|(at, _)| {
+            let mut markers = REPLACEMENT_MARKERS.iter();
+            let marker = markers.find(|marker| to[at..].starts_with(**marker))?;
+            Some(at..at + marker.len())
+        });
+        for marker in markers.chain(std::iter::once(to.len()..to.len())) {
+            let start = edges.last().map_or(kept_to, |edge| *edge);
+            let words = &to[start..marker.start];
+            let rest = &from[read_to..];
+            let found = if rest.starts_with(&to[kept_to..marker.start]) {
+                Some((kept_to, 0))
+            } else if words.contains(char::is_alphanumeric) {
+                // With the markers before it that were there too.
+                rest.find(words).map(|at| {
+                    let old = |edge: &&usize| rest[..at].ends_with(&to[**edge..start]);
+                    let first = edges.iter().find(old).map_or(start, |edge| *edge);
+                    (first, at - (start - first))
+                })
+            } else {
+                None
+            };
+            if let Some((first, at)) = found {
+                parts.push((read_to + at, first..marker.start));
+                read_to += at + marker.start - first;
+                kept_to = marker.start;
+                edges.clear();
+            }
+            edges.extend([marker.start, marker.end]);
+        }
+        Self { to, parts }
+    }
+
+    /// Where `offset` is now, or else between which two parts it was.
+    fn place(&self, offset: usize) -> Result<usize, Range<usize>> {
+        let next = self
+            .parts
+            .partition_point(|(before, part)| before + part.len() < offset);
+        match self.parts.get(next) {
+            Some((before, part)) if *before <= offset => Ok(part.start + offset - before),
+            next_part => Err(next.checked_sub(1).map_or(0, |last| self.parts[last].1.end)
+                ..next_part.map_or(self.to.len(), |(_, part)| part.start)),
+        }
+    }
+}
+
+/// Where `spans` of `from` are in `to`, which the passes made of it, if they still
+/// show anything. Nothing tells what is left of a span between two parts, so all of
+/// that counts. A span can run past the end of `from`.
+pub(super) fn carried(from: &str, to: &str, mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    if spans.is_empty() {
+        return spans;
+    }
+    let kept = Kept::between(from, to);
+    let shown = |text: &str| shows(text, |character| !character.is_whitespace());
+    let place = |offset: usize, starts: bool| {
+        let place = kept.place(offset.min(from.len()));
+        place.unwrap_or_else(|between| {
+            if starts == shown(&to[between.clone()]) {
+                between.start
+            } else {
+                between.end
+            }
+        })
+    };
+    for span in &mut spans {
+        *span = place(span.start, true)..place(span.end, false);
+    }
+    spans.retain(|span| to.get(span.clone()).is_some_and(shown));
+    spans
+}
+
+/// Where `spans` of `lines` are once its words are joined by single spaces. None
+/// starts in whitespace, and one that ends in some ends before a word.
+pub(super) fn joined(lines: &str, spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut words = lines.split_whitespace().peekable();
+    let mut length = 0;
+    let mut joined_at = |offset: usize, end: bool| {
+        while let Some(word) = words.peek() {
+            let start = word.as_ptr() as usize - lines.as_ptr() as usize;
+            if offset < start + word.len() + usize::from(end) {
+                return length + offset.saturating_sub(start);
+            }
+            length += word.len() + 1;
+            words.next();
+        }
+        length
+    };
+    merged(spans)
+        .into_iter()
+        .map(|span| joined_at(span.start, false)..joined_at(span.end, true))
+        .collect()
+}

@@ -6,6 +6,58 @@
 
 ## Unreleased
 
+- Security: the value of a secret declared with a type is now redacted, as in
+  `password: str = "…"`, `const API_KEY: &str = "…"`,
+  `var password string = "…"` or `DECLARE @password VARCHAR(50) = '…'`.
+  Redaction took the type for the value, or saw no value at all, so the value
+  itself stayed readable, for example in the body of a file-write tool call or
+  in a command that writes a file. It was readable in Event 3.0 evidence,
+  action records, hooks records and session-record text. One more step now runs
+  last on each of these paths, after redaction has read its own output again
+  (after a cut, and when an event is written), and reads its result again until
+  nothing changes. It only adds markers to that text, so it shows nothing
+  redaction hides there. Readers of action and hooks records check stored text
+  against redaction without this step, so they accept a record written with it,
+  and judge one written before as they did. Its work is not charged to the work
+  budget, so an evaluation that finished before still finishes, though it can
+  take longer on text written for it. A marker can be longer than the value, so
+  an excerpt in an action or hooks record that its markers make longer than 512
+  bytes is cut again, and `elided_before` or `elided_after` can be true where it
+  was not. A marker can also be shorter than the value, so a later cut of a
+  field to a smaller size (256 bytes for a path, 200 for an error) can end
+  further on and show words that cut used to drop, though never words
+  redaction masks. After a colon, a type counts when it is a name (`str`,
+  `std::string::String`), a reference (`&'static str`), one in square or angle
+  brackets (`Optional[str]`, `[u8; 16]`, `string[]`, `Map<string, string>`), one
+  in quotes, or several of these with `|` or `&` between them, and when what
+  follows its first word is at most 128 bytes long. With no blank before the
+  `=` it counts only before a closed quoted value. Without a colon, and after
+  `password?:` or `password!:`, only a string type of Go, SQL, TypeScript or
+  Visual Basic before a quoted value counts. After another type the value stays
+  readable: two words (`unsigned char`, `keyof T`), one that ends in
+  parentheses (`Foo(str)`) or a return type (`() -> str`), and one in braces
+  (`{ a: string }`). The value ends where it does without a type, so the start of
+  an expression in its place is masked too (`os.getenv(`), and a quote that it
+  never closes masks the rest of its line: evidence can show less of such a
+  command than before. After a colon without a type, a quoted value directly
+  behind what redaction masks is masked too: `password: b"…"`,
+  `password: SecretStr("…")`, `password: ["…"]`, the first quoted argument of
+  a call (`Key: fmt.Sprintf("…", x)`), and the first key of an object
+  (`password: {"a": "…"}`), whose value stays readable. Not yet recognized are a
+  value behind a prefix or inside a call after a type (`password: str = b"…"`)
+  or after `=` alone (`password = SecretStr("…")`), one in a list or an object
+  after a type, an SQL `DEFAULT '…'`, what follows an escaped quote inside a
+  value (`"a\"b"`), the words after the first in backticks, and in JSON text a
+  tab or line break written as an escape (`\t`, `\n`) before the colon or right
+  before the `=`; and without a type, a value after `:=` (`password := "…"`) or
+  in triple quotes (`password = """…"""`). Rule matches, scores and evidence
+  hashes are unchanged. Records already written are not rewritten and keep
+  validating as before, also those that show such a value: search stored output
+  for declarations with a type, rotate a credential that one held, and restrict
+  or delete the copy. The `record_key` of an affected session record changes,
+  so a saved cursor on one fails once as `session_record_cursor_changed`: read
+  that session again from the beginning. The first scan after the upgrade can
+  emit an affected detection once more, with the value masked.
 - Reading session records is no longer slow on crafted text. A long run of
   characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
   percent escape such as `%20` in it took time with the square of its length:

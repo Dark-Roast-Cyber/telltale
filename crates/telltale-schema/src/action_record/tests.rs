@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::json;
 
+use crate::event::redact_sensitive_text;
+
 fn digest(prefix: &str, fill: char) -> String {
     format!("{prefix}{}", fill.to_string().repeat(64))
 }

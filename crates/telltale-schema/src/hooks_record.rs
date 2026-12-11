@@ -70,7 +70,7 @@ pub fn readable_hook_text(value: &str, max: usize) -> bool {
 pub fn readable_hook_label(value: &str, context: SanitizationContext) -> bool {
     readable_hook_text(value, HOOK_LABEL_MAX_BYTES)
         && value == value.trim()
-        && PrivacySanitizer::sanitize(context, value) == value
+        && PrivacySanitizer::passes_leave_unchanged(context, value)
 }
 
 #[doc(hidden)]
@@ -801,7 +801,7 @@ fn check_text<'a>(
 ) -> Result<(), HooksRecordError> {
     if !texts
         .into_iter()
-        .all(|text| PrivacySanitizer::sanitize(context, text) == text)
+        .all(|text| PrivacySanitizer::passes_leave_unchanged(context, text))
     {
         return Err(UNREDACTED_TEXT);
     }

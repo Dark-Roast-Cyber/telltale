@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::redact_sensitive_text;
+use crate::event::{PrivacySanitizer, SanitizationContext};
 
 /// The most destinations one finding lists.
 pub const MAX_DESTINATIONS: usize = 16;
@@ -57,7 +57,7 @@ impl DestinationFacts {
     /// entries of the documented structure (no DNS scheme, a host or
     /// bracketed lowercase IPv6 address, at most
     /// [`MAX_DESTINATION_SEGMENTS`] segments, all in the closed alphabet)
-    /// that the evidence sanitizer leaves unchanged, and `local_only` only
+    /// that redaction's passes leave unchanged, and `local_only` only
     /// with `complete` and no entries. Which segments count as plain names is
     /// the producer's reading and is not checked again here.
     pub fn is_valid(&self) -> bool {
@@ -67,7 +67,10 @@ impl DestinationFacts {
             && self.destinations.iter().all(|entry| {
                 entry.len() <= MAX_DESTINATION_LEN
                     && well_formed(entry)
-                    && redact_sensitive_text(entry) == *entry
+                    && PrivacySanitizer::passes_leave_unchanged(
+                        SanitizationContext::Evidence,
+                        entry,
+                    )
             })
     }
 }
