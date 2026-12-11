@@ -219,6 +219,35 @@ fn transcript_finds_the_session_under_a_root() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// An id that is not all lowercase is reported as a hash; `--session` takes
+/// both forms.
+#[test]
+fn transcript_finds_a_session_by_its_raw_and_its_reported_id() {
+    const SESSION: &str = "ses_synthetic0001MixedCaseId";
+    let temp = tempdir().unwrap();
+    let path = claude_store(temp.path());
+    let store = fs::read_to_string(&path).unwrap();
+    fs::write(&path, store.replace("synthetic-cli", SESSION)).unwrap();
+    let reported = lines(&transcript(&path, &[]))[0]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(reported, SESSION);
+    for session in [SESSION, &reported] {
+        let direct = transcript(&path, &["--session", session]);
+        let discovered = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["investigate", "transcript", "--root"])
+            .arg(temp.path())
+            .args(["--session", session])
+            .output()
+            .unwrap();
+        for output in [direct, discovered] {
+            assert!(output.status.success(), "{session}: status");
+            assert_eq!(lines(&output).len(), 4, "{session}: records");
+        }
+    }
+}
+
 /// An OpenClaw agent store with a compressed row between two prompts.
 #[test]
 fn transcript_reads_an_openclaw_agent_store_session_under_a_root() {

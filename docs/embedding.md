@@ -846,7 +846,7 @@ then set fields.
 | `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
-| `session_id` | none | raw or terminal form; required for `opencode.sqlite` and `openclaw.sqlite` |
+| `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash for an id that is not all lowercase; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
 | `root` | none | the approved discovery root of the source |
 
 Out-of-range options fail as `InvalidOptions` before any source I/O.

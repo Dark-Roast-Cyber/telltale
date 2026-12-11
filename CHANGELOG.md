@@ -24,6 +24,14 @@
   minute. This concerned `Pipeline::read_session_records` and
   `telltale investigate transcript`. Redacted text, record keys and the work an
   evaluation is charged are unchanged.
+- A session's records are found by the id that output reports for it. An id
+  that is not all lowercase, such as an ordinary OpenCode id, is reported as a
+  hash. `Pipeline::read_session_records` and `telltale investigate transcript
+  --session` hashed that hash again and returned no records, and `--session`
+  did so for the raw id too. Both now take either form, as documented. Text in
+  the form of a reported hash always names the session with that hash: a session
+  stored under such text is found by the id reported for it, and no longer in
+  place of the other one.
 
 ## 0.8.4 — published stable (2026-12-10)
 

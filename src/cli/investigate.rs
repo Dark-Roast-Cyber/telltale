@@ -15,7 +15,6 @@ use telltale_core::{
     SessionRecordContent, SessionRecordOptions, SessionRecordPage, Source, SourceKind,
     discover_sources, read_session_records,
 };
-use telltale_schema::event::terminal_session_id;
 
 #[derive(Args)]
 pub(super) struct InvestigateArgs {
@@ -52,8 +51,9 @@ struct TranscriptArgs {
     #[arg(long)]
     source_id: Option<String>,
 
-    /// Only records of this session (raw or terminal form). Required for
-    /// opencode.sqlite, openclaw.sqlite and with --root.
+    /// Only records of this session, by its raw id or the id that output
+    /// reports for it. Required for opencode.sqlite, openclaw.sqlite and with
+    /// --root.
     #[arg(long)]
     session: Option<String>,
 
@@ -168,7 +168,7 @@ fn run_transcript(args: TranscriptArgs) -> Result<(), Box<dyn std::error::Error>
         value.after_record_key = args.after_key.clone();
         value.since = args.since.clone();
         value.until = args.until.clone();
-        value.session_id = args.session.as_deref().map(terminal_session_id);
+        value.session_id = args.session.clone();
         value.max_records = args.max_records;
         value.max_total_bytes = args.max_total_bytes;
         value.max_record_bytes = args.max_record_bytes;
