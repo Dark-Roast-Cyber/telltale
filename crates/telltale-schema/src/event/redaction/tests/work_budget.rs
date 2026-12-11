@@ -102,6 +102,20 @@ fn encoded_url_search_reads_in_proportion_to_the_text() {
     }
 }
 
+/// One escape anywhere makes the search read a text. What stands away from it
+/// is read once, not again for each number of decodings.
+#[test]
+fn encoded_url_search_reads_text_without_escapes_once() {
+    for part in [":", "a:", "word ", "\"k\":\"v\","] {
+        let text = format!("%41 {}", part.repeat(60_000 / part.len()));
+        let count = || super::super::URL_SEARCH_STEPS.with(std::cell::Cell::get);
+        let before = count();
+        assert!(super::super::find_encoded_url_candidate(&text, 0, &[]).is_none());
+        let steps = count() - before;
+        assert!(steps < 4 * text.len(), "{part:?}: {steps}");
+    }
+}
+
 #[test]
 fn work_budget_percent_fast_path_preserves_synthetic_redaction_outputs() {
     use sha2::{Digest, Sha256};

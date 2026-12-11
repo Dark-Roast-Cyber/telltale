@@ -3527,11 +3527,18 @@ fn find_encoded_url_candidate(
             continue;
         }
         let mut starts_url = |passes: usize| {
-            let (end, separated) = &mut runs[passes];
-            if start >= *end {
-                (*end, *separated) = scheme_run(text.as_bytes(), start, passes);
+            if start >= runs[passes].0 {
+                // The undecoded run holds no `%`. Without one in the next three
+                // bytes either, decoding changes neither the run nor what follows.
+                let plain = runs[0];
+                let mut after = text.as_bytes()[plain.0..].iter().take(3);
+                runs[passes] = if passes > 0 && !after.any(|byte| *byte == b'%') {
+                    plain
+                } else {
+                    scheme_run(text.as_bytes(), start, passes)
+                };
             }
-            *separated
+            runs[passes].1
                 && decoded_byte(text.as_bytes(), start, passes)
                     .is_some_and(|(byte, _)| byte.is_ascii_alphabetic())
         };
