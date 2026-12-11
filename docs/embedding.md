@@ -34,10 +34,10 @@ The last 0.7 stable, v0.7.5, has a smaller surface; see
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
+| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, `session_record_link()` with `SessionRecordLink` (see [from an action to its record](#from-an-action-to-its-record)), and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
 | Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
 | Unstable | `investigation`, `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
-| Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
+| Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `TranscriptPositions`, `TranscriptOrderBudget` and what asks for and reports them, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 | Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
 | Unstable | `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
 
@@ -435,6 +435,9 @@ select on `tool_name` only when the rule is about the tool name as text.
   is `None` when no such event was projected (for example, a suppressed process
   result or an action-only rule match) or the link would be ambiguous. Use it
   instead of matching session identifiers.
+- `session_record_link()` is the ordinal, and within a limit also the key, of
+  the session record of the tool request the action is on, or `None`; see
+  [from an action to its record](#from-an-action-to-its-record).
 - `destination_facts()` is `Some` only for an action with an
   `exfil.outbound_upload` finding. Evidence is redacted, so these facts are how
   a host tells an upload to its own artifact host or a local service from one
@@ -1032,6 +1035,84 @@ source over `max_source_bytes` (128 MiB at most) fails as
 - An OpenCode session named by its hashed terminal form is found by scanning
   at most 100,000 stored session ids of up to 4 KiB each (8 MiB in all); past
   those bounds the read fails as `source_limit_exceeded`.
+
+### From an action to its record
+
+`ActionFinding::session_record_link()` names the `tool_call` record of an
+action on a tool request. The scan computes `ordinal()` and `record_key()` with this
+reader's own code, so they are the values `read_session_records` returns for
+that call while the store is unchanged:
+
+```rust
+for action in &scan.action_findings {
+    let Some(link) = action.session_record_link() else { continue };
+    // `records`: read from `scan.source`, with `session_id` set to
+    // `action.session_id()`.
+    let record = records.iter().find(|record| {
+        record.ordinal() == link.ordinal()
+            && record.kind() == SessionRecordKind::ToolCall
+            && link.record_key().is_none_or(|key| key == record.record_key())
+    });
+    // Without a key, a store rewritten since the scan goes unnoticed.
+    let confirmed = record.is_some() && link.record_key().is_some();
+}
+```
+
+Compare the ordinal and, where the link has one, the key, among records of the
+same source and session. Calls that look alike can share a key, an ordinal can
+name another record once a store is rewritten, and `opencode.sqlite` and
+`openclaw.sqlite` number each session on their own. The link does not depend on
+read options: a read whose `content`, `since` or `until` leaves the record out
+has no match, and the link is still set.
+
+`record_key()` is `None` for a call that the scan's limit on redacted text does
+not hold (see below). The ordinal does not depend on that limit, and it is just
+as exact: in the store as the scan read it, the record at that position is the
+call. What is missing is the check. If the store was rewritten between the scan
+and the read, the position can hold another record, even another tool call, and
+nothing shows it. A record there that is not a `tool_call` shows that positions
+have moved; one that is proves nothing. So show the call as the one at that
+position, not as confirmed. If you keep links, read the record right after the
+scan and store its `record_key()` with the ordinal.
+
+`opencode.sqlite` stores a call's execution and result in the request's own
+entry of one message, so an action on one of those stages links to that
+request. Every other source stores a result on its own, and an action on it has
+no link: a call id can be reused, or belong to a call of another tool, so it
+does not prove which request the result answers. Nothing is inferred from call
+ids, times or neighboring records.
+
+The link is `None` for:
+
+- an action on anything but a tool request or such a stage: a result stored on
+  its own, a message, or a command the user ran;
+- a hook journal, and so every hooks evaluation: journals are not transcripts;
+- a session of either SQLite store whose rows do not each hold a distinct
+  non-negative integer `seq`, or whose table declares a collation;
+- an `opencode.sqlite` store with the legacy schema or without its unique
+  index on `(session_id, seq)`, and a message with an entry past the positions
+  an ordinal can number;
+- a call without a name and without arguments, for which the reader has no
+  record;
+- an `opencode.sqlite` session past the 500,000 rows that one scan checks for
+  `seq`, over all the windows it tries.
+
+Every other call gets its ordinal, however many have an action. Only keys have a
+limit, because they take redacted text: one scan of a source computes them for
+calls with up to 64 KiB of arguments in total, which is about 300 short commands
+or a handful of file writes. A call that does not fit what is left has a link
+without a key, and a shorter one after it can still have one. Only calls with an
+action count, each once and in the order of `action_findings`. One stored
+without arguments takes nothing from the limit, so it always has a key.
+
+A quarantined unit is not evaluated, so it has no action to link. Linking never
+changes a scan's outcome, its other output or its resume token, and action
+records v1 and v2 do not carry the link.
+
+The link refers to the store as the scan read it. It is not an identity of the
+call: a row updated in place can get another key, and a later read then finds
+no match. To recognize a repeated action, use `coordinate()` or
+`replay_identity()`.
 
 ## Host wire and durable handoff
 

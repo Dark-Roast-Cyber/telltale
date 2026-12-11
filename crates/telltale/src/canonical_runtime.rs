@@ -16,7 +16,8 @@ use telltale_schema::event::path_hash;
 use telltale_schema::observation::{CorrelationId, CorrelationOrigin, ObservedAt};
 use telltale_sources::acquisition::{
     AcquisitionBatch, AcquisitionError, AcquisitionOptions, AcquisitionProgress, BoundedUnit,
-    QuarantinedUnit, SourceAccounting, SourceRead, acquire_resolved_source, acquire_resumable,
+    QuarantinedUnit, SourceAccounting, SourceRead, TranscriptOrderBudget, acquire_resolved_source,
+    acquire_resumable,
 };
 
 pub struct SourceResult {
@@ -218,8 +219,13 @@ fn process_verified(
 ) -> Result<SourceResult, SourceFailure> {
     let mut read = read;
     let mut previous_window = None;
+    // One allowance for every window this scan tries.
+    let transcript_order = TranscriptOrderBudget::default();
     loop {
-        let options = AcquisitionOptions::new(observed_at.clone());
+        let mut options = AcquisitionOptions::new(observed_at.clone());
+        if detailed.is_some() {
+            options = options.with_transcript_positions(&transcript_order);
+        }
         let batch = match read {
             Some(read) => acquire_resumable(resolved, options, read),
             None => acquire_resolved_source(resolved, options),
@@ -487,6 +493,9 @@ fn finish_batch_with_work(
             .map_err(|_| fail(FailureStage::Activity))?;
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
+    if detailed.is_some() {
+        crate::session_records::link_actions(&batch, &mut projected.action_findings);
+    }
     Ok(SourceResult {
         action_findings: projected.action_findings,
         semantic_provenance: detailed.map_or_else(

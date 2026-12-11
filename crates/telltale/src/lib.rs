@@ -115,7 +115,7 @@ pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, CanonicalActionFinding, ContextOptions,
     DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions, EvaluationCompletion,
-    ReplayIdentity, SemanticProvenance, Severity, VisibilityLimit,
+    ReplayIdentity, SemanticProvenance, SessionRecordLink, Severity, VisibilityLimit,
 };
 mod action_record;
 mod rule_catalog;

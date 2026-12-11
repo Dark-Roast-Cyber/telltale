@@ -30,6 +30,9 @@ use telltale_sources::acquisition::{
 
 use crate::{Pipeline, PipelineError};
 
+mod action_link;
+pub(crate) use action_link::link_actions;
+
 /// Default and largest redacted text bytes per record.
 pub const DEFAULT_SESSION_RECORD_MAX_BYTES: usize = 4_096;
 /// Largest redacted text bytes per record.

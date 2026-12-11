@@ -355,6 +355,38 @@ impl ActionContextEntry {
     }
 }
 
+/// The session record of the tool call an action was evaluated from, as the
+/// core facade's session record reader returns it: compare the ordinal, and
+/// the key where there is one, within the same source and session. It refers
+/// to the store as the scan read it and is no identity of the call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SessionRecordLink {
+    ordinal: u64,
+    record_key: Option<String>,
+}
+impl SessionRecordLink {
+    /// The core facade's seam: it computes both values as its reader does.
+    #[doc(hidden)]
+    pub fn new(ordinal: u64, record_key: Option<String>) -> Self {
+        Self {
+            ordinal,
+            record_key,
+        }
+    }
+    /// The record's position in its session's store order.
+    pub fn ordinal(&self) -> u64 {
+        self.ordinal
+    }
+    /// The record's key, or `None` when the scan's bound on the text it
+    /// redacts for keys did not hold this call. Equal-looking calls share a
+    /// key; the ordinal tells them apart. Without one, nothing shows whether
+    /// the store was rewritten since the scan.
+    pub fn record_key(&self) -> Option<&str> {
+        self.record_key.as_deref()
+    }
+}
+
 /// Immutable, constructor-sanitized detailed output; never an Event3 body.
 ///
 /// This is a Rust value, not a wire format: it deliberately does not implement
@@ -384,6 +416,7 @@ pub struct ActionFinding {
     evidence: Vec<ActionEvidence>,
     context: Vec<ActionContextEntry>,
     session_event_index: Option<usize>,
+    session_record_link: Option<SessionRecordLink>,
     destination_facts: Option<DestinationFacts>,
 }
 impl ActionFinding {
@@ -471,6 +504,20 @@ impl ActionFinding {
     pub(crate) fn with_session_event_index(mut self, index: Option<usize>) -> Self {
         self.session_event_index = index;
         self
+    }
+    /// The session record of the tool request this action was evaluated from,
+    /// or, where the source stores a call's later stages in the request's own
+    /// entry, is a later stage of. `None` for every other action, such as one
+    /// on a result stored on its own or on a message, and when the source has
+    /// no transcript or no provable order; never guessed from call ids or
+    /// times. It changes no other output.
+    pub fn session_record_link(&self) -> Option<&SessionRecordLink> {
+        self.session_record_link.as_ref()
+    }
+    /// The core facade's seam, like [`SessionRecordLink::new`].
+    #[doc(hidden)]
+    pub fn set_session_record_link(&mut self, link: SessionRecordLink) {
+        self.session_record_link = Some(link);
     }
 }
 
@@ -2990,6 +3037,7 @@ pub(crate) fn evaluate(
                 .collect::<Result<Vec<_>, ProcessingError>>()?,
             context,
             session_event_index: None,
+            session_record_link: None,
             destination_facts,
         });
     }
@@ -3068,6 +3116,7 @@ pub(crate) fn process_findings(
             evidence: Vec::new(),
             context,
             session_event_index: None,
+            session_record_link: None,
             destination_facts: None,
         };
         let bytes = encoded_len(&EncodedActionFinding::from(&action))?;

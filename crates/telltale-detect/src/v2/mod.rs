@@ -14,7 +14,8 @@ pub use actions::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, ActionModifierSemantics, CanonicalActionFinding,
     ContextOptions, DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions,
-    NativeProfileNotice, ReplayIdentity, SemanticProvenance, native_profile_notices,
+    NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink,
+    native_profile_notices,
 };
 pub(crate) mod destinations;
 pub mod event3;

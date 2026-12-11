@@ -6,6 +6,8 @@
 //! A message row keeps `id` and `type` in columns and every other field in `data`;
 //! `seq` orders a session and `time_updated` changes on every in-place update.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
@@ -15,7 +17,9 @@ use super::native::{
     OpenCodeSqliteReadOptions, SQLITE_CELL_BYTES, SqliteAdmission, part_read_error,
     source_time_field, sqlite_table_exists, stream_sqlite_rows,
 };
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
+};
 use crate::source_read::{SourceReadError, collect_string_values};
 
 const SESSION_MESSAGE_COLUMNS: &[&str] =
@@ -131,6 +135,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) truncated: bool,
     /// When truncated, the first unselected row's `time_updated`.
     pub(crate) next_time_updated: Option<i64>,
+    /// See [`ordered_sessions`]; empty unless the caller asked for it.
+    pub(crate) ordered_sessions: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -376,6 +382,7 @@ pub(super) fn extract_session_messages(
         records,
         truncated,
         next_time_updated,
+        ordered_sessions: BTreeSet::new(),
     })
 }
 
@@ -920,6 +927,94 @@ pub(crate) enum SessionTranscript {
     Legacy,
     /// A row of the session has no non-negative integer `seq`, or two share one.
     Unordered,
+}
+
+/// The sessions of `records` whose rows each hold a distinct non-negative
+/// integer `seq`, as their transcript read requires. A conflicting row can lie
+/// outside the selection, so the whole session is judged, in the caller's
+/// snapshot. The store's unique index on `(session_id, seq)` proves the values
+/// distinct, and walking a session's part of it shows their types without
+/// reading a row. Without that index, for a session `budget` does not cover to
+/// its end, and on a read error, nothing is proved, and the scan goes on
+/// without it.
+pub(super) fn ordered_sessions(
+    conn: &Connection,
+    records: &[OpenCodeSessionMessageRecord],
+    budget: &TranscriptOrderBudget,
+) -> BTreeSet<String> {
+    let mut ordered = BTreeSet::new();
+    let Ok(Some(index)) = unique_seq_index(conn) else {
+        return ordered;
+    };
+    let Ok(mut rows) = conn.prepare(&format!(
+        "select count(*), ifnull(max(typeof(seq) != 'integer' or seq < 0), 0) from \
+         (select seq from session_message indexed by \"{}\" where session_id = ?1 limit ?2)",
+        index.replace('"', "\"\"")
+    )) else {
+        return ordered;
+    };
+    let sessions = records
+        .iter()
+        .filter_map(|record| record.session_id.as_deref())
+        .collect::<BTreeSet<_>>();
+    for session in sessions {
+        let left = budget.left();
+        // A walk that fails may have looked at every row it was allowed.
+        let (count, conflicting) = rows
+            .query_row(rusqlite::params![session, left], |row| {
+                Ok((row.get::<_, u32>(0)?, row.get::<_, bool>(1)?))
+            })
+            .unwrap_or((left, true));
+        budget.spend(count);
+        if count >= left {
+            break;
+        }
+        if !conflicting {
+            ordered.insert(session.to_owned());
+        }
+    }
+    ordered
+}
+
+/// A unique index over exactly `(session_id, seq)` of every message row, which
+/// compares both by their bytes as the transcript's queries do. With another
+/// collation on either side it would tell apart ids the reader takes as one,
+/// and SQLite would walk all of it to find a session.
+fn unique_seq_index(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    if !compares_bytes(conn, "session_message")? {
+        return Ok(None);
+    }
+    let names = conn
+        .prepare(
+            "select name from pragma_index_list('session_message') \
+             where \"unique\" = 1 and partial = 0",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut keys = conn.prepare(
+        "select ifnull(lower(name), '') || ' ' || upper(coll) from pragma_index_xinfo(?1) \
+         where key = 1 order by seqno",
+    )?;
+    for name in names {
+        let keys = keys
+            .query_map([&name], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if keys == ["session_id BINARY", "seq BINARY"] {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether every column of `table` compares by `BINARY`, the collation of a
+/// column that declares none. No pragma reports a column's collation.
+pub(crate) fn compares_bytes(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select exists(select 1 from sqlite_master where type = 'table' \
+         and lower(name) = ?1 and sql not like '%collate%')",
+        [table],
+        |row| row.get(0),
+    )
 }
 
 /// Sessions scanned to match a terminal session id that is not the stored

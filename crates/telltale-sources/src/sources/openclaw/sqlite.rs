@@ -27,7 +27,7 @@
 //! transcript read ([`read_session_transcript`]) reads one session in `seq`
 //! order, one window per snapshot.
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
@@ -38,6 +38,7 @@ use crate::source_read::SourceReadError;
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
 };
+use crate::sources::opencode::session_message::compares_bytes;
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
 
@@ -81,10 +82,16 @@ pub(crate) struct OpenClawSqliteRead {
     pub(crate) bytes: usize,
     /// Rows that were not read, by coordinates.
     pub(crate) quarantined: Vec<QuarantinedUnit>,
+    /// Each row's stored `seq`, by the store-wide sequence number its entry
+    /// has here. `None` for every row of a session that does not hold distinct
+    /// non-negative integers, as its transcript read requires, or whose id the
+    /// read may not compare by its bytes.
+    pub(crate) stored_seqs: Vec<Option<u64>>,
 }
 
 struct Row {
     session_id: String,
+    seq: Option<u64>,
     event: Option<Value>,
     code: Option<&'static str>,
 }
@@ -100,12 +107,14 @@ pub(crate) fn extract_openclaw_sqlite_records(
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source)?;
+    let by_bytes = compares_bytes(&snapshot, "transcript_events").unwrap_or(false);
     snapshot.commit()?;
 
     let mut read = OpenClawSqliteRead {
         records: Vec::new(),
         bytes: 0,
         quarantined: Vec::new(),
+        stored_seqs: Vec::with_capacity(rows.0.len()),
     };
     let mut sequence = 0u64;
     let mut index = 0;
@@ -115,9 +124,16 @@ pub(crate) fn extract_openclaw_sqlite_records(
             .iter()
             .position(|row| row.session_id != session_id)
             .map_or(rows.0.len(), |offset| index + offset);
+        let session = &rows.0[index..end];
+        // Rows come in `seq` order, so equal ones are neighbors.
+        let ordered = by_bytes
+            && session.iter().all(|row| row.seq.is_some())
+            && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
+        read.stored_seqs
+            .extend(session.iter().map(|row| row.seq.filter(|_| ordered)));
         let mut values = Vec::new();
         let mut first = sequence;
-        for row in &rows.0[index..end] {
+        for row in session {
             match (&row.event, row.code) {
                 (Some(event), None) => values.push(event.clone()),
                 (_, Some(code)) => {
@@ -177,7 +193,7 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
                 CASE WHEN length(CAST(event_json AS BLOB)) <= ?1 THEN event_json END, \
                 event_json IS NOT NULL, \
                 CASE WHEN length(CAST(event_zstd AS BLOB)) <= ?1 THEN CAST(event_zstd AS BLOB) END, \
-                event_zstd IS NOT NULL \
+                event_zstd IS NOT NULL, seq \
          FROM transcript_events ORDER BY session_id, seq",
     )?;
     let mut query = statement.query([record_bytes])?;
@@ -191,6 +207,10 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
         let has_json: bool = row.get(2)?;
         let frame: Option<Vec<u8>> = row.get(3)?;
         let has_zstd: bool = row.get(4)?;
+        let seq = match row.get_ref(5)? {
+            ValueRef::Integer(seq) => u64::try_from(seq).ok(),
+            _ => None,
+        };
         let (event, code) = match (text, has_json, frame, has_zstd) {
             (Some(text), true, _, _) => {
                 admit(&mut bytes, text.len())?;
@@ -223,6 +243,7 @@ fn read_rows(snapshot: &Connection, source: &Source) -> Result<(Vec<Row>, usize)
         }
         rows.push(Row {
             session_id,
+            seq,
             event,
             code,
         });

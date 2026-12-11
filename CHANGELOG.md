@@ -32,6 +32,23 @@
   the form of a reported hash always names the session with that hash: a session
   stored under such text is found by the id reported for it, and no longer in
   place of the other one.
+- Embedding: `ActionFinding::session_record_link()` names the session record of
+  the tool request an action is on
+  ([#409](https://github.com/Dark-Roast-Cyber/telltale/issues/409)). Its
+  `ordinal()` and `record_key()` are the ones `Pipeline::read_session_records`
+  returns for that call, so a host can place an action in a transcript without
+  comparing times. However many calls have an action, each link has the ordinal.
+  Keys have a limit: one scan of a source computes them for calls with up to
+  64 KiB of arguments in total, about 300 short commands. Past that
+  `record_key()` is `None`: the position is exact, but a store rewritten since
+  the scan is then not noticed. An action on an OpenCode call's
+  execution or result links to its request. Every other action has no link, such
+  as one on a result stored on its own or on a message, and so does a source
+  without a provable order, such as a hook journal or a legacy OpenCode store;
+  see
+  [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
+  Existing ordinals, record keys, action records, Event 3 and resume tokens do
+  not change.
 
 ## 0.8.4 — published stable (2026-12-10)
 

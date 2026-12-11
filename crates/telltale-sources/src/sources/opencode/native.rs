@@ -2,9 +2,12 @@
 //! bounded extraction.
 
 use super::session_message::{
-    NativeSchema, OpenCodeSessionMessageExtraction, extract_session_messages, select_native_schema,
+    NativeSchema, OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
+    select_native_schema,
 };
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{
+    AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
+};
 pub(crate) use crate::acquisition::{OpenCodeSqliteReadOptions, SQLITE_PART_LIMIT};
 use crate::source_read::{SourceReadError, collect_string_values};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -258,11 +261,19 @@ pub(crate) enum OpenCodeNativeExtraction {
     SessionMessages(OpenCodeSessionMessageExtraction),
 }
 
+/// With `transcript_order`, the extraction also names the sessions whose
+/// transcript order the snapshot proves within that budget.
 pub(crate) fn extract_opencode_native_source(
     source: &Source,
     options: OpenCodeSqliteReadOptions,
+    transcript_order: Option<&TranscriptOrderBudget>,
 ) -> Result<OpenCodeNativeExtraction, SourceReadError> {
-    extract_opencode_native_source_admitted(source, options, &mut SqliteAdmission::default())
+    extract_opencode_native_source_admitted(
+        source,
+        options,
+        transcript_order,
+        &mut SqliteAdmission::default(),
+    )
 }
 
 /// Legacy-schema extraction for characterization tests of the retained path.
@@ -280,7 +291,7 @@ fn extract_sqlite_native_source_admitted(
     options: OpenCodeSqliteReadOptions,
     admission: &mut SqliteAdmission,
 ) -> Result<OpenCodeSqliteNativeExtraction, SourceReadError> {
-    match extract_opencode_native_source_admitted(source, options, admission)? {
+    match extract_opencode_native_source_admitted(source, options, None, admission)? {
         OpenCodeNativeExtraction::Legacy(extraction) => Ok(extraction),
         OpenCodeNativeExtraction::SessionMessages(_) => {
             panic!("legacy characterization store selected the session_message schema")
@@ -291,6 +302,7 @@ fn extract_sqlite_native_source_admitted(
 fn extract_opencode_native_source_admitted(
     source: &Source,
     options: OpenCodeSqliteReadOptions,
+    transcript_order: Option<&TranscriptOrderBudget>,
     admission: &mut SqliteAdmission,
 ) -> Result<OpenCodeNativeExtraction, SourceReadError> {
     let mut conn = Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -302,9 +314,14 @@ fn extract_opencode_native_source_admitted(
         NativeSchema::Legacy => {
             OpenCodeNativeExtraction::Legacy(extract_legacy_schema(&snapshot, options, admission)?)
         }
-        NativeSchema::SessionMessages => OpenCodeNativeExtraction::SessionMessages(
-            extract_session_messages(&snapshot, options, admission)?,
-        ),
+        NativeSchema::SessionMessages => {
+            let mut extraction = extract_session_messages(&snapshot, options, admission)?;
+            if let Some(budget) = transcript_order {
+                extraction.ordered_sessions =
+                    ordered_sessions(&snapshot, &extraction.records, budget);
+            }
+            OpenCodeNativeExtraction::SessionMessages(extraction)
+        }
     };
     snapshot.commit()?;
     Ok(extraction)
