@@ -1,12 +1,13 @@
-//! The value of a secret declared with a type: `password: str = "x"`.
+//! The values of secrets that the passes of [`super::run_passes`] miss or end too
+//! early: one declared with a type (`password: str = "x"`), which they take for
+//! the value, and one that holds a `//`, which they read as a URL.
 //!
-//! The passes of [`super::run_passes`] take the type for the value, or see no
-//! value. This reads what they leave, and [`super::cover`] puts a marker over what
-//! it finds, once the passes are done with the text. So it can show nothing they
+//! This reads what they leave, and [`super::cover`] puts a marker over what it
+//! finds, once the passes are done with the text. So it can show nothing they
 //! hide, whatever it finds or misses.
 //!
-//! What they leave names its place: after a secret's name and a colon stands
-//! their marker, then the rest of a type and a `=`.
+//! What they leave names the place: their marker, and behind it the rest of the
+//! value, or the rest of a type and a `=`.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -14,12 +15,17 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{
-    REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, TRUNCATED_SUFFIX, URL_RE,
-    decode_assignment_syntax, ends_with_guard_word, line_end,
+    AUTHORIZATION_KEY_WORDS, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
+    TRUNCATED_SUFFIX, URL_RE, authorization_value_end, decode_assignment_syntax,
+    ends_with_guard_word, line_end,
 };
 
 /// The longest rest of a type, with a run of whitespace as one byte.
 const MAX_TYPE_BYTES: usize = 128;
+
+/// The backslashes before a quote in JSON text inside JSON text. The passes decode
+/// no more, and with the limit few quotes can be sought in vain.
+const MAX_QUOTE_ESCAPES: usize = 3;
 
 const QUOTES: [&str; 4] = ["\"\"\"", "'''", "\"", "'"];
 
@@ -54,8 +60,115 @@ static STRING_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("string type regex")
 });
 
+/// A name of an authorization header, whose value runs to the end of its line:
+/// the whole name, as the passes read it, not one that only ends in it (`X-Auth`).
+static AUTHORIZATION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)\A(?:{})\z",
+        AUTHORIZATION_KEY_WORDS.join("|")
+    ))
+    .expect("authorization word regex")
+});
+
 /// The ranges of `text` to cover with a marker, in order and apart.
-pub(super) fn declared_values(text: &str) -> Vec<Range<usize>> {
+pub(super) fn uncovered_values(text: &str) -> Vec<Range<usize>> {
+    let mut spans = declared_values(text);
+    spans.extend(cut_values(text));
+    spans.sort_unstable_by_key(|span| span.start);
+    spans.dedup_by(|next, span| {
+        let joined = next.start <= span.end;
+        if joined {
+            span.end = span.end.max(next.end);
+        }
+        joined
+    });
+    spans
+}
+
+/// The values a marker covers only the start of, with that marker. The passes end
+/// a value at a `//`, which starts a URL without a scheme, and at any quote, also
+/// one the value escapes (`"a\"b"`).
+fn cut_values(text: &str) -> Vec<Range<usize>> {
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    let mut urls = URL_RE.find_iter(text).map(|url| url.range()).peekable();
+    for (at, marker) in text.match_indices(REDACTED_SECRET) {
+        while urls.next_if(|url| url.end <= at).is_some() {}
+        let in_url = urls.peek().is_some_and(|url| url.start < at);
+        if in_url || spans.last().is_some_and(|span| at < span.end) {
+            continue;
+        }
+        let start = at + marker.len();
+        spans.extend(if text[start..].starts_with("//") {
+            Some(slashed_value(text, at, start))
+        } else {
+            escaping_value(text, at, start)
+        });
+    }
+    spans
+}
+
+/// What to cover of a value that goes on with a `//` at `start`, behind its marker
+/// at `marker`: up to where one without it ends, or to a URL with a scheme. A
+/// quote nothing closes is covered too: it would take in the next line once they
+/// are joined.
+fn slashed_value(text: &str, marker: usize, start: usize) -> Range<usize> {
+    let before = &text[..marker];
+    let name = before.trim_end_matches(is_assignment_syntax);
+    // No value ends in whitespace.
+    let trimmed = |end: usize| text[..end].trim_end().len();
+    let value = if ends_with_guard_word(name, &AUTHORIZATION_WORD_RE) {
+        marker..trimmed(authorization_value_end(text, start))
+    } else if let Some(quote) = before.chars().next_back().filter(|quote| is_quote(*quote)) {
+        let own = escapes(&before[..marker - 1]);
+        match quote_outside(text, start, quote, own) {
+            Some(closing) => marker..closing,
+            None => marker - 1 - own..trimmed(line_end(text, start)),
+        }
+    } else {
+        marker..start + unquoted_length(&text[start..])
+    };
+    let url = URL_RE
+        .find_iter(&text[start..value.end])
+        .find(|url| !url.as_str().starts_with("//"));
+    value.start..url.map_or(value.end, |url| start + url.start())
+}
+
+/// What to cover of a value in double quotes that goes on with an escaped one at
+/// `start`, behind its marker at `marker`. PowerShell reads `"a\"` as closed, so a
+/// command behind it is not taken for more of the value. The first quote is
+/// covered too then: it would pair with a later one.
+fn escaping_value(text: &str, marker: usize, start: usize) -> Option<Range<usize>> {
+    let own = escapes(text[..marker].strip_suffix('"')?);
+    let rest = text[start..].trim_start_matches('\\');
+    let escaped = text.len() - rest.len() - start;
+    if escaped <= own || own > MAX_QUOTE_ESCAPES || !rest.starts_with('"') {
+        return None;
+    }
+    let closing = quote_outside(text, start, '"', own)?;
+    Some(match text[start..closing].find([';', '|', '&']) {
+        Some(command) => marker - 1 - own..text[..start + command].trim_end().len(),
+        None => marker..closing,
+    })
+}
+
+/// The first `quote` on the line at `start` with no more than `own` backslashes
+/// before it, and where these start.
+fn quote_outside(text: &str, start: usize, quote: char, own: usize) -> Option<usize> {
+    text[start..]
+        .match_indices([quote, '\r', '\n'])
+        .map(|(at, found)| (start + at, found, escapes(&text[start..start + at])))
+        .find(|(_, found, escapes)| !found.starts_with(quote) || *escapes <= own)
+        .filter(|(_, found, _)| found.starts_with(quote))
+        .map(|(at, _, escapes)| at - escapes)
+}
+
+/// How many backslashes end `text`.
+fn escapes(text: &str) -> usize {
+    text.len() - text.trim_end_matches('\\').len()
+}
+
+/// The values of secrets declared with a type.
+fn declared_values(text: &str) -> Vec<Range<usize>> {
     if !text.contains('=') && !text.contains(REDACTED_SECRET) {
         return Vec::new();
     }
@@ -76,8 +189,13 @@ pub(super) fn declared_values(text: &str) -> Vec<Range<usize>> {
         return Vec::new();
     }
     values.sort_unstable();
-    // A URL has its own rules, and ends a value as it ends an assignment's.
-    let urls: Vec<_> = URL_RE.find_iter(scan).map(|url| url.range()).collect();
+    // A URL has its own rules, and ends a value as it ends an assignment's. One
+    // without a scheme can be any text with a `//`.
+    let urls: Vec<_> = URL_RE
+        .find_iter(scan)
+        .filter(|url| !url.as_str().starts_with("//"))
+        .map(|url| url.range())
+        .collect();
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut read_to = 0;
     for value in values {
@@ -381,4 +499,9 @@ pub(super) fn shows(text: &str, readable: impl Fn(char) -> bool) -> bool {
 
 pub(super) fn is_quote(character: char) -> bool {
     matches!(character, '"' | '\'')
+}
+
+/// What can stand between a secret's name and its value.
+pub(super) fn is_assignment_syntax(character: char) -> bool {
+    character.is_whitespace() || is_quote(character) || matches!(character, '=' | ':' | '\\')
 }

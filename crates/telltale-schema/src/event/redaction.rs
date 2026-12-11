@@ -15,7 +15,7 @@ mod cover;
 mod declared_values;
 mod shown_words;
 use cover::{End, carried, cover, joined, opened_values};
-use declared_values::{declared_values, quoted_value_end};
+use declared_values::{quoted_value_end, uncovered_values};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -404,7 +404,7 @@ impl PrivacySanitizer {
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
-        let mut spans = declared_values(&lines);
+        let mut spans = uncovered_values(&lines);
         if context != SanitizationContext::CommandResult {
             spans = joined(&lines, spans);
         }
@@ -1987,7 +1987,7 @@ impl PrivacySanitizer {
         // region, since the excerpt may not hold what tells them.
         let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
         let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
-        let mut spans = declared_values(&lines);
+        let mut spans = uncovered_values(&lines);
         spans.extend(opened_values(
             region,
             breaks.map(|at| at - start),

@@ -216,12 +216,13 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// holds a `Basic` or `Bearer` value directly after an escape (`\u0020`,
 /// `\x22`), which is now masked. Five hold a secret's name, a colon and a
 /// second value behind the first (`token:Rw = x`), which is read as one declared
-/// with a type and masked too.
+/// with a type and masked too. In two a secret's value is a URL without a scheme,
+/// which is masked with it.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "8e14993a9c63fc0a2caf2f0ebae7d59511160c1a0a435cbfca8ba3b65b56b308"
+        "e60804f7e73525071e030c3c9bef05a9e26b6394e9a91b624988a43b69b96903"
     );
 }
 

@@ -36,28 +36,50 @@
   Visual Basic before a quoted value counts. After another type the value stays
   readable: two words (`unsigned char`, `keyof T`), one that ends in
   parentheses (`Foo(str)`) or a return type (`() -> str`), and one in braces
-  (`{ a: string }`). The value ends where it does without a type, so the start of
-  an expression in its place is masked too (`os.getenv(`), and a quote that it
-  never closes masks the rest of its line: evidence can show less of such a
+  (`{ a: string }`). The value ends where it does without a type, so the start
+  of an expression in its place is masked too (`os.getenv(`), and a quote that
+  it never closes masks the rest of its line: evidence can show less of such a
   command than before. After a colon without a type, a quoted value directly
   behind what redaction masks is masked too: `password: b"…"`,
-  `password: SecretStr("…")`, `password: ["…"]`, the first quoted argument of
-  a call (`Key: fmt.Sprintf("…", x)`), and the first key of an object
+  `password: SecretStr("…")`, `password: ["…"]`, the first quoted argument of a
+  call (`Key: fmt.Sprintf("…", x)`), and the first key of an object
   (`password: {"a": "…"}`), whose value stays readable. Not yet recognized are a
   value behind a prefix or inside a call after a type (`password: str = b"…"`)
   or after `=` alone (`password = SecretStr("…")`), one in a list or an object
   after a type, an SQL `DEFAULT '…'`, what follows an escaped quote inside a
-  value (`"a\"b"`), the words after the first in backticks, and in JSON text a
-  tab or line break written as an escape (`\t`, `\n`) before the colon or right
-  before the `=`; and without a type, a value after `:=` (`password := "…"`) or
-  in triple quotes (`password = """…"""`). Rule matches, scores and evidence
-  hashes are unchanged. Records already written are not rewritten and keep
-  validating as before, also those that show such a value: search stored output
-  for declarations with a type, rotate a credential that one held, and restrict
-  or delete the copy. The `record_key` of an affected session record changes,
-  so a saved cursor on one fails once as `session_record_cursor_changed`: read
-  that session again from the beginning. The first scan after the upgrade can
-  emit an affected detection once more, with the value masked.
+  value in single quotes (`'it\'s'`), the words after the first in backticks,
+  and in JSON text a tab or line break written as an escape (`\t`, `\n`) before
+  the colon or right before the `=`; and without a type, a value after `:=`
+  (`password := "…"`) or in triple quotes (`password = """…"""`). Rule matches,
+  scores and evidence hashes are unchanged. Records already written are not
+  rewritten and keep validating as before, also those that show such a value:
+  search stored output for declarations with a type, rotate a credential that
+  one held, and restrict or delete the copy. The `record_key` of an affected
+  session record changes, so a saved cursor on one fails once as
+  `session_record_cursor_changed`: read that session again from the beginning.
+  The first scan after the upgrade can emit an affected detection once more,
+  with the value masked.
+- Security: a secret that holds `//` is now redacted to its end. Redaction read
+  the `//` as the start of a URL, so `Authorization: Bearer ab//cd…` or
+  `--token ab//cd…` showed everything from the `//` on. Base64 text can hold
+  one by chance. It was readable in every output that shows redacted text:
+  Event 3.0 evidence, action and hooks records, and session-record text. The
+  same is true of a value in double quotes that holds an escaped quote
+  (`--password "a\"b"`), which showed what follows it. The step that runs last
+  now also masks what stands directly behind a marker, up to where the value
+  ends without the `//` or the quote, so after `Authorization` or `--auth` the
+  rest of the line up to a `;` is masked too, as for any other such secret. A
+  URL with a scheme in a secret's place stays readable as before; one without
+  (`password=//host/path`) cannot be told from a secret and is masked. Where a
+  command separator follows the escaped quote, the value ends before it. Still
+  readable: what follows a blank after the `//`, when the value's quotes are
+  themselves escaped (`\"ab//cd ef\"`), and the later lines of a YAML block
+  (`secret: |`) after one with a `//`. Rule matches, scores and evidence hashes
+  are unchanged. Records already written are not rewritten and keep validating
+  as before, also those that show such a value: search stored output for a `//`
+  or an escaped quote in a secret, rotate the credential, and restrict or
+  delete the copy. The `record_key` of an affected session record changes, with
+  the same effects as for the declarations above.
 - Security: action and hooks records no longer show the first word of a secret
   after a quote that the command never closes, as in
   `export API_TOKEN="…; curl …`. Telltale reads such a command in two parts, and

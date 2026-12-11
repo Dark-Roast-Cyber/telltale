@@ -45,7 +45,9 @@
 
 use std::ops::Range;
 
-use super::declared_values::{covered, declared_values, is_quote, shows, word_end};
+use super::declared_values::{
+    covered, is_assignment_syntax, is_quote, shows, uncovered_values, word_end,
+};
 use super::shown_words::ShownWords;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
@@ -78,7 +80,7 @@ pub(super) fn cover(
         End::ReadAgain(end) => (end, true),
     };
     let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
-    if spans.is_empty() && declared_values(&end.text).is_empty() && hidden(&end.text).is_empty() {
+    if spans.is_empty() && uncovered_values(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }
     let settle = |mut spans: Vec<Range<usize>>| {
@@ -98,7 +100,7 @@ pub(super) fn cover(
             // Once joined, lines no longer tell where a value ends. So what they
             // told is covered first.
             if spans.is_empty() {
-                spans = declared_values(&found.text);
+                spans = uncovered_values(&found.text);
             }
             let mut marker = REDACTED_SECRET;
             if let Some(shown) = shown.filter(|_| spans.is_empty()) {
@@ -323,9 +325,4 @@ pub(super) fn secret_breaks(text: &str, breaks: impl Iterator<Item = usize>) -> 
         }
     }
     opened
-}
-
-/// What can stand between a secret's name and its value.
-fn is_assignment_syntax(character: char) -> bool {
-    character.is_whitespace() || is_quote(character) || matches!(character, '=' | ':' | '\\')
 }
