@@ -24,6 +24,11 @@ fn reader_holds_its_offsets_on_any_text() {
         for pipe in &shell.pipes {
             assert!(*pipe <= shell.command.len(), "{text:?}");
         }
+        // The last one can stand where the command's end was trimmed.
+        for at in &shell.added_breaks {
+            let rest = shell.command.get(*at..).expect("a boundary");
+            assert!(rest.is_empty() || rest.starts_with('\n'), "{text:?}");
+        }
     }
     fn extend(text: &mut String, left: usize) {
         check(text);

@@ -170,6 +170,9 @@ pub(super) struct ShellText {
     pub(super) inner_commands: Vec<Range<usize>>,
     /// Offsets of the pipes between stages.
     pub(super) pipes: Vec<usize>,
+    /// Offsets in both texts of the line breaks the reader put inside a line of
+    /// the command, where it could no longer tell quote from text.
+    pub(super) added_breaks: Vec<usize>,
     /// Bodies written to a file.
     pub(super) authored: String,
     /// Bytes visited, for the caller's work budget.
@@ -202,6 +205,8 @@ impl ShellText {
         );
         self.pipes
             .extend(inner.pipes.into_iter().map(|pipe| pipe + base));
+        self.added_breaks
+            .extend(inner.added_breaks.into_iter().map(|at| at + base));
         self.authored.push_str(&inner.authored);
         self.work += inner.work;
     }
@@ -681,6 +686,7 @@ impl Reader<'_> {
         self.out.stages.retain(|stage| stage.end <= copied);
         self.out.inner_commands.retain(|stage| stage.end <= copied);
         self.out.pipes.retain(|pipe| *pipe < copied);
+        self.out.added_breaks.retain(|at| *at < copied);
         self.frames.clear();
         self.pending.clear();
         self.words.clear();
@@ -689,6 +695,7 @@ impl Reader<'_> {
         let end = self.out.code.len();
         self.out.stages.push(self.stage_start.min(end)..end);
         if !self.out.command.is_empty() && !self.out.command.ends_with('\n') {
+            self.out.added_breaks.push(end);
             self.out.command.push('\n');
             self.out.code.push('\n');
         }

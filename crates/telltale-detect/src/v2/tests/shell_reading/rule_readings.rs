@@ -135,6 +135,93 @@ fn the_unquoted_reading_stays_out_of_evidence() {
     assert_eq!(found.redacted_value().matches("rm").count(), 1);
 }
 
+/// The reader splits a command after a quote nothing closes. Redaction ends a
+/// value at a line break, so evidence masks the first word behind it too, with
+/// every match where it was. What redaction hides there it still hides, and no
+/// more of the command.
+#[test]
+fn a_quote_nothing_closes_shows_no_secret_in_evidence() {
+    const RULE: &str = "destructive.filesystem_wipe";
+    const VALUE: &str = "FAKEhunter2value";
+    let reader = Reader::new();
+    for (command, shown) in [
+        ("tool --password \"{V}; ", "tool --password {S}; "),
+        ("export API_TOKEN='{V} && ", "export API_TOKEN={S} && "),
+        ("tool --password \"  {V}; ", "tool --password {S}; "),
+        (
+            "bash -c \"tool --password '{V}; ",
+            "bash -c \"tool --password {S}; ",
+        ),
+        ("tool --auth \"{V}; ", "tool --auth {S}; "),
+        (
+            "echo \"don't\"; tool --token=\"{V} two; ",
+            "echo \"don't\"; tool --token={S} two; ",
+        ),
+        // An escape behind it changes how the text before it is redacted.
+        ("tool --token=\"{V}\\\" two; ", "tool --token={S} two; "),
+        // Behind a type.
+        ("echo token: str = \"{V}; ", "echo token: {S} = {S}; "),
+        (
+            "echo var token string = '{V} two; ",
+            "echo var token string = {S} two; ",
+        ),
+        // A secret of more words than one. Where redaction leaves nothing to read,
+        // the text stays as it is.
+        ("tool --auth \"Bearer {V}; ", "tool --auth {S} {S}; "),
+        (
+            "tool --auth \"Basic RkFLRWh1bnRlcjJ2YWx1ZTE=; ",
+            "tool --auth {S} {S}; ",
+        ),
+        (
+            "tool --password \"--token {V}; ",
+            "tool --password {S} {S}; ",
+        ),
+        (
+            "tool --password \"Authorization: Bearer {V}; ",
+            "tool --password {S} {S}; ",
+        ),
+        (
+            "tool --password \"token = {V} x; ",
+            "tool --password {S} = {S} x; ",
+        ),
+        (
+            "tool --auth \"/home/al/my notes/{V}.txt; ",
+            "tool --auth {S} [sensitive-path]; ",
+        ),
+        (
+            "export TOKEN=\"-----BEGIN PRIVATE KEY-----\n{V}\n{V}\n-----END PRIVATE KEY-----; ",
+            "export TOKEN={S}; ",
+        ),
+        // Redaction takes the `;` with a package manager's command.
+        (
+            "auth='npm install {V}; ",
+            "auth={S} [package-manager-command] ",
+        ),
+        ("tool --password \"{V} = x; ", "tool --password {S} = x; "),
+        // No secret's value.
+        ("echo \"{V}; ", "echo \" {V}; "),
+        ("author=\"{V}; ", "author=\" {V}; "),
+        (
+            "tool --password \"{V}\"; echo \"{V}; ",
+            "tool --password \"{S}\"; echo \" {V}; ",
+        ),
+    ] {
+        let command = format!("{}rm -rf /", command.replace("{V}", VALUE));
+        let shown = shown
+            .replace("{V}", VALUE)
+            .replace("{S}", "[redacted-secret]");
+        let findings = reader.findings(serde_json::json!({"command": command}));
+        let found = findings
+            .iter()
+            .flat_map(|finding| finding.evidence())
+            .find(|evidence| evidence.rule_id() == RULE)
+            .unwrap_or_else(|| panic!("{command:?}"));
+        assert_eq!(found.redacted_value(), format!("{shown}rm -rf /"));
+        let highlight = found.highlight().expect("a position");
+        assert_eq!(&found.redacted_value()[highlight], "rm -rf /", "{command}");
+    }
+}
+
 /// A rule finds a command once, however many readings of the text hold it.
 #[test]
 fn two_readings_of_a_stage_give_one_hit() {

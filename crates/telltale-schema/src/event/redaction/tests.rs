@@ -110,6 +110,14 @@ const SPAN_CASES: &[SpanCase] = &[
         hidden: true,
     },
     SpanCase {
+        template: "password: str =\n{M}\n",
+        hidden: true,
+    },
+    SpanCase {
+        template: "var password string\n= \"{M}\"\n",
+        hidden: true,
+    },
+    SpanCase {
         template: "api_key:\n\n{M}\n",
         hidden: true,
     },
@@ -313,6 +321,7 @@ fn multiline_reads_url_text_before_private_key_blocks() {
 
 mod assignment_scan;
 mod assignments;
+mod cover;
 mod device_namespace_paths;
 mod drive_and_spaced_paths;
 mod encoded_urls;
@@ -325,6 +334,7 @@ mod multiline;
 mod multiline_full;
 mod secrets;
 mod truncation;
+mod typed_declarations;
 mod unc_paths;
 mod urls;
 mod work_budget;

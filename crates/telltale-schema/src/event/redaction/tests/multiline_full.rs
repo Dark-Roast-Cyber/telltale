@@ -25,6 +25,11 @@ const INTRALINE_CASES: &[&str] = &[
     "y y y y y npm install {M} after words",
     "y y y y y Basic {M} after words",
     "y y y y y --password {M} after words",
+    "y y y y y password: Optional[str] = \"{M} {N} more words\" after words",
+    "y y y y y api_key: str = {M} after words",
+    "y y y y y var password string = \"{M} {N} more words\" after words",
+    "y y y y y password?: string = \"{M} {N} more words\" after words",
+    "y y y y y password: str = \"\"\"a \"b\" {M} {N} more words\"\"\" after words",
     "y y y y y secret: | {M} {N} after words",
 ];
 

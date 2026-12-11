@@ -701,8 +701,11 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   credential token, the first match inside that occurrence, never an earlier
   one the predicate rejected; or, for a download link, the stage that runs the
   artifact or the piped pipeline. `elided_before()` and
-  `elided_after()` say whether field text was cut on each side. Evidence
-  without a single span (a whole-field predicate) starts at the field start.
+  `elided_after()` say whether field text was cut on each side. The last step
+  of redaction can make an excerpt longer than 512 bytes with its markers; it
+  is then cut again, so either can be true of a field that fits without them.
+  Evidence without a single span (a whole-field predicate) starts at the field
+  start.
 - A hit past the sanitizer's 4 KiB input bound is still shown: the excerpt is
   cut from the redaction of a region around the hit. Both cuts of that region
   drop the fragment that holds them, as the input bound does, including a
@@ -718,6 +721,11 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   never shown: a label that would mask them (`--password`, `key =`, `Bearer`,
   the start of a path with spaces) may lie before the cut. Evidence can therefore be empty, with
   `elided_before` set.
+- Where a command opens a quote before a secret's value and never closes it, the
+  evidence masks the quote and the first word after it, and shows the rest of the
+  command as redaction leaves it: readable, unless the evidence was cut, where the
+  open quote hides the rest of its line. A hit that starts or ends inside what is masked
+  has no `highlight()`.
 - `highlight()` is the UTF-8 byte range of the hit in `redacted_value()`, set
   only when the position is exact: redacting the text before, at and after the
   hit separately gives the same text. It is `None` when redaction joins the hit
@@ -1172,8 +1180,11 @@ Event 3 object                                -- session events, unchanged
   `ActionRecordV1::from_json` for the corresponding version (in
   `telltale-schema`, no SQLite), as it validates Event 3 with `Event3Record`.
   It rejects oversized input, another record version, unknown fields, values
-  outside the schema, inconsistent values, and text that redaction would
-  still change, with closed error codes that contain no input text. A
+  outside the schema, inconsistent values, and text that redaction's passes
+  would still change, with closed error codes that contain no input text. The
+  check leaves out redaction's last step, which only adds markers to text the
+  passes are done with: a record written with it is accepted, and one written
+  before is judged as it was. A
   consumer whose redactor differs from its producer's may reject valid output:
   a newer consumer when redaction grew stricter, an older consumer when it
   kept more text, so move producer and consumer pins together. Do not turn an unknown

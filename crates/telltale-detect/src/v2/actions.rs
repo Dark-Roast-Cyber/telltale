@@ -256,12 +256,20 @@ impl ActionEvidence {
     fn new(
         field: &str,
         rule_id: &str,
-        text: &str,
+        view: &ActionView,
         hit: Option<Range<usize>>,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
-        let excerpt =
-            PrivacySanitizer::try_sanitize_excerpt(text, hit, &mut |bytes| budget.charge(bytes))?;
+        let breaks: &[usize] = match field {
+            "command" => &view.added_breaks,
+            _ => &[],
+        };
+        let excerpt = PrivacySanitizer::try_sanitize_split_excerpt(
+            view.text(field),
+            breaks,
+            hit,
+            &mut |bytes| budget.charge(bytes),
+        )?;
         Ok(Self {
             field: field.to_owned(),
             rule_id: rule_id.to_owned(),
@@ -692,6 +700,8 @@ struct ActionView {
     /// here-document bodies out of it, for the upload destination facts:
     /// every URL in the recorded field counts there. Empty otherwise.
     recorded_command: String,
+    /// Where the shell reader put line breaks into the `command` field.
+    added_breaks: Vec<usize>,
     reads_paths: bool,
     /// What the call does, for the `tool_kind` target. It is no field: replay
     /// identities, bounds and evidence of other targets never see it.
@@ -1032,6 +1042,7 @@ fn read_view(
             }
             let command = shell.command;
             budget.charge(command.len())?;
+            out.added_breaks = shell.added_breaks;
             // The reader's stages are one shell's. A plain split of its code finds
             // where others differ, and holds no comment or body the reader took out.
             // Comments are blank in the code, so this trims one off a stage's end.
@@ -2562,13 +2573,7 @@ pub(crate) fn evaluate(
             };
             ids.insert(rule.id.clone());
             categories.insert(rule.category.clone());
-            evidence.push(ActionEvidence::new(
-                field,
-                &rule.id,
-                view.text(field),
-                hit,
-                budget,
-            )?);
+            evidence.push(ActionEvidence::new(field, &rule.id, view, hit, budget)?);
             if rule.score > 0 {
                 contributions.push(
                     RiskContribution::new(
@@ -2774,7 +2779,7 @@ pub(crate) fn evaluate(
                     evidence.push(ActionEvidence::new(
                         "command",
                         &modifier.id,
-                        view.text("command"),
+                        view,
                         link,
                         budget,
                     )?);

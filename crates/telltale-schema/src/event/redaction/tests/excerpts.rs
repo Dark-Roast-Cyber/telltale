@@ -170,6 +170,21 @@ fn excerpt_never_shows_a_line_value_whose_label_precedes_a_leading_cut() {
             format!("password=\\\\u0022{value}\\\\u0022 done"),
         ),
         ("escaped quote", format!("--token \\\"{value}\\\" done")),
+        ("typed", format!("password: str = \"{value}\" done")),
+        ("string type", format!("password string = \"{value}\" done")),
+        ("optional", format!("password?: string = \"{value}\" done")),
+        (
+            "triple quote",
+            format!("password: str = \"\"\"a \"b\" {value}\"\"\" done"),
+        ),
+        (
+            "typed, behind an odd quote",
+            format!("echo \\\" password: str = \"{value}\" done"),
+        ),
+        (
+            "flag before a string type",
+            format!("x--auth text=\"a\" {value}\nend"),
+        ),
         (
             "quoted key",
             format!("{{\"Authorization\": \"Basic x\", {value}}}\nend"),

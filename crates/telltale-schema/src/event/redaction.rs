@@ -11,6 +11,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
+mod cover;
+mod declared_values;
+use cover::{End, carried, cover, joined, opened_values};
+use declared_values::{declared_values, quoted_value_end};
+
 const MAX_INPUT_BYTES: usize = 4096;
 const MAX_REDACTED_EVIDENCE_BYTES: usize = 512;
 const MAX_DIAGNOSTIC_BYTES: usize = 200;
@@ -346,6 +351,19 @@ impl PrivacySanitizer {
         .expect("infallible privacy charge")
     }
 
+    /// Whether redaction's passes leave `text` as it is: [`Self::sanitize`]
+    /// without its last step, which masks what the passes leave readable of a
+    /// secret's value. Readers of stored action and hooks records check their
+    /// text with this. The last step only adds markers to text the passes are
+    /// done with, so text written with it passes too, and text written before
+    /// it is judged as then, also a declaration with a type
+    /// (`token: [redacted-secret] = 0`), whether or not it shows a value.
+    pub(crate) fn passes_leave_unchanged(context: SanitizationContext, text: &str) -> bool {
+        let cut =
+            |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
+        redact_again(context, text, cut) == text
+    }
+
     /// Budget-aware evidence sanitization. Composite scanners reserve conservative
     /// byte visits before entering their bounded decode/assignment passes; simple
     /// replacement passes charge their current input independently.
@@ -383,6 +401,25 @@ impl PrivacySanitizer {
         charge: &mut impl FnMut(usize) -> Result<(), E>,
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
+        let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
+        let mut spans = declared_values(&lines);
+        if context != SanitizationContext::CommandResult {
+            spans = joined(&lines, spans);
+        }
+        let spans = carried(&normalized, &kept, spans);
+        let read = |text: &str, _| (redact_again(context, text, &cut), false);
+        let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
+        Ok(cover(end, spans, read, |_| ()).text)
+    }
+
+    /// What the passes leave of `text`: before its lines are joined, then joined,
+    /// and at the end, cut by `cut`.
+    fn redact_cut<E>(
+        context: SanitizationContext,
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        cut: impl Fn(&str) -> String,
+    ) -> Result<(String, String, String), E> {
         charge(text.len().min(MAX_INPUT_BYTES))?;
         let bounded = bounded_input(text);
         charge(bounded.text.len())?;
@@ -413,8 +450,18 @@ impl PrivacySanitizer {
             }
             kept = next;
         }
-        Ok(kept)
+        Ok((redacted, normalized, kept))
     }
+}
+
+/// What the passes leave of `text` at the end, without a charge.
+fn redact_again(context: SanitizationContext, text: &str, cut: impl Fn(&str) -> String) -> String {
+    let Ok((_, _, kept)) = PrivacySanitizer::redact_cut(context, text, &mut uncharged, cut);
+    kept
+}
+
+fn uncharged(_: usize) -> Result<(), std::convert::Infallible> {
+    Ok(())
 }
 
 /// The words of `text` up to the limit, joined by single spaces. A command
@@ -831,6 +878,24 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
+/// [`cover`] for session text. `read` gets it without the suffix of a cut.
+fn cover_multiline(
+    text: String,
+    truncated: bool,
+    read: impl Fn(&str, bool) -> (String, bool),
+) -> (String, bool) {
+    let end = EvidenceExcerpt {
+        elided_after: truncated,
+        ..EvidenceExcerpt::whole(text)
+    };
+    let read = |text: &str, truncated: bool| {
+        let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
+        read(kept.map_or(text, str::trim_end), truncated)
+    };
+    let covered = cover(End::Final(end), Vec::new(), read, |_| ());
+    (covered.text, covered.elided_after)
+}
+
 /// [`redact_multiline_bounded`] without an output bound: the whole text, up
 /// to the input bound, redacted in chunks and never cut to a size. Line
 /// breaks are kept and other whitespace runs in a line collapse to one space.
@@ -885,6 +950,23 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
+    let passes = |text: &str| redact_multiline_full_uncovered(text, chunk_limit, input_limit);
+    let (body, truncated) = passes(text);
+    cover_multiline(body, truncated, |text, truncated| {
+        let (mut body, cut) = passes(text);
+        if truncated && !cut {
+            mark_truncated(&mut body);
+        }
+        (body, truncated || cut)
+    })
+}
+
+/// What the passes leave of a text.
+fn redact_multiline_full_uncovered(
+    text: &str,
+    chunk_limit: usize,
+    input_limit: usize,
+) -> (String, bool) {
     let (normalized, over) = normalize_newlines_bounded(text, input_limit);
     let bounded = if over {
         fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
@@ -898,14 +980,17 @@ fn redact_multiline_full_with_limits(
         (chunked.body, over || chunked.truncated)
     };
     if truncated {
-        let kept = body.trim_end().len();
-        body.truncate(kept);
-        if !body.is_empty() {
-            body.push(' ');
-        }
-        body.push_str(TRUNCATED_SUFFIX);
+        mark_truncated(&mut body);
     }
     (body, truncated)
+}
+
+fn mark_truncated(body: &mut String) {
+    body.truncate(body.trim_end().len());
+    if !body.is_empty() {
+        body.push(' ');
+    }
+    body.push_str(TRUNCATED_SUFFIX);
 }
 
 /// Redacted chunks of `bounded` joined at verified cuts.
@@ -1022,6 +1107,21 @@ fn first_unequal_cut(source: &str, body: &str, pieces: &[Piece]) -> Option<usize
 }
 
 fn redact_multiline_with_limits(
+    text: &str,
+    max_output_bytes: usize,
+    chunk_limit: usize,
+    input_limit: usize,
+) -> (String, bool) {
+    let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
+    let (text, truncated) =
+        redact_multiline_uncovered(text, max_output_bytes, chunk_limit, input_limit);
+    cover_multiline(text, truncated, |text, truncated| {
+        redact_then_fit(text.to_owned(), truncated, maximum)
+    })
+}
+
+/// What the passes leave of a text.
+fn redact_multiline_uncovered(
     text: &str,
     max_output_bytes: usize,
     chunk_limit: usize,
@@ -1771,6 +1871,19 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
+        Self::try_sanitize_split_excerpt(text, &[], hit, charge)
+    }
+
+    /// [`Self::try_sanitize_excerpt`] for a command a shell reader has put line
+    /// breaks into, at `breaks`. Where one stands behind a quote that opens a
+    /// secret's value, the first word after it is masked too.
+    #[doc(hidden)]
+    pub fn try_sanitize_split_excerpt<E>(
+        text: &str,
+        breaks: &[usize],
+        hit: Option<Range<usize>>,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<EvidenceExcerpt, E> {
         let hit = hit.filter(|hit| {
             hit.start < hit.end
                 && hit.end <= text.len()
@@ -1778,6 +1891,7 @@ impl PrivacySanitizer {
                 && text.is_char_boundary(hit.end)
         });
         let (mut start, mut end) = (0, text.len());
+        let mut open_to = 0;
         if text.len() > MAX_INPUT_BYTES {
             let anchor = hit.as_ref().map_or(0, |hit| hit.start);
             start = floor_char_boundary(text, anchor.saturating_sub(EXCERPT_REGION_BEFORE_BYTES));
@@ -1785,7 +1899,7 @@ impl PrivacySanitizer {
             if start > 0 {
                 start = neutralize_leading_cut(text, start, end, charge)?;
                 start = skip_open_private_key_block(text, start, end, charge)?;
-                start = skip_open_line_value(text, start, end, charge)?;
+                (start, open_to) = skip_open_line_value(text, start, end, charge)?;
             }
             if end < text.len() {
                 end = neutralize_trailing_cut(text, start, end, charge)?;
@@ -1793,7 +1907,8 @@ impl PrivacySanitizer {
         }
         let region = &text[start..end];
         charge(region.len())?;
-        let redacted = redact_region(region, charge)?;
+        let lines = redact_region_lines(region, charge)?;
+        let redacted = join_words(&lines);
 
         // The hit in the region's redaction: exact, or an anchor for placement.
         let (highlight, anchor) = match &hit {
@@ -1843,22 +1958,84 @@ impl PrivacySanitizer {
         // drop the now unreliable position. Uncut, the excerpt is exactly
         // `try_sanitize` output, which is already a fixed point.
         let cut = start > 0 || end < text.len() || floor > 0 || window != (0..whole.len());
+        // As a reader of records checks it.
+        let fit =
+            |text: &str| truncate_utf8_bytes(text, MAX_REDACTED_EVIDENCE_BYTES, TRUNCATED_SUFFIX);
         if cut {
-            let again = Self::try_sanitize(SanitizationContext::Evidence, &excerpt, charge)?;
+            let (_, _, again) =
+                Self::redact_cut(SanitizationContext::Evidence, &excerpt, charge, fit)?;
             if again != excerpt {
                 excerpt = again;
                 highlight = None;
             }
         }
         charge(text.len())?;
-        Ok(EvidenceExcerpt {
+        let found = EvidenceExcerpt {
             text: excerpt,
             highlight,
             elided_before: floor + window.start > 0
                 || text[..start].chars().any(|c| !c.is_whitespace()),
             elided_after: window.end < whole.len()
                 || text[end..].chars().any(|c| !c.is_whitespace()),
-        })
+        };
+
+        // Only now is anything covered. The values are found in the lines of the
+        // region, since the excerpt may not hold what tells them.
+        let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
+        let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
+        let mut spans = declared_values(&lines);
+        spans.extend(opened_values(
+            region,
+            breaks.map(|at| at - start),
+            &lines,
+            free,
+        ));
+        let mut spans = joined(&lines, spans);
+        if open_to > start {
+            let Ok(shown) = shown_from(region, open_to.min(end) - start, &redacted, &mut uncharged);
+            spans.push(0..shown);
+        }
+        let (from, to) = (floor + window.start, floor + window.end);
+        let spans = spans
+            .into_iter()
+            .map(|span| span.start.clamp(from, to) - from..span.end.clamp(from, to) - from)
+            .filter(|span| !span.is_empty())
+            .collect();
+        let spans = carried(&whole[window], &found.text, spans);
+        let read = |text: &str, _| {
+            let again = redact_again(SanitizationContext::Evidence, text, fit);
+            (again, false)
+        };
+        Ok(cover(End::Final(found), spans, read, EvidenceExcerpt::fit))
+    }
+}
+
+impl EvidenceExcerpt {
+    fn whole(text: String) -> Self {
+        Self {
+            text,
+            highlight: None,
+            elided_before: false,
+            elided_after: false,
+        }
+    }
+
+    /// Cut whole tokens off where the text is larger than evidence may be.
+    fn fit(&mut self) {
+        let tokens = token_spans(&self.text);
+        if self.text.len() <= MAX_REDACTED_EVIDENCE_BYTES && tokens.len() <= MAX_EVIDENCE_TOKENS {
+            return;
+        }
+        let (anchor, before, after) = match self.highlight.take() {
+            Some(hit) => (hit, EXCERPT_BEFORE_BYTES, EXCERPT_AFTER_BYTES),
+            None => (0..0, 0, MAX_REDACTED_EVIDENCE_BYTES),
+        };
+        let exact = (!anchor.is_empty()).then(|| anchor.clone());
+        let (window, highlight) = excerpt_window(&self.text, &tokens, anchor, exact, before, after);
+        self.highlight = highlight.map(|hit| hit.start - window.start..hit.end - window.start);
+        self.elided_before |= window.start > 0;
+        self.elided_after |= window.end < self.text.len();
+        self.text = self.text[window].to_owned();
     }
 }
 
@@ -1933,14 +2110,17 @@ fn skip_open_private_key_block<E>(
 /// before the cut are scanned; a longer line whose unscanned start holds a
 /// backslash or an authorization word is dropped to its end. Plain values end
 /// at the fragment the cut drops. YAML block values are not covered.
+///
+/// Also returned is the end of the last quoted value that a label with a type
+/// opened before the cut, which nothing here moves the cut past.
 fn skip_open_line_value<E>(
     text: &str,
     start: usize,
     end: usize,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
-) -> Result<usize, E> {
+) -> Result<(usize, usize), E> {
     if start >= end {
-        return Ok(start);
+        return Ok((start, 0));
     }
     charge(start)?;
     let line_start = text[..start].rfind(['\r', '\n']).map_or(0, |at| at + 1);
@@ -1953,7 +2133,7 @@ fn skip_open_line_value<E>(
             .map_or(start, |at| from + at);
         if UNSCANNED_LINE_VALUE_RE.is_match(&text[line_start..window_start]) {
             let skipped = line_end(text, start).min(end);
-            return neutralize_leading_cut(text, skipped, end, charge);
+            return Ok((neutralize_leading_cut(text, skipped, end, charge)?, 0));
         }
     }
     let window = &text[window_start..end];
@@ -1974,6 +2154,7 @@ fn skip_open_line_value<E>(
     let bytes = scan.as_bytes();
     let key_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-');
     let mut shown = start;
+    let mut open_to = 0;
     // The first `\r`, `\n` or `;` at or after an authorization value's start.
     let mut stop: Option<usize> = None;
     let mut cursor = 0;
@@ -1997,6 +2178,9 @@ fn skip_open_line_value<E>(
             .to_ascii_lowercase();
         if !SECRET_KEY_WORDS.iter().any(|word| compact.contains(word)) {
             continue;
+        }
+        if let Some(value_end) = quoted_value_end(scan, cursor) {
+            open_to = open_to.max(source(value_end));
         }
         let mut value_start = cursor;
         skip_assignment_whitespace(scan, &mut value_start);
@@ -2046,10 +2230,10 @@ fn skip_open_line_value<E>(
             shown = shown.max(source(value_end));
         }
     }
-    if shown == start {
-        return Ok(start);
+    if shown > start {
+        shown = neutralize_leading_cut(text, shown, end, charge)?;
     }
-    neutralize_leading_cut(text, shown, end, charge)
+    Ok((shown, open_to))
 }
 
 /// The offset in `region`, which starts at a leading cut, of the first
@@ -2134,9 +2318,21 @@ fn redact_region<E>(
     region: &str,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
+    Ok(join_words(&redact_region_lines(region, charge)?))
+}
+
+/// [`redact_region`] before its lines are joined.
+fn redact_region_lines<E>(
+    region: &str,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<String, E> {
     let (redacted, _) = redact_bounded(SanitizationContext::Evidence, region.to_owned(), charge)?;
     charge(redacted.len())?;
-    Ok(redacted.split_whitespace().collect::<Vec<_>>().join(" "))
+    Ok(redacted)
+}
+
+fn join_words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The hit's range in `whole` when `whole` starts with the separate

@@ -214,12 +214,14 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// including budget charges and truncation flags, against the output the
 /// original scanner produced. Three of the 400 inputs differ from it: each
 /// holds a `Basic` or `Bearer` value directly after an escape (`\u0020`,
-/// `\x22`), which is now masked.
+/// `\x22`), which is now masked. Five hold a secret's name, a colon and a
+/// second value behind the first (`token:Rw = x`), which is read as one declared
+/// with a type and masked too.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "aa7b813cc7ade6e8cb1880f621b8078e351f4bf947f509be861422e625974a95"
+        "8e14993a9c63fc0a2caf2f0ebae7d59511160c1a0a435cbfca8ba3b65b56b308"
     );
 }
 
