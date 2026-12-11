@@ -80,12 +80,27 @@ static URL_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// PowerShell provider drives such as `HKLM:\` stay readable, while allowing
 /// escaped `\n`, `\r`, or `\t` prefixes.
 static WINDOWS_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    const PART_CHAR: &str = r#"[^\s\\/<>"'`,;()\[\]{}:&|]"#;
-    const DEVICE_NAME_CHAR: &str = r#"[^\s\\/<>"'`,;()\[\]:&|]"#;
-    const SEP: &str = r"(?:\\+|/)";
-    const TOKEN_LEAD: &str = r"(?:^|[^\w.\-)}\]\\]|\\[nrt])";
     // Directories may hold spaces; the last component may not.
-    let tail = format!(r"(?:{PART_CHAR}+(?:\s+{PART_CHAR}+)*{SEP})*{PART_CHAR}+");
+    windows_path_regex(&format!(
+        r"(?:{PART_CHAR}+(?:\s+{PART_CHAR}+)*{SEP})*{PART_CHAR}+"
+    ))
+});
+
+/// [`WINDOWS_PATH_RE`] with each path read no further than its first
+/// component and the separator after it. It matches at the same start, by the
+/// same alternative and with the same captures.
+static WINDOWS_PATH_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    windows_path_regex(&format!(
+        r"{PART_CHAR}+(?:(?:\s+{PART_CHAR}+)*{SEP}{PART_CHAR})?"
+    ))
+});
+
+const PART_CHAR: &str = r#"[^\s\\/<>"'`,;()\[\]{}:&|]"#;
+const SEP: &str = r"(?:\\+|/)";
+
+fn windows_path_regex(tail: &str) -> Regex {
+    const DEVICE_NAME_CHAR: &str = r#"[^\s\\/<>"'`,;()\[\]:&|]"#;
+    const TOKEN_LEAD: &str = r"(?:^|[^\w.\-)}\]\\]|\\[nrt])";
     // Match the same preceding text as UNC before choosing this alternative;
     // otherwise UNC can win earlier and stop at the device drive's colon.
     let win32_device = format!(
@@ -104,7 +119,7 @@ static WINDOWS_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i){win32_device}|{nt_object}|{unc}|{drive}|{home}"
     ))
     .expect("Windows path regex")
-});
+}
 
 static POSIX_PRIVATE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -4203,8 +4218,10 @@ fn redact_windows_paths(text: &str, marker: &str) -> String {
     let mut redacted = String::with_capacity(text.len());
     let mut copied = 0;
     let mut search = 0;
-    while let Some(captures) = WINDOWS_PATH_RE.captures_at(text, search) {
-        let whole = captures.get(0).expect("whole match");
+    // A run of escapes is skipped one escape at a time. What follows each is
+    // read only as far as that takes, or the run would be read again for each.
+    while let Some(captures) = WINDOWS_PATH_START_RE.captures_at(text, search) {
+        let begin = captures.get(0).expect("whole match");
         if let (Some(start), Some(server), Some(sep)) = (
             captures.name("unc_start"),
             captures.name("unc_server"),
@@ -4213,11 +4230,15 @@ fn redact_windows_paths(text: &str, marker: &str) -> String {
             start.as_str(),
             server.as_str(),
             sep.as_str(),
-            &text[sep.end()..whole.end()],
+            &text[sep.end()..begin.end()],
         ) {
             search = start.end();
             continue;
         }
+        let captures = WINDOWS_PATH_RE
+            .captures_at(text, begin.start())
+            .expect("a path at its start");
+        let whole = captures.get(0).expect("whole match");
         let lead = path_lead(&captures);
         let span_start = whole.start() + lead;
         let split_end = split_before_chained_path_after_escape(text, span_start, whole.end());

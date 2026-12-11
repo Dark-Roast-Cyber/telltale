@@ -17,6 +17,13 @@
   kinds of text now take time in proportion to their length. Scans already
   bound this work. Redacted text, record keys and the work an evaluation is
   charged are unchanged.
+- Reading session records is no longer slow on a run of doubled escapes such as
+  `\\n\\n`, which a JSON text inside another holds. Each escape looked like the
+  start of a Windows network path and was read to the end of the run, so one
+  5 KB tool call could take 0.3 seconds, and a session file of 520 KB half a
+  minute. This concerned `Pipeline::read_session_records` and
+  `telltale investigate transcript`. Redacted text, record keys and the work an
+  evaluation is charged are unchanged.
 
 ## 0.8.4 — published stable (2026-12-10)
 

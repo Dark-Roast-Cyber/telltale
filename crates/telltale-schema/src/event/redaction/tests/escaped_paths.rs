@@ -1,4 +1,6 @@
+use super::super::{WINDOWS_PATH_RE, WINDOWS_PATH_START_RE, redact_windows_paths};
 use super::*;
+use regex::Regex;
 
 #[test]
 fn json_escaped_drive_paths_are_redacted_in_every_context() {
@@ -281,5 +283,72 @@ fn long_backslash_starts_and_trailing_escaped_whitespace_are_pinned() {
     ] {
         let redacted = PrivacySanitizer::sanitize(context, r#"{"cmd":"type C:\\Temp\\b.txt\r\n"}"#);
         assert_eq!(PrivacySanitizer::sanitize(context, &redacted), redacted);
+    }
+}
+
+/// Escape runs are skipped by how a match starts, so both patterns have to
+/// agree on everything that decides it, on any text.
+#[test]
+fn a_path_start_is_found_where_and_as_the_path_is() {
+    const PIECES: [&str; 14] = [
+        r"\", r"\\", "/", "n", "d", "d+", "u0041", "C:", "?", "~", " ", "\"", "é", ";Z:",
+    ];
+    let decisive = |pattern: &Regex, text: &str| {
+        pattern.captures(text).map(|captures| {
+            let whole = captures.get(0).unwrap();
+            let groups = [
+                "win32_lead",
+                "nt_lead",
+                "unc_lead",
+                "unc_start",
+                "unc_server",
+                "unc_sep",
+                "drive_lead",
+                "home_lead",
+            ]
+            .map(|name| captures.name(name).map(|group| group.range()));
+            let component = captures.name("unc_sep").map(|sep| {
+                let following = &text[sep.end()..whole.end()];
+                following.split(['\\', '/']).next().unwrap().to_owned()
+            });
+            (whole.start(), groups, component)
+        })
+    };
+    let mut paths = 0;
+    for code in 0..PIECES.len().pow(5) {
+        let mut rest = code;
+        let mut text = String::new();
+        for _ in 0..5 {
+            text.push_str(PIECES[rest % PIECES.len()]);
+            rest /= PIECES.len();
+        }
+        // A directory name may hold spaces; whether one does is only known
+        // at the separator after it.
+        for text in [format!(r"\\d\\{text}"), text] {
+            let path = decisive(&WINDOWS_PATH_RE, &text);
+            paths += usize::from(path.is_some());
+            assert_eq!(decisive(&WINDOWS_PATH_START_RE, &text), path, "{text:?}");
+        }
+    }
+    assert!(paths > 100_000, "{paths}");
+}
+
+#[test]
+fn a_run_of_escapes_is_read_once() {
+    for escape in [r"\\n", r"\\u0061", r"\\x0d", r"\\d+"] {
+        let run = escape.repeat(1_000);
+        let (mut at, mut read) = (0, 0);
+        while let Some(start) = WINDOWS_PATH_START_RE.captures_at(&run, at) {
+            read += start.get(0).unwrap().len();
+            at = start.name("unc_start").unwrap().end();
+        }
+        assert!(read <= 3 * run.len(), "{escape}: {read} of {}", run.len());
+        assert_eq!(redact_windows_paths(&run, "<path>"), run);
+        // What follows the run is still found.
+        let path = format!(r"{run} C:\\Users\\example\\notes.txt");
+        assert_eq!(
+            redact_windows_paths(&path, "<path>"),
+            format!("{run} <path>")
+        );
     }
 }
