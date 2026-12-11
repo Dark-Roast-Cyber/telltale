@@ -133,43 +133,64 @@ fn investigation_opencode_is_deferred_without_launch_or_artifact_changes() {
     };
     // Only this child receives a synthetic PATH; no process-global environment
     // mutation or installed/live OpenCode executable can enter the test.
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "investigation::tests::investigation_opencode_deferred_probe",
-            "--ignored",
-        ])
-        .env("PATH", &bin)
-        .env("OPENCODE_DB", &paths[0])
-        .env("TELLTALE_INVESTIGATION_PROBE_ROOT", dir.path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{} {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+    let probe = || {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "investigation::tests::investigation_opencode_deferred_probe",
+                "--ignored",
+            ])
+            .env("PATH", &bin)
+            .env("OPENCODE_DB", &paths[0])
+            .env("TELLTALE_INVESTIGATION_PROBE_ROOT", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+    };
+    #[cfg(not(target_os = "linux"))]
+    probe();
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        let mut buffer = [0u8; 4096];
-        // SAFETY: writable buffer with its exact length and a live descriptor.
-        let read = unsafe {
-            libc::read(
-                access_probe.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-            )
+        // Whether anything opened or read a watched path since the last call.
+        let accessed = || {
+            let mut buffer = [0u8; 4096];
+            let mut accessed = false;
+            loop {
+                // SAFETY: writable buffer with its exact length and a live descriptor.
+                let read = unsafe {
+                    libc::read(
+                        access_probe.as_raw_fd(),
+                        buffer.as_mut_ptr().cast(),
+                        buffer.len(),
+                    )
+                };
+                if read == -1 {
+                    assert_eq!(
+                        std::io::Error::last_os_error().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                    return accessed;
+                }
+                accessed = true;
+            }
         };
-        assert_eq!(
-            read, -1,
+        // An endpoint scanner reads each new file once, at a time of its own.
+        // An investigation that reads them does so in every run.
+        let untouched = (0..5).any(|_| {
+            accessed();
+            probe();
+            !accessed()
+        });
+        assert!(
+            untouched,
             "investigation opened/read a synthetic source or discovery directory"
-        );
-        assert_eq!(
-            std::io::Error::last_os_error().kind(),
-            std::io::ErrorKind::WouldBlock
         );
     }
     assert!(!bin.join("launched").exists());
