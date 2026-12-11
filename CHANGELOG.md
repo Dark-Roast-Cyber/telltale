@@ -31,7 +31,10 @@
   did so for the raw id too. Both now take either form, as documented. Text in
   the form of a reported hash always names the session with that hash: a session
   stored under such text is found by the id reported for it, and no longer in
-  place of the other one.
+  place of the other one. An empty `--session` is now refused
+  (`pipeline_invalid_options`); it used to print no records.
+- An OpenCode or OpenClaw SQLite store in which only the query planner's
+  statistics are damaged is now scanned. It used to fail as unreadable.
 - Embedding: `ActionFinding::session_record_link()` names the session record of
   the tool request an action is on
   ([#409](https://github.com/Dark-Roast-Cyber/telltale/issues/409)). Its

@@ -1097,9 +1097,10 @@ The link is `None` for:
   message with an entry past the positions an ordinal can number: a read that
   reaches such a row fails as `transcript_order_unavailable`;
 - an `opencode.sqlite` store with the legacy schema, without its unique index
-  on `(session_id, seq)`, or with a damaged one;
+  on `(session_id, seq)`, or with one that SQLite reports as damaged;
 - an `opencode.sqlite` session whose id is reported as a hash and has no row in
-  `session_v2`, where the reader looks for it;
+  `session_v2`, where the reader looks for it, or whose store declares a
+  collation for that table;
 - a call without a name and without arguments, for which the reader has no
   record;
 - an `opencode.sqlite` session past the 500,000 rows that one scan checks for

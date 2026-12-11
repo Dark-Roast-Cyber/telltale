@@ -820,6 +820,25 @@ fn an_opencode_session_the_reader_does_not_find_is_not_linked() {
     }
 }
 
+/// SQLite finds an id by its bytes only through an index that compares bytes.
+/// Through any other it would read all of `session_v2` for each session.
+#[test]
+fn an_opencode_session_is_not_looked_up_under_another_collation() {
+    let store = opencode();
+    store
+        .connection
+        .execute_batch(
+            "drop table session_v2;
+             create table session_v2 (id text collate nocase primary key, agent text, model text);",
+        )
+        .unwrap();
+    store.assistant(MIXED_CASE, 7, T0, &[running("c1", "echo needle")]);
+    store.assistant("ses_a", 7, T0, &[running("c1", "echo needle")]);
+    let found = scan(&store.source);
+    assert!(unlinked(&found, &terminal_session_id(MIXED_CASE)));
+    assert!(!unlinked(&found, "ses_a"));
+}
+
 /// Only the entry that holds a request has its later stages: not the first
 /// entry of the next row, even where the two ids are equal once normalized or
 /// the next row is another session's with the same `seq`.

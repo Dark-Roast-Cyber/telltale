@@ -939,7 +939,9 @@ pub(crate) enum SessionTranscript {
 /// fails only where a query met an error for which SQLite ended the
 /// transaction (memory, I/O), or a damaged page, after which SQLite refuses to
 /// commit. A query for the rows that meets one fails the read, so this one was
-/// in `proof`, and what that found may be of another snapshot.
+/// in `proof`, and what that found may be of another snapshot. The exception
+/// is a damaged page of the planner's statistics, which SQLite reads by itself:
+/// they choose how a query runs, not what it returns.
 pub(crate) fn commit_with<T: Default>(
     snapshot: rusqlite::Transaction<'_>,
     proof: impl FnOnce(&Connection) -> T,
@@ -991,13 +993,17 @@ pub(super) fn ordered_sessions(
     else {
         return ordered;
     };
+    // With another collation, SQLite would walk the table to find each id.
+    let by_bytes = compares_bytes(conn, "session_v2").unwrap_or(false);
     let sessions = records
         .iter()
         .filter_map(|record| record.session_id.as_deref())
         .filter(|session| is_reported_as_stored(session))
         .collect::<BTreeSet<_>>();
     for session in sessions {
-        if terminal_session_id(session) != session && !listed.exists([session]).unwrap_or(false) {
+        if terminal_session_id(session) != session
+            && !(by_bytes && listed.exists([session]).unwrap_or(false))
+        {
             continue;
         }
         let left = budget.left();
