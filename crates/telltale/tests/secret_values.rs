@@ -310,3 +310,44 @@ fn a_command_with_many_values_is_evaluated() {
         }
     }
 }
+
+/// `file_path` holds the words of a command without the word a stage starts
+/// with, and each word once, so a value can stand there without its name.
+#[test]
+fn a_value_the_command_masks_is_in_no_other_field() {
+    for command in [
+        r#"tool --password \"VALUE\"; "#,
+        r#"tool --password \"VALUE; "#,
+        r#"tool --password "VALUE\"x"; "#,
+        r#"tool --password VALUE\\x; "#,
+        r#"ssh host "tool --password \"VALUE\""; "#,
+        r#"bash -c "tool --password other; tool --password VALUE"; "#,
+        r#"curl -H Authorization:\ Bearer\ VALUE; "#,
+        r#"$password = "VALUE"; "#,
+    ] {
+        let command = format!(
+            "{}cat ~/.ssh/id_rsa; {DOWNLOAD}",
+            command.replace("VALUE", VALUE)
+        );
+        assert_secret_is_masked(&command);
+        // The word the rule matched stays in the evidence, as its marker.
+        let body = call("call-a", "Bash", json!({"command": command}));
+        for (output, records) in scan_outputs(&body) {
+            if !output.starts_with("action record") {
+                continue;
+            }
+            let shows_key_file = records.iter().any(|record| {
+                let record: Value = serde_json::from_str(record).unwrap();
+                record["evidence"].as_array().unwrap().iter().any(|e| {
+                    e["field"] == "file_path"
+                        && e["rule_id"] == "secret.private_key.read"
+                        && e["redacted_value"]
+                            .as_str()
+                            .unwrap()
+                            .contains("[sensitive-path]")
+                })
+            });
+            assert!(shows_key_file, "{output} hides the key file: {command}");
+        }
+    }
+}

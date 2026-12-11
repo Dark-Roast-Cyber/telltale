@@ -9,10 +9,11 @@ const SECRET: &str = "[redacted-secret]";
 fn split_excerpt(text: &str, breaks: &[usize], hit: &str) -> (EvidenceExcerpt, Vec<usize>) {
     let hit = text.find(hit).map(|at| at..at + hit.len());
     let mut charges = Vec::new();
-    let excerpt = PrivacySanitizer::try_sanitize_split_excerpt(text, breaks, hit, &mut |bytes| {
-        charges.push(bytes);
-        Ok::<_, std::convert::Infallible>(())
-    });
+    let excerpt =
+        PrivacySanitizer::try_sanitize_command_excerpt(text, breaks, None, hit, &mut |bytes| {
+            charges.push(bytes);
+            Ok::<_, std::convert::Infallible>(())
+        });
     (excerpt.unwrap(), charges)
 }
 
@@ -173,7 +174,7 @@ fn a_text_that_never_settles_stays_as_it_was() {
             (format!("{text}{more}"), false)
         };
         let told = std::iter::once(0..1).collect();
-        let covered = cover(End::Final(end), told, read, |_| ());
+        let covered = cover(End::Final(end), told, None, read, |_| ());
         assert_eq!(covered.text, expected);
     }
 }

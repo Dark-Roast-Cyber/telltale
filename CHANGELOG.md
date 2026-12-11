@@ -72,6 +72,23 @@
   that show such a value already failed validation (`unredacted_text`), but one
   after `--auth` or a similar name passes: rotate the credential, and restrict
   or delete the stored copy.
+- Security: the `file_path` and `url` evidence of an action or hooks record no
+  longer shows what the `command` evidence of the same call masks. `file_path`
+  evidence lists the words of a command in every way a shell may read them,
+  without the word a command starts with and most words once. So a secret
+  could stand there without its name, as in `$password = "…"`, or after a name
+  that was listed already, as in `tool --password \"…\"` or two `--token`
+  options in one `bash -c` script. The same was true of a path that `command`
+  masks: `C:\Users\…` stayed readable without its separators. Such a word is now
+  shown as a marker, as is every other word that `command` hides with the
+  secret. `url` evidence repeats the command and showed a secret after a quote
+  that the command never closes. Event 3.0 evidence and session-record text were
+  not affected. Matches, scores, replay identities and the evidence of commands
+  that mask nothing are unchanged, and the extra redaction of a command this
+  takes is not charged to the work budget. A match inside a word that is now
+  masked no longer has a highlight. A stored record that shows such a value
+  still validates, so search for it: rotate the credential, and restrict or
+  delete the stored copy.
 - Reading session records is no longer slow on crafted text. A long run of
   characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
   percent escape such as `%20` in it took time with the square of its length:

@@ -13,8 +13,10 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod shown_words;
 use cover::{End, carried, cover, joined, opened_values};
 use declared_values::{declared_values, quoted_value_end};
+pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
 const MAX_REDACTED_EVIDENCE_BYTES: usize = 512;
@@ -409,7 +411,7 @@ impl PrivacySanitizer {
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, read, |_| ()).text)
+        Ok(cover(end, spans, None, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -892,7 +894,7 @@ fn cover_multiline(
         let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
         read(kept.map_or(text, str::trim_end), truncated)
     };
-    let covered = cover(End::Final(end), Vec::new(), read, |_| ());
+    let covered = cover(End::Final(end), Vec::new(), None, read, |_| ());
     (covered.text, covered.elided_after)
 }
 
@@ -1871,16 +1873,18 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
-        Self::try_sanitize_split_excerpt(text, &[], hit, charge)
+        Self::try_sanitize_command_excerpt(text, &[], None, hit, charge)
     }
 
-    /// [`Self::try_sanitize_excerpt`] for a command a shell reader has put line
-    /// breaks into, at `breaks`. Where one stands behind a quote that opens a
-    /// secret's value, the first word after it is masked too.
+    /// [`Self::try_sanitize_excerpt`] for text of a command. A shell reader has
+    /// put line breaks into it at `breaks`: where one stands behind a quote that
+    /// opens a secret's value, the first word after it is masked too. With `shown`,
+    /// so is each word that is not among these.
     #[doc(hidden)]
-    pub fn try_sanitize_split_excerpt<E>(
+    pub fn try_sanitize_command_excerpt<E>(
         text: &str,
         breaks: &[usize],
+        shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
@@ -2006,7 +2010,13 @@ impl PrivacySanitizer {
             let again = redact_again(SanitizationContext::Evidence, text, fit);
             (again, false)
         };
-        Ok(cover(End::Final(found), spans, read, EvidenceExcerpt::fit))
+        Ok(cover(
+            End::Final(found),
+            spans,
+            shown,
+            read,
+            EvidenceExcerpt::fit,
+        ))
     }
 }
 

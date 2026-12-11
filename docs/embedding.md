@@ -726,6 +726,9 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   command as redaction leaves it: readable, unless the evidence was cut, where the
   open quote hides the rest of its line. A hit that starts or ends inside what is masked
   has no `highlight()`.
+- `file_path` evidence of a call with a command shows only words that the redacted
+  command also shows, and the paths the call names itself. Rules match the other
+  words too; each stands there as a marker.
 - `highlight()` is the UTF-8 byte range of the hit in `redacted_value()`, set
   only when the position is exact: redacting the text before, at and after the
   hit separately gives the same text. It is `None` when redaction joins the hit

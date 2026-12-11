@@ -119,13 +119,13 @@ pub(super) fn quoted_value_end(text: &str, name_end: usize) -> Option<usize> {
     Some(closing.map_or_else(|| line_end(text, inner), |at| at + quote.len()))
 }
 
-/// `text` with a marker over each of `spans`.
-pub(super) fn covered(text: &str, spans: &[Range<usize>]) -> String {
+/// `text` with `marker` over each of `spans`.
+pub(super) fn covered(text: &str, spans: &[Range<usize>], marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for span in spans {
         out.push_str(&text[from..span.start]);
-        out.push_str(REDACTED_SECRET);
+        out.push_str(marker);
         from = span.end;
     }
     out.push_str(&text[from..]);

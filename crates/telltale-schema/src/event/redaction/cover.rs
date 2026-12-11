@@ -1,5 +1,7 @@
 //! The last step of every path that redacts a text: a marker over what the
-//! passes leave readable of a declared secret (see [`super::declared_values`]).
+//! passes leave readable of a secret's value (see [`super::declared_values`]),
+//! and in the evidence of a command's words over each word the command does not
+//! show (see [`super::shown_words`]).
 //!
 //! A marker hides what a later reading of the passes would act on: a quote that
 //! pairs with another, a name, a line break. So nothing is covered before the
@@ -44,6 +46,7 @@
 use std::ops::Range;
 
 use super::declared_values::{covered, declared_values, is_quote, shows, word_end};
+use super::shown_words::ShownWords;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
 };
@@ -60,11 +63,13 @@ pub(super) enum End {
 }
 
 /// The text with a marker over each of `spans` and over every other declared value
-/// in it. `read` is all the passes do to such a text, with its cut, and whether it
-/// was cut. `fit` brings a covered text back to its size.
+/// in it, and over each word that is not among `shown`. `read` is all the passes do
+/// to such a text, with its cut, and whether it was cut. `fit` brings a covered
+/// text back to its size.
 pub(super) fn cover(
     end: End,
     spans: Vec<Range<usize>>,
+    shown: Option<&ShownWords>,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
@@ -72,7 +77,8 @@ pub(super) fn cover(
         End::Final(end) => (end, false),
         End::ReadAgain(end) => (end, true),
     };
-    if spans.is_empty() && declared_values(&end.text).is_empty() {
+    let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
+    if spans.is_empty() && declared_values(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }
     let settle = |mut spans: Vec<Range<usize>>| {
@@ -94,10 +100,15 @@ pub(super) fn cover(
             if spans.is_empty() {
                 spans = declared_values(&found.text);
             }
+            let mut marker = REDACTED_SECRET;
+            if let Some(shown) = shown.filter(|_| spans.is_empty()) {
+                spans = shown.hidden(&found.text);
+                marker = shown.marker;
+            }
             if spans.is_empty() {
                 return Some(found);
             }
-            found.mask(std::mem::take(&mut spans));
+            found.mask(std::mem::take(&mut spans), marker);
             fit(&mut found);
         }
         None
@@ -109,15 +120,15 @@ pub(super) fn cover(
 }
 
 impl EvidenceExcerpt {
-    /// Put a marker over each of `spans`.
-    fn mask(&mut self, mut spans: Vec<Range<usize>>) {
+    /// Put `marker` over each of `spans`.
+    fn mask(&mut self, mut spans: Vec<Range<usize>>, marker: &str) {
         // One marker does for a value whose rest already has one.
         for span in &mut spans {
-            if self.text[span.end..].starts_with(REDACTED_SECRET) {
-                span.end += REDACTED_SECRET.len();
+            if self.text[span.end..].starts_with(marker) {
+                span.end += marker.len();
             }
         }
-        self.change(covered(&self.text, &merged(spans)));
+        self.change(covered(&self.text, &merged(spans), marker));
     }
 
     /// Take `text` for what this one has become. A highlight that started or ended
@@ -266,26 +277,15 @@ pub(super) fn opened_values(
     read: impl Fn(&str) -> String,
 ) -> Vec<Range<usize>> {
     let same_breaks = |text: &str| text.replace('\r', "\n");
-    let mut marked = None;
-    let mut read_to = 0;
-    let mut names_secret = false;
-    for at in breaks {
-        let opens = region.as_bytes().get(at) == Some(&b'\n') && region[..at].ends_with(is_quote);
-        if !opens || at < read_to {
-            continue;
-        }
-        // With nothing but quotes since the last break, the name is the same.
-        let name = region[read_to..at].trim_end_matches(is_assignment_syntax);
-        if !name.is_empty() {
-            names_secret =
-                ends_with_guard_word(&region[..read_to + name.len()], &SECRET_KEY_WORD_RE);
-        }
-        read_to = at;
-        if names_secret {
-            marked.get_or_insert_with(|| same_breaks(region).into_bytes())[at] = b'\r';
-        }
+    let opened = secret_breaks(region, breaks);
+    if opened.is_empty() {
+        return Vec::new();
     }
-    let Some(marked) = marked.and_then(|marked| String::from_utf8(marked).ok()) else {
+    let mut marked = same_breaks(region).into_bytes();
+    for at in opened {
+        marked[at] = b'\r';
+    }
+    let Ok(marked) = String::from_utf8(marked) else {
         return Vec::new();
     };
     let marked = read(&marked);
@@ -299,6 +299,30 @@ pub(super) fn opened_values(
         Some(start..word_end(&marked, word))
     });
     opened.collect()
+}
+
+/// Those of `breaks`, in order, that a shell reader put into `text` behind a quote
+/// that opens a secret's value.
+pub(super) fn secret_breaks(text: &str, breaks: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut read_to = 0;
+    let mut names_secret = false;
+    let mut opened = Vec::new();
+    for at in breaks {
+        let opens = text.as_bytes().get(at) == Some(&b'\n') && text[..at].ends_with(is_quote);
+        if !opens || at < read_to {
+            continue;
+        }
+        // With nothing but quotes since the last break, the name is the same.
+        let name = text[read_to..at].trim_end_matches(is_assignment_syntax);
+        if !name.is_empty() {
+            names_secret = ends_with_guard_word(&text[..read_to + name.len()], &SECRET_KEY_WORD_RE);
+        }
+        read_to = at;
+        if names_secret {
+            opened.push(at);
+        }
+    }
+    opened
 }
 
 /// What can stand between a secret's name and its value.
