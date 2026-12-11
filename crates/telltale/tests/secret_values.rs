@@ -286,8 +286,27 @@ fn a_secret_of_two_lines_behind_an_open_quote_is_in_no_event() {
 /// many secrets is evaluated wherever it was without.
 #[test]
 fn a_command_with_many_values_is_evaluated() {
-    let declared = "echo 'key: str = \"x\"'\n".repeat(60);
+    let declared = format!("echo 'key: str = \"{VALUE}\"'\n").repeat(60);
     assert_secret_is_masked(&format!("{DOWNLOAD}\n: %41\n{declared}"));
-    let opened = "sh<<E\na --key \"\nE\n".repeat(60);
-    assert_secret_is_masked(&format!("{DOWNLOAD}\n: %41\n{opened}"));
+    let opened = format!(
+        "{DOWNLOAD}\n: %41\n{}",
+        format!("sh<<E\na --key \"{VALUE}\nE\n").repeat(60)
+    );
+    // Session text keeps its escaped line breaks, so there each open quote pairs
+    // with the next one, as it did before.
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": opened})));
+    outputs.push(("hooks record", hooks_records(&opened)));
+    for (output, records) in outputs {
+        assert!(!records.is_empty(), "{output}: no record");
+        if !output.ends_with("session record") {
+            assert!(
+                !records.iter().any(|record| record.contains(VALUE)),
+                "{output} shows the value"
+            );
+            assert!(
+                records.iter().any(|record| record.contains("| bash")),
+                "{output} hides the download"
+            );
+        }
+    }
 }
