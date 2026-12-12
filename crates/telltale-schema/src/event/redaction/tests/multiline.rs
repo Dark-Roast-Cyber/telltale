@@ -394,3 +394,32 @@ fn multiline_cut_guards_refuse_what_their_passes_read_across() {
         );
     }
 }
+
+/// The passes read CRLF text with its line breaks made `\n`, up to the input
+/// bound, which reaches further into it than the same bound of raw bytes. The
+/// last step reads that same text to tell a literal behind a call is a value.
+#[test]
+fn multiline_cover_reads_the_text_the_passes_read() {
+    use super::super::{
+        MAX_INPUT_BYTES, redact_multiline_full_with_limits, redact_multiline_with_limits,
+    };
+
+    let value = "FAKEhunter2value";
+    let declaration = format!("password = SecretStr(\"{value}\")");
+    let input = format!("{}{declaration}\r\n", "word\r\n".repeat(40));
+    let input_limit = input.replace("\r\n", "\n").len();
+    assert!(
+        input.len() - input_limit > declaration.len(),
+        "raw bytes stop before it"
+    );
+    let (bounded, _) =
+        redact_multiline_with_limits(&input, MAX_INPUT_BYTES, MAX_INPUT_BYTES, input_limit);
+    let (full, _) = redact_multiline_full_with_limits(&input, MAX_INPUT_BYTES, input_limit);
+    for out in [bounded, full] {
+        assert!(!out.contains(value), "{out}");
+        assert!(
+            out.starts_with("word\nword\n") && out.contains("password = "),
+            "{out}"
+        );
+    }
+}

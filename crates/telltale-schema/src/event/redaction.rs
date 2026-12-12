@@ -956,10 +956,13 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
-    let passes = |text: &str| redact_multiline_full_uncovered(text, chunk_limit, input_limit);
-    let (body, truncated) = passes(text);
-    let source = &text[..floor_char_boundary(text, input_limit)];
-    cover_multiline(source, body, truncated, |text, truncated| {
+    let passes = |text: &str| {
+        let (input, over) = multiline_input(text, input_limit);
+        redact_multiline_full_uncovered(&input, over, chunk_limit)
+    };
+    let (input, over) = multiline_input(text, input_limit);
+    let (body, truncated) = redact_multiline_full_uncovered(&input, over, chunk_limit);
+    cover_multiline(&input, body, truncated, |text, truncated| {
         let (mut body, cut) = passes(text);
         if truncated && !cut {
             mark_truncated(&mut body);
@@ -968,18 +971,13 @@ fn redact_multiline_full_with_limits(
     })
 }
 
-/// What the passes leave of a text.
+/// What the passes leave of `bounded`, a text's [`multiline_input`], and whether
+/// the text was cut (`over`, or here).
 fn redact_multiline_full_uncovered(
-    text: &str,
+    bounded: &str,
+    over: bool,
     chunk_limit: usize,
-    input_limit: usize,
 ) -> (String, bool) {
-    let (normalized, over) = normalize_newlines_bounded(text, input_limit);
-    let bounded = if over {
-        fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
-    } else {
-        normalized.as_str()
-    };
     let (mut body, truncated) = if bounded.len() <= chunk_limit {
         (redact_multiline_chunk(bounded), over)
     } else {
@@ -1120,32 +1118,25 @@ fn redact_multiline_with_limits(
     input_limit: usize,
 ) -> (String, bool) {
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
-    let source = &text[..floor_char_boundary(text, input_limit)];
-    let (text, truncated) =
-        redact_multiline_uncovered(text, max_output_bytes, chunk_limit, input_limit);
-    cover_multiline(source, text, truncated, |text, truncated| {
+    let (input, over) = multiline_input(text, input_limit);
+    let (text, truncated) = redact_multiline_uncovered(&input, over, max_output_bytes, chunk_limit);
+    cover_multiline(&input, text, truncated, |text, truncated| {
         redact_then_fit(text.to_owned(), truncated, maximum)
     })
 }
 
-/// What the passes leave of a text.
+/// What the passes leave of `bounded`, a text's [`multiline_input`], cut to fit.
 fn redact_multiline_uncovered(
-    text: &str,
+    bounded: &str,
+    over: bool,
     max_output_bytes: usize,
     chunk_limit: usize,
-    input_limit: usize,
 ) -> (String, bool) {
     let max_output_bytes = max_output_bytes.min(MAX_INPUT_BYTES);
     if max_output_bytes == 0 {
-        return (String::new(), !text.is_empty());
+        return (String::new(), over || !bounded.is_empty());
     }
-    let (normalized, over) = normalize_newlines_bounded(text, input_limit);
     let mut truncated = over;
-    let bounded = if over {
-        fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
-    } else {
-        normalized.as_str()
-    };
 
     // Offsets in `body` of the newlines that join chunks: verified safe cuts.
     let (body, mut joins) = if bounded.len() <= chunk_limit {
@@ -1188,6 +1179,20 @@ fn redact_then_fit(mut text: String, truncated: bool, maximum: usize) -> (String
     }
     // No fixed point within the bound: withhold the text.
     (withheld(maximum), true)
+}
+
+/// The text that the passes of session text read, and that the last step reads
+/// to tell a value: its newlines normalized, up to `input_limit` bytes, and
+/// where that cuts it, without the fragment the cut falls in. Returns whether
+/// text was left out.
+fn multiline_input(text: &str, input_limit: usize) -> (String, bool) {
+    let (mut normalized, over) = normalize_newlines_bounded(text, input_limit);
+    if over {
+        let window = &normalized[..floor_char_boundary(&normalized, input_limit)];
+        let end = fail_closed_prefix(window).len();
+        normalized.truncate(end);
+    }
+    (normalized, over)
 }
 
 /// Newlines normalized to `\n`, stopping once the output passes `limit`
