@@ -13,6 +13,7 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod record_text;
 mod shown_words;
 use cover::{End, carried, cover, joined, opened_values};
 use declared_values::{Source, quoted_value_end, uncovered_values};
@@ -361,9 +362,19 @@ impl PrivacySanitizer {
     /// it is judged as then, also a declaration with a type
     /// (`token: [redacted-secret] = 0`), whether or not it shows a value.
     pub(crate) fn passes_leave_unchanged(context: SanitizationContext, text: &str) -> bool {
-        let cut =
-            |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
-        redact_again(context, text, cut) == text
+        readers_reading_in(context, text) == text
+    }
+
+    /// [`Self::try_sanitize`] for the text of an action or hooks record that is
+    /// not an excerpt: corrected where its readers would refuse it, or else
+    /// withheld as empty text (see `record_text`).
+    #[doc(hidden)]
+    pub fn try_sanitize_record_text<E>(
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
+        Self::try_sanitize(SanitizationContext::Evidence, text, charge)
+            .map(record_text::record_text)
     }
 
     /// Budget-aware evidence sanitization. Composite scanners reserve conservative
@@ -455,6 +466,17 @@ impl PrivacySanitizer {
         }
         Ok((redacted, normalized, kept))
     }
+}
+
+/// What a reader of action and hooks records makes of their evidence text: the
+/// passes, without redaction's last step, and the cut.
+fn readers_reading(text: &str) -> String {
+    readers_reading_in(SanitizationContext::Evidence, text)
+}
+
+fn readers_reading_in(context: SanitizationContext, text: &str) -> String {
+    let cut = |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
+    redact_again(context, text, cut)
 }
 
 /// What the passes leave of `text` at the end, without a charge.
@@ -2022,14 +2044,15 @@ impl PrivacySanitizer {
             let again = redact_again(SanitizationContext::Evidence, text, fit);
             (again, false)
         };
-        Ok(cover(
+        let covered = cover(
             End::Final(found),
             spans,
             shown,
             &source,
             read,
             EvidenceExcerpt::fit,
-        ))
+        );
+        Ok(record_text::record_excerpt(covered))
     }
 }
 

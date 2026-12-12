@@ -726,6 +726,10 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   command as redaction leaves it: readable, unless the evidence was cut, where the
   open quote hides the rest of its line. A hit that starts or ends inside what is masked
   has no `highlight()`.
+- Evidence that record readers would refuse, because redaction's passes would
+  still change it, is corrected or withheld (see the receiver below). A corrected
+  excerpt has no `highlight()`; a withheld one is empty, with `elided_before()`
+  and `elided_after()` both true.
 - `file_path` evidence of a call with a command shows only words that the redacted
   command also shows, and the paths the call names itself. Rules match the other
   words too; each stands there as a marker.
@@ -755,7 +759,9 @@ never reopens a source.
 - Each entry has `offset()`, typed `kind()` (`ActionContextKind`), observed
   `stage()`, optional `occurred_at()` and `tool_name()`, and `redacted_text()`.
   Text crosses `redact_sensitive_text`; each entry is at most 512 bytes and all
-  context text at most 32 KiB.
+  context text at most 32 KiB. Text that record readers would refuse is
+  corrected or withheld as evidence is; a withheld entry's `redacted_text()` is
+  empty, which no other entry's is.
 
 ### Bundled rule catalog
 
@@ -1187,7 +1193,15 @@ Event 3 object                                -- session events, unchanged
   would still change, with closed error codes that contain no input text. The
   check leaves out redaction's last step, which only adds markers to text the
   passes are done with: a record written with it is accepted, and one written
-  before is judged as it was. A
+  before is judged as it was. The producer checks record text the same way
+  before it writes a record. Text the check would refuse is corrected or
+  withheld: a corrected record text shows no byte that the record text before it
+  hid, and no word that the reader's own reading of it masks. The readers' check
+  and the word check run on every corrected text. Where no correction passes,
+  the text is withheld: evidence is empty with both sides elided, context text
+  is empty, and a rationale is empty or, where a rule's explanation is withheld,
+  the default `risk contribution`. The record keeps its rules, scores and
+  hashes. A
   consumer whose redactor differs from its producer's may reject valid output:
   a newer consumer when redaction grew stricter, an older consumer when it
   kept more text, so move producer and consumer pins together. Do not turn an unknown
@@ -1528,10 +1542,11 @@ separate from same-pass context; `investigate` stays content-free, and neither
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
   Text comes from message content and text parts or canonical tool arguments
   (adapter-searchable arguments as fallback) and crosses
-  `redact_sensitive_text`. Labels and links reuse the content-free timeline
-  projection; a link may point outside the returned entries. One call with
-  several later results links to the first of them, and each result links to the
-  call.
+  `redact_sensitive_text`. Text that record readers would refuse is corrected or
+  withheld as same-pass context is; a withheld entry's text is empty. Labels and
+  links reuse the content-free timeline projection; a link may point outside the
+  returned entries. One call with several later results links to the first of
+  them, and each result links to the call.
 - Each radius is at most 32, validated before I/O. Stored redacted text is at most
   16,384 bytes; on exhaustion the farthest neighbors lose text first (higher
   index first on ties), keeping structure and anchor text. An excluded anchor,

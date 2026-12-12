@@ -163,6 +163,23 @@
   masked no longer has a highlight. A stored record that shows such a value
   still validates, so search for it: rotate the credential, and restrict or
   delete the stored copy.
+- Action and hooks records are no longer written with text that their readers
+  refuse. A reader refuses a record whose text redaction's passes would still
+  change, and drops the record whole. The passes can change their own output
+  when they read it again: a quote left open before a line break runs on into
+  the next words once lines are joined, a cut ends inside a marker or a URL, a
+  path starts after `[encoded-blob]`. Crafted text can force this. Such record
+  text (evidence, context text, rationales) is now corrected or withheld. A
+  corrected record text shows no byte that the record text before it hid, and no
+  word that the reader's own reading of it masks. The readers' check and the
+  word check run on every corrected text, which redaction also leaves as it is.
+  Where no correction passes, the text is withheld: the evidence is empty with
+  `elided_before` and `elided_after` set and no highlight, context text is
+  empty, and a rationale is empty or, where a rule's explanation is withheld,
+  the default `risk contribution`. A corrected excerpt has no highlight. The
+  record keeps its rules, scores and hashes. Text the readers accept keeps every
+  byte, events and session-record text are unchanged, and the step is not
+  charged to the work budget. Records already written are not rewritten.
 - Reading session records is no longer slow on crafted text. A long run of
   characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
   percent escape such as `%20` in it took time with the square of its length:
