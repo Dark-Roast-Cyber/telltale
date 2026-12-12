@@ -761,7 +761,7 @@ never reopens a source.
   Text crosses `redact_sensitive_text`; each entry is at most 512 bytes and all
   context text at most 32 KiB. Text that record readers would refuse is
   corrected or withheld as evidence is; a withheld entry's `redacted_text()` is
-  empty, which no other entry's is.
+  empty.
 
 ### Bundled rule catalog
 
