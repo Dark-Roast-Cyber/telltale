@@ -13,8 +13,10 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod shown_words;
 use cover::{End, carried, cover, joined, opened_values};
-use declared_values::{declared_values, quoted_value_end};
+use declared_values::{Source, quoted_value_end, uncovered_values};
+pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
 const MAX_REDACTED_EVIDENCE_BYTES: usize = 512;
@@ -402,14 +404,15 @@ impl PrivacySanitizer {
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
-        let mut spans = declared_values(&lines);
+        let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
+        let mut spans = uncovered_values(&lines, &source);
         if context != SanitizationContext::CommandResult {
             spans = joined(&lines, spans);
         }
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, read, |_| ()).text)
+        Ok(cover(end, spans, None, &source, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -878,8 +881,10 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
-/// [`cover`] for session text. `read` gets it without the suffix of a cut.
+/// [`cover`] for session text that the passes made of `source`. `read` gets it
+/// without the suffix of a cut.
 fn cover_multiline(
+    source: &str,
     text: String,
     truncated: bool,
     read: impl Fn(&str, bool) -> (String, bool),
@@ -892,7 +897,8 @@ fn cover_multiline(
         let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
         read(kept.map_or(text, str::trim_end), truncated)
     };
-    let covered = cover(End::Final(end), Vec::new(), read, |_| ());
+    let source = Source::new(source);
+    let covered = cover(End::Final(end), Vec::new(), None, &source, read, |_| ());
     (covered.text, covered.elided_after)
 }
 
@@ -950,9 +956,13 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
-    let passes = |text: &str| redact_multiline_full_uncovered(text, chunk_limit, input_limit);
-    let (body, truncated) = passes(text);
-    cover_multiline(body, truncated, |text, truncated| {
+    let passes = |text: &str| {
+        let (input, over) = multiline_input(text, input_limit);
+        redact_multiline_full_uncovered(&input, over, chunk_limit)
+    };
+    let (input, over) = multiline_input(text, input_limit);
+    let (body, truncated) = redact_multiline_full_uncovered(&input, over, chunk_limit);
+    cover_multiline(&input, body, truncated, |text, truncated| {
         let (mut body, cut) = passes(text);
         if truncated && !cut {
             mark_truncated(&mut body);
@@ -961,18 +971,13 @@ fn redact_multiline_full_with_limits(
     })
 }
 
-/// What the passes leave of a text.
+/// What the passes leave of `bounded`, a text's [`multiline_input`], and whether
+/// the text was cut (`over`, or here).
 fn redact_multiline_full_uncovered(
-    text: &str,
+    bounded: &str,
+    over: bool,
     chunk_limit: usize,
-    input_limit: usize,
 ) -> (String, bool) {
-    let (normalized, over) = normalize_newlines_bounded(text, input_limit);
-    let bounded = if over {
-        fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
-    } else {
-        normalized.as_str()
-    };
     let (mut body, truncated) = if bounded.len() <= chunk_limit {
         (redact_multiline_chunk(bounded), over)
     } else {
@@ -1113,31 +1118,25 @@ fn redact_multiline_with_limits(
     input_limit: usize,
 ) -> (String, bool) {
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
-    let (text, truncated) =
-        redact_multiline_uncovered(text, max_output_bytes, chunk_limit, input_limit);
-    cover_multiline(text, truncated, |text, truncated| {
+    let (input, over) = multiline_input(text, input_limit);
+    let (text, truncated) = redact_multiline_uncovered(&input, over, max_output_bytes, chunk_limit);
+    cover_multiline(&input, text, truncated, |text, truncated| {
         redact_then_fit(text.to_owned(), truncated, maximum)
     })
 }
 
-/// What the passes leave of a text.
+/// What the passes leave of `bounded`, a text's [`multiline_input`], cut to fit.
 fn redact_multiline_uncovered(
-    text: &str,
+    bounded: &str,
+    over: bool,
     max_output_bytes: usize,
     chunk_limit: usize,
-    input_limit: usize,
 ) -> (String, bool) {
     let max_output_bytes = max_output_bytes.min(MAX_INPUT_BYTES);
     if max_output_bytes == 0 {
-        return (String::new(), !text.is_empty());
+        return (String::new(), over || !bounded.is_empty());
     }
-    let (normalized, over) = normalize_newlines_bounded(text, input_limit);
     let mut truncated = over;
-    let bounded = if over {
-        fail_closed_prefix(&normalized[..floor_char_boundary(&normalized, input_limit)])
-    } else {
-        normalized.as_str()
-    };
 
     // Offsets in `body` of the newlines that join chunks: verified safe cuts.
     let (body, mut joins) = if bounded.len() <= chunk_limit {
@@ -1180,6 +1179,20 @@ fn redact_then_fit(mut text: String, truncated: bool, maximum: usize) -> (String
     }
     // No fixed point within the bound: withhold the text.
     (withheld(maximum), true)
+}
+
+/// The text that the passes of session text read, and that the last step reads
+/// to tell a value: its newlines normalized, up to `input_limit` bytes, and
+/// where that cuts it, without the fragment the cut falls in. Returns whether
+/// text was left out.
+fn multiline_input(text: &str, input_limit: usize) -> (String, bool) {
+    let (mut normalized, over) = normalize_newlines_bounded(text, input_limit);
+    if over {
+        let window = &normalized[..floor_char_boundary(&normalized, input_limit)];
+        let end = fail_closed_prefix(window).len();
+        normalized.truncate(end);
+    }
+    (normalized, over)
 }
 
 /// Newlines normalized to `\n`, stopping once the output passes `limit`
@@ -1871,16 +1884,18 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
-        Self::try_sanitize_split_excerpt(text, &[], hit, charge)
+        Self::try_sanitize_command_excerpt(text, &[], None, hit, charge)
     }
 
-    /// [`Self::try_sanitize_excerpt`] for a command a shell reader has put line
-    /// breaks into, at `breaks`. Where one stands behind a quote that opens a
-    /// secret's value, the first word after it is masked too.
+    /// [`Self::try_sanitize_excerpt`] for text of a command. A shell reader has
+    /// put line breaks into it at `breaks`: where one stands behind a quote that
+    /// opens a secret's value, the first word after it is masked too. With `shown`,
+    /// so is each word that is not among these.
     #[doc(hidden)]
-    pub fn try_sanitize_split_excerpt<E>(
+    pub fn try_sanitize_command_excerpt<E>(
         text: &str,
         breaks: &[usize],
+        shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
@@ -1983,7 +1998,8 @@ impl PrivacySanitizer {
         // region, since the excerpt may not hold what tells them.
         let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
         let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
-        let mut spans = declared_values(&lines);
+        let source = Source::new(region);
+        let mut spans = uncovered_values(&lines, &source);
         spans.extend(opened_values(
             region,
             breaks.map(|at| at - start),
@@ -2006,7 +2022,14 @@ impl PrivacySanitizer {
             let again = redact_again(SanitizationContext::Evidence, text, fit);
             (again, false)
         };
-        Ok(cover(End::Final(found), spans, read, EvidenceExcerpt::fit))
+        Ok(cover(
+            End::Final(found),
+            spans,
+            shown,
+            &source,
+            read,
+            EvidenceExcerpt::fit,
+        ))
     }
 }
 

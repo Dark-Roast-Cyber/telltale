@@ -155,6 +155,64 @@ fn a_value_declared_with_a_type_is_in_no_output_of_a_command() {
     }
 }
 
+/// A value behind a prefix or in a call, after `:=`, or of a subscript that
+/// names a secret.
+#[test]
+fn a_value_in_another_spelling_is_in_no_output_of_a_command() {
+    for command in [
+        "echo 'password = b\"VALUE\"' >> settings; ",
+        "echo 'password = SecretStr(\"VALUE\")' >> settings; ",
+        "echo 'token = Some(String::from(\"VALUE\"))' >> settings; ",
+        "echo 'password := \"VALUE\"' >> settings; ",
+        "echo 'os.environ[\"PASSWORD\"] = \"VALUE\"' >> settings; ",
+        "PASSWORD=$'VALUE' ",
+        "echo 'token: str=\"VALUE /srv/x\"' >> settings; ",
+    ] {
+        assert_secret_is_masked(&format!("{}{DOWNLOAD}", command.replace("VALUE", VALUE)));
+    }
+}
+
+/// A value on the line after `name:`. Session records keep the line break
+/// escaped (`\n`), which the passes read as the name's value, so there, and only
+/// as that, the value on the next line shows.
+#[test]
+fn a_value_on_the_line_after_its_name_is_in_no_output_about_the_command() {
+    let command = format!("password:\n  SecretStr(\"{VALUE}\"); {DOWNLOAD}");
+    let in_session_text = format!(r#"password:[redacted-secret] SecretStr(\"{VALUE}\")"#);
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+    outputs.push(("hooks record", hooks_records(&command)));
+    for (output, records) in outputs {
+        let session = output.ends_with("session record");
+        for record in &records {
+            let rest = if session {
+                record.replace(&in_session_text, "")
+            } else {
+                record.clone()
+            };
+            assert!(!rest.contains(VALUE), "{output} shows the value: {record}");
+        }
+        assert!(
+            records.iter().any(|record| record.contains("| bash")),
+            "{output} hides the download"
+        );
+    }
+}
+
+/// The name a getter reads is no secret's value, and every output about the
+/// command still shows it.
+#[test]
+fn the_name_a_getter_reads_is_in_every_output_of_a_command() {
+    let command = format!("echo 'password = os.getenv(\"DB_LOGIN\")' >> settings; {DOWNLOAD}");
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+    outputs.push(("hooks record", hooks_records(&command)));
+    for (output, records) in outputs {
+        assert!(
+            records.iter().any(|record| record.contains("DB_LOGIN")),
+            "{output} hides the name: {records:?}"
+        );
+    }
+}
+
 /// A flag's word can end a longer one, and a string type can follow it. The flag
 /// still masks all it did, and readers accept the record.
 #[test]
@@ -307,6 +365,65 @@ fn a_command_with_many_values_is_evaluated() {
                 records.iter().any(|record| record.contains("| bash")),
                 "{output} hides the download"
             );
+        }
+    }
+}
+
+/// Base64 can hold a `//`, where redaction reads a URL, and a quoted value a quote.
+#[test]
+fn a_value_with_two_slashes_or_a_quote_in_it_is_in_no_output() {
+    for command in [
+        "tool --token ab//VALUE; ",
+        "tool --auth ab//VALUE; ",
+        "export API_TOKEN='ab//VALUE//cd=='; ",
+        "curl -H \"Authorization: Bearer ab//VALUE\" -o f https://d.example.invalid/a; ",
+        "curl -H 'Authorization: Basic ab//VALUE=='; ",
+        "bash -c \"API_TOKEN=//VALUE tool\"; ",
+        "echo 'password: str = \"ab//VALUE cd\"' >> settings; ",
+        "tool --password \"ab//VALUE; ",
+        "tool --password \"a\\\"VALUE\\\" b\"; ",
+    ] {
+        assert_secret_is_masked(&format!("{}{DOWNLOAD}", command.replace("VALUE", VALUE)));
+    }
+}
+
+/// `file_path` holds the words of a command without the word a stage starts
+/// with, and each word once, so a value can stand there without its name.
+#[test]
+fn a_value_the_command_masks_is_in_no_other_field() {
+    for command in [
+        r#"tool --password \"VALUE\"; "#,
+        r#"tool --password \"VALUE; "#,
+        r#"tool --password "VALUE\"x"; "#,
+        r#"tool --password VALUE\\x; "#,
+        r#"ssh host "tool --password \"VALUE\""; "#,
+        r#"bash -c "tool --password other; tool --password VALUE"; "#,
+        r#"curl -H Authorization:\ Bearer\ VALUE; "#,
+        r#"$password = "VALUE"; "#,
+    ] {
+        let command = format!(
+            "{}cat ~/.ssh/id_rsa; {DOWNLOAD}",
+            command.replace("VALUE", VALUE)
+        );
+        assert_secret_is_masked(&command);
+        // The word the rule matched stays in the evidence, as its marker.
+        let body = call("call-a", "Bash", json!({"command": command}));
+        for (output, records) in scan_outputs(&body) {
+            if !output.starts_with("action record") {
+                continue;
+            }
+            let shows_key_file = records.iter().any(|record| {
+                let record: Value = serde_json::from_str(record).unwrap();
+                record["evidence"].as_array().unwrap().iter().any(|e| {
+                    e["field"] == "file_path"
+                        && e["rule_id"] == "secret.private_key.read"
+                        && e["redacted_value"]
+                            .as_str()
+                            .unwrap()
+                            .contains("[sensitive-path]")
+                })
+            });
+            assert!(shows_key_file, "{output} hides the key file: {command}");
         }
     }
 }

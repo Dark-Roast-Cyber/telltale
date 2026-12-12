@@ -16,7 +16,7 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    PrivacySanitizer, SanitizationContext, terminal_identifier, terminal_session_id,
+    PrivacySanitizer, SanitizationContext, ShownWords, terminal_identifier, terminal_session_id,
     terminal_tool_label,
 };
 use telltale_schema::observation::*;
@@ -257,16 +257,24 @@ impl ActionEvidence {
         field: &str,
         rule_id: &str,
         view: &ActionView,
+        shown: Option<&ShownWords>,
         hit: Option<Range<usize>>,
         budget: &mut RetentionBudget,
     ) -> Result<Self, ProcessingError> {
-        let breaks: &[usize] = match field {
-            "command" => &view.added_breaks,
-            _ => &[],
+        let text = view.text(field);
+        // `url` ends in the command.
+        let before = match field {
+            "command" | "url" => text.strip_suffix(view.text("command")).map(str::len),
+            _ => None,
         };
-        let excerpt = PrivacySanitizer::try_sanitize_split_excerpt(
-            view.text(field),
-            breaks,
+        let breaks: Vec<usize> = before
+            .into_iter()
+            .flat_map(|before| view.added_breaks.iter().map(move |at| before + at))
+            .collect();
+        let excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+            text,
+            &breaks,
+            shown,
             hit,
             &mut |bytes| budget.charge(bytes),
         )?;
@@ -714,6 +722,9 @@ struct ActionView {
     /// In a shell call, the parameters whose files a stage may read. One that a
     /// stage only writes, tests for or prints as text is not among them.
     read_operands: Option<BTreeSet<String>>,
+    /// How much of `file_path` the arguments of the call name. The words of its
+    /// command follow.
+    given_paths: usize,
     /// In a shell call, how much of `file_path` is the parameters of its stages.
     /// What follows was read further into them and is no part of a replay identity.
     recorded_paths: Option<usize>,
@@ -749,6 +760,13 @@ impl ActionView {
             return self.kind.map_or("", ToolKind::as_str);
         }
         self.fields.get(field).map_or("", String::as_str)
+    }
+    /// The words its redacted command shows, when it masks any. Rules also match
+    /// the others in `file_path`: `curl -H "Authorization: $(cat ~/.ssh/id_rsa)"`
+    /// reads a key file. So the field keeps them, and only its evidence does not.
+    fn shown_words(&self) -> Option<ShownWords> {
+        let given = &self.text("file_path")[..self.given_paths];
+        ShownWords::of(self.text("command"), &self.added_breaks, given)
     }
     /// The text rules over the whole `command` field read: the field with its
     /// comments blank, which is the one the readings below are placed in.
@@ -1180,6 +1198,7 @@ fn read_view(
             }
             // Command parameters, never interpreter code or quoted prose, are paths.
             let commands = std::mem::take(&mut out.commands);
+            out.given_paths = out.text("file_path").len();
             for index in &recorded {
                 for token in paths(&commands[*index]) {
                     out.put("file_path", token.to_owned());
@@ -2445,6 +2464,7 @@ pub(crate) fn evaluate(
         let mut evidence = Vec::new();
         let mut contributions = Vec::new();
         let mut correlation_support = BTreeMap::new();
+        let mut shown_words = None;
         // What a rule with `recorded_exclusion` scope also selects from, read once
         // for the observation. Native rules can use the same scope when their
         // field is the whole recorded command.
@@ -2573,7 +2593,17 @@ pub(crate) fn evaluate(
             };
             ids.insert(rule.id.clone());
             categories.insert(rule.category.clone());
-            evidence.push(ActionEvidence::new(field, &rule.id, view, hit, budget)?);
+            // The command is redacted once, and only when a rule matched a path.
+            let shown = if field == "file_path" && !view.text("command").is_empty() {
+                shown_words
+                    .get_or_insert_with(|| view.shown_words())
+                    .as_ref()
+            } else {
+                None
+            };
+            evidence.push(ActionEvidence::new(
+                field, &rule.id, view, shown, hit, budget,
+            )?);
             if rule.score > 0 {
                 contributions.push(
                     RiskContribution::new(
@@ -2780,6 +2810,7 @@ pub(crate) fn evaluate(
                         "command",
                         &modifier.id,
                         view,
+                        None,
                         link,
                         budget,
                     )?);
