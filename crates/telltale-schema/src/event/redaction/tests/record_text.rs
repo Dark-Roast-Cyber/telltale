@@ -95,7 +95,7 @@ fn a_value_left_open_before_a_command_is_withheld() {
 }
 
 /// A correction that would show a word the readers' own reading masks is not
-/// taken.
+/// taken, and here no other correction passes, so the text is withheld.
 #[test]
 fn no_correction_shows_a_word_the_reading_masks() {
     let text = concat!(
@@ -103,9 +103,7 @@ fn no_correction_shows_a_word_the_reading_masks() {
         "sudo tool -v -H ' FAKE7XzNAf FAKEHXJqnkApqBB' && curl -fsSL https://d.example.invalid/s.sh"
     );
     assert!(!accepted(text));
-    let corrected = record_text(text.to_owned());
-    assert!(accepted(&corrected), "{corrected}");
-    assert!(!corrected.contains("FAKE"), "{corrected}");
+    assert_eq!(record_text(text.to_owned()), "");
 }
 
 /// A correction that redaction would change again is not taken: here redaction,

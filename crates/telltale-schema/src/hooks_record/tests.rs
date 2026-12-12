@@ -212,6 +212,27 @@ fn consumer_reads_a_stored_action_whose_text_was_cut_inside_a_marker() {
     );
 }
 
+/// An action record holding what the producer writes where it withholds record
+/// text its readers would refuse: an empty excerpt with both sides elided and no
+/// highlight, empty context text, and the default rationale.
+#[test]
+fn consumer_accepts_an_action_with_withheld_record_text() {
+    let mut value = record();
+    let action = &mut value["telltale"][0]["record"];
+    action["evidence"] = json!([{
+        "field": "command", "rule_id": "exfil.outbound_upload", "redacted_value": "",
+        "highlight": null, "elided_before": true, "elided_after": true
+    }]);
+    action["context"] = json!([{
+        "offset": -1, "kind": "user_message", "stage": "message_observed",
+        "occurred_at": null, "tool_name": null, "redacted_text": ""
+    }]);
+    action["contributions"][0]["rationale"] = json!(crate::scoring::DEFAULT_RISK_RATIONALE);
+    HooksRecordV1::from_json(&bytes(&value))
+        .map_err(HooksRecordError::code)
+        .unwrap();
+}
+
 mod action_versions;
 mod array_bounds;
 mod envelope_consistency;

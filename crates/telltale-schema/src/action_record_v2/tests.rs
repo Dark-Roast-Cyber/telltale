@@ -272,6 +272,28 @@ fn consumer_rejects_text_redaction_would_change_without_echoing_it() {
     }
 }
 
+/// What the producer writes where it withholds record text its readers would
+/// refuse: an empty excerpt with both sides elided and no highlight, empty context
+/// text, and the default rationale.
+#[test]
+fn consumer_accepts_withheld_record_text() {
+    use crate::scoring::DEFAULT_RISK_RATIONALE;
+    let mut value = golden();
+    for (pointer, form) in [
+        ("/evidence/0/redacted_value", json!("")),
+        ("/evidence/0/highlight", Value::Null),
+        ("/evidence/0/elided_before", json!(true)),
+        ("/evidence/0/elided_after", json!(true)),
+        ("/context/0/redacted_text", json!("")),
+        ("/contributions/0/rationale", json!(DEFAULT_RISK_RATIONALE)),
+    ] {
+        *value.pointer_mut(pointer).unwrap() = form;
+    }
+    let record = ActionRecordV2::from_json(&wire(&value)).unwrap();
+    record.validate().unwrap();
+    assert_eq!(serde_json::to_value(&record).unwrap(), value);
+}
+
 #[test]
 fn delivery_keys_and_aliases_match_v1_with_or_without_replay_identity() {
     let v1 = ActionRecordV1::from_json(&wire(&v1_wire(golden()))).unwrap();
