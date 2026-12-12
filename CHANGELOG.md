@@ -15,7 +15,8 @@
   action records, hooks records and session-record text. One more step now runs
   last on each of these paths, after redaction has read its own output again
   (after a cut, and when an event is written), and reads its result again until
-  nothing changes. It only adds markers to that text, so it shows nothing
+  nothing changes, up to eight times; a text that does not settle by then stays
+  as redaction leaves it. It only adds markers to that text, so it shows nothing
   redaction hides there. Readers of action and hooks records check stored text
   against redaction without this step, so they accept a record written with it,
   and judge one written before as they did. Its work is not charged to the work
