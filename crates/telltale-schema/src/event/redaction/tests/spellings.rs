@@ -286,6 +286,28 @@ fn past_the_compared_literals_a_partly_masked_literal_is_masked() {
     }
 }
 
+/// After `=`, of more literals in wrappers than are compared, a literal that
+/// another rule masked part of is masked: the text cannot tell it from one.
+#[test]
+fn past_the_compared_literals_a_partly_masked_wrapped_literal_is_masked() {
+    let wrapped = |count: usize| {
+        (0..count)
+            .map(|index| format!("a{index}_token = SecretStr(\"v{index}\")\n"))
+            .collect::<String>()
+    };
+    let first = r#"password = SecretStr("{V} /srv/private")"#;
+    for count in [3, 65] {
+        let redacted = redact_sensitive_text(&filled(&format!("{first}\n{}", wrapped(count))));
+        let expected = filled(r#"password = {S}"{S}")"#);
+        assert!(redacted.starts_with(&expected), "{count}: {redacted}");
+        assert!(
+            redacted.contains(r#"a0_token = [redacted-secret]"[redacted-secret]")"#),
+            "{redacted}"
+        );
+        assert_eq!(redact_sensitive_text(&redacted), redacted);
+    }
+}
+
 /// The literal of a call that does more than hold it is no value: the name a
 /// getter reads, an encoding, a tuple's first item. It reads as the passes leave
 /// it, also after `:=`, a type or a colon.

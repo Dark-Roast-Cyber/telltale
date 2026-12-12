@@ -133,7 +133,7 @@ impl<'a> Source<'a> {
     }
 
     /// Whether the text holds `literal` after a secret's name behind a prefix or
-    /// in a call that only holds it.
+    /// in a call that only holds it, or cannot tell: then it is taken for one.
     fn wraps(&self, literal: &str) -> bool {
         let wrapped = self.wrapped.get_or_init(|| {
             let text = self.scan();
@@ -147,7 +147,7 @@ impl<'a> Source<'a> {
             });
             wrapped.map(str::to_owned).collect()
         });
-        holds(wrapped, literal)
+        holds(wrapped, literal).unwrap_or(true)
     }
 
     /// Whether the text holds `literal` after a secret's name and a colon only
@@ -181,7 +181,7 @@ impl<'a> Source<'a> {
             }
             literals
         });
-        holds(others, literal) && !holds(values, literal)
+        holds(others, literal) == Some(true) && holds(values, literal) == Some(false)
     }
 
     /// The text with the escapes decoded that the passes' output is read with.
@@ -198,10 +198,11 @@ impl<'a> Source<'a> {
 
 /// Whether the text before the passes holds `literal`, of `literals` found there:
 /// as it is, or with markers in place of parts of it, where another rule masked
-/// them. Of more literals than [`MAX_MASKED_SOURCES`] none is compared that way.
-fn holds(literals: &HashSet<String>, literal: &str) -> bool {
+/// them. Of more literals than [`MAX_MASKED_SOURCES`] none is compared that way,
+/// so of a literal with a marker in it this tells nothing (`None`).
+fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     if literals.contains(literal) {
-        return true;
+        return Some(true);
     }
     let mut pieces = Vec::new();
     let mut rest = literal;
@@ -215,12 +216,13 @@ fn holds(literals: &HashSet<String>, literal: &str) -> bool {
     }
     pieces.push(rest);
     let [first, middle @ .., last] = pieces.as_slice() else {
-        return false;
+        return Some(false);
     };
-    literals.len() <= MAX_MASKED_SOURCES
-        && literals
+    (literals.len() <= MAX_MASKED_SOURCES).then(|| {
+        literals
             .iter()
             .any(|source| masked_as(source, first, middle, last))
+    })
 }
 
 /// Whether `source` reads as `first`, `middle` and `last` with a marker for at

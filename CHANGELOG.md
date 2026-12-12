@@ -112,9 +112,9 @@
   After `=` or a blank, where another rule masked part of it (a path), it
   counts when the text before redaction holds such a literal after a secret's
   name, with other text in place of each marker. Of more than 64 such literals
-  in a text, none is compared that way. After `:=` an unquoted value counts
-  only as the last word of its line; evidence joins its lines, so a word alone
-  at the end of a field counts too. `TOKEN := $(shell …)` stays readable, as
+  in a text, none is compared that way, and such a literal is masked. After
+  `:=` an unquoted value counts only as the last word of its line; evidence
+  joins its lines, so a word alone at the end of a field counts too. `TOKEN := $(shell …)` stays readable, as
   `TOKEN = $(shell …)` does after its first word. Still readable: a literal in
   another call (`Buffer.from("…")`, `vault.Secret("…")`) or behind a longer
   word (`--token text="…"`), a literal behind a prefix that the text cuts off
