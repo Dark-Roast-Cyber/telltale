@@ -262,7 +262,18 @@ rule IDs and fails closed. Readback does not authorize a replacement label as a
 native rule.
 
 Action and hooks record consumers reject text that the rules above would
-still change, without the last pass of rule 6.
+still change, without the last pass of rule 6. The producer checks record text
+the same way after that pass and corrects or withholds what a consumer would
+reject. A corrected record text shows no byte that the record text before it
+hid, and no word that the reader's own reading of it masks. The readers' check
+and the word check run on every corrected text, which redaction also leaves as
+it is. Where no correction passes, the text is withheld: evidence is empty with
+both sides elided, context text is empty, and a rationale is empty or, where a
+rule's explanation is withheld, the default `risk contribution`. The
+corrections are the reading itself, where it masks only the rest of a quoted
+value up to its closing quote (with no `;`, `|`, `&` or line break in between)
+or no word, and a cut moved back by at most 32 bytes. Events and session-record
+text are not changed.
 Qualify producer and consumer privacy pins together, including rollback and
 pending records; matching schema, semantic or replay identities alone do not
 establish cross-version acceptance. See the [action record contract](embedding.md).

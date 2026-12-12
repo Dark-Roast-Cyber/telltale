@@ -333,6 +333,7 @@ mod flags_and_identifiers;
 mod marker_checker;
 mod multiline;
 mod multiline_full;
+mod record_text;
 mod secrets;
 mod spellings;
 mod truncation;

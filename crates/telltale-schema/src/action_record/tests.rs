@@ -370,6 +370,28 @@ fn consumer_rejects_text_that_redaction_would_change() {
     ActionRecordV1::from_json(&bytes(&redacted)).unwrap();
 }
 
+/// What the producer writes where it withholds record text its readers would
+/// refuse: an empty excerpt with both sides elided and no highlight, empty context
+/// text, and the default rationale.
+#[test]
+fn consumer_accepts_withheld_record_text() {
+    use crate::scoring::DEFAULT_RISK_RATIONALE;
+    let mut wire = serde_json::to_value(record()).unwrap();
+    for (pointer, form) in [
+        ("/evidence/0/redacted_value", json!("")),
+        ("/evidence/0/highlight", Value::Null),
+        ("/evidence/0/elided_before", json!(true)),
+        ("/evidence/0/elided_after", json!(true)),
+        ("/context/0/redacted_text", json!("")),
+        ("/contributions/0/rationale", json!(DEFAULT_RISK_RATIONALE)),
+    ] {
+        *wire.pointer_mut(pointer).unwrap() = form;
+    }
+    let record = ActionRecordV1::from_json(&bytes(&wire)).unwrap();
+    record.validate().unwrap();
+    assert_eq!(serde_json::to_value(&record).unwrap(), wire);
+}
+
 #[test]
 fn published_schema_matches_the_embedded_copy() {
     // The repository mirror is absent from the published crate.
