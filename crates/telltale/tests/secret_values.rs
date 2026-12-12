@@ -471,7 +471,7 @@ fn every_reader_accepts_the_records_of_text_a_second_reading_changes() {
         for (output, records) in outputs {
             for record in records {
                 assert!(
-                    !record.contains(VALUE) && !record.contains(&TOKEN[4..]),
+                    !record.contains(VALUE) && !record.contains(&TOKEN[4..32]),
                     "{output} shows a planted value: {text}"
                 );
             }
