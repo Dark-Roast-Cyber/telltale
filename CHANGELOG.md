@@ -113,22 +113,25 @@
   After `=` or a blank, where another rule masked part of it (a path), it
   counts when the text before redaction holds such a literal after a secret's
   name, with other text in place of each marker. Of more than 64 such literals
-  in a text, none is compared that way, and such a literal is masked. After
-  `:=` an unquoted value counts only as the last word of its line; evidence
-  joins its lines, so a word alone at the end of a field counts too. `TOKEN := $(shell …)` stays readable, as
-  `TOKEN = $(shell …)` does after its first word. Still readable: a literal in
-  another call (`Buffer.from("…")`, `vault.Secret("…")`) or behind a longer
-  word (`--token text="…"`), a literal behind a prefix that the text cuts off
-  before its closing quote, a second literal (`f("user", "…")`, `"a" "…"`), a
-  literal in backticks in a call, a subscript with a name without quotes or
-  before a `:` (`config[password] = "…"`), a secret's name passed to a call
-  (`setenv("PASSWORD", "…")`), `?=`, `+=`, `||=` and a comparison
-  (`password == "…"`, `token=="…"`). Rule matches,
-  scores and evidence hashes are unchanged. Records already written are not
-  rewritten and keep validating as before, also those that show such a value:
-  search stored output for these spellings, rotate the credential, and restrict
-  or delete the copy. The `record_key` of an affected session record changes,
-  with the same effects as for the declarations above.
+  in a text, none is compared that way, and such a literal is masked. After `:=`
+  an unquoted value counts only as the last word of its line; evidence joins its
+  lines, so a word alone at the end of a field counts too. `TOKEN := $(shell …)`
+  stays readable, as `TOKEN = $(shell …)` does after its first word. Still
+  readable: a literal in another call (`Buffer.from("…")`, `vault.Secret("…")`)
+  or behind a longer word (`--token text="…"`), a literal behind a prefix that
+  the text cuts off before its closing quote, a second literal
+  (`f("user", "…")`, `"a" "…"`), a literal in backticks in a call, a subscript
+  with a name without quotes or before a `:` (`config[password] = "…"`), a
+  secret's name passed to a call (`setenv("PASSWORD", "…")`), `?=`, `+=`, `||=`
+  and a comparison (`password == "…"`, `token=="…"`), and in session-record
+  text a value on the line after `name:` (`password:` and `  SecretStr("…")`
+  below it): session text keeps that line break escaped as `\n`, which
+  redaction reads as the name's value. Rule matches, scores and evidence hashes
+  are unchanged. Records already written are not rewritten and keep validating
+  as before, also those that show such a value: search stored output for these
+  spellings, rotate the credential, and restrict or delete the copy. The
+  `record_key` of an affected session record changes, with the same effects as
+  for the declarations above.
 - Security: action and hooks records no longer show the first word of a secret
   after a quote that the command never closes, as in
   `export API_TOKEN="…; curl …`. Telltale reads such a command in two parts, and

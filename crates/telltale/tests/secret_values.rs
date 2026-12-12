@@ -172,19 +172,25 @@ fn a_value_in_another_spelling_is_in_no_output_of_a_command() {
     }
 }
 
-/// A value on the line after `name:`. Session records keep the line break, after
-/// which the passes read no more of the name's value.
+/// A value on the line after `name:`. Session records keep the line break
+/// escaped (`\n`), which the passes read as the name's value, so there, and only
+/// as that, the value on the next line shows.
 #[test]
 fn a_value_on_the_line_after_its_name_is_in_no_output_about_the_command() {
     let command = format!("password:\n  SecretStr(\"{VALUE}\"); {DOWNLOAD}");
+    let in_session_text = format!(r#"password:[redacted-secret] SecretStr(\"{VALUE}\")"#);
     let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
-    outputs.retain(|(output, _)| !output.ends_with("session record"));
     outputs.push(("hooks record", hooks_records(&command)));
     for (output, records) in outputs {
-        assert!(
-            !records.iter().any(|record| record.contains(VALUE)),
-            "{output} shows the value"
-        );
+        let session = output.ends_with("session record");
+        for record in &records {
+            let rest = if session {
+                record.replace(&in_session_text, "")
+            } else {
+                record.clone()
+            };
+            assert!(!rest.contains(VALUE), "{output} shows the value: {record}");
+        }
         assert!(
             records.iter().any(|record| record.contains("| bash")),
             "{output} hides the download"
