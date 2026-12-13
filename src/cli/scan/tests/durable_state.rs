@@ -62,9 +62,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
         crate::sink::outbox::CapacityLimits::default(),
     );
 
-    let rule_pack_paths = RulePackPaths::default();
-    let rule_paths = Vec::new();
-    let override_paths = Vec::new();
+    let rules = RuleInputs::default();
     let project_config_paths = Vec::new();
     let clients = Vec::new();
     let runtime = serde_json::json!({});
@@ -81,11 +79,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
             emit_activity: false,
             emit_session_risk_summary: false,
             allow_fixtures: true,
-            rule_pack_paths: &rule_pack_paths,
-            rule_paths: &rule_paths,
-            override_paths: &override_paths,
-            rule_load_mode: RuleLoadMode::IncludeDefault,
-            policy_path: None,
+            rules: &rules,
             allowlist_path: None,
             baseline_deviation_scoring: false,
             clients: &clients,
