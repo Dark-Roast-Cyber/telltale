@@ -812,13 +812,27 @@ fn every_reader_accepts_the_records_of_text_a_second_reading_changes() {
                 assert!(found, "{output}: no {rule} for {text}");
             }
         }
+        // The message's entry is withheld, or holds the case's text as corrected:
+        // every reader accepts each record (`scan_outputs`), which refuses text the
+        // passes would change, and no record shows a planted value.
+        let first = text.split_whitespace().next().unwrap();
         for (output, records) in &as_context {
             assert!(!records.is_empty(), "{output}: no record after {text}");
-            let entry = lists(output, records, "context", "kind", "user_message");
+            let actions = records.iter().flat_map(|record| actions_in(output, record));
+            let entries = actions
+                .flat_map(|action| action["context"].as_array().unwrap().clone())
+                .filter(|entry| entry["kind"] == "user_message")
+                .map(|entry| entry["redacted_text"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            let action_record = output.starts_with("action record");
             assert!(
-                entry || !output.starts_with("action"),
+                !entries.is_empty() || !action_record,
                 "{output}: no context of {text}"
             );
+            for entry in entries {
+                let ours = entry.is_empty() || entry.starts_with(first);
+                assert!(ours, "{output}: {entry:?} is no context of {text}");
+            }
         }
     }
 }
