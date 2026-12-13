@@ -1,67 +1,74 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.4`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.4) is the current stable release, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.3` is the previous stable, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.5` is prepared stable source only (not tagged or published). [`v0.8.4`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.4) is the current stable release, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.3` is the previous stable, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.5 — prepared stable (not tagged or published)
+
+0.8.5 redacts the value of a secret in five more forms that stayed readable, and
+corrects or withholds action and hooks record text that readers refused because
+redaction would still change it. Embedders can link an action to its session
+record. It has no breaking changes to the API, Event 3.0 or the record schemas.
+Records already written are not rewritten: if you store events, action or hooks
+records, or session-record cursors, read [Upgrading from
+0.8.4](#upgrading-from-084) first.
+
+### Security
 
 - Security: the value of a secret declared with a type is now redacted, as in
-  `password: str = "…"`, `const API_KEY: &str = "…"`,
-  `var password string = "…"` or `DECLARE @password VARCHAR(50) = '…'`.
-  Redaction took the type for the value, or saw no value at all, so the value
-  itself stayed readable, for example in the body of a file-write tool call or
-  in a command that writes a file. It was readable in Event 3.0 evidence,
-  action records, hooks records and session-record text. One more step now runs
-  last on each of these paths, after redaction has read its own output again
-  (after a cut, and when an event is written), and reads its result again until
-  nothing changes, up to eight times; a text that does not settle by then stays
-  as redaction leaves it. It only adds markers to that text, so it shows nothing
-  redaction hides there. Readers of action and hooks records check stored text
-  against redaction without this step, so they accept a record written with it,
-  and judge one written before as they did. Its work is not charged to the work
-  budget, so an evaluation that finished before still finishes, though it can
-  take longer on text written for it. A marker can be longer than the value, so
-  an excerpt in an action or hooks record that its markers make longer than 512
+  `password: str = "…"`, `const API_KEY: &str = "…"`, `var password string =
+  "…"` or `DECLARE @password VARCHAR(50) = '…'`. Redaction took the type for the
+  value, or saw no value at all, so the value itself stayed readable, for
+  example in the body of a file-write tool call or in a command that writes a
+  file. It was readable in Event 3.0 evidence, action records, hooks records and
+  session-record text. One more step now runs last on each of these paths, after
+  redaction has read its own output again (after a cut, and when an event is
+  written), and reads its result again until nothing changes, up to eight times;
+  a text that does not settle by then stays as redaction leaves it. It only adds
+  markers to that text, so it shows nothing redaction hides there. Readers of
+  action and hooks records check stored text against redaction without this
+  step, so they accept a record written with it, and judge one written before as
+  they did. Its reads are not charged to the work budget, though they can take
+  longer on text written for it. A marker can be longer than the value, so an
+  excerpt in an action or hooks record that its markers make longer than 512
   bytes is cut again, and `elided_before` or `elided_after` can be true where it
   was not. A marker can also be shorter than the value, so a later cut of a
   field to a smaller size (256 bytes for a path, 200 for an error) can end
-  further on and show words that cut used to drop, though never words
-  redaction masks. After a colon, a type counts when it is a name (`str`,
+  further on and show words that cut used to drop, though never words redaction
+  masks. After a colon, a type counts when it is a name (`str`,
   `std::string::String`), a reference (`&'static str`), one in square or angle
   brackets (`Optional[str]`, `[u8; 16]`, `string[]`, `Map<string, string>`), one
   in quotes, or several of these with `|` or `&` between them, and when what
-  follows its first word is at most 128 bytes long. With no blank before the
-  `=` it counts only before a closed quoted value. Without a colon, and after
+  follows its first word is at most 128 bytes long. With no blank before the `=`
+  it counts only before a closed quoted value. Without a colon, and after
   `password?:` or `password!:`, only a string type of Go, SQL, TypeScript or
   Visual Basic before a quoted value counts. After another type the value stays
-  readable: two words (`unsigned char`, `keyof T`), one that ends in
-  parentheses (`Foo(str)`) or a return type (`() -> str`), and one in braces
-  (`{ a: string }`). The value ends where it does without a type, so the start
-  of an expression in its place is masked too (`os.getenv(`), and a quote that
-  it never closes masks the rest of its line: evidence can show less of such a
+  readable: two words (`unsigned char`, `keyof T`), one that ends in parentheses
+  (`Foo(str)`) or a return type (`() -> str`), and one in braces (`{ a: string
+  }`). The value ends where it does without a type, so the start of an
+  expression in its place is masked too (`os.getenv(`), and a quote that it
+  never closes masks the rest of its line: evidence can show less of such a
   command than before. Of a prefix before a literal, or a call that only holds
   one (see below), only the literal is masked (`password: str = b"…"`,
-  `password: str = SecretStr("…")`). After a
-  colon without a type, a quoted value directly behind what redaction masks is
-  masked too: `password: b"…"`, `password: SecretStr("…")`, `password: ["…"]`,
-  and the first key of an object (`password: {"a": "…"}`), whose value stays
-  readable. The literal of another call stays readable there
-  (`Key: fmt.Sprintf("…", x)`, `'token': parsed.get('…')`, see below).
-  Not yet recognized are one in a list or an object after a type, an SQL
-  `DEFAULT '…'`, what follows an escaped quote inside a value in single quotes
-  (`'it\'s'`), the words after the first in backticks, and in JSON text a tab
-  or line break written as an escape (`\t`, `\n`) before the colon or right
-  before the `=`; and without a type, a value in triple quotes
-  (`password = """…"""`). Rule matches,
-  scores and evidence hashes are unchanged. Records already written are not
-  rewritten and keep validating as before, also those that show such a value:
-  search stored output for declarations with a type, rotate a credential that
-  one held, and restrict or delete the copy. The `record_key` of an affected
-  session record changes, so a saved cursor on one fails once as
-  `session_record_cursor_changed`: read that session again from the beginning.
-  The first scan after the upgrade can emit an affected detection once more,
-  with the value masked.
+  `password: str = SecretStr("…")`). After a colon without a type, a quoted
+  value directly behind what redaction masks is masked too: `password: b"…"`,
+  `password: SecretStr("…")`, `password: ["…"]`, and the first key of an object
+  (`password: {"a": "…"}`), whose value stays readable. The literal of another
+  call stays readable there (`Key: fmt.Sprintf("…", x)`, `'token':
+  parsed.get('…')`, see below). Not yet recognized are one in a list or an
+  object after a type, an SQL `DEFAULT '…'`, what follows an escaped quote
+  inside a value in single quotes (`'it\'s'`), the words after the first in
+  backticks, and in JSON text a tab or line break written as an escape (`\t`,
+  `\n`) before the colon or right before the `=`; and without a type, a value in
+  triple quotes (`password = """…"""`). Rule matches, scores and evidence hashes
+  are unchanged. Records already written are not rewritten and keep validating
+  as before, also those that show such a value: search stored output for
+  declarations with a type, rotate a credential that one held, and restrict or
+  delete the copy. The `record_key` of an affected session record changes, so a
+  saved cursor on one fails once as `session_record_cursor_changed`: read that
+  session again from the beginning. The first scan after the upgrade can emit an
+  affected detection once more, with the value masked.
 - Security: a secret that holds `//` is now redacted to its end. Redaction read
   the `//` as the start of a URL, so `Authorization: Bearer ab//cd…` or
   `--token ab//cd…` showed everything from the `//` on. Base64 text can hold
@@ -163,34 +170,40 @@
   masked no longer has a highlight. A stored record that shows such a value
   still validates, so search for it: rotate the credential, and restrict or
   delete the stored copy.
+
+### Other changes and fixes
+
 - Action and hooks records are no longer written with text that their readers
-  refuse. A reader refuses a record whose text redaction's passes would still
-  change, and drops the record whole. The passes can change their own output
-  when they read it again: a quote left open before a line break runs on into
-  the next words once lines are joined, a cut ends inside a marker or a URL, a
-  path starts after `[encoded-blob]`. Crafted text can force this. Such record
-  text (evidence, context text, rationales) is now corrected or withheld. A
-  corrected record text shows no byte that the record text before it hid, and no
-  word that the reader's own reading of it masks. The readers' check and the
-  word check run on every corrected text, which redaction also leaves as it is.
-  Where no correction passes, the text is withheld: the evidence is empty with
-  `elided_before` and `elided_after` set and no highlight, context text is
-  empty, and a rationale is empty or, where a rule's explanation is withheld,
-  the default `risk contribution`. A corrected excerpt has no highlight. The
-  record keeps its rules, scores and hashes. Text the readers accept keeps every
-  byte, events and session-record text are unchanged, and the step is not
-  charged to the work budget. Records already written are not rewritten.
+  refuse because redaction would still change it. A reader refuses a record
+  whose text redaction's passes would still change, and drops the record whole.
+  The passes can change their own output when they read it again: a quote left
+  open before a line break runs on into the next words once lines are joined, a
+  cut ends inside a marker or a URL, a path starts after `[encoded-blob]`.
+  Crafted text can force this. Such record text (evidence, context text,
+  rationales) is now corrected or withheld. A corrected record text shows no
+  byte that the record text before it hid, and no word that the reader's own
+  reading of it masks. The readers' check and the word check run on every
+  corrected text, which redaction also leaves as it is. Where no correction
+  passes, the text is withheld: the evidence is empty with `elided_before` and
+  `elided_after` set and no highlight, context text is empty, and a rationale is
+  empty or, where a rule's explanation is withheld, the default `risk
+  contribution`. A corrected excerpt has no highlight. The record keeps its
+  rules, scores and hashes. Text the readers accept keeps every byte, events and
+  session-record text are unchanged, and the step is not charged to the work
+  budget. Records already written are not rewritten. A custom rule's explanation
+  that redaction makes longer than 256 bytes can still make a record fail its
+  schema.
 - Reading session records is no longer slow on crafted text. A long run of
   characters a URL scheme can hold (`.`, `-`, `+`, letters, digits) with a
   percent escape such as `%20` in it took time with the square of its length:
   about 4 seconds for a 64 KB message, and most of a minute for a session file
   under 1 MB. In a full transcript (`SessionRecordText::Full`), so did one long
-  line with many URLs, at a lower cost. Anything that writes text an agent
-  reads can put such a run in a session. This concerned
-  `Pipeline::read_session_records` and `telltale investigate transcript`. Both
-  kinds of text now take time in proportion to their length. Scans already
-  bound this work. Redacted text, record keys and the work an evaluation is
-  charged are unchanged.
+  line with many URLs, at a lower cost. Anything that writes text an agent reads
+  can put such a run in a session. This concerned
+  `Pipeline::read_session_records` and `telltale investigate transcript`.
+  Neither kind of text takes time with the square of its length any more. Scans
+  already bound this work. Redacted text, record keys and the work an evaluation
+  is charged are unchanged.
 - Reading session records is no longer slow on a run of doubled escapes such as
   `\\n\\n`, which a JSON text inside another holds. Each escape looked like the
   start of a Windows network path and was read to the end of the run, so one
@@ -226,6 +239,38 @@
   [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
   Existing ordinals, record keys, action records, Event 3 and resume tokens do
   not change.
+
+### Upgrading from 0.8.4
+
+- **Event 3.0 is unchanged.** Scanner state stays version `1.0`. The bundled
+  rules and the record schemas are unchanged, so the rule set's fingerprint
+  does not change. Rule matches, scores and evidence hashes are unchanged; the
+  redacted text of affected evidence differs, and in action and hooks records a
+  highlight can be dropped and an excerpt can be cut again (`elided_before`,
+  `elided_after`). The first scan after the upgrade can emit an affected
+  detection once more, with the value masked.
+- **Stored output.** Events, action and hooks records and session-record text
+  already written keep any value they show, and stored action and hooks records
+  keep validating as before. Search stored output for the forms listed under
+  Security, rotate any credential found there, and restrict or delete the
+  stored copy; do not edit a record to make it validate.
+- **Session-record cursors.** The `record_key` of a session record whose text is
+  now masked differently changes. Drop a saved cursor that fails as
+  `session_record_cursor_changed` and read that session again from the
+  beginning.
+- **Withheld record text.** Action and hooks records that readers used to refuse
+  because redaction would still change their text are now written. Where their
+  text is withheld, the evidence is empty with `elided_before` and
+  `elided_after` set, context text is empty, and a rationale can be the default
+  `risk contribution`. Show such evidence as withheld. Readers of 0.8.4 accept
+  these records.
+- **Cost.** The reads of the new redaction steps are not charged to the work
+  budget. Ordinary text takes about as long as before; text written for it can
+  make a scan take a few times as long.
+- **CLI.** `telltale investigate transcript --session ""` is now refused
+  (`pipeline_invalid_options`) instead of printing no records.
+- The Rust 1.89 minimum for embedders is unchanged. Crates.io publication
+  remains deferred.
 
 ## 0.8.4 — published stable (2026-12-10)
 
