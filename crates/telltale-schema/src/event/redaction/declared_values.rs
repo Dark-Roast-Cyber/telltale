@@ -217,7 +217,9 @@ impl<'a> Source<'a> {
 /// Whether the text before the passes holds `literal`, of `literals` found there:
 /// as it is, or with markers in place of parts of it, where another rule masked
 /// them. Of more literals than [`MAX_MASKED_SOURCES`] none is compared that way,
-/// so of a literal with a marker in it this tells nothing (`None`).
+/// so of a literal with a marker in it this tells nothing (`None`). Nor does a
+/// marker at the start for one of [`AFTER_QUOTE`], which was not looked up
+/// before (`DocComment("/// x")`), unless another literal reads so.
 fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     if literals.contains(literal) {
         return Some(true);
@@ -236,20 +238,24 @@ fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     let [first, middle @ .., last] = pieces.as_slice() else {
         return Some(false);
     };
-    (literals.len() <= MAX_MASKED_SOURCES).then(|| {
-        literals
-            .iter()
-            .any(|source| masked_as(source, first, middle, last))
-    })
+    if literals.len() > MAX_MASKED_SOURCES {
+        return None;
+    }
+    let found = |sure: bool| {
+        literals.iter().any(|source| {
+            let unsure = first.is_empty() && source.starts_with(AFTER_QUOTE);
+            unsure != sure && masked_as(source, first, middle, last)
+        })
+    };
+    let sure = found(true);
+    (sure || !found(false)).then_some(sure)
 }
 
 /// Whether `source` reads as `first`, `middle` and `last` with a marker for at
-/// least one character between each two, but not a marker at the start for one
-/// of [`AFTER_QUOTE`], which was not looked up before (`DocComment("/// x")`).
+/// least one character between each two.
 fn masked_as(source: &str, first: &str, middle: &[&str], last: &str) -> bool {
     let past = |at: usize| source[at..].chars().next().map(|c| at + c.len_utf8());
-    let after_quote = first.is_empty() && source.starts_with(AFTER_QUOTE);
-    if after_quote || !source.starts_with(first) || !source.ends_with(last) {
+    if !source.starts_with(first) || !source.ends_with(last) {
         return false;
     }
     let mut at = first.len();
