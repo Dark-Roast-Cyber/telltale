@@ -274,10 +274,10 @@ its rationale form, which also fits a rationale to 256 bytes. Event 3 and
 session-record text are not settled this way.
 
 - **The readers' check.** Action and hooks record readers reject text that the
-  rules above, cut to the field's size, would still change. The check leaves
-  out rule 6's last pass: records written with it are accepted, and records
-  written before it are judged as they were, including those that show a value
-  that pass now masks.
+  rules above would still change, read as evidence is: cut at 512 bytes,
+  whatever the field's own size. The check leaves out rule 6's last pass:
+  records written with it are accepted, and records written before it are judged
+  as they were, including those that show a value that pass now masks.
 - **Corrected or withheld.** Only text that check would reject is changed;
   accepted text keeps every byte. Where the readers' reading of the text masks
   no word, or only the rest of a quoted value up to its closing quote with no
