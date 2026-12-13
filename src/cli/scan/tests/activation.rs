@@ -92,6 +92,8 @@ impl Fixture {
     ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
         let packs = RulePackPaths::default();
         let value = serde_json::json!({});
+        let process_chain =
+            telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
         let config = ScanConfig {
             history: false,
             execution: ScanExecutionConfig {
@@ -114,7 +116,7 @@ impl Fixture {
                 project_config_paths: &[],
                 install_inventory_interval_seconds: None,
                 health_heartbeat_interval_seconds: None,
-                process_chain: true,
+                process_chain: Some(&process_chain),
                 operational_alerts: Default::default(),
                 max_source_bytes: None,
                 summary: SummaryForm::Full,
@@ -280,7 +282,7 @@ impl ThresholdHarness {
                 project_config_paths: &[],
                 install_inventory_interval_seconds: None,
                 health_heartbeat_interval_seconds: None,
-                process_chain: false,
+                process_chain: None,
                 operational_alerts: OperationalAlertConfig {
                     max_scanner_errors,
                     max_scan_duration_ms: u64::MAX,

@@ -38,6 +38,7 @@ use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, Sta
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::PolicyMatchAccounting;
 use telltale_detect::v2::activity::BaselineReplacement;
+use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
 use telltale_schema::source::Source;
@@ -88,7 +89,8 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) install_inventory_interval_seconds: Option<u64>,
     /// Opt-in liveness heartbeat; `None` is off.
     pub(crate) health_heartbeat_interval_seconds: Option<u64>,
-    pub(crate) process_chain: bool,
+    /// The compiled bundled pack; `None` when process-chain detection is off.
+    pub(crate) process_chain: Option<&'a CompiledProcessChainRules>,
     pub(crate) operational_alerts: OperationalAlertConfig,
     /// `scan.max_source_bytes`: defer whole-file JSONL sources over this
     /// observed size (`admission`). `None` admits every source.
@@ -429,7 +431,6 @@ fn run_scan_with_recorder(
     let observed_at = ObservedAt::new(
         OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
     )?;
-    let process_chain_rules = load_process_chain_rules_if_enabled(config.execution.process_chain);
     let process_config = ProcessChainConfig::default();
     let mcp_scan = if config.execution.emit_activity && !targeted {
         discover_mcp_scan_with_workspaces(config.execution.root, &workspace_roots)
@@ -470,8 +471,9 @@ fn run_scan_with_recorder(
             },
             observed_at.clone(),
             &rules,
-            process_chain_rules
-                .as_ref()
+            config
+                .execution
+                .process_chain
                 .map(|rules| (rules, &process_config)),
         ));
     }
@@ -2091,19 +2093,23 @@ enum PolicyMatchAccountingState {
     Unavailable,
 }
 
-/// Compiles the bundled process-chain pack unless the operator disabled it.
-///
-/// Process-chain detections emit their own `process_chain` events and never
-/// alter the session `detection` event, so this stays a load-or-skip decision
-/// rather than another axis on the scan config. The
-/// `detections.process_chain` setting turns them off.
-fn load_process_chain_rules_if_enabled(
+/// Compiles the bundled process-chain pack once for a `scan` or `watch`
+/// process, or returns `None` without reading it when the operator turned
+/// `detections.process_chain` off. A pack that fails to compile is a closed
+/// code that stops startup, never mistaken for a disabled pack.
+pub(super) fn load_process_chain_pack(
     enabled: bool,
-) -> Option<telltale_rules::process_chain::CompiledProcessChainRules> {
+) -> Result<Option<CompiledProcessChainRules>, &'static str> {
     if !enabled {
-        return None;
+        return Ok(None);
     }
-    telltale_rules::process_chain::load_default_process_chain_rules().ok()
+    #[cfg(not(test))]
+    let pack = telltale_rules::process_chain::bundled_process_chain_yaml();
+    #[cfg(test)]
+    let pack = super::tests::process_chain_pack::pack();
+    telltale_rules::process_chain::load_process_chain_rules(pack)
+        .map(Some)
+        .map_err(|_| "process_chain_pack_invalid")
 }
 
 fn detection_flow_accounting(detections: &[(Source, Event)]) -> DetectionFlowAccounting {

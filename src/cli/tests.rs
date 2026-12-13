@@ -33,5 +33,6 @@ fn executable_observation_degrades_without_error_text() {
     assert_eq!(unreadable.sha256, None);
 }
 
+pub(super) mod process_chain_pack;
 #[cfg(test)]
 mod runtime_dispatch;

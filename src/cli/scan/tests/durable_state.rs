@@ -69,6 +69,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
     let clients = Vec::new();
     let runtime = serde_json::json!({});
     let effective_configuration = serde_json::json!({});
+    let process_chain = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
     let config = ScanConfig {
         history: false,
         execution: ScanExecutionConfig {
@@ -91,7 +92,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
             project_config_paths: &project_config_paths,
             install_inventory_interval_seconds: None,
             health_heartbeat_interval_seconds: None,
-            process_chain: true,
+            process_chain: Some(&process_chain),
             operational_alerts: Default::default(),
             max_source_bytes: None,
             summary: SummaryForm::Full,
