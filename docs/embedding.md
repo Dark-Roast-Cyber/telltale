@@ -726,8 +726,8 @@ crossed `redact_sensitive_text` and is at most 512 bytes and 80 tokens.
   command as redaction leaves it: readable, unless the evidence was cut, where the
   open quote hides the rest of its line. A hit that starts or ends inside what is masked
   has no `highlight()`.
-- Evidence that record readers would refuse, because redaction's passes would
-  still change it, is corrected or withheld (see the receiver below). A corrected
+- Evidence that record readers would refuse is corrected or withheld (see
+  [record text](privacy-model.md#action-and-hooks-record-text)). A corrected
   excerpt has no `highlight()`; a withheld one is empty, with `elided_before()`
   and `elided_after()` both true.
 - `file_path` evidence of a call with a command shows only words that the redacted
@@ -758,10 +758,9 @@ never reopens a source.
   results, imported observations, and unknown bodies are excluded.
 - Each entry has `offset()`, typed `kind()` (`ActionContextKind`), observed
   `stage()`, optional `occurred_at()` and `tool_name()`, and `redacted_text()`.
-  Text crosses `redact_sensitive_text`; each entry is at most 512 bytes and all
-  context text at most 32 KiB. Text that record readers would refuse is
-  corrected or withheld as evidence is; a withheld entry's `redacted_text()` is
-  empty.
+  Text is [record text](privacy-model.md#action-and-hooks-record-text), and a
+  withheld entry's `redacted_text()` is empty; each entry is at most 512 bytes
+  and all context text at most 32 KiB.
 
 ### Bundled rule catalog
 
@@ -882,7 +881,9 @@ record's index among the source's readable records; for `opencode.sqlite` and
 `after_record_key`, the read fails as
 `session_record_cursor_changed` unless the record at that ordinal still has
 that key, which reports a store that was truncated, replaced, or rewritten at
-the cursor. The key covers that one record. A change before the cursor that
+the cursor. The key covers that one record, as redacted: an upgrade that
+changes redaction can change its key, and so fail a read that resumes from it,
+while its source row is unchanged. A change before the cursor that
 leaves an equal record at the cursor's ordinal, and a store row added with a
 lower `seq`, are not detected, and continuing does not return what they added.
 Without a key nothing is checked. A caller that reads a store something else
@@ -1014,10 +1015,10 @@ redacted again together; where that differs from the pieces, the text is
 withheld from the first of them on. Text past 256 KiB is withheld the same
 way.
 
-Redaction time grows with the square of each unbroken run of word
-characters: ordinary text redacts in well under a second per 256 KiB, but a
-record of many runs of thousands of characters (encoded data, minified code)
-can take tens of seconds. Read such sources off any latency-sensitive path.
+Fitting pieces at cuts, redacting text again until it settles, and the last
+covering step, which no budget charges, each read text more than once, so
+crafted text can cost several times what ordinary text of its size costs.
+There is no latency bound; read sources off any latency-sensitive path.
 
 `max_record_bytes` does not apply. A record larger than `max_total_bytes` is
 returned alone on its page, so a page can exceed the page budget by one
@@ -1049,16 +1050,20 @@ source over `max_source_bytes` (128 MiB at most) fails as
   text from the cut on is withheld and the record is `truncated`.
 - `has_more()` can be true for a windowed store when the rest of the session
   holds no matching record.
-- An OpenCode session named by its hashed terminal form is found by scanning
-  at most 100,000 stored session ids of up to 4 KiB each (8 MiB in all); past
-  those bounds the read fails as `source_limit_exceeded`.
+- An `opencode.sqlite` or `openclaw.sqlite` session named by its hashed
+  terminal form is found by scanning at most 100,000 stored session ids of up
+  to 4 KiB each (8 MiB in all); past those bounds the read fails as
+  `source_limit_exceeded`.
 
 ### From an action to its record
 
 `ActionFinding::session_record_link()` names the `tool_call` record of an
 action on a tool request. The scan computes `ordinal()` and `record_key()` with this
 reader's own code, so they are the values `read_session_records` returns for
-that call while the store is unchanged:
+that call while the store is unchanged and the reader can find the session. In
+a SQLite store, a session with a hashed id is found by a bounded scan (see the
+accepted limits above); past it the read fails while the link's ordinal stays
+exact:
 
 ```rust
 for action in &scan.action_findings {
@@ -1191,18 +1196,9 @@ Event 3 object                                -- session events, unchanged
   It rejects oversized input, another record version, unknown fields, values
   outside the schema, inconsistent values, and text that redaction's passes
   would still change, with closed error codes that contain no input text. The
-  check leaves out redaction's last step, which only adds markers to text the
-  passes are done with: a record written with it is accepted, and one written
-  before is judged as it was. The producer checks record text the same way
-  before it writes a record. Text the check would refuse is corrected or
-  withheld: a corrected record text shows no byte that the record text before it
-  hid, and no word that the reader's own reading of it masks. The readers' check
-  and the word check run on every corrected text. Where no correction passes,
-  the text is withheld: evidence is empty with both sides elided, context text
-  is empty, and a rationale is empty or, where a rule's explanation is withheld,
-  the default `risk contribution`. The record keeps its rules, scores and
-  hashes. A
-  consumer whose redactor differs from its producer's may reject valid output:
+  producer corrects or withholds such text before it writes a record (see
+  [record text](privacy-model.md#action-and-hooks-record-text) for both checks).
+  A consumer whose redactor differs from its producer's may reject valid output:
   a newer consumer when redaction grew stricter, an older consumer when it
   kept more text, so move producer and consumer pins together. Do not turn an unknown
   field or version into a rejected but acknowledged delivery.
@@ -1541,9 +1537,9 @@ separate from same-pass context; `investigate` stays content-free, and neither
   observations, and structural entries are kept; tool results, system/developer/
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
   Text comes from message content and text parts or canonical tool arguments
-  (adapter-searchable arguments as fallback) and crosses
-  `redact_sensitive_text`. Text that record readers would refuse is corrected or
-  withheld as same-pass context is; a withheld entry's text is empty. Labels and
+  (adapter-searchable arguments as fallback) and is
+  [record text](privacy-model.md#action-and-hooks-record-text); a withheld
+  entry's text is empty. Labels and
   links reuse the content-free timeline projection; a link may point outside the
   returned entries. One call with several later results links to the first of
   them, and each result links to the call.

@@ -122,7 +122,8 @@ The matrix records every Event 3.0 and diagnostic text surface. "Controlled" mea
 ### Contextual investigation
 
 Opt-in contextual investigation defaults user/assistant text and tool arguments
-off; enabled excerpts cross `redact_sensitive_text` before public storage.
+off; enabled excerpts are [record text](#action-and-hooks-record-text) before
+public storage.
 Outputs expose only terminal metadata and mandatory-redacted text, never tool
 results, raw paths or path hashes, canonical objects, observation IDs, or
 evidence. Telltale does not write this context to Event3 or JSONL; hosts own any
@@ -136,8 +137,9 @@ changes, and do not implement `Serialize`; hosts choose what to project.
 Evidence is redacted before entering the value. Same-pass context switches all
 default to false, so enabling `user_text`, `assistant_text`, or `tool_arguments`
 is an explicit host disclosure decision. Context excludes the anchor, tool
-results, and imported observations, and every excerpt crosses
-`redact_sensitive_text` within fixed per-entry and total byte bounds. It reads
+results, and imported observations, and every excerpt is
+[record text](#action-and-hooks-record-text) within fixed per-entry and total
+byte bounds. It reads
 only the already-acquired observations, never reopening a source. Bounds:
 [same-pass context](embedding.md#same-pass-context).
 
@@ -195,7 +197,7 @@ Telltale uses five evidence classes, ordered from safest to most sensitive:
 5. Existing controlled-domain, package-manager, startup-target, and encoded-decoder markers remain bounded contextual signals.
 6. What the rules above leave of a secret's value is masked by a last pass: the rest of a value that holds a `//` or an escaped quote; the value of a secret declared with a type (`password: str = "…"`, `api_key: Optional[str] = "…"`, `const API_KEY: &str = "…"`); and a value in a spelling that rule 1 reads only in part: behind a prefix or in a call that only holds it, after `:=`, or of a subscript that names a secret.
    - **When it runs.** After the rules above are done with a text, including their second reading after a cut to a size and when an event is written. It only puts markers over that finished text, so nothing the rules above hide there can show through it. After a new marker the text is read again until nothing changes, up to eight times; a text that does not settle stays as the rules above leave it.
-   - **Stored records.** Readers of action and hooks records check text against the rules above, without this pass. They accept records written with it, and judge records written before as they did, including those that show a value this pass now masks.
+   - **Stored records.** Readers of action and hooks records check text without this pass; see [action and hooks record text](#action-and-hooks-record-text).
    - **Size.** A marker can be longer than the value: an excerpt in an action or hooks record that its markers make longer than 512 bytes is cut again. A marker can also be shorter than the value: a later cut of a field to a smaller size can then end further on and show words that cut used to drop, but never words one of these rules masks.
    - **A `//` or an escaped quote.** The rules above end a value at a `//`, which they read as a URL, and at an escaped quote in it. So text with a `//` directly behind a marker is masked up to where the value ends without it: the closing quote, the end of an unquoted value, or after a name that is `Authorization`, `auth` or `Bearer` (not one that only ends in it, like `X-Auth`) the end of the line or a `;`. A URL with a scheme ends it too, and stays readable in a secret's place (`password=https://…`). One without a scheme (`password=//host/path`) cannot be told from a secret and is masked. A value in double quotes goes on after an escaped quote up to its closing quote, or to a `;`, `|` or `&` before that, because some shells end it at the escaped one.
    - **Declared with a type.** Rule 1 takes the type for the value, so this pass reads what the rules above leave: a secret's name, a colon, rule 1's marker, the rest of the type, `=` and the value.
@@ -261,19 +263,37 @@ replacement remains unsupported: correlation construction still requires native
 rule IDs and fails closed. Readback does not authorize a replacement label as a
 native rule.
 
-Action and hooks record consumers reject text that the rules above would
-still change, without the last pass of rule 6. The producer checks record text
-the same way after that pass and corrects or withholds what a consumer would
-reject. A corrected record text shows no byte that the record text before it
-hid, and no word that the reader's own reading of it masks. The readers' check
-and the word check run on every corrected text, which redaction also leaves as
-it is. Where no correction passes, the text is withheld: evidence is empty with
-both sides elided, context text is empty, and a rationale is empty or, where a
-rule's explanation is withheld, the default `risk contribution`. The
-corrections are the reading itself, where it masks only the rest of a quoted
-value up to its closing quote (with no `;`, `|`, `&` or line break in between)
-or no word, and a cut moved back by at most 32 bytes. Events and session-record
-text are not changed.
+### Action and hooks record text
+
+The text of action and hooks records (evidence, rationales, context) and of
+contextual investigation is redacted by the rules above and then settled by
+`PrivacySanitizer::try_sanitize_record_text`, or its excerpt form for evidence.
+Event 3 and session-record text are not settled this way.
+
+- **The readers' check.** Action and hooks record readers reject text that the
+  rules above, cut to the field's size, would still change. The check leaves
+  out rule 6's last pass: records written with it are accepted, and records
+  written before it are judged as they were, including those that show a value
+  that pass now masks.
+- **Corrected or withheld.** Only text that check would reject is changed;
+  accepted text keeps every byte. Where the readers' reading of the text masks
+  no word, or only the rest of a quoted value up to its closing quote with no
+  `;`, `|`, `&` or line break in between, the producer tries that reading with a
+  cut that ends inside a marker moved back to the marker's start, then the
+  reading itself. It then tries the text cut back by at most 32 bytes to a word
+  or a marker's start. A
+  correction is kept only when the readers accept it, redaction leaves it as it
+  is, and it passes the word check; it shows no byte the text before it hid.
+  Otherwise the text is withheld: evidence is empty with both sides elided,
+  other text is empty, and a rationale whose rule explanation is withheld
+  becomes the default `risk contribution`. The record keeps its rules, scores
+  and hashes.
+- **The word check counts words, not positions.** Each word a corrected text
+  shows outside markers must show at least as often in the readers' reading of
+  the original text. Where a word stands is not compared, so a corrected text
+  can show a word at a place the reading masked when the reading shows that
+  word elsewhere.
+
 Qualify producer and consumer privacy pins together, including rollback and
 pending records; matching schema, semantic or replay identities alone do not
 establish cross-version acceptance. See the [action record contract](embedding.md).

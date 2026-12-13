@@ -44,7 +44,8 @@ what works on Linux, macOS and Windows and how each item is verified.
   observe mode by default.
 - **Embed.** Use [`telltale-core`](crates/telltale/src/lib.rs) for per-action
   findings and session events. The host owns persistence and delivery; see the
-  [embedding contract](docs/embedding.md) for the supported interface.
+  [embedding contract](docs/embedding.md) for the supported interface and
+  [how an action links to its transcript record](docs/embedding.md#from-an-action-to-its-record).
 
 Session records reflect what the source reported. They do not independently
 verify that a requested action ran or succeeded. See the
