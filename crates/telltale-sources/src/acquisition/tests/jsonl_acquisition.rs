@@ -138,18 +138,25 @@ fn production_reader_limits_report_one_class_on_every_read() {
         line[bytes - 1] = b'\n';
         line
     };
-    let mut table = Vec::new();
 
+    // The source byte limit takes a 128 MiB file, so it is read only as a
+    // scan reads it (resolved); the small rows below cover every read.
     let mut file = std::fs::File::create(&source.path).unwrap();
     let blank = line(1024 * 1024, b"");
     for _ in 0..PRODUCTION_SOURCE_BYTES / blank.len() {
         file.write_all(&blank).unwrap();
     }
-    table.push(("source at the byte limit", reads()));
+    let resolved = || outcome(acquire_resolved_source(&source, options()));
+    let at_limit = resolved();
     file.write_all(b"\n").unwrap();
-    table.push(("source one byte over", reads()));
+    assert_eq!(
+        [at_limit, resolved()],
+        ["ok", "source_limit_exceeded"],
+        "source at the byte limit and one byte over"
+    );
     drop(file);
 
+    let mut table = Vec::new();
     std::fs::write(&source.path, line(PRODUCTION_RECORD_BYTES, b"{}")).unwrap();
     table.push(("line at the record limit", reads()));
     std::fs::write(&source.path, line(PRODUCTION_RECORD_BYTES + 1, b"{}")).unwrap();
@@ -187,8 +194,6 @@ fn production_reader_limits_report_one_class_on_every_read() {
     assert_eq!(
         table,
         [
-            ("source at the byte limit", ["ok"; 3]),
-            ("source one byte over", limit),
             ("line at the record limit", ["ok"; 3]),
             ("line one byte over", limit),
             ("native units at the limit", ["ok"; 3]),
