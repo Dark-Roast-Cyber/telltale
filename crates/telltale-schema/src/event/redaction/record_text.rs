@@ -29,17 +29,20 @@
 //!
 //! The reading itself is never taken where it may hide the next command, and no
 //! correction shows what the reading masks, so a value left open before a command
-//! is withheld. Text the readers accept keeps every byte. As with [`super::cover`],
+//! is withheld. Text the readers accept keeps every byte, except a rationale that
+//! its markers make longer than the records' 256 bytes: it is cut back the same
+//! way to fit ([`record_text_within`]), or else withheld. As with [`super::cover`],
 //! none of this is charged to a work budget: it reads only record text, of at most
-//! 512 bytes, once, and at most 11 more times where the readers refuse it, and
-//! redacts again each correction the readers accept.
+//! 512 bytes, once, and at most 11 more times where the readers refuse it or 9 more
+//! where a rationale is too long, and redacts again each correction the readers
+//! accept.
 
 use std::collections::HashMap;
 
 use super::declared_values::is_quote;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, readers_reading,
-    redact_sensitive_text,
+    redact_sensitive_text, truncate_utf8_bytes,
 };
 
 /// The most a cut moves back.
@@ -55,6 +58,18 @@ pub(super) fn record_text(text: String) -> String {
         Settled::Corrected(text) => text,
         Settled::Withheld => String::new(),
     }
+}
+
+/// [`record_text`] in at most `maximum` bytes: where it is longer, cut back as a
+/// text the readers refuse is, or else withheld.
+pub(super) fn record_text_within(text: String, maximum: usize) -> String {
+    let text = record_text(text);
+    if text.len() <= maximum {
+        return text;
+    }
+    let cut = truncate_utf8_bytes(&text, maximum, TRUNCATED_SUFFIX);
+    let corrected = cuts_back(&cut).find(|corrected| passes(corrected, &text));
+    corrected.unwrap_or_default()
 }
 
 /// [`record_text`] for an excerpt. A corrected one has no highlight, and a withheld
@@ -87,11 +102,6 @@ fn settled(text: &str) -> Settled {
     if reading == text {
         return Settled::Accepted;
     }
-    let passes = |corrected: &str| {
-        readers_reading(corrected) == corrected
-            && shows_only(corrected, &reading)
-            && redact_sensitive_text(corrected) == corrected
-    };
     // What the reading changes in `text`.
     let start = text
         .bytes()
@@ -120,13 +130,21 @@ fn settled(text: &str) -> Settled {
         let taken = out_of_marker(&reading)
             .into_iter()
             .chain([reading.clone()])
-            .find(|corrected| passes(corrected));
+            .find(|corrected| passes(corrected, &reading));
         if let Some(taken) = taken {
             return Settled::Corrected(taken);
         }
     }
-    let corrected = cuts_back(text).find(|corrected| passes(corrected));
+    let corrected = cuts_back(text).find(|corrected| passes(corrected, &reading));
     corrected.map_or(Settled::Withheld, Settled::Corrected)
+}
+
+/// Whether the readers accept `corrected`, each word it shows outside markers
+/// shows as often in `reading`, and redaction leaves it as it is.
+fn passes(corrected: &str, reading: &str) -> bool {
+    readers_reading(corrected) == corrected
+        && shows_only(corrected, reading)
+        && redact_sensitive_text(corrected) == corrected
 }
 
 /// The marker before `before` behind a quote that is still open there, and the quote.

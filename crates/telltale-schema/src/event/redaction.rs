@@ -377,6 +377,19 @@ impl PrivacySanitizer {
             .map(record_text::record_text)
     }
 
+    /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
+    /// [`MAX_RISK_RATIONALE_LENGTH`](crate::scoring::MAX_RISK_RATIONALE_LENGTH)
+    /// bytes after this, its last redaction.
+    #[doc(hidden)]
+    pub fn try_sanitize_record_rationale<E>(
+        text: &str,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
+        Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
+            record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH)
+        })
+    }
+
     /// Budget-aware evidence sanitization. Composite scanners reserve conservative
     /// byte visits before entering their bounded decode/assignment passes; simple
     /// replacement passes charge their current input independently.

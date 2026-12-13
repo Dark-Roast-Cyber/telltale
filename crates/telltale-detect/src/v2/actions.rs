@@ -2990,7 +2990,12 @@ pub(crate) fn evaluate(
                     rationale: contributions
                         .iter()
                         .find(|c| c.id() == id)
-                        .map(|c| redact(c.rationale(), budget))
+                        .map(|c| {
+                            PrivacySanitizer::try_sanitize_record_rationale(
+                                c.rationale(),
+                                &mut |bytes| budget.charge(bytes),
+                            )
+                        })
                         .transpose()?
                         .unwrap_or_default(),
                 })

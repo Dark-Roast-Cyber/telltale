@@ -281,7 +281,9 @@ Event 3 and session-record text are not settled this way.
   `;`, `|`, `&` or line break in between, the producer tries that reading with a
   cut that ends inside a marker moved back to the marker's start, then the
   reading itself. It then tries the text cut back by at most 32 bytes to a word
-  or a marker's start. A
+  or a marker's start. A rationale that its markers make longer than 256 bytes,
+  even one the readers accept, is cut back the same way to fit, with
+  `[truncated]` at its end. A
   correction is kept only when the readers accept it, redaction leaves it as it
   is, and it passes the word check; it shows no byte the text before it hid.
   Otherwise the text is withheld: evidence is empty with both sides elided,
