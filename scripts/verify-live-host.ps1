@@ -2,11 +2,11 @@
 param(
     [Parameter(Mandatory = $true)][string]$BinaryPath,
     [ValidateNotNullOrEmpty()][string]$Root,
-    [ValidateSet('codex', 'claude', 'opencode', 'copilot', 'openclaw', 'qwen')]
+    [ValidateSet('codex', 'claude', 'opencode', 'copilot', 'openclaw', 'pi', 'qwen')]
     [string[]]$Client = @('codex', 'claude', 'opencode', 'copilot'),
     [ValidateRange(1, 25)][int]$MaxSources = 5,
     [ValidateRange(1, 3600)][int]$TimeoutSeconds = 600,
-    [ValidateSet('codex', 'claude', 'opencode', 'copilot', 'openclaw', 'qwen')]
+    [ValidateSet('codex', 'claude', 'opencode', 'copilot', 'openclaw', 'pi', 'qwen')]
     [string[]]$RequiredClient = @(),
     [string]$ReportPath
 )
