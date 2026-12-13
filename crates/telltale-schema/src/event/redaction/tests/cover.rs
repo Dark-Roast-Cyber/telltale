@@ -227,6 +227,47 @@ fn a_credential_is_covered_before_a_name_the_command_does_not_show() {
     assert_eq!(excerpt.unwrap().text, expected);
 }
 
+/// After its first marker, a credential after a scheme gets as many readings as a
+/// value does: seven. Of a value's eight, the first is the one before any marker,
+/// and the credentials' readings start from a text that one left as it was. A text
+/// that changes on six of the seven settles; one that changes on all seven stays
+/// as it was.
+#[test]
+fn a_credential_gets_as_many_readings_after_its_marker_as_a_value() {
+    // Once a marker is in, each reading adds a `+` until there are `n`.
+    let read = |n: usize| {
+        move |text: &str, _| {
+            let more = text.matches(SECRET).count() > 1 && text.matches('+').count() < n;
+            (format!("{text}{}", if more { "+" } else { "" }), false)
+        }
+    };
+    let covered = |text: &str, source: &str, again: bool, n: usize| {
+        let excerpt = EvidenceExcerpt::whole(text.to_owned());
+        let end = if again {
+            End::ReadAgain(excerpt)
+        } else {
+            End::Final(excerpt)
+        };
+        let source = Source::new(source);
+        !cover(end, Vec::new(), None, &source, read(n), |_| ())
+            .text
+            .contains("FAKE")
+    };
+    let value = "x password: [redacted-secret] = \"FAKEone\"";
+    let credential = "X-Token: [redacted-secret] FAKEone";
+    for n in 0..9 {
+        for again in [false, true] {
+            assert_eq!(covered(value, value, again, n), n < 7, "value {n} {again}");
+            let source = "X-Token: Bearer FAKEone";
+            assert_eq!(
+                covered(credential, source, again, n),
+                n < 7,
+                "credential {n} {again}"
+            );
+        }
+    }
+}
+
 /// Found by fuzzing: the values in this text take eight readings to settle, each
 /// covered value letting the next reading find another, and a credential after a
 /// scheme stands among them. They stay covered.

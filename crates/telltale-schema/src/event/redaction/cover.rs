@@ -56,8 +56,9 @@ use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
 };
 
-/// The readings of a text before it is left as it was: for the values, then for
-/// the credentials after a scheme.
+/// The readings of a text before it is left as it was: for the values, again
+/// without the ranges told where those do not settle, then for the credentials
+/// after a scheme. So [`cover`] reads a text at most three times this often.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
