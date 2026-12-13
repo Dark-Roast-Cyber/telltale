@@ -133,6 +133,8 @@ pub(super) struct Source<'a> {
     /// After secrets' names and a colon: the literals behind another call or a
     /// marker, and the others.
     after_colon: OnceCell<[HashSet<String>; 2]>,
+    /// The credentials after a scheme on its line, with their names.
+    credentials: OnceCell<HashSet<String>>,
 }
 
 impl<'a> Source<'a> {
@@ -142,7 +144,13 @@ impl<'a> Source<'a> {
             decoded: OnceCell::new(),
             wrapped: OnceCell::new(),
             after_colon: OnceCell::new(),
+            credentials: OnceCell::new(),
         }
+    }
+
+    fn credentials(&self) -> &HashSet<String> {
+        self.credentials
+            .get_or_init(|| credentials(self.scan(), false))
     }
 
     /// Whether the text holds `literal` after a secret's name behind a prefix or
@@ -412,7 +420,7 @@ fn declared_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usiz
     // line in the text the passes read, or where the scheme still shows, also on
     // the next line.
     let mut values: Vec<Range<usize>> = if schemes {
-        let known = [credentials(source.scan(), false), credentials(scan, true)];
+        let known = [source.credentials(), &credentials(scan, true)];
         let markers = scan.match_indices(REDACTED_SECRET);
         markers
             .filter_map(|(at, _)| credential_after(scan, at, &known))
@@ -561,7 +569,7 @@ fn values_after_marker(text: &str, at: usize, source: &Source) -> [Option<usize>
 /// quotes, if one of `known` has it after that name. Not one with a quoted string
 /// directly after it (`x"y"`, `"x""y"`), before which the marker of an unquoted one
 /// would read as a prefix.
-fn credential_after(text: &str, at: usize, known: &[HashSet<String>]) -> Option<Range<usize>> {
+fn credential_after(text: &str, at: usize, known: &[&HashSet<String>]) -> Option<Range<usize>> {
     let rest = &text[at + REDACTED_SECRET.len()..];
     let word = &rest[GAP_RE.find(rest).map_or(0, |gap| gap.end())..];
     let name = credential_name(&text[..at]).filter(|_| word.len() < rest.len())?;
@@ -578,12 +586,20 @@ fn credential_after(text: &str, at: usize, known: &[HashSet<String>]) -> Option<
 /// as one key; on the scheme's line, unless `across_lines`.
 fn credentials(text: &str, across_lines: bool) -> HashSet<String> {
     let credentials = SCHEME_RE.find_iter(text).filter_map(|scheme| {
+        #[cfg(test)]
+        SCHEMES_READ.with(|read| read.set(read.get() + 1));
         let name = credential_name(&text[..scheme.start()])?;
         let on_line = across_lines || !scheme.as_str().contains(['\r', '\n']);
         let credential = credential_at(&text[scheme.end()..]).filter(|_| on_line)?;
         Some(format!("{name} {credential}"))
     });
     credentials.collect()
+}
+
+// The schemes `credentials` read on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCHEMES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The secret's name that ends `text` before what can stand between a name and its
