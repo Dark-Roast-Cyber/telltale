@@ -1,14 +1,15 @@
 //! Source discovery for scans: project configuration, operational source
 //! selection and discovery accounting for health output.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::discovery::{
-    DiscoveryError, discover_sources_with_projects, discover_sources_with_projects_best_effort,
+use telltale_discover::discovery::{
+    DiscoveryError, discover_sources_with_projects_for_clients,
+    discover_sources_with_projects_for_clients_best_effort,
 };
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
+use telltale_sources::clients::supported_clients;
 
 #[derive(Clone)]
 pub(super) struct ProjectConfigurationAccounting {
@@ -162,9 +163,17 @@ pub(super) fn discover_operational_sources(
     project_configs: &[crate::projects::ProjectDef],
     project_configuration: &ProjectConfigurationAccounting,
 ) -> (Vec<Source>, SourceDiscoveryAccounting) {
+    let registry = supported_clients();
     let resolution = resolve_discovery_result(
-        discover_sources_with_projects(root, project_configs),
-        || discover_sources_with_projects_best_effort(root, project_configs),
+        discover_sources_with_projects_for_clients(root, clients, project_configs, registry),
+        || {
+            discover_sources_with_projects_for_clients_best_effort(
+                root,
+                clients,
+                project_configs,
+                registry,
+            )
+        },
     );
     let DiscoveryResolution {
         mut sources,
@@ -173,10 +182,6 @@ pub(super) fn discover_operational_sources(
         best_effort_fallback_used,
     } = resolution;
     let returned_source_count = sources.len();
-    if !clients.is_empty() {
-        let allowed_clients = clients.iter().copied().collect::<BTreeSet<_>>();
-        sources.retain(|source| allowed_clients.contains(&source.client));
-    }
     if let Some(max_sources) = max_sources {
         sources.truncate(max_sources);
     }
