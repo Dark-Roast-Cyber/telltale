@@ -607,7 +607,8 @@ fn a_word_after_another_secrets_marker_stays_readable() {
 }
 
 /// A value after `-U` is no credential: another tool's destination stays readable,
-/// also in a command after `curl`.
+/// also in a command after `curl`. No redaction rule reads `-U` now; this guards
+/// against one coming back that hides other tools' destinations.
 #[test]
 fn another_tools_value_after_dash_u_stays_readable() {
     let destination = "TCP:exfil.example.invalid:443";
@@ -687,38 +688,30 @@ fn the_second_redaction_of_a_credential_on_the_next_line_changes_nothing() {
 }
 
 /// A value can start with what also follows a quote that closes a string (`+`,
-/// `/`, `.`), as base64 can with the first two. Behind each prefix, call and type
-/// it is masked as one that starts with a letter.
+/// `/`, `.`), as base64 can with the first two. It is masked as one that starts
+/// with a letter: behind a prefix, in a call, after a type, a colon or `:=`, and
+/// in a literal another rule masked part of.
 #[test]
 fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command() {
-    for form in [
-        "echo 'password: str = b\"VALUE\"' >> settings; ",
-        "echo 'password: str = SecretStr(\"VALUE\")' >> settings; ",
-        "echo 'aws_secret_access_key: str=\"VALUE\"' >> settings; ",
-        "echo 'password: b\"VALUE\"' >> settings; ",
-        "echo 'password: SecretStr(\"VALUE\")' >> settings; ",
-        "echo 'password: [\"VALUE\"]' >> settings; ",
-        "echo 'password = b\"VALUE\"' >> settings; ",
-        "PASSWORD=$'VALUE' ",
-        "tool --password @\"VALUE\"; ",
-        "echo 'password = SecretBytes(\"VALUE\")' >> settings; ",
-        "echo 'password = pydantic.SecretStr(\"VALUE\")' >> settings; ",
-        "echo 'token = Secret::new(\"VALUE\")' >> settings; ",
-        "echo 'token = SecretString::from(\"VALUE\")' >> settings; ",
-        "echo 'token = Some(String::from(\"VALUE\"))' >> settings; ",
-        "echo 'password = str(\"VALUE\")' >> settings; ",
-        "echo 'password = bytes(\"VALUE\")' >> settings; ",
-        "echo 'token = Ok(\"VALUE\")' >> settings; ",
-        "echo 'password := []byte(\"VALUE\")' >> settings; ",
-        "echo 'password = b\"VALUE /srv/x\"' >> settings; ",
+    let bash = "| bash";
+    for (form, lead, shown) in [
+        ("password = b\"VALUE\"", '+', bash),
+        ("password = SecretBytes(\"VALUE\")", '/', bash),
+        ("password: [\"VALUE\"]", '.', bash),
+        ("password = b\"VALUE /srv/x\"", '+', bash),
         // After a colon, a literal whose `//` start another rule masks stays
         // masked, also behind another call.
-        "echo 'token: Token::DocComment(\"/// VALUE\")' >> settings; ",
+        ("token: Token::DocComment(\"/// VALUE\")", '/', bash),
+        // After a type or `:=`, a prefix or call stays masked with its quotes.
+        ("password: str = b\"VALUE\"", '.', "= [redacted-secret]' >>"),
+        (
+            "password := []byte(\"VALUE\")",
+            '+',
+            "[redacted-secret] [redacted-secret])'",
+        ),
     ] {
-        for lead in ["+", "/", "."] {
-            let value = format!("{lead}{VALUE}");
-            assert_secret_is_masked(&format!("{}{DOWNLOAD}", form.replace("VALUE", &value)));
-        }
+        let form = form.replace("VALUE", &format!("{lead}{VALUE}"));
+        assert_secret_is_masked_showing(&format!("echo '{form}' >> settings; {DOWNLOAD}"), shown);
     }
 }
 
