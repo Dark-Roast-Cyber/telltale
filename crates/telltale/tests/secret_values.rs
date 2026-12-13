@@ -528,17 +528,9 @@ fn a_credential_takes_no_text_after_it() {
 fn a_credential_takes_no_name_of_another_value() {
     let command = format!("echo X-Token: Bearer apitoken ://x \"{VALUE}\"; {DOWNLOAD}");
     assert_secret_is_masked(&command);
-    // Session text keeps the lines apart, where the value shows as it did.
+    // Also with the value on the next line.
     let command = format!("printf '%s' 'X-Token: Bearer token :=\n\"{VALUE}\"'; {DOWNLOAD}");
-    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
-    outputs.push(("hooks record", hooks_records(&command)));
-    for (output, records) in outputs {
-        let shows = records.iter().any(|record| record.contains(VALUE));
-        assert!(
-            !shows || output.ends_with("session record"),
-            "{output} shows the value"
-        );
-    }
+    assert_secret_is_masked(&command);
 }
 
 /// A word is a credential only behind the name that the text holds it after with
@@ -642,10 +634,10 @@ fn the_second_redaction_of_a_credential_on_the_next_line_changes_nothing() {
 }
 
 /// A value can start with what also follows a quote that closes a string (`+`,
-/// `/`), as base64 can. Behind each prefix, call and type it is masked as one
-/// that starts with a letter.
+/// `/`, `.`), as base64 can with the first two. Behind each prefix, call and type
+/// it is masked as one that starts with a letter.
 #[test]
-fn a_value_that_starts_with_a_plus_or_a_slash_is_in_no_output_of_a_command() {
+fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command() {
     for form in [
         "echo 'password: str = b\"VALUE\"' >> settings; ",
         "echo 'password: str = SecretStr(\"VALUE\")' >> settings; ",
@@ -670,7 +662,7 @@ fn a_value_that_starts_with_a_plus_or_a_slash_is_in_no_output_of_a_command() {
         // masked, also behind another call.
         "echo 'token: Token::DocComment(\"/// VALUE\")' >> settings; ",
     ] {
-        for lead in ["+", "/"] {
+        for lead in ["+", "/", "."] {
             let value = format!("{lead}{VALUE}");
             assert_secret_is_masked(&format!("{}{DOWNLOAD}", form.replace("VALUE", &value)));
         }

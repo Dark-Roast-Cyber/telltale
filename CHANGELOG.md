@@ -12,7 +12,7 @@
   name, where redaction masked only the scheme (`Proxy-Authorization: Basic …`,
   `X-Auth-Token: Bearer …`, `?token=Bearer …`), and a value that starts with
   `+`, `/` or `.`, as base64 can, behind a prefix, in a call or after a type
-  (`aws_secret_access_key: str = "+…"`, `password = b"/…"`). The last redaction
+  (`aws_secret_access_key: str="+…"`, `password = b"/…"`). The last redaction
   step masks these, so readers accept records and the work budget is charged as
   before. Only the credential itself is masked, so a command or destination
   after it stays readable. A session record with such text gets a new
