@@ -16,7 +16,6 @@ ignore = []
 # expressions are accepted only when every constituent is in this list or in
 # one of the package-specific exceptions below.
 allow = [
-    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
