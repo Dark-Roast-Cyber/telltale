@@ -38,6 +38,13 @@
   that is too long passes. 0.8.5 could write it as an empty string: where the
   record's own redaction withheld the rationale. An explanation withheld before
   it became a rationale was already the default.
+- Codex: a session's `raw_response_completed` events (the token usage of a
+  Guardian classifier response, written to sessions since Codex 0.175) and
+  `configuration_update` response items (the reasoning effort Codex places in
+  history) were quarantined as `unknown_discriminator`, so the source's
+  coverage was partial. Both now count as bookkeeping and add no observations.
+  Another shape of `configuration_update` and unknown payload types are still
+  quarantined by themselves (#438).
 
 ## 0.8.5 — published stable (2026-12-13)
 
