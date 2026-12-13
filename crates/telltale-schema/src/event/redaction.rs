@@ -379,14 +379,21 @@ impl PrivacySanitizer {
 
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
     /// [`MAX_RISK_RATIONALE_LENGTH`](crate::scoring::MAX_RISK_RATIONALE_LENGTH)
-    /// bytes after this, its last redaction.
+    /// bytes after this, its last redaction. A withheld rationale is the default,
+    /// [`DEFAULT_RISK_RATIONALE`](crate::scoring::DEFAULT_RISK_RATIONALE).
     #[doc(hidden)]
     pub fn try_sanitize_record_rationale<E>(
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
         Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
-            record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH)
+            let text =
+                record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
+            if text.is_empty() {
+                crate::scoring::DEFAULT_RISK_RATIONALE.to_owned()
+            } else {
+                text
+            }
         })
     }
 
