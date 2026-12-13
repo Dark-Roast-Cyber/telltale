@@ -23,8 +23,9 @@
   line after a scheme that redaction masks (`Authorization: Basic` with the
   credential on the next line), one in an excerpt that starts between the
   secret's name and the credential, one that a field's size cut leaves only in
-  part, and curl's `-u`, `--user`, `-U` and `--proxy-user` credentials. See the
-  [privacy model](docs/privacy-model.md).
+  part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
+  literal in single quotes with a blank in it behind a prefix or in a call
+  (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema
