@@ -3064,7 +3064,7 @@ fn scan_once_client_filter_limits_discovered_sources() {
         .expect("source counts object");
     assert_eq!(source_counts.len(), 1);
     assert_eq!(source_counts["qwen.jsonl"], 2);
-    assert_eq!(summary["source_discovery"]["returned_source_count"], 71);
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 2);
     assert_eq!(summary["source_discovery"]["operational_source_count"], 2);
 
     let lines = fs::read_to_string(log_path).expect("log file");
@@ -3185,7 +3185,7 @@ fn scan_once_max_sources_limits_discovered_sources() {
         .expect("source counts object");
     assert_eq!(source_counts.len(), 1);
     assert_eq!(source_counts["qwen.jsonl"], 1);
-    assert_eq!(summary["source_discovery"]["returned_source_count"], 71);
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 2);
     assert_eq!(summary["source_discovery"]["operational_source_count"], 1);
 
     let lines = fs::read_to_string(log_path).expect("log file");
@@ -5888,6 +5888,12 @@ mod wal_sync_gate {
 }
 
 fn relocated_opencode_command(home: &Path, work: &Path, subcommand: &str) -> Command {
+    let mut command = isolated_session_store_command(home, work, subcommand);
+    command.args(["--client", "opencode"]);
+    command
+}
+
+fn isolated_session_store_command(home: &Path, work: &Path, subcommand: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
     command
         .env_clear()
@@ -5895,12 +5901,7 @@ fn relocated_opencode_command(home: &Path, work: &Path, subcommand: &str) -> Com
         .env("HOME", home)
         .env("USERPROFILE", home)
         .arg(subcommand)
-        .args([
-            "--no-local-config",
-            "--install-inventory-disabled",
-            "--client",
-            "opencode",
-        ])
+        .args(["--no-local-config", "--install-inventory-disabled"])
         .arg("--state-path")
         .arg(work.join("state.json"))
         .arg("--log-path")
@@ -5914,6 +5915,46 @@ fn relocated_opencode_command(home: &Path, work: &Path, subcommand: &str) -> Com
         }
     }
     command
+}
+
+#[test]
+fn scan_client_filter_scopes_discovery_failures() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("canonical tempdir");
+    let home = root.join("home");
+    let work = root.join("work");
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).expect("Codex sessions");
+    fs::create_dir(&work).expect("work directory");
+    fs::write(sessions.join("rollout-synthetic.jsonl"), UC001_POSITIVE).expect("Codex source");
+
+    for (clients, exit, parsed) in [
+        (&["codex"][..], 0, 1),
+        (&["opencode"][..], 3, 0),
+        (&["codex", "opencode"][..], 3, 1),
+        (&[][..], 3, 1),
+    ] {
+        let mut command = isolated_session_store_command(&home, &work, "scan");
+        command
+            .env("OPENCODE_DB", &work)
+            .args(["--dry-run", "--fail-on-source-errors"]);
+        for client in clients {
+            command.args(["--client", client]);
+        }
+        let output = command.output().expect("scan");
+        assert_eq!(output.status.code(), Some(exit), "{clients:?}: {output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).expect("summary");
+        let discovery = &summary["source_discovery"];
+        assert_eq!(discovery["best_effort_fallback_used"], exit == 3);
+        assert_eq!(
+            discovery["first_error_category"],
+            serde_json::json!((exit == 3).then_some("traversal"))
+        );
+        assert_eq!(
+            summary["source_processing"]["parse_success_source_count"],
+            parsed
+        );
+    }
 }
 
 #[test]

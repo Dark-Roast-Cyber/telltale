@@ -339,9 +339,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   targeted watch scan uses the retained
   `basis=watch_source_index_snapshot` and sets
   `performed_for_current_scan=false`; a full watch reconciliation refreshes the
-  current discovery result. `returned_source_count` is before selection, while
-  `operational_source_count` is after client filtering and `max_sources` for a full scan (or is the canonical
-  path-keyed watch index size). Selection order is unchanged.
+  current discovery result. `returned_source_count` counts sources found for the
+  requested clients before `max_sources`. `operational_source_count` is the capped
+  count for a full scan or the canonical path-keyed watch index size.
 - Checked discovery reports only the first error category (`invalid_root`,
   `traversal`, or `other`). On that error, the CLI uses the best-effort partial
   result and marks `best_effort_fallback_used`; this is first-error status, not

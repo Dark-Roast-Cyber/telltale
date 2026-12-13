@@ -289,7 +289,7 @@ pub fn discover_sources_with_projects(
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
-    discover_sources_with_projects_impl(root, projects, DiscoveryMode::Checked, registry)
+    discover_sources_with_projects_for_clients(root, &[], projects, registry)
 }
 
 pub fn discover_sources_with_projects_best_effort(
@@ -297,16 +297,57 @@ pub fn discover_sources_with_projects_best_effort(
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Vec<Source> {
-    discover_sources_with_projects_impl(root, projects, DiscoveryMode::BestEffort, registry)
-        .unwrap_or_default()
+    discover_sources_with_projects_for_clients_best_effort(root, &[], projects, registry)
+}
+
+/// Discover only the requested clients. An empty selection includes all clients.
+pub fn discover_sources_with_projects_for_clients(
+    root: &Path,
+    clients: &[ClientId],
+    projects: &[crate::projects::ProjectDef],
+    registry: &[ClientDef],
+) -> Result<Vec<Source>, DiscoveryError> {
+    discover_sources_with_projects_impl(root, clients, projects, DiscoveryMode::Checked, registry)
+}
+
+/// Collect readable sources for the same client selection after checked discovery fails.
+pub fn discover_sources_with_projects_for_clients_best_effort(
+    root: &Path,
+    clients: &[ClientId],
+    projects: &[crate::projects::ProjectDef],
+    registry: &[ClientDef],
+) -> Vec<Source> {
+    discover_sources_with_projects_impl(
+        root,
+        clients,
+        projects,
+        DiscoveryMode::BestEffort,
+        registry,
+    )
+    .unwrap_or_default()
 }
 
 fn discover_sources_with_projects_impl(
     root: &Path,
+    clients: &[ClientId],
     projects: &[crate::projects::ProjectDef],
     mode: DiscoveryMode,
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
+    let selected_clients = || {
+        registry
+            .iter()
+            .filter(|client| clients.is_empty() || clients.contains(&client.id))
+    };
+    let projects = if clients.is_empty()
+        || selected_clients()
+            .flat_map(|client| client.sources)
+            .any(|source| source.root == PathRoot::ProjectLocal)
+    {
+        projects
+    } else {
+        &[]
+    };
     if mode.is_checked() {
         validate_root(root)?;
         for project in projects {
@@ -317,7 +358,7 @@ fn discover_sources_with_projects_impl(
     let mut sources = Vec::new();
     let fixture_root = is_fixture_root(root, registry);
 
-    for client in registry {
+    for client in selected_clients() {
         for source_def in client.sources {
             if source_def.root != PathRoot::ProjectLocal || fixture_root {
                 let context = DiscoveryContext {
@@ -334,7 +375,7 @@ fn discover_sources_with_projects_impl(
     }
 
     for project in projects {
-        for client in registry {
+        for client in selected_clients() {
             for source_def in client.sources {
                 if source_def.root == PathRoot::ProjectLocal {
                     let context = DiscoveryContext {
