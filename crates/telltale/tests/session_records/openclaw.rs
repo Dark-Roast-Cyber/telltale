@@ -5,23 +5,24 @@
 use super::*;
 use rusqlite::Connection;
 
-const SESSION: &str = "0b5d6c1e-0000-7000-8000-000000000001";
-const OTHER: &str = "0b5d6c1e-0000-7000-8000-000000000002";
-const SCHEMA: &str = "CREATE TABLE transcript_events (session_id TEXT NOT NULL, \
+pub(super) const SESSION: &str = "0b5d6c1e-0000-7000-8000-000000000001";
+pub(super) const OTHER: &str = "0b5d6c1e-0000-7000-8000-000000000002";
+pub(super) const SCHEMA: &str = "CREATE TABLE transcript_events (session_id TEXT NOT NULL, \
     seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
     event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq)) STRICT;";
 /// The same columns without the key, so a session can repeat a `seq`.
-const UNKEYED: &str = "CREATE TABLE transcript_events (session_id TEXT NOT NULL, \
+pub(super) const UNKEYED: &str = "CREATE TABLE transcript_events (session_id TEXT NOT NULL, \
     seq, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB);";
 
-struct Store {
+pub(super) struct Store {
     _directory: tempfile::TempDir,
-    connection: Connection,
-    source: Source,
+    pub(super) connection: Connection,
+    pub(super) source: Source,
 }
 
 impl Store {
-    fn new(schema: &str) -> Self {
+    /// A store with `schema` and the header of [`SESSION`].
+    pub(super) fn new(schema: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("openclaw-agent.sqlite");
         let connection = Connection::open(&path).unwrap();
@@ -40,7 +41,7 @@ impl Store {
         store
     }
 
-    fn event(&self, session: &str, seq: i64, event: &Value) {
+    pub(super) fn event(&self, session: &str, seq: i64, event: &Value) {
         self.connection
             .execute(
                 "INSERT INTO transcript_events (session_id, seq, event_json, created_at) \
@@ -51,7 +52,7 @@ impl Store {
     }
 
     /// A row whose zstd frame ends after its header, so it is not decoded.
-    fn compressed(&self, seq: i64) {
+    pub(super) fn compressed(&self, seq: i64) {
         self.connection
             .execute(
                 "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
@@ -95,7 +96,7 @@ impl Store {
     }
 }
 
-fn header(session: &str) -> Value {
+pub(super) fn header(session: &str) -> Value {
     json!({"type":"session","version":3,"id":session,
         "timestamp":"2026-11-29T10:00:00.000Z","cwd":"/synthetic/project"})
 }

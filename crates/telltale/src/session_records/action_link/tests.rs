@@ -118,8 +118,13 @@ fn the_text_bound_takes_only_keys_and_counts_a_call_once() {
 #[test]
 fn positions_not_asked_for_link_nothing() {
     let (mut batch, findings) = scanned();
+    let linked = |batch: &AcquisitionBatch| {
+        let links = links(batch, &findings, MAX_KEY_TEXT_BYTES);
+        links.iter().filter(|link| link.is_some()).count()
+    };
+    assert_eq!(linked(&batch), 3, "positions asked for");
     batch.transcript_positions = TranscriptPositions::default();
-    assert!(links(&batch, &findings, MAX_KEY_TEXT_BYTES).is_empty());
+    assert_eq!(linked(&batch), 0);
 }
 
 /// The stages of a call are found by coordinates, which another row's can
