@@ -595,9 +595,11 @@ fn credential_name(text: &str) -> Option<&str> {
     secret_name(text).filter(|name| !SCHEME_WORD_RE.is_match(name))
 }
 
-/// The credential that starts `text`: an unquoted value, or a quoted literal.
+/// The credential that starts `text`: an unquoted value, up to a pipe or a
+/// redirection too (`x|nc …`), or a quoted literal.
 fn credential_at(text: &str) -> Option<&str> {
-    let length = unquoted_length(text);
+    let value = &text[..unquoted_length(text)];
+    let length = value.find(['|', '<', '>']).unwrap_or(value.len());
     (length > 0)
         .then(|| &text[..length])
         .or_else(|| literal_at(text, 0))
