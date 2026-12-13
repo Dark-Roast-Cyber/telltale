@@ -301,15 +301,7 @@ pub(super) fn uncovered_values(text: &str, source: &Source, schemes: bool) -> Ve
     if spans.is_empty() && schemes {
         spans = declared_values(text, source, true);
     }
-    spans.sort_unstable_by_key(|span| span.start);
-    spans.dedup_by(|next, span| {
-        let joined = next.start <= span.end;
-        if joined {
-            span.end = span.end.max(next.end);
-        }
-        joined
-    });
-    spans
+    merged(spans)
 }
 
 /// The values a marker covers only the start of, with that marker. The passes end
@@ -492,6 +484,19 @@ pub(super) fn covered(text: &str, spans: &[Range<usize>], marker: &str) -> Strin
     }
     out.push_str(&text[from..]);
     out
+}
+
+/// `spans` in order, with those that touch as one.
+pub(super) fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.sort_unstable_by_key(|span| span.start);
+    spans.dedup_by(|next, span| {
+        let touch = next.start <= span.end;
+        if touch {
+            span.end = span.end.max(next.end);
+        }
+        touch
+    });
+    spans
 }
 
 /// Where values start behind the marker at `at`, after a secret's name, of which

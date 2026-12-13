@@ -46,7 +46,7 @@
 use std::ops::Range;
 
 use super::declared_values::{
-    Source, covered, is_assignment_syntax, is_quote, shows, uncovered_values, word_end,
+    Source, covered, is_assignment_syntax, is_quote, merged, shows, uncovered_values, word_end,
 };
 use super::shown_words::ShownWords;
 use super::{
@@ -145,19 +145,6 @@ impl EvidenceExcerpt {
         });
         self.text = text;
     }
-}
-
-/// `spans` in order, with those that touch as one.
-fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    spans.sort_unstable_by_key(|span| span.start);
-    spans.dedup_by(|next, span| {
-        let touch = next.start <= span.end;
-        if touch {
-            span.end = span.end.max(next.end);
-        }
-        touch
-    });
-    spans
 }
 
 /// The parts of a text that the passes left alone, and where they were before. The
