@@ -33,8 +33,10 @@
 //! redaction and the readers of records take the result as it is. An excerpt or
 //! session text is covered at once: reading it first would mask more of a
 //! command, and nothing reads such a text again but those readers. If the text
-//! does not settle, it stays as the passes leave it. So no path shows anything,
-//! and no reader refuses anything, that it did not without this step.
+//! does not settle, it stays as the passes leave it. A credential after a scheme
+//! is covered last, in readings of its own: where those do not settle, the text
+//! stays as the other values left it. So no path shows anything, and no reader
+//! refuses anything, that it did not without this step.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
@@ -53,7 +55,8 @@ use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
 };
 
-/// The readings of a text before it is left as it was.
+/// The readings of a text before it is left as it was: for the values, then for
+/// the credentials after a scheme.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -85,9 +88,7 @@ pub(super) fn cover(
     if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }
-    let settle = |mut spans: Vec<Range<usize>>| {
-        let mut found = end.clone();
-        let mut again = again;
+    let settle = |mut found: EvidenceExcerpt, mut spans: Vec<Range<usize>>, mut again, schemes| {
         for _ in 0..MAX_ROUNDS {
             if again {
                 let (text, cut) = read(&found.text, found.elided_after);
@@ -102,7 +103,7 @@ pub(super) fn cover(
             // Once joined, lines no longer tell where a value ends. So what they
             // told is covered first.
             if spans.is_empty() {
-                spans = uncovered(&found.text);
+                spans = uncovered_values(&found.text, source, schemes);
             }
             let mut marker = REDACTED_SECRET;
             if let Some(shown) = shown.filter(|_| spans.is_empty()) {
@@ -119,8 +120,16 @@ pub(super) fn cover(
     };
     // A reader of `end` has only its text to go by, so that has to fail too.
     let told = !spans.is_empty();
-    let alone = || told.then(|| settle(Vec::new())).flatten();
-    settle(spans).or_else(alone).unwrap_or_else(|| end.clone())
+    let alone = || {
+        told.then(|| settle(end.clone(), Vec::new(), again, false))
+            .flatten()
+    };
+    // Credentials after a scheme come last, in readings of their own, so that
+    // they never leave the other values fewer.
+    match settle(end.clone(), spans, again, false).or_else(alone) {
+        Some(found) => settle(found.clone(), Vec::new(), false, true).unwrap_or(found),
+        None => end,
+    }
 }
 
 impl EvidenceExcerpt {

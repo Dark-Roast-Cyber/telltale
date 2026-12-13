@@ -181,6 +181,47 @@ fn a_text_that_never_settles_stays_as_it_was() {
     }
 }
 
+/// A credential after a scheme is covered once no other value is left, and its
+/// readings are its own: other values that take all eight readings to settle stay
+/// covered. Where the credential's readings do not settle, it stays as they left it.
+#[test]
+fn a_credential_after_a_scheme_leaves_the_other_values_their_readings() {
+    let text = "X-Token: [redacted-secret] w; a1 a2 a3 a4 a5 a6 a7";
+    let values = "X-Token: [redacted-secret] w; [redacted-secret] [redacted-secret] \
+                  [redacted-secret] [redacted-secret] [redacted-secret] [redacted-secret] \
+                  [redacted-secret]";
+    let all = values.replacen(" w;", " [redacted-secret];", 1);
+    for (unsettled, expected) in [(false, all.as_str()), (true, values)] {
+        // Each reading masks the next of `a1` to `a7`, so they settle in the eighth.
+        let read = |text: &str, _| {
+            let next = (1..8)
+                .map(|n| format!("a{n}"))
+                .find(|word| text.contains(word));
+            let text = match next {
+                Some(word) => text.replacen(&word, SECRET, 1),
+                None if unsettled && !text.contains(" w;") => format!("{text}+"),
+                None => text.to_owned(),
+            };
+            (text, false)
+        };
+        let source = Source::new("X-Token: Bearer w; a1 a2 a3 a4 a5 a6 a7");
+        let end = End::ReadAgain(EvidenceExcerpt::whole(text.to_owned()));
+        let covered = cover(end, Vec::new(), None, &source, read, |_| ());
+        assert_eq!(covered.text, expected);
+    }
+}
+
+/// Found by fuzzing: the values in this text take eight readings to settle, each
+/// covered value letting the next reading find another, and a credential after a
+/// scheme stands among them. They stay covered.
+#[test]
+fn values_that_take_every_reading_stay_covered_beside_a_credential() {
+    let text = "xxxx /xxxxxxxx)xxxxxxxxxx xxx:/\\'''xxx{xxxxx = x]xxxxxx_xx' :_secret :: =x\\\"x\"x'xxx xxxxxxx; xxxxxx: xxxxxbearer:x\n= \"//x\"xxxPassword :'\n//&'x []/.\"xxxxxxxxxxx['x'] = \"x\\\"FAKEsecret; xxxxx-Authorization: Basic xxxxxxxx; xxx$secret:x\n= x; x\"xx:xxxx(\"(\"\"\"\"xxx x xxxxx/xxxxxx}]xx:x''''x: xx = x | xx= xxx}:xxxx ) '/@\"xxx xauth:";
+    let redacted = PrivacySanitizer::sanitize(SanitizationContext::Evidence, text);
+    assert!(!redacted.contains("FAKE"), "{redacted}");
+    assert_eq!(redact_sensitive_text(&redacted), redacted);
+}
+
 /// A diagnostic is cut to 200 bytes. Its value covered, a text can be longer than
 /// that, so the cut falls further on and can leave the start of a marker. That is
 /// no value to cover, or the text would never settle and keep its secrets.
