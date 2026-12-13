@@ -76,27 +76,38 @@ fn tool_declarations_of_another_shape_are_quarantined_by_themselves() {
 }
 
 #[test]
-fn configuration_updates_of_another_shape_and_unknown_kinds_are_quarantined_by_themselves() {
+fn bookkeeping_of_another_shape_and_unknown_kinds_are_quarantined_by_themselves() {
+    let guardian = json!({"parent_turn_id":"turn-a","model":"synthetic","incomplete_error":false});
+    let records = [
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"},"content":"PRIVATE"}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":42}}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high","note":"PRIVATE"}}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update"}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","token_usage":null,"usage_metadata":null}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","guardian":null}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","guardian":guardian,"output":"PRIVATE"}}),
+        json!({"type":"response_item","payload":{"type":"synthetic_future_item","text":"PRIVATE"}}),
+        json!({"type":"event_msg","payload":{"type":"synthetic_future_event","text":"PRIVATE"}}),
+    ];
     each(|source| {
-        for record in [
-            json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"},"content":"PRIVATE"}}),
-            json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":42}}}),
-            json!({"type":"response_item","payload":{"type":"configuration_update"}}),
-            json!({"type":"response_item","payload":{"type":"synthetic_future_item","text":"PRIVATE"}}),
-            json!({"type":"event_msg","payload":{"type":"synthetic_future_event","text":"PRIVATE"}}),
-        ] {
-            let batch = acquire(source, &[meta(json!({})), user("neighbor"), record]).unwrap();
-            assert_eq!(batch.observations.len(), 1);
-            assert_eq!(
+        let quarantined = records
+            .iter()
+            .map(|record| {
+                let batch =
+                    acquire(source, &[meta(json!({})), user("neighbor"), record.clone()]).unwrap();
+                assert_eq!(batch.observations.len(), 1);
+                assert!(!private(&batch));
                 batch
                     .quarantined
                     .iter()
                     .map(|unit| (unit.source_sequence, unit.code))
-                    .collect::<Vec<_>>(),
-                [(2, "unknown_discriminator")]
-            );
-            assert!(!private(&batch));
-        }
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            quarantined,
+            vec![vec![(2, "unknown_discriminator")]; records.len()]
+        );
     });
 }
 

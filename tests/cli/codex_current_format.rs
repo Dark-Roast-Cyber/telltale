@@ -222,13 +222,12 @@ fn current_codex_rollouts_are_parsed_and_detected() {
     let root = temp.path().join("stores");
     let day = root.join("codex/sessions/2026/10/14");
     fs::create_dir_all(&day).unwrap();
-    // Payload types no Codex release writes stay quarantined by themselves.
+    // A payload type no Codex release writes stays quarantined by itself.
     let unknown = rollout(
         16,
-        vec![
-            event(serde_json::json!({"type": "synthetic_future_event", "text": SECRET})),
-            response(serde_json::json!({"type": "synthetic_future_item", "text": SECRET})),
-        ],
+        vec![event(
+            serde_json::json!({"type": "synthetic_future_event", "text": SECRET}),
+        )],
     );
     fs::write(
         day.join(format!("rollout-parent-{PARENT}.jsonl")),
@@ -303,7 +302,6 @@ fn current_codex_rollouts_are_parsed_and_detected() {
         [
             (PARENT, "call-sub", 8, "foreign_thread_item"),
             (PARENT, "", 16, "unknown_discriminator"),
-            (PARENT, "", 17, "unknown_discriminator"),
         ],
         "{summary}"
     );

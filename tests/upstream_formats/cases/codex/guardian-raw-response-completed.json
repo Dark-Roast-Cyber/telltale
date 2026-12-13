@@ -11,7 +11,7 @@
     "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/history/src/rollout_payload.rs#L88-L91"
   ],
   "status": "supported",
-  "note": "The pinned rust-v0.163.0 defines the event but never persists it. rust-v0.175.0 and later (read at rust-v0.177.4) persist it only when it carries Guardian attribution: the response id, the requesting turn, the classifier model and token usage, never the review's input or verdict. Telltale counts the record as bookkeeping and projects nothing from it. Synthetic acquisition/conformance coverage only.",
+  "note": "The pinned rust-v0.163.0 defines the event but never persists it. rust-v0.175.0 and later (read at rust-v0.177.4) persist it only when it carries Guardian attribution: the response id, the requesting turn, the classifier model and token usage, never the review's input or verdict. Telltale counts that shape as bookkeeping and projects nothing from it; another shape is quarantined by itself. Synthetic acquisition/conformance coverage only.",
   "acquire": {
     "source_id": "codex.sessions",
     "jsonl": [
