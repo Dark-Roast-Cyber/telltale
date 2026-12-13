@@ -1,10 +1,19 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.4`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.4) is the current stable release, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.3` is the previous stable, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.5` is prepared stable source only (not tagged or published); [`v0.8.4`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.4) remains the current stable release until it is, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.3` is the previous stable, published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.5 — prepared stable (not tagged or published)
+
+0.8.5 redacts the value of a secret in five more forms that stayed readable,
+and no longer writes action or hooks records that their readers refuse. It has
+no breaking changes to the API, Event 3.0 or the record schemas. Records
+already written are not rewritten: if you store events, action or hooks
+records, or session-record cursors, read
+[Upgrading from 0.8.4](#upgrading-from-084) first.
+
+### Security
 
 - Security: the value of a secret declared with a type is now redacted, as in
   `password: str = "…"`, `const API_KEY: &str = "…"`,
@@ -163,6 +172,8 @@
   masked no longer has a highlight. A stored record that shows such a value
   still validates, so search for it: rotate the credential, and restrict or
   delete the stored copy.
+### Other changes and fixes
+
 - Action and hooks records are no longer written with text that their readers
   refuse. A reader refuses a record whose text redaction's passes would still
   change, and drops the record whole. The passes can change their own output
@@ -226,6 +237,35 @@
   [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
   Existing ordinals, record keys, action records, Event 3 and resume tokens do
   not change.
+
+### Upgrading from 0.8.4
+
+- **Event 3.0 is unchanged.** Scanner state stays version `1.0`. The bundled
+  rules and the record schemas are unchanged, so the rule set's fingerprint
+  does not change. Rule matches, scores and evidence hashes are unchanged; only
+  the redacted text of affected evidence differs. The first scan after the
+  upgrade can emit an affected detection once more, with the value masked.
+- **Stored output.** Events, action and hooks records and session-record text
+  already written keep any value they show, and stored action and hooks records
+  keep validating. Search stored output for the forms listed under Security,
+  rotate any credential found there, and restrict or delete the stored copy; do
+  not edit a record to make it validate.
+- **Session-record cursors.** The `record_key` of a session record whose text is
+  now masked differently changes. Drop a saved cursor that fails as
+  `session_record_cursor_changed` and read that session again from the
+  beginning.
+- **Withheld record text.** Action and hooks records that readers used to refuse
+  are now written. Where their text is withheld, the evidence is empty with
+  `elided_before` and `elided_after` set, context text is empty, and a rationale
+  can be the default `risk contribution`. Show such evidence as withheld. Readers
+  of 0.8.4 accept these records.
+- **Cost.** The new redaction steps are not charged to the work budget, so every
+  evaluation that finished before still finishes. Ordinary text takes about as
+  long as before; text written for it can make a scan several times slower.
+- **CLI.** `telltale investigate transcript --session ""` is now refused
+  (`pipeline_invalid_options`) instead of printing no records.
+- The Rust 1.89 minimum for embedders is unchanged. Crates.io publication
+  remains deferred.
 
 ## 0.8.4 — published stable (2026-12-10)
 
