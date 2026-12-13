@@ -81,7 +81,7 @@ pub(super) fn cover(
         End::ReadAgain(end) => (end, true),
     };
     let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
-    let uncovered = |text: &str| uncovered_values(text, source);
+    let uncovered = |text: &str| uncovered_values(text, source, true);
     if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }

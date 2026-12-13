@@ -217,12 +217,13 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// `\x22`), which is now masked. Five hold a secret's name, a colon and a
 /// second value behind the first (`token:Rw = x`), which is read as one declared
 /// with a type and masked too. In two a secret's value is a URL without a scheme,
-/// which is masked with it.
+/// which is masked with it. In one a URL's query takes `Bearer` for a secret's
+/// value (`?token=Bearer x`), and the word after it is masked as the credential.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "e60804f7e73525071e030c3c9bef05a9e26b6394e9a91b624988a43b69b96903"
+        "8b8ca72dfe8fdb1902b73fd520a938b81fe4458e80e2804beab5b9e0ff54cf70"
     );
 }
 
