@@ -43,8 +43,9 @@
   `configuration_update` response items (the reasoning effort Codex places in
   history) were quarantined as `unknown_discriminator`, so the source's
   coverage was partial. Both now count as bookkeeping and add no observations.
-  Another shape of `configuration_update` and unknown payload types are still
-  quarantined by themselves (#438).
+  Another shape of either (such as a `raw_response_completed` without Guardian
+  attribution) and unknown payload types are still quarantined by themselves
+  (#438).
 
 ## 0.8.5 — published stable (2026-12-13)
 
