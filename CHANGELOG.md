@@ -33,6 +33,11 @@
   supersedes the 0.8.5 note that such an explanation can still make a record
   fail its schema. Bundled rules' rationales, rule matches, scores, semantic
   identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
+  when the bundled process-chain pack fails to compile, before writing state or
+  output. A broken pack used to turn process-chain detection off silently. With
+  process-chain detection disabled the pack is not read, and `watch` compiles it
+  once per process instead of once per scan.
 - A rule's rationale that an action or hooks record withholds is now the default
   `risk contribution`, as the 0.8.5 notes say, also where no cut of a rationale
   that is too long passes. 0.8.5 could write it as an empty string: where the
