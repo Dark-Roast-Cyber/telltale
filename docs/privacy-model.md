@@ -267,8 +267,9 @@ native rule.
 
 The text of action and hooks records (evidence, rationales, context) and of
 contextual investigation is redacted by the rules above and then settled by
-`PrivacySanitizer::try_sanitize_record_text`, or its excerpt form for evidence.
-Event 3 and session-record text are not settled this way.
+`PrivacySanitizer::try_sanitize_record_text`, its excerpt form for evidence, or
+its rationale form, which also fits a rationale to 256 bytes. Event 3 and
+session-record text are not settled this way.
 
 - **The readers' check.** Action and hooks record readers reject text that the
   rules above, cut to the field's size, would still change. The check leaves
@@ -281,7 +282,9 @@ Event 3 and session-record text are not settled this way.
   `;`, `|`, `&` or line break in between, the producer tries that reading with a
   cut that ends inside a marker moved back to the marker's start, then the
   reading itself. It then tries the text cut back by at most 32 bytes to a word
-  or a marker's start. A
+  or a marker's start. A rationale that its markers make longer than 256 bytes,
+  even one the readers accept, is cut back the same way to fit, with
+  `[truncated]` at its end. A
   correction is kept only when the readers accept it, redaction leaves it as it
   is, and it passes the word check; it shows no byte the text before it hid.
   Otherwise the text is withheld: evidence is empty with both sides elided,

@@ -4,6 +4,24 @@
 
 ---
 
+## Unreleased
+
+- A custom rule whose explanation grew past 256 bytes once it was redacted for
+  an action record, as markers went back around its secrets and paths, made
+  action records v1 and v2 and the hooks record fail their schema
+  (`schema_mismatch`), so readers dropped them. Such a rationale is now cut back
+  after its last redaction to at most 256 bytes, at a word or a marker's start,
+  and ends in `[truncated]`. A cut is kept only if the readers accept it, it
+  shows no word the rationale did not, and redaction leaves it as it is. This
+  supersedes the 0.8.5 note that such an explanation can still make a record
+  fail its schema. Bundled rules' rationales, rule matches, scores, semantic
+  identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- A rule's rationale that an action or hooks record withholds is now the default
+  `risk contribution`, as the 0.8.5 notes say, also where no cut of a rationale
+  that is too long passes. 0.8.5 could write it as an empty string: where the
+  record's own redaction withheld the rationale. An explanation withheld before
+  it became a rationale was already the default.
+
 ## 0.8.5 — published stable (2026-12-13)
 
 0.8.5 redacts the value of a secret in five more forms that stayed readable, and
