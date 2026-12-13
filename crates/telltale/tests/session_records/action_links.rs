@@ -342,6 +342,11 @@ fn calls_of_one_second_join_their_records_by_ordinal_and_key() {
         for (mode, options) in [("earlier", earlier), ("later", later), ("prompts", prompts)] {
             assert!(calls(&source, &options).is_empty(), "{label} {mode}");
         }
+        // A whole read after them still holds every call.
+        let calls = calls(&source, &transcript(None));
+        for action in &commands {
+            joined(action, &calls);
+        }
     }
 }
 
