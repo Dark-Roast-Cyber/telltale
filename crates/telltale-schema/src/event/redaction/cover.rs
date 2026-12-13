@@ -34,8 +34,9 @@
 //! session text is covered at once: reading it first would mask more of a
 //! command, and nothing reads such a text again but those readers. If the text
 //! does not settle, it stays as the passes leave it. A credential after a scheme
-//! is covered last, in readings of its own: where those do not settle, the text
-//! stays as the other values left it. So no path shows anything, and no reader
+//! is covered once no other value is left, before the words an excerpt does not
+//! show, in readings of its own: where those do not settle, the text stays as the
+//! other values and those words left it. So no path shows anything, and no reader
 //! refuses anything, that it did not without this step.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
@@ -88,7 +89,12 @@ pub(super) fn cover(
     if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
         return end;
     }
-    let settle = |mut found: EvidenceExcerpt, mut spans: Vec<Range<usize>>, mut again, schemes| {
+    // `clear` gets the text where no value is left before a word is masked.
+    let settle = |mut found: EvidenceExcerpt,
+                  mut spans: Vec<Range<usize>>,
+                  mut again,
+                  schemes,
+                  clear: &mut Option<EvidenceExcerpt>| {
         for _ in 0..MAX_ROUNDS {
             if again {
                 let (text, cut) = read(&found.text, found.elided_after);
@@ -107,6 +113,7 @@ pub(super) fn cover(
             }
             let mut marker = REDACTED_SECRET;
             if let Some(shown) = shown.filter(|_| spans.is_empty()) {
+                clear.get_or_insert_with(|| found.clone());
                 spans = shown.hidden(&found.text);
                 marker = shown.marker;
             }
@@ -120,14 +127,20 @@ pub(super) fn cover(
     };
     // A reader of `end` has only its text to go by, so that has to fail too.
     let told = !spans.is_empty();
-    let alone = || {
-        told.then(|| settle(end.clone(), Vec::new(), again, false))
-            .flatten()
-    };
-    // Credentials after a scheme come last, in readings of their own, so that
-    // they never leave the other values fewer.
-    match settle(end.clone(), spans, again, false).or_else(alone) {
-        Some(found) => settle(found.clone(), Vec::new(), false, true).unwrap_or(found),
+    let mut clear = None;
+    let mut found = settle(end.clone(), spans, again, false, &mut clear);
+    if found.is_none() && told {
+        clear = None;
+        found = settle(end.clone(), Vec::new(), again, false, &mut clear);
+    }
+    // Credentials after a scheme come in readings of their own, so that they never
+    // leave the other values fewer: after the values, and before words the command
+    // does not show, of which one can be the credential's name.
+    match found {
+        Some(found) => {
+            let from = clear.unwrap_or_else(|| found.clone());
+            settle(from, Vec::new(), false, true, &mut None).unwrap_or(found)
+        }
         None => end,
     }
 }

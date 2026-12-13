@@ -2,6 +2,7 @@
 
 use super::super::cover::{End, carried, cover};
 use super::super::declared_values::Source;
+use super::super::shown_words::ShownWords;
 use super::*;
 
 const SECRET: &str = "[redacted-secret]";
@@ -209,6 +210,21 @@ fn a_credential_after_a_scheme_leaves_the_other_values_their_readings() {
         let covered = cover(end, Vec::new(), None, &source, read, |_| ());
         assert_eq!(covered.text, expected);
     }
+}
+
+/// A word the command does not show is masked after a credential after a scheme,
+/// as it was before the credential had readings of its own: masked first, a name
+/// would leave a credential the command shows elsewhere readable.
+#[test]
+fn a_credential_is_covered_before_a_name_the_command_does_not_show() {
+    let shown = ShownWords::of("cat a/b; echo FAKEcred; password=X-Token:", &[], "").unwrap();
+    let text = "a/b\nX-Token: Bearer FAKEcred";
+    let excerpt =
+        PrivacySanitizer::try_sanitize_command_excerpt(text, &[], Some(&shown), None, &mut |_| {
+            Ok::<_, std::convert::Infallible>(())
+        });
+    let expected = "a/b [redacted-secret] [redacted-secret] [redacted-secret]";
+    assert_eq!(excerpt.unwrap().text, expected);
 }
 
 /// Found by fuzzing: the values in this text take eight readings to settle, each

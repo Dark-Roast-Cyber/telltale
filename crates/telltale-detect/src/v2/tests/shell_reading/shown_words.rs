@@ -66,6 +66,21 @@ fn path_evidence_shows_only_what_the_command_shows() {
     }
 }
 
+/// A file a command reads from holds a credential after a scheme behind a name
+/// that the command masks. That word, shown elsewhere, is masked there too.
+#[test]
+fn a_credential_behind_a_name_the_command_masks_stays_masked() {
+    for command in [
+        "tool V Authorization: <'X-Token: Bearer V'; cat a/b",
+        "cat a/b; Authorization: < 'api_key= Bearer V'; echo V",
+    ] {
+        let command = command.replace('V', VALUE);
+        let found = evidence("path", "a/b", &command);
+        let shown = found.redacted_value();
+        assert_eq!(shown.matches(VALUE).count(), 1, "{command}: {shown}");
+    }
+}
+
 /// Nothing is masked, so the other readings of a word stay in the evidence.
 #[test]
 fn path_evidence_of_a_command_without_a_secret_shows_every_word() {
