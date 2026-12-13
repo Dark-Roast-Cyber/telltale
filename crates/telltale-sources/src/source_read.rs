@@ -61,7 +61,9 @@ impl fmt::Display for SourceReadError {
     }
 }
 
-/// Closed, content-free classifications for direct on-demand reads only.
+/// Closed, content-free classifications of a failed source read. Bounded and
+/// transcript reads report every reason; production reads report only
+/// `LimitExceeded` and fail otherwise as `source_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
     Missing,
