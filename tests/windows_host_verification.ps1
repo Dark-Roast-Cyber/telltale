@@ -3,7 +3,7 @@ $script:TestBinary = $BinaryPath
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-. (Join-Path $repo 'scripts\verify-live-host.ps1') -BinaryPath 'unused' -Root $repo
+. (Join-Path $repo 'scripts\verify-live-host.ps1') -BinaryPath 'unused' -Root $repo -Client pi -RequiredClient pi
 
 function Assert-TTHost([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
