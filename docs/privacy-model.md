@@ -276,10 +276,12 @@ Event 3 and session-record text are not settled this way.
   written before it are judged as they were, including those that show a value
   that pass now masks.
 - **Corrected or withheld.** Only text that check would reject is changed;
-  accepted text keeps every byte. The producer tries, in order, the readers'
-  reading of the text, where it masks no word or only the rest of a quoted value
-  up to its closing quote with no `;`, `|`, `&` or line break in between, and
-  then the text cut back by at most 32 bytes to a word or a marker's start. A
+  accepted text keeps every byte. Where the readers' reading of the text masks
+  no word, or only the rest of a quoted value up to its closing quote with no
+  `;`, `|`, `&` or line break in between, the producer tries that reading with a
+  cut that ends inside a marker moved back to the marker's start, then the
+  reading itself. It then tries the text cut back by at most 32 bytes to a word
+  or a marker's start. A
   correction is kept only when the readers accept it, redaction leaves it as it
   is, and it passes the word check; it shows no byte the text before it hid.
   Otherwise the text is withheld: evidence is empty with both sides elided,
