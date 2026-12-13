@@ -2081,6 +2081,7 @@ impl EvidenceExcerpt {
     /// `cover` calls this only after a change of the text, which keeps no empty
     /// highlight, so the highlight is also the anchor.
     fn fit(&mut self) {
+        debug_assert!(self.highlight.as_ref().is_none_or(|hit| !hit.is_empty()));
         let hit = self.highlight.take();
         let (window, highlight) = excerpt_window(&self.text, hit.clone(), hit);
         self.highlight = highlight.map(|hit| hit.start - window.start..hit.end - window.start);

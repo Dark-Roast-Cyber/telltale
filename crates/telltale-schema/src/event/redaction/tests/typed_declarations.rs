@@ -230,6 +230,11 @@ fn a_declared_value_in_stored_text_is_masked() {
             "password: {S} = {S} [truncated]",
         ),
     ] {
+        let text = filled(stored);
+        assert!(
+            PrivacySanitizer::passes_leave_unchanged(SanitizationContext::Evidence, &text),
+            "{stored}"
+        );
         assert_reads(stored, expected);
     }
 }
