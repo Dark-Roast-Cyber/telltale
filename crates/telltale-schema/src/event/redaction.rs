@@ -1990,30 +1990,21 @@ impl PrivacySanitizer {
         let highlight = highlight
             .filter(|range| range.start >= floor)
             .map(|range| range.start - floor..range.end - floor);
-        let anchor = if anchor.start >= floor {
-            anchor.start - floor..anchor.end - floor
-        } else {
-            0..0
-        };
-        let tokens = token_spans(whole);
-        let (window, highlight) =
-            if whole.len() <= MAX_REDACTED_EVIDENCE_BYTES && tokens.len() <= MAX_EVIDENCE_TOKENS {
-                (0..whole.len(), highlight)
+        let anchor = hit.is_some().then(|| {
+            if anchor.start >= floor {
+                anchor.start - floor..anchor.end - floor
             } else {
-                let (before, after) = if hit.is_some() {
-                    (EXCERPT_BEFORE_BYTES, EXCERPT_AFTER_BYTES)
-                } else {
-                    (0, MAX_REDACTED_EVIDENCE_BYTES)
-                };
-                excerpt_window(whole, &tokens, anchor, highlight, before, after)
-            };
+                0..0
+            }
+        });
+        let (window, highlight) = excerpt_window(whole, anchor, highlight);
         let mut excerpt = whole[window.clone()].to_owned();
         let mut highlight =
             highlight.map(|range| range.start - window.start..range.end - window.start);
-        // Cutting whole tokens out of redacted text normally keeps it a fixed
-        // point; where a cut changes how the rest reads, redact again and
-        // drop the now unreliable position. Uncut, the excerpt is exactly
-        // `try_sanitize` output, which is already a fixed point.
+        // Where a cut changes how the rest reads, redact again and drop the now
+        // unreliable position. Uncut, the excerpt is the region's redaction,
+        // read once: where the passes would still change it, `record_text`
+        // corrects or withholds it.
         let cut = start > 0 || end < text.len() || floor > 0 || window != (0..whole.len());
         // As a reader of records checks it.
         let fit =
@@ -2087,17 +2078,11 @@ impl EvidenceExcerpt {
     }
 
     /// Cut whole tokens off where the text is larger than evidence may be.
+    /// `cover` calls this only after a change of the text, which keeps no empty
+    /// highlight, so the highlight is also the anchor.
     fn fit(&mut self) {
-        let tokens = token_spans(&self.text);
-        if self.text.len() <= MAX_REDACTED_EVIDENCE_BYTES && tokens.len() <= MAX_EVIDENCE_TOKENS {
-            return;
-        }
-        let (anchor, before, after) = match self.highlight.take() {
-            Some(hit) => (hit, EXCERPT_BEFORE_BYTES, EXCERPT_AFTER_BYTES),
-            None => (0..0, 0, MAX_REDACTED_EVIDENCE_BYTES),
-        };
-        let exact = (!anchor.is_empty()).then(|| anchor.clone());
-        let (window, highlight) = excerpt_window(&self.text, &tokens, anchor, exact, before, after);
+        let hit = self.highlight.take();
+        let (window, highlight) = excerpt_window(&self.text, hit.clone(), hit);
         self.highlight = highlight.map(|hit| hit.start - window.start..hit.end - window.start);
         self.elided_before |= window.start > 0;
         self.elided_after |= window.end < self.text.len();
@@ -2445,17 +2430,23 @@ fn token_spans(text: &str) -> Vec<Range<usize>> {
     spans
 }
 
-/// Whole tokens around `anchor`, about `before` and `after` bytes on each
-/// side, within the evidence byte and token bounds. A highlight that cannot
-/// fit is dropped.
+/// The window of `whole` that evidence shows, and `highlight` in it: all of
+/// `whole` within the evidence byte and token bounds, else whole tokens about
+/// [`EXCERPT_BEFORE_BYTES`] before and [`EXCERPT_AFTER_BYTES`] after `anchor`,
+/// or from the start without one. A highlight that cannot fit is dropped.
 fn excerpt_window(
     whole: &str,
-    tokens: &[Range<usize>],
-    anchor: Range<usize>,
+    anchor: Option<Range<usize>>,
     highlight: Option<Range<usize>>,
-    before: usize,
-    after: usize,
 ) -> (Range<usize>, Option<Range<usize>>) {
+    let tokens = token_spans(whole);
+    if whole.len() <= MAX_REDACTED_EVIDENCE_BYTES && tokens.len() <= MAX_EVIDENCE_TOKENS {
+        return (0..whole.len(), highlight);
+    }
+    let (anchor, before, after) = match anchor {
+        Some(anchor) => (anchor, EXCERPT_BEFORE_BYTES, EXCERPT_AFTER_BYTES),
+        None => (0..0, 0, MAX_REDACTED_EVIDENCE_BYTES),
+    };
     if tokens.is_empty() {
         return (0..0, None);
     }
