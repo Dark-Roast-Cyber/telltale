@@ -129,36 +129,45 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
         e.redacted_value
             .contains("\"attribution_method\":\"declared_tools\"")
     }));
-    accounting.sessions[0].counts.record_counts.user_message = u64::from(u32::MAX) + 1;
-    let result = finish_batch(
-        &source,
-        &CorrelationId::new("instance", CorrelationOrigin::TelltaleOriginated).unwrap(),
-        AcquisitionBatch {
-            quarantined: Vec::new(),
-            bounded: Vec::new(),
-            message_overlap_from: None,
-            transcript_positions: Default::default(),
-            source_scale: telltale_schema::observation::SourceScale::FLOOR,
-            observations: vec![message("one", Some("s"))],
-            progress: AcquisitionProgress::None,
-            accounting,
-        },
-        SourceContext {
-            mcp_servers: &servers,
-            rules: &plan("user_context"),
-            pre_policy_rules: None,
-            process: None,
-            prior: &BaselineSnapshotStore::default(),
-            baseline_deviation: Default::default(),
-        },
-    );
-    assert!(matches!(
-        result,
-        Err(SourceFailure {
-            stage: FailureStage::Activity,
-            ..
-        })
-    ));
+    // An overflow in session activity, then one in MCP projection alone.
+    let overflows: [fn(&mut telltale_sources::acquisition::NativeCounts); 2] = [
+        |counts| counts.record_counts.user_message = u64::from(u32::MAX) + 1,
+        |counts| counts.tool_usage.get_mut("lookup").unwrap().count = u64::from(u32::MAX) + 1,
+    ];
+    for overflow in overflows {
+        let mut accounting = accounting.clone();
+        overflow(&mut accounting.sessions[0].counts);
+        let result = finish_batch(
+            &source,
+            &CorrelationId::new("instance", CorrelationOrigin::TelltaleOriginated).unwrap(),
+            AcquisitionBatch {
+                quarantined: Vec::new(),
+                bounded: Vec::new(),
+                message_overlap_from: None,
+                transcript_positions: Default::default(),
+                source_scale: telltale_schema::observation::SourceScale::FLOOR,
+                observations: vec![message("one", Some("s"))],
+                progress: AcquisitionProgress::None,
+                accounting,
+            },
+            SourceContext {
+                mcp_servers: &servers,
+                rules: &plan("user_context"),
+                pre_policy_rules: None,
+                process: None,
+                prior: &BaselineSnapshotStore::default(),
+                baseline_deviation: Default::default(),
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(SourceFailure {
+                stage: FailureStage::Activity,
+                processing: Some(ProcessingError::Projection),
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

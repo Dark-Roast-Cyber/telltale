@@ -160,6 +160,7 @@ fn source_failure_is_typed_and_content_free() {
     assert_eq!(failure.stage(), SourceFailureStage::SourceScope);
     assert_eq!(failure.acquisition_error(), None);
     assert_eq!(failure.code(), "canonical_source_scope_failed");
+    assert_eq!(failure.processing_code(), Some("canonical_invalid_source"));
     assert!(!format!("{failure:?}").contains("private-missing-marker"));
     // The typed failure agrees with the unchanged Event 3 projection.
     assert_eq!(scan.coverage(), None);
@@ -195,6 +196,7 @@ fn feature_off_opencode_reports_capability_not_compiled_without_reading() {
     );
     // Event 3 keeps its generic, content-free acquisition code.
     assert_eq!(failure.code(), "canonical_acquisition_failed");
+    assert_eq!(failure.processing_code(), None);
     assert_eq!(scan.coverage(), None);
     assert_eq!(std::fs::read(&source.path).unwrap(), before);
 }

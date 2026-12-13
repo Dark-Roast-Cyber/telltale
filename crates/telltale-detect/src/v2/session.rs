@@ -190,15 +190,21 @@ pub enum ProcessingError {
     Evaluation,
     Projection,
 }
-impl fmt::Display for ProcessingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl ProcessingError {
+    /// Closed, content-free code; also the Display text.
+    pub fn code(self) -> &'static str {
+        match self {
             Self::InvalidSource => "canonical_invalid_source",
             Self::DuplicateObservation => "canonical_duplicate_observation",
             Self::Bounds => "canonical_processing_bounds",
             Self::Evaluation => "canonical_evaluation_failed",
             Self::Projection => "event3_projection_failed",
-        })
+        }
+    }
+}
+impl fmt::Display for ProcessingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
     }
 }
 impl std::error::Error for ProcessingError {}

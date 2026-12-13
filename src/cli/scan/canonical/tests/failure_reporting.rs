@@ -107,6 +107,48 @@ fn processing_failures_retain_distinct_content_free_diagnostic_codes() {
 }
 
 #[test]
+fn activity_failure_reports_its_closed_processing_reason() {
+    // More tool-name bytes than session activity retains: 1,500 calls, each
+    // to a tool with its own 4,000-byte name.
+    let directory = tempdir().unwrap();
+    let source = source(directory.path().join("PRIVATE-activity.jsonl"));
+    let lines = (0..1_500)
+        .map(|index| {
+            let name = format!("{index:05}{}", "T".repeat(4_000));
+            let content = serde_json::json!([{"type": "tool_use", "id": format!("toolu-{index}"),
+                "name": name, "input": {"command": "ls"}}]);
+            serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
+                "sessionId": "synthetic-session", "timestamp": "2026-09-17T00:00:00Z",
+                "message": {"role": "assistant", "content": content}})
+            .to_string()
+                + "\n"
+        })
+        .collect::<String>();
+    std::fs::write(&source.path, lines).unwrap();
+    let result = process_canonical_source(
+        &source,
+        &ScanState::default(),
+        CanonicalProcessingOptions::default(),
+        clock(),
+        &plan("user_context"),
+        None,
+    );
+    assert_eq!(result.status, SourceProcessingStatus::Failed);
+    assert!(result.accounting.is_empty());
+    assert_eq!(result.sqlite_progress_candidate(false, false), None);
+    let summary = super::super::super::source_processing_accounting(&[result])
+        .unwrap()
+        .json();
+    assert_eq!(summary["failures"][0]["stage"], "Activity");
+    assert_eq!(
+        summary["failures"][0]["processing_code"],
+        "canonical_processing_bounds"
+    );
+    assert!(!summary.to_string().contains("PRIVATE"));
+    assert!(!summary.to_string().contains("TTTT"));
+}
+
+#[test]
 fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
     let directory = tempdir().unwrap();
     let source = database(&directory.path().join("synthetic.db"));

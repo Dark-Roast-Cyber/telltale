@@ -282,9 +282,11 @@ second detector or an Event 3 conversion loop.
 `action_findings`, `semantic_provenance`, and `completion`, plus accessors:
 
 - `failure()` is `Some(SourceScanFailure)` exactly when the source failed. It
-  carries `stage()`, an optional `acquisition_error()`, and the Event 3 `code()`;
-  Debug renders closed codes only. A failed source has exactly one
-  `scanner_error` event, no findings or occurrences, and `None` for
+  carries `stage()`, an optional `acquisition_error()`, the Event 3 `code()`
+  and, for every stage but acquisition, the closed reason `processing_code()`
+  (such as `canonical_processing_bounds`); Debug renders closed codes only. A
+  failed source has exactly one `scanner_error` event, no findings or
+  occurrences, and `None` for
   `completion`, `coverage()`, and `semantic_provenance`. There is no partial
   success. Match on `failure()`, not on `event_type` strings.
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
