@@ -46,7 +46,7 @@
 use std::ops::Range;
 
 use super::declared_values::{
-    Source, covered, is_assignment_syntax, is_quote, shows, uncovered_values, word_end,
+    Source, covered, is_assignment_syntax, is_quote, merged, shows, uncovered_values, word_end,
 };
 use super::shown_words::ShownWords;
 use super::{
@@ -147,19 +147,6 @@ impl EvidenceExcerpt {
     }
 }
 
-/// `spans` in order, with those that touch as one.
-fn merged(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
-    spans.sort_unstable_by_key(|span| span.start);
-    spans.dedup_by(|next, span| {
-        let touch = next.start <= span.end;
-        if touch {
-            span.end = span.end.max(next.end);
-        }
-        touch
-    });
-    spans
-}
-
 /// The parts of a text that the passes left alone, and where they were before. The
 /// passes only put markers into a text, so what is in no part went behind one, or
 /// was cut off.
@@ -172,16 +159,16 @@ struct Kept<'a> {
 impl<'a> Kept<'a> {
     fn between(from: &str, to: &'a str) -> Self {
         let mut parts = Vec::new();
-        let (mut read_to, mut kept_to) = (0, 0);
-        // Where a marker starts or ends since the last part.
-        let mut edges = vec![0];
+        // `start` is where the text after the last marker starts.
+        let (mut read_to, mut kept_to, mut start) = (0, 0, 0);
+        // Where a marker starts or ends since the last part, before `start`.
+        let mut edges = Vec::new();
         let markers = to.match_indices(['[', '<']).filter_map(|(at, _)| {
             let mut markers = REPLACEMENT_MARKERS.iter();
             let marker = markers.find(|marker| to[at..].starts_with(**marker))?;
             Some(at..at + marker.len())
         });
         for marker in markers.chain(std::iter::once(to.len()..to.len())) {
-            let start = edges.last().map_or(kept_to, |edge| *edge);
             let words = &to[start..marker.start];
             let rest = &from[read_to..];
             let found = if rest.starts_with(&to[kept_to..marker.start]) {
@@ -201,8 +188,11 @@ impl<'a> Kept<'a> {
                 read_to += at + marker.start - first;
                 kept_to = marker.start;
                 edges.clear();
+            } else {
+                edges.push(start);
             }
-            edges.extend([marker.start, marker.end]);
+            edges.push(marker.start);
+            start = marker.end;
         }
         Self { to, parts }
     }
@@ -285,13 +275,10 @@ pub(super) fn opened_values(
     if opened.is_empty() {
         return Vec::new();
     }
-    let mut marked = same_breaks(region).into_bytes();
+    let mut marked = same_breaks(region);
     for at in opened {
-        marked[at] = b'\r';
+        marked.replace_range(at..=at, "\r");
     }
-    let Ok(marked) = String::from_utf8(marked) else {
-        return Vec::new();
-    };
     let marked = read(&marked);
     if same_breaks(&marked) != same_breaks(lines) {
         return Vec::new();
