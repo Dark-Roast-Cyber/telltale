@@ -407,9 +407,12 @@ Codex adapter notes:
   any later record or together with `history_base`.
 - Bookkeeping records are skipped: `token_usage_record`, `compacted`,
   `turn_context`, `world_state`, lifecycle and reasoning `event_msg` payloads
-  (including `thread_settings_applied` and `turn_aborted`), the
-  `additional_tools` tool declarations Codex places before a request (another
-  shape of that item is quarantined by itself), and completed
+  (including `thread_settings_applied` and `turn_aborted`),
+  `raw_response_completed` events that carry Guardian attribution (the only
+  form Codex writes: a Guardian classifier response's token usage), the
+  `additional_tools` tool declarations Codex places before a request and the
+  `configuration_update` reasoning effort it places in history (another shape
+  of any of these three is quarantined by itself), and completed
   `Reasoning`, `ContextCompaction`, `EnteredReviewMode` and
   `ExitedReviewMode` items.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the

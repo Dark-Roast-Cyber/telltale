@@ -10,6 +10,8 @@ fn current_bookkeeping_records_are_recognized_and_not_projected() {
             json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn-a","reason":"interrupted"}}),
             json!({"type":"response_item","metadata":{},"payload":{"type":"additional_tools","id":"at_synthetic","role":"developer","tools":[{"type":"function","name":"PRIVATE_tool","description":"PRIVATE"}]}}),
             json!({"type":"response_item","payload":{"type":"additional_tools","role":"developer","tools":[]}}),
+            json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-guardian","guardian":{"parent_turn_id":"turn-a","model":"PRIVATE-model","incomplete_error":false},"token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"usage_metadata":{"amount":"PRIVATE","metadata":{"note":"PRIVATE"}}}}),
+            json!({"type":"response_item","metadata":{"client_authored":false,"harness_authored_configuration":true},"payload":{"type":"configuration_update","reasoning":{"effort":"high"}}}),
             completed(
                 "thread-a",
                 json!({"type":"ContextCompaction","id":"compaction-a"}),
@@ -70,6 +72,42 @@ fn tool_declarations_of_another_shape_are_quarantined_by_themselves() {
             );
             assert!(!private(&batch));
         }
+    });
+}
+
+#[test]
+fn bookkeeping_of_another_shape_and_unknown_kinds_are_quarantined_by_themselves() {
+    let guardian = json!({"parent_turn_id":"turn-a","model":"synthetic","incomplete_error":false});
+    let records = [
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high"},"content":"PRIVATE"}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":42}}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"high","note":"PRIVATE"}}}),
+        json!({"type":"response_item","payload":{"type":"configuration_update"}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","token_usage":null,"usage_metadata":null}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","guardian":null}}),
+        json!({"type":"event_msg","payload":{"type":"raw_response_completed","response_id":"resp-a","guardian":guardian,"output":"PRIVATE"}}),
+        json!({"type":"response_item","payload":{"type":"synthetic_future_item","text":"PRIVATE"}}),
+        json!({"type":"event_msg","payload":{"type":"synthetic_future_event","text":"PRIVATE"}}),
+    ];
+    each(|source| {
+        let quarantined = records
+            .iter()
+            .map(|record| {
+                let batch =
+                    acquire(source, &[meta(json!({})), user("neighbor"), record.clone()]).unwrap();
+                assert_eq!(batch.observations.len(), 1);
+                assert!(!private(&batch));
+                batch
+                    .quarantined
+                    .iter()
+                    .map(|unit| (unit.source_sequence, unit.code))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            quarantined,
+            vec![vec![(2, "unknown_discriminator")]; records.len()]
+        );
     });
 }
 

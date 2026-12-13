@@ -1478,40 +1478,72 @@ fn is_codex_auxiliary(value: &Value) -> Result<bool, &'static str> {
         Some("response_item") => match payload.get("type").and_then(Value::as_str) {
             Some("reasoning") => true,
             Some("additional_tools") => is_tool_declaration_prefix(payload),
+            Some("configuration_update") => is_effort_update(payload),
             _ => false,
         },
-        Some("event_msg") => matches!(
-            payload.get("type").and_then(Value::as_str),
-            Some(
-                "task_started"
-                    | "task_complete"
-                    | "turn_aborted"
-                    | "thread_settings_applied"
-                    | "token_count"
-                    | "agent_reasoning"
-                    | "agent_reasoning_raw_content"
-                    | "agent_reasoning_section_break"
-                    | "reasoning_content_delta"
-                    | "reasoning_raw_content_delta"
-            )
-        ),
+        Some("event_msg") => match payload.get("type").and_then(Value::as_str) {
+            Some("raw_response_completed") => is_guardian_usage(payload),
+            kind => matches!(
+                kind,
+                Some(
+                    "task_started"
+                        | "task_complete"
+                        | "turn_aborted"
+                        | "thread_settings_applied"
+                        | "token_count"
+                        | "agent_reasoning"
+                        | "agent_reasoning_raw_content"
+                        | "agent_reasoning_section_break"
+                        | "reasoning_content_delta"
+                        | "reasoning_raw_content_delta"
+                )
+            ),
+        },
         _ => false,
     })
+}
+
+/// Whether `value` is an object with no member outside `keys`.
+fn has_only(value: &Value, keys: &[&str]) -> bool {
+    let known = |key: &String| keys.contains(&key.as_str());
+    value.as_object().is_some_and(|m| m.keys().all(known))
 }
 
 /// The tool declarations Codex places before a request (`AdditionalTools`):
 /// prompt scaffolding rebuilt on every request, not conversation or activity.
 /// Any other shape stays unrecognized and is quarantined by itself.
 fn is_tool_declaration_prefix(payload: &Value) -> bool {
-    payload.as_object().is_some_and(|members| {
-        members
-            .keys()
-            .all(|key| matches!(key.as_str(), "type" | "id" | "role" | "tools"))
-    }) && payload.get("role").is_some_and(Value::is_string)
+    has_only(payload, &["type", "id", "role", "tools"])
+        && payload.get("role").is_some_and(Value::is_string)
         && payload.get("tools").is_some_and(Value::is_array)
         && payload
             .get("id")
             .is_none_or(|id| id.is_null() || id.is_string())
+}
+
+/// The reasoning effort the harness places in history for the backend
+/// (`ConfigurationUpdate`), which the turn context also records. Any other
+/// shape stays unrecognized and is quarantined by itself.
+fn is_effort_update(payload: &Value) -> bool {
+    has_only(payload, &["type", "reasoning"])
+        && payload.get("reasoning").is_some_and(|reasoning| {
+            has_only(reasoning, &["effort"])
+                && reasoning.get("effort").is_some_and(Value::is_string)
+        })
+}
+
+/// A Guardian response's token usage, the only `raw_response_completed` Codex persists.
+fn is_guardian_usage(payload: &Value) -> bool {
+    has_only(
+        payload,
+        &[
+            "type",
+            "response_id",
+            "guardian",
+            "token_usage",
+            "usage_metadata",
+        ],
+    ) && payload.get("guardian").is_some_and(Value::is_object)
 }
 
 fn codex_role(value: &Value, semantic_value: &Value) -> Option<String> {

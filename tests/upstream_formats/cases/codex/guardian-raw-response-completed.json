@@ -1,0 +1,29 @@
+{
+  "description": "A rollout persists the event_msg raw_response_completed that records a Guardian classifier response's token usage on the turn that requested the review.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/protocol.rs#L2038-L2046",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L160-L187",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/rollout/src/policy.rs#L141-L148",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/protocol/src/protocol.rs#L2205-L2227",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/core/src/guardian_review.rs#L21-L45",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/ext/guardian-v2/src/async_scorer/sampler/response.rs#L108-L124",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/history/src/rollout_payload.rs#L88-L91"
+  ],
+  "status": "supported",
+  "note": "The pinned rust-v0.163.0 defines the event but never persists it. rust-v0.175.0 and later (read at rust-v0.177.4) persist it only when it carries Guardian attribution: the response id, the requesting turn, the classifier model and token usage, never the review's input or verdict. Telltale counts that shape as bookkeeping and projects nothing from it; another shape is quarantined by itself. Synthetic acquisition/conformance coverage only.",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-12-13T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000005", "timestamp": "2026-12-13T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.177.4", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "paginated"}},
+      {"timestamp": "2026-12-13T00:00:01.000Z", "ordinal": 1, "type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+      {"timestamp": "2026-12-13T00:00:02.000Z", "ordinal": 2, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run the synthetic check."}]}},
+      {"timestamp": "2026-12-13T00:00:03.000Z", "ordinal": 3, "type": "event_msg", "payload": {"type": "raw_response_completed", "response_id": "resp_synthetic_guardian", "guardian": {"parent_turn_id": "turn-1", "model": "synthetic-guardian-model", "incomplete_error": false}, "token_usage": {"input_tokens": 120, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 8, "reasoning_output_tokens": 0, "total_tokens": 128}, "usage_metadata": null}},
+      {"timestamp": "2026-12-13T00:00:04.000Z", "ordinal": 4, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 2,
+    "min_families": {"message": 2}
+  }
+}
