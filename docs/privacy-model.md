@@ -267,8 +267,9 @@ native rule.
 
 The text of action and hooks records (evidence, rationales, context) and of
 contextual investigation is redacted by the rules above and then settled by
-`PrivacySanitizer::try_sanitize_record_text`, or its excerpt form for evidence.
-Event 3 and session-record text are not settled this way.
+`PrivacySanitizer::try_sanitize_record_text`, its excerpt form for evidence, or
+its rationale form, which also fits a rationale to 256 bytes. Event 3 and
+session-record text are not settled this way.
 
 - **The readers' check.** Action and hooks record readers reject text that the
   rules above, cut to the field's size, would still change. The check leaves
