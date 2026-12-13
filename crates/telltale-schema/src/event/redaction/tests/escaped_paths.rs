@@ -259,19 +259,20 @@ fn long_backslash_starts_and_trailing_escaped_whitespace_are_pinned() {
     assert_eq!(sanitize(r"\\server\n"), "<path>");
 
     // Long trailing `\n` runs stay within a linear share of the work budget.
-    let long_escapes = format!(r"C:\a.txt{}", r"\n".repeat(2044));
-    let mut charged = 0usize;
-    let out = PrivacySanitizer::try_sanitize(
-        SanitizationContext::Diagnostic,
-        &long_escapes,
-        &mut |bytes| {
-            charged = charged.saturating_add(bytes);
+    let sanitized = |text: &str| {
+        let mut charged = 0usize;
+        let charge = &mut |bytes| {
+            charged += bytes;
             Ok::<_, std::convert::Infallible>(())
-        },
-    )
-    .expect("linear sanitize");
+        };
+        let out = PrivacySanitizer::try_sanitize(SanitizationContext::Diagnostic, text, charge);
+        (out.expect("linear sanitize"), charged)
+    };
+    let (out, charged) = sanitized(&format!(r"C:\a.txt{}", r"\n".repeat(2044)));
     assert!(out.starts_with(r"<path>\n"), "{out}");
-    assert!(charged <= 128 * long_escapes.len(), "{charged}");
+    // About what ordinary words of the same length are charged.
+    let (_, words) = sanitized(&format!(r"C:\a.txt{}", "a ".repeat(2044)));
+    assert!(charged * 2 <= words * 3, "{charged} > 1.5 x {words}");
 
     // Idempotent across every sanitization context.
     for context in [
@@ -335,24 +336,38 @@ fn a_path_start_is_found_where_and_as_the_path_is() {
     assert!(paths > 100_000, "{paths}");
 }
 
+const ESCAPES: [&str; 4] = [r"\\n", r"\\u0061", r"\\x0d", r"\\d+"];
+
 /// Each escape of a run is skipped reading only as far as that takes, so the
-/// run is read once: in milliseconds here, where reading the rest of it again
-/// for each escape takes most of a minute.
+/// run is read once: in well under a second here, where reading the rest of it
+/// again for each escape takes minutes.
 #[test]
 fn a_run_of_escapes_is_read_once() {
-    let escapes = [r"\\n", r"\\u0061", r"\\x0d", r"\\d+"];
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for escape in escapes {
-            let run = escape.repeat(32_000);
+        let found = ESCAPES.map(|escape| {
+            let run = escape.repeat(64_000);
             // What follows the run is still found.
             let path = format!(r"{run} C:\\Users\\example\\notes.txt");
-            let redacted = redact_windows_paths(&path, "<path>");
-            sender.send(redacted == format!("{run} <path>")).unwrap();
-        }
+            redact_windows_paths(&path, "<path>") == format!("{run} <path>")
+        });
+        sender.send(found).unwrap();
     });
-    for escape in escapes {
-        let found = receiver.recv_timeout(Duration::from_secs(5));
-        assert_eq!(found, Ok(true), "{escape}");
+    let found = receiver.recv_timeout(Duration::from_secs(5));
+    assert_eq!(found, Ok([true; 4]), "{ESCAPES:?}");
+}
+
+/// The linear read above depends on the start pattern matching only a few bytes
+/// past each escape.
+#[test]
+fn a_path_start_reads_little_past_an_escape() {
+    for escape in ESCAPES {
+        let run = escape.repeat(1_000);
+        let (mut at, mut read) = (0, 0);
+        while let Some(start) = WINDOWS_PATH_START_RE.captures_at(&run, at) {
+            read += start.get(0).unwrap().len();
+            at = start.name("unc_start").unwrap().end();
+        }
+        assert!(read <= 3 * run.len(), "{escape}: {read} of {}", run.len());
     }
 }
