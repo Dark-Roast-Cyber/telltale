@@ -2,6 +2,8 @@ use super::*;
 
 use rusqlite::{Connection, params};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;
 
 fn assert_http_header(request: &str, expected_name: &str, expected_value: &str) {
@@ -19,6 +21,55 @@ fn assert_http_header(request: &str, expected_name: &str, expected_value: &str) 
         Some(expected_value),
         "expected HTTP header {expected_name}: {expected_value}; captured request:\n{request}"
     );
+}
+
+/// Owns a loopback listener whose connections are dropped without a response, so every
+/// delivery attempt fails while the port stays reserved for the guard's lifetime.
+struct UnreachableHecEndpoint {
+    url: String,
+    addr: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    accept_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl UnreachableHecEndpoint {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("unreachable listener");
+        let addr = listener.local_addr().expect("unreachable listener addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let accept_thread = thread::spawn(move || {
+            for connection in listener.incoming().flatten() {
+                if stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                drop(connection);
+            }
+        });
+        Self {
+            url: format!("http://{addr}/services/collector"),
+            addr,
+            stop,
+            accept_thread: Some(accept_thread),
+        }
+    }
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+impl Drop for UnreachableHecEndpoint {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.accept_thread.take() {
+            let joined = handle.join();
+            if !thread::panicking() {
+                joined.expect("unreachable endpoint thread");
+            }
+        }
+    }
 }
 
 fn blocked_outbox_fixture() -> (TempDir, PathBuf, String) {
@@ -759,13 +810,7 @@ fn scan_once_continues_and_alerts_when_splunk_hec_is_unreachable() {
     fs::create_dir_all(&root).expect("empty root");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
-    // Bind and immediately drop a listener so the port is closed: connection refused.
-    let unreachable_endpoint = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("probe listener");
-        let addr = listener.local_addr().expect("probe addr");
-        drop(listener);
-        format!("http://{addr}/services/collector")
-    };
+    let unreachable = UnreachableHecEndpoint::start();
 
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args(["scan", "--once", "--no-local-config", "--root"])
@@ -774,7 +819,7 @@ fn scan_once_continues_and_alerts_when_splunk_hec_is_unreachable() {
         .arg(&log_path)
         .args(["--state-path"])
         .arg(&state_path)
-        .args(["--splunk-hec-endpoint", &unreachable_endpoint])
+        .args(["--splunk-hec-endpoint", unreachable.url()])
         .args(["--splunk-hec-token", "test-token"])
         .arg("--install-inventory-disabled")
         .output()
@@ -1315,12 +1360,8 @@ fn scan_once_exhausted_remote_only_delivery_is_failed_without_replay_claim() {
     fs::create_dir_all(&root).expect("empty root");
     let log_path = temp.path().join("should-not-exist.jsonl");
     let state_path = temp.path().join("telltale-state.json");
-    let unreachable_endpoint = {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("probe listener");
-        let addr = listener.local_addr().expect("probe addr");
-        drop(listener);
-        format!("http://{addr}/services/collector")
-    };
+    let unreachable = UnreachableHecEndpoint::start();
+    let unreachable_endpoint = unreachable.url();
 
     let config_dir = temp.path().join("conf");
     let outputs_dir = config_dir.join("outputs.d");
