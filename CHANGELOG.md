@@ -51,7 +51,7 @@
   `source_limit_exceeded` instead of `source_read`, as a transcript read of the
   same source and a Copilot process log already did. This changes the scan
   summary's `failures[].acquisition_code`; for embedders,
-  `SourceFailure::acquisition_error()`, `acquire_source` and
+  `SourceScanFailure::acquisition_error()`, `acquire_source` and
   `acquire_resolved_source` return `BoundedSourceRead(LimitExceeded)` instead of
   `SourceRead`. The same sources are admitted, such a source still fails whole,
   and the `scanner_error` event, exit status and scanner state are unchanged.
