@@ -419,6 +419,65 @@ fn a_value_with_two_slashes_or_a_quote_in_it_is_in_no_output() {
     }
 }
 
+/// Every output about `command` shows `shown`.
+fn assert_shown_in_every_output(command: &str, shown: &str) {
+    let mut outputs = scan_outputs(&call("call-a", "Bash", json!({"command": command})));
+    outputs.push(("hooks record", hooks_records(command)));
+    for (output, records) in outputs {
+        assert!(
+            records.iter().any(|record| record.contains(shown)),
+            "{output} hides {shown}: {command}"
+        );
+    }
+}
+
+/// A `.` after a quote that closes a string can end a sentence, which is no value.
+#[test]
+fn a_sentence_after_a_closing_quote_stays_readable() {
+    for (text, shown) in [
+        ("Set \"token: abc\". Then run \"make\".", ". Then run"),
+        ("Set \"token: abc\"... then run \"make\".", "... then run"),
+    ] {
+        assert_shown_in_every_output(&format!("echo '{text}'; {DOWNLOAD}"), shown);
+    }
+}
+
+/// A value can start with what also follows a quote that closes a string (`+`,
+/// `/`), as base64 can. Behind each prefix, call and type it is masked as one
+/// that starts with a letter.
+#[test]
+fn a_value_that_starts_with_a_plus_or_a_slash_is_in_no_output_of_a_command() {
+    for form in [
+        "echo 'password: str = b\"VALUE\"' >> settings; ",
+        "echo 'password: str = SecretStr(\"VALUE\")' >> settings; ",
+        "echo 'aws_secret_access_key: str=\"VALUE\"' >> settings; ",
+        "echo 'password: b\"VALUE\"' >> settings; ",
+        "echo 'password: SecretStr(\"VALUE\")' >> settings; ",
+        "echo 'password: [\"VALUE\"]' >> settings; ",
+        "echo 'password = b\"VALUE\"' >> settings; ",
+        "PASSWORD=$'VALUE' ",
+        "tool --password @\"VALUE\"; ",
+        "echo 'password = SecretBytes(\"VALUE\")' >> settings; ",
+        "echo 'password = pydantic.SecretStr(\"VALUE\")' >> settings; ",
+        "echo 'token = Secret::new(\"VALUE\")' >> settings; ",
+        "echo 'token = SecretString::from(\"VALUE\")' >> settings; ",
+        "echo 'token = Some(String::from(\"VALUE\"))' >> settings; ",
+        "echo 'password = str(\"VALUE\")' >> settings; ",
+        "echo 'password = bytes(\"VALUE\")' >> settings; ",
+        "echo 'token = Ok(\"VALUE\")' >> settings; ",
+        "echo 'password := []byte(\"VALUE\")' >> settings; ",
+        "echo 'password = b\"VALUE /srv/x\"' >> settings; ",
+        // After a colon, a literal whose `//` start another rule masks stays
+        // masked, also behind another call.
+        "echo 'token: Token::DocComment(\"/// VALUE\")' >> settings; ",
+    ] {
+        for lead in ["+", "/"] {
+            let value = format!("{lead}{VALUE}");
+            assert_secret_is_masked(&format!("{}{DOWNLOAD}", form.replace("VALUE", &value)));
+        }
+    }
+}
+
 /// `file_path` holds the words of a command without the word a stage starts
 /// with, and each word once, so a value can stand there without its name.
 #[test]

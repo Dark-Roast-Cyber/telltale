@@ -226,10 +226,12 @@ fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
 }
 
 /// Whether `source` reads as `first`, `middle` and `last` with a marker for at
-/// least one character between each two.
+/// least one character between each two, but not a marker at the start for one
+/// of [`AFTER_QUOTE`], which was not looked up before (`DocComment("/// x")`).
 fn masked_as(source: &str, first: &str, middle: &[&str], last: &str) -> bool {
     let past = |at: usize| source[at..].chars().next().map(|c| at + c.len_utf8());
-    if !source.starts_with(first) || !source.ends_with(last) {
+    let after_quote = first.is_empty() && source.starts_with(AFTER_QUOTE);
+    if after_quote || !source.starts_with(first) || !source.ends_with(last) {
         return false;
     }
     let mut at = first.len();
@@ -522,16 +524,22 @@ fn values_after_marker(text: &str, at: usize, source: &Source) -> [Option<usize>
     [literal, declared]
 }
 
+/// What base64 and text after a closing quote can start with (`"a"+b`, `"a".x`).
+const AFTER_QUOTE: [char; 3] = ['+', '/', '.'];
+
 /// What follows a quoted value that starts `text`, directly behind a marker that
 /// took what stands before it (`password:str="x"`, `b"x"`). Nothing else shows
 /// that it did, so neither a quote that ends a value counts, nor one in prose
-/// (`Bob's`).
+/// (`Bob's`). One that starts with [`AFTER_QUOTE`] counts, but not a `.` that ends
+/// a sentence.
 fn behind_literal(text: &str) -> Option<&str> {
     let quote = text.chars().next().filter(|quote| is_quote(*quote))?;
     let (value, after) = text[1..].split_once(quote)?;
-    let ends_a_value = |next: char| next.is_whitespace() || ",;:.)]}+&|<>=/\\\"'`".contains(next);
+    let ends_a_value = |next: char| next.is_whitespace() || ",;:)]}&|<>=\\\"'`".contains(next);
     let other_text = |c: char| matches!(c, '\r' | '\n') || quote == '\'' && c.is_whitespace();
-    let starts = value.chars().next().is_some_and(|next| !ends_a_value(next));
+    let ends_a_sentence = |next: char| next == '.' || ends_a_value(next);
+    let sentence = value.starts_with('.') && value[1..].chars().next().is_none_or(ends_a_sentence);
+    let starts = !sentence && value.chars().next().is_some_and(|next| !ends_a_value(next));
     (starts && !value.contains(other_text)).then_some(after)
 }
 
@@ -652,8 +660,11 @@ fn gap(text: &str) -> usize {
 /// its quotes, or all of it up to where an assignment's value ends. `text` ends
 /// where the value has to.
 fn readable_value(text: &str, value: usize) -> Option<Range<usize>> {
-    // Of a literal in a call or behind a prefix only the literal is the value.
-    let value = value + literal_start(&text[value..]).unwrap_or(0);
+    // Of a literal in a call or behind a prefix only the literal is the value. A
+    // prefix before one of `AFTER_QUOTE` stays covered, as it was, with the quotes.
+    let start = literal_start(&text[value..]).unwrap_or(0);
+    let prefix = (start > 0 && text[value + start + 1..].starts_with(AFTER_QUOTE)).then_some(value);
+    let value = value + start;
     let rest = &text[value..];
     // A `|` or `>` starts a YAML block, which no declaration holds.
     if rest.starts_with(REDACTED_SECRET) || rest.starts_with(['|', '>']) {
@@ -694,9 +705,9 @@ fn readable_value(text: &str, value: usize) -> Option<Range<usize>> {
         .trim_start_matches(|character: char| character.is_whitespace() || is_quote(character));
     if after.starts_with(['=', ':']) {
         let end = text.len() - after.len();
-        return Some(value..text[..end].trim_end().len());
+        return Some(prefix.unwrap_or(value)..text[..end].trim_end().len());
     }
-    Some(inner..closing)
+    Some(prefix.map_or(inner..closing, |prefix| prefix..closing + quote.len()))
 }
 
 /// The offset of the `quote` that closes a value whose text starts at `inner`, with
