@@ -347,9 +347,10 @@ fn a_run_of_escapes_is_read_once() {
     std::thread::spawn(move || {
         let found = ESCAPES.map(|escape| {
             let run = escape.repeat(64_000);
-            // What follows the run is still found.
+            // A run that ends the text, and one a path follows, which is found.
             let path = format!(r"{run} C:\\Users\\example\\notes.txt");
-            redact_windows_paths(&path, "<path>") == format!("{run} <path>")
+            redact_windows_paths(&run, "<path>") == run
+                && redact_windows_paths(&path, "<path>") == format!("{run} <path>")
         });
         sender.send(found).unwrap();
     });
