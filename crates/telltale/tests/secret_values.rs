@@ -696,6 +696,8 @@ fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command
     let bash = "| bash";
     for (form, lead, shown) in [
         ("password = b\"VALUE\"", '+', bash),
+        // A type, then `=` with no blanks, before a plain literal.
+        ("aws_secret_access_key: str=\"VALUE\"", '+', bash),
         ("password = SecretBytes(\"VALUE\")", '/', bash),
         ("password: [\"VALUE\"]", '.', bash),
         ("password = b\"VALUE /srv/x\"", '+', bash),
