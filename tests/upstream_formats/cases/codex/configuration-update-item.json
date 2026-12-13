@@ -1,0 +1,29 @@
+{
+  "description": "A rollout persists the configuration_update response item the harness places in history to set the reasoning effort the backend applies from that point.",
+  "harness": "codex",
+  "upstream": [
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L1279-L1282",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/session/reasoning_effort.rs#L77-L90",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L80-L99",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/rollout/src/policy.rs#L104-L124",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/client.rs#L967-L971",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/history/src/tests.rs#L401-L431",
+    "https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/history/src/tests.rs#L585-L614"
+  ],
+  "status": "supported",
+  "note": "Read at the pinned rust-v0.163.0; rust-v0.177.4 serializes it the same way. The item holds only the reasoning effort, which the turn context also records; Codex leaves it out of memories and drops it from requests to models without effort overrides. Telltale counts the exact shape as bookkeeping and projects nothing from it. Another shape of the item is quarantined by itself. Synthetic acquisition/conformance coverage only.",
+  "acquire": {
+    "source_id": "codex.sessions",
+    "jsonl": [
+      {"timestamp": "2026-12-13T00:00:00.000Z", "ordinal": 0, "type": "session_meta", "payload": {"id": "00000000-0000-4000-8000-000000000006", "timestamp": "2026-12-13T00:00:00.000Z", "cwd": "/synthetic/work", "originator": "codex_cli_rs", "cli_version": "0.177.4", "source": "cli", "model_provider": "synthetic-provider", "history_mode": "paginated"}},
+      {"timestamp": "2026-12-13T00:00:01.000Z", "ordinal": 1, "type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
+      {"timestamp": "2026-12-13T00:00:02.000Z", "ordinal": 2, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Say hello."}]}},
+      {"timestamp": "2026-12-13T00:00:02.000Z", "ordinal": 3, "type": "response_item", "payload": {"type": "configuration_update", "reasoning": {"effort": "high"}}, "metadata": {"client_authored": false, "harness_authored_configuration": true}},
+      {"timestamp": "2026-12-13T00:00:03.000Z", "ordinal": 4, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hello."}]}}
+    ]
+  },
+  "expect": {
+    "min_observations": 2,
+    "min_families": {"message": 2}
+  }
+}

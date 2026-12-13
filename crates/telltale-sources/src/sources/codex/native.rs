@@ -1478,6 +1478,7 @@ fn is_codex_auxiliary(value: &Value) -> Result<bool, &'static str> {
         Some("response_item") => match payload.get("type").and_then(Value::as_str) {
             Some("reasoning") => true,
             Some("additional_tools") => is_tool_declaration_prefix(payload),
+            Some("configuration_update") => is_effort_update(payload),
             _ => false,
         },
         Some("event_msg") => matches!(
@@ -1488,6 +1489,9 @@ fn is_codex_auxiliary(value: &Value) -> Result<bool, &'static str> {
                     | "turn_aborted"
                     | "thread_settings_applied"
                     | "token_count"
+                    // A Guardian classifier response's token usage, with no
+                    // review input or verdict.
+                    | "raw_response_completed"
                     | "agent_reasoning"
                     | "agent_reasoning_raw_content"
                     | "agent_reasoning_section_break"
@@ -1512,6 +1516,20 @@ fn is_tool_declaration_prefix(payload: &Value) -> bool {
         && payload
             .get("id")
             .is_none_or(|id| id.is_null() || id.is_string())
+}
+
+/// The reasoning effort the harness places in history for the backend
+/// (`ConfigurationUpdate`), which the turn context also records. Any other
+/// shape stays unrecognized and is quarantined by itself.
+fn is_effort_update(payload: &Value) -> bool {
+    payload.as_object().is_some_and(|members| {
+        members
+            .keys()
+            .all(|key| matches!(key.as_str(), "type" | "reasoning"))
+    }) && payload
+        .get("reasoning")
+        .and_then(|reasoning| reasoning.get("effort"))
+        .is_some_and(Value::is_string)
 }
 
 fn codex_role(value: &Value, semantic_value: &Value) -> Option<String> {

@@ -2,7 +2,8 @@
 //! but keep the shapes Codex writes on Windows today: a paginated parent
 //! rollout with code-mode `exec` calls, text-array tool output, completed
 //! command items with long output, a completed MCP call, bookkeeping records
-//! (tool declarations among them) and a parent's copy of a subagent item; and
+//! (tool declarations, Guardian usage and a reasoning-effort update among
+//! them) and a parent's copy of a subagent item; and
 //! a forked rollout whose ordinals continue from its parent's history.
 //! Commands are inert data, never run.
 
@@ -183,6 +184,17 @@ fn parent() -> String {
                 "role": "developer", "tools": [{"type": "function", "name": "synthetic",
                 "description": SECRET}]}),
             ),
+            event(
+                serde_json::json!({"type": "raw_response_completed", "response_id": "resp-guardian",
+                "guardian": {"parent_turn_id": "turn-a", "model": SECRET, "incomplete_error": false},
+                "token_usage": {"input_tokens": 10, "cached_input_tokens": 0,
+                    "cache_write_input_tokens": 0, "output_tokens": 2,
+                    "reasoning_output_tokens": 0, "total_tokens": 12},
+                "usage_metadata": null}),
+            ),
+            serde_json::json!({"type": "response_item",
+                "metadata": {"client_authored": false, "harness_authored_configuration": true},
+                "payload": {"type": "configuration_update", "reasoning": {"effort": "high"}}}),
             event(serde_json::json!({"type": "task_complete", "turn_id": "turn-a"})),
         ],
     )
@@ -210,7 +222,19 @@ fn current_codex_rollouts_are_parsed_and_detected() {
     let root = temp.path().join("stores");
     let day = root.join("codex/sessions/2026/10/14");
     fs::create_dir_all(&day).unwrap();
-    fs::write(day.join(format!("rollout-parent-{PARENT}.jsonl")), parent()).unwrap();
+    // Payload types no Codex release writes stay quarantined by themselves.
+    let unknown = rollout(
+        16,
+        vec![
+            event(serde_json::json!({"type": "synthetic_future_event", "text": SECRET})),
+            response(serde_json::json!({"type": "synthetic_future_item", "text": SECRET})),
+        ],
+    );
+    fs::write(
+        day.join(format!("rollout-parent-{PARENT}.jsonl")),
+        parent() + &unknown,
+    )
+    .unwrap();
     fs::write(
         day.join(format!("rollout-fork-{PARENT}_{FORK}.jsonl")),
         fork(),
@@ -276,7 +300,11 @@ fn current_codex_rollouts_are_parsed_and_detected() {
         .collect::<Vec<_>>();
     assert_eq!(
         quarantined,
-        [(PARENT, "call-sub", 8, "foreign_thread_item")],
+        [
+            (PARENT, "call-sub", 8, "foreign_thread_item"),
+            (PARENT, "", 16, "unknown_discriminator"),
+            (PARENT, "", 17, "unknown_discriminator"),
+        ],
         "{summary}"
     );
 
