@@ -456,7 +456,7 @@ fn production_jsonl_cli_limit_failure_retains_baseline_and_recovers() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|failure| failure["acquisition_code"] == "source_read")
+            .any(|failure| failure["acquisition_code"] == "source_limit_exceeded")
     );
     assert!(
         late.iter()

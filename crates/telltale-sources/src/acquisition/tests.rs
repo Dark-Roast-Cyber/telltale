@@ -36,7 +36,7 @@ const JSONL_IDENTITIES: &[(ClientId, &str, SourceKind)] = &[
 ];
 
 #[test]
-fn bounded_source_errors_do_not_change_production_classification() {
+fn only_a_limit_keeps_its_bounded_class_on_a_production_read() {
     for reason in [
         BoundedReadError::Missing,
         BoundedReadError::PermissionDenied,
@@ -48,7 +48,11 @@ fn bounded_source_errors_do_not_change_production_classification() {
         for production in [super::SourceAccess::ByName, super::SourceAccess::Resolved] {
             assert_eq!(
                 super::map_source_read(super::SourceReadError::Bounded(reason), production),
-                AcquisitionError::SourceRead
+                if reason == BoundedReadError::LimitExceeded {
+                    AcquisitionError::BoundedSourceRead(reason)
+                } else {
+                    AcquisitionError::SourceRead
+                }
             );
         }
         let root = std::path::Path::new("synthetic-root");

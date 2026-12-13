@@ -170,6 +170,62 @@ fn contribution_budget_failure_returns_no_accounting_or_eligible_progress() {
     );
 }
 
+/// A source over a reader limit fails whole at acquisition with the limit
+/// class in the summary: no finding from the records before the limit, nothing
+/// to install, and the same Event 3 error as any other read failure.
+#[test]
+fn a_reader_limit_fails_the_source_with_its_class_and_nothing_to_install() {
+    let directory = tempdir().unwrap();
+    let source = source(directory.path().join("synthetic.jsonl"));
+    let needle = "{\"type\":\"user\",\"session_id\":\"s\",\"content\":\"needle\"}\n";
+    let process = || {
+        process_canonical_source(
+            &source,
+            &ScanState::default(),
+            CanonicalProcessingOptions::default(),
+            clock(),
+            &plan("user_context"),
+            None,
+        )
+    };
+    std::fs::write(&source.path, needle).unwrap();
+    assert!(
+        process()
+            .events
+            .iter()
+            .any(|event| event.event_type == "detection")
+    );
+    // 100,001 native units in under 1 MiB, then a malformed tail.
+    for (tail, code) in [
+        (b"{}\n".repeat(100_000), "source_limit_exceeded"),
+        (b"{malformed".to_vec(), "source_read"),
+    ] {
+        std::fs::write(&source.path, [needle.as_bytes(), &tail].concat()).unwrap();
+        let result = process();
+        assert_eq!(result.status, SourceProcessingStatus::Failed);
+        assert!(result.accounting.is_empty());
+        assert_eq!(result.progress, AcquisitionProgress::None);
+        assert_eq!(result.sqlite_progress_candidate(false, false), None);
+        assert_eq!(
+            result.baseline_replacement,
+            BaselineReplacement::NoReplacement
+        );
+        assert_eq!(result.events.len(), 1);
+        assert_eq!(result.events[0].event_type, "scanner_error");
+        let error = result.events[0]
+            .evidence
+            .iter()
+            .find(|item| item.field == "error")
+            .unwrap();
+        assert_eq!(error.redacted_value, "canonical_acquisition_failed");
+        let summary = super::super::super::source_processing_accounting(&[result])
+            .unwrap()
+            .json();
+        assert_eq!(summary["failures"][0]["stage"], "Acquisition");
+        assert_eq!(summary["failures"][0]["acquisition_code"], code);
+    }
+}
+
 #[test]
 fn acquisition_error_text_is_not_exposed() {
     let dir = tempdir().unwrap();

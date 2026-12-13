@@ -267,8 +267,10 @@ fn production_jsonl_all_six_acquisition_semantics_identity_and_atomic_limits() {
         let error = acquire_source(&source, options())
             .err()
             .expect("oversized tail must fail atomically");
-        assert_eq!(error, AcquisitionError::SourceRead);
-        assert_eq!(format!("{error} {error:?}"), "source_read SourceRead");
+        assert_eq!(
+            format!("{error} {error:?}"),
+            "source_limit_exceeded BoundedSourceRead(LimitExceeded)"
+        );
         fs::write(&source.path, format!("{record}\n{{malformed")).unwrap();
         assert_eq!(
             acquire_source(&source, options()).err(),
@@ -298,15 +300,7 @@ fn production_jsonl_reads_growth_after_opened_file_metadata() {
     assert_eq!(reader.metadata().unwrap().len(), 3);
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(&vec![b' '; RECORD_BYTES + 1]).unwrap();
-    assert!(
-        read_production_jsonl(
-            reader,
-            PRODUCTION_SOURCE_BYTES,
-            production_limit_error,
-            |value, _| value
-        )
-        .is_err()
-    );
+    assert!(read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value, _| value).is_err());
 }
 
 #[test]
@@ -329,13 +323,7 @@ fn production_jsonl_short_reads_interruption_and_utf8_boundary() {
         interrupted: false,
     };
     assert_eq!(
-        read_production_jsonl(
-            reader,
-            PRODUCTION_SOURCE_BYTES,
-            production_limit_error,
-            |value, _| value
-        )
-        .unwrap(),
+        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value, _| value).unwrap(),
         (vec![serde_json::json!("é中"), serde_json::json!({})], 16)
     );
 }

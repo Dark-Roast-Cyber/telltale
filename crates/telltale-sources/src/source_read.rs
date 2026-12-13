@@ -167,21 +167,16 @@ pub(crate) fn read_jsonl_mapped_with_limits<T>(
         SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => read_production_jsonl(
             open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
             max_bytes,
-            || SourceReadError::Bounded(BoundedReadError::LimitExceeded),
             map,
         ),
         SourceAccess::Resolved => read_production_jsonl(
             open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
             PRODUCTION_SOURCE_BYTES,
-            production_limit_error,
             map,
         ),
-        SourceAccess::ByName => read_production_jsonl(
-            fs::File::open(&source.path)?,
-            PRODUCTION_SOURCE_BYTES,
-            production_limit_error,
-            map,
-        ),
+        SourceAccess::ByName => {
+            read_production_jsonl(fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES, map)
+        }
     }
 }
 
@@ -191,11 +186,7 @@ pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 pub(crate) const PRODUCTION_NATIVE_UNITS: usize = 100_000;
 
 fn production_limit_error() -> SourceReadError {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "production JSONL admission limit exceeded",
-    )
-    .into()
+    SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
 // Bound physical bytes before UTF-8/JSON decoding. Limits apply to actual reads,
@@ -206,7 +197,6 @@ fn production_limit_error() -> SourceReadError {
 fn read_production_jsonl<T>(
     mut reader: impl Read,
     source_bytes: usize,
-    limit_error: fn() -> SourceReadError,
     mut map: impl FnMut(Value, usize) -> T,
 ) -> Result<(Vec<T>, usize), SourceReadError> {
     let mut chunk = [0u8; 8192];
@@ -221,24 +211,24 @@ fn read_production_jsonl<T>(
         };
         if read == 0 {
             if !record.is_empty() {
-                decode_production_record(&record, &mut values, units, limit_error, &mut map)?;
+                decode_production_record(&record, &mut values, units, &mut map)?;
             }
             return Ok((values, total));
         }
         total = total
             .checked_add(read)
             .filter(|bytes| *bytes <= source_bytes)
-            .ok_or_else(limit_error)?;
+            .ok_or_else(production_limit_error)?;
         units = SourceScale::for_source_bytes(total).apply(PRODUCTION_NATIVE_UNITS);
         for part in chunk[..read].split_inclusive(|byte| *byte == b'\n') {
             record
                 .len()
                 .checked_add(part.len())
                 .filter(|bytes| *bytes <= PRODUCTION_RECORD_BYTES)
-                .ok_or_else(limit_error)?;
+                .ok_or_else(production_limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
-                decode_production_record(&record, &mut values, units, limit_error, &mut map)?;
+                decode_production_record(&record, &mut values, units, &mut map)?;
                 record.clear();
             }
         }
@@ -249,7 +239,6 @@ fn decode_production_record<T>(
     record: &[u8],
     values: &mut Vec<T>,
     units: usize,
-    limit_error: fn() -> SourceReadError,
     map: &mut impl FnMut(Value, usize) -> T,
 ) -> Result<(), SourceReadError> {
     let line = std::str::from_utf8(record)
@@ -259,7 +248,7 @@ fn decode_production_record<T>(
             .len()
             .checked_add(1)
             .filter(|count| *count <= units)
-            .ok_or_else(limit_error)?;
+            .ok_or_else(production_limit_error)?;
         let length = record.len() - usize::from(record.last() == Some(&b'\n'));
         values.push(map(serde_json::from_str(line)?, length));
     }

@@ -74,7 +74,7 @@ fn larger_sources_keep_the_top_bounds_and_dense_units_fail_at_acquisition() {
         assert!(!scans[0].action_records().is_empty());
     }
     // 1.5 MiB of three-byte records: five times the native units its bytes
-    // allow. The read fails with its existing code.
+    // allow. The read fails as over a limit.
     let source = large_source(root.path(), ClientId::Claude, "");
     std::fs::write(&source.path, b"{}\n".repeat(524_288)).unwrap();
     let scans = pipeline
@@ -84,7 +84,9 @@ fn larger_sources_keep_the_top_bounds_and_dense_units_fail_at_acquisition() {
     assert_eq!(failure.stage(), SourceFailureStage::Acquisition);
     assert_eq!(
         failure.acquisition_error(),
-        Some(AcquisitionError::SourceRead)
+        Some(AcquisitionError::BoundedSourceRead(
+            BoundedReadError::LimitExceeded
+        ))
     );
     assert_eq!(scans[0].coverage(), None);
 }
