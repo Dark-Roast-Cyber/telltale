@@ -3,8 +3,9 @@
 //! the value; a literal behind a prefix or in a call that only holds it (`b"x"`,
 //! `$'x'`, `SecretStr("x")`), where they take what comes before it; one after
 //! `:=`, where they take the `=`; one of a subscript that names a secret
-//! (`os.environ["PASSWORD"] = "x"`), which they do not read; and one that holds a
-//! `//`, which they read as a URL.
+//! (`os.environ["PASSWORD"] = "x"`), which they do not read; one that holds a
+//! `//`, which they read as a URL; and a credential after a scheme
+//! (`Proxy-Authorization: Basic x`).
 //!
 //! This reads what they leave, and [`super::cover`] puts a marker over what it
 //! finds, once the passes are done with the text. So it can show nothing they
@@ -109,6 +110,18 @@ static AUTHORIZATION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("authorization word regex")
 });
 
+/// A credential's scheme and the whitespace after it, maybe escaped (`Bearer\ `);
+/// what stands between a marker and a credential: blanks on the marker's line and
+/// such a scheme; and a scheme's word alone.
+const SCHEME: &str = r"(?i:Bearer|Basic)";
+static SCHEME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\b{SCHEME}(?:\\?\s)+")).expect("scheme regex"));
+static GAP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A(?:\\?[ \t])*(?:{SCHEME}(?:\\?\s)+)?")).expect("gap regex")
+});
+static SCHEME_WORD_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"\A{SCHEME}\z")).expect("scheme word regex"));
+
 /// The text that a path's passes read, for what their marker took before a
 /// literal: a prefix or a call, which after them read alike, so that
 /// `SecretStr("x")` reads as `os.getenv("x")` does. It is read for that only
@@ -139,10 +152,7 @@ impl<'a> Source<'a> {
             let text = self.scan();
             let wrapped = WRAPPED_RE.find_iter(text).filter_map(|found| {
                 let before = &text[..found.start()];
-                let name = before.trim_end_matches(is_assignment_syntax);
-                if name.len() == before.len() || !ends_with_guard_word(name, &SECRET_KEY_WORD_RE) {
-                    return None;
-                }
+                secret_name(before).filter(|_| before.ends_with(is_assignment_syntax))?;
                 literal_at(text, found.end() - 1)
             });
             wrapped.map(str::to_owned).collect()
@@ -226,10 +236,12 @@ fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
 }
 
 /// Whether `source` reads as `first`, `middle` and `last` with a marker for at
-/// least one character between each two.
+/// least one character between each two, but not a marker at the start for one
+/// of [`AFTER_QUOTE`], which was not looked up before (`DocComment("/// x")`).
 fn masked_as(source: &str, first: &str, middle: &[&str], last: &str) -> bool {
     let past = |at: usize| source[at..].chars().next().map(|c| at + c.len_utf8());
-    if !source.starts_with(first) || !source.ends_with(last) {
+    let after_quote = first.is_empty() && source.starts_with(AFTER_QUOTE);
+    if after_quote || !source.starts_with(first) || !source.ends_with(last) {
         return false;
     }
     let mut at = first.len();
@@ -280,10 +292,15 @@ fn literal_after(text: &str, quote: usize) -> Option<(&str, bool)> {
 }
 
 /// The ranges of `text` to cover with a marker, in order and apart. `source` is
-/// the text that the passes made `text` from.
-pub(super) fn uncovered_values(text: &str, source: &Source) -> Vec<Range<usize>> {
-    let mut spans = declared_values(text, source);
+/// the text that the passes made `text` from. With `schemes`, a credential after a
+/// scheme too, once there is no other value, so that its marker takes no name one
+/// is read behind; not in lines that are joined later, which can show one.
+pub(super) fn uncovered_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usize>> {
+    let mut spans = declared_values(text, source, false);
     spans.extend(cut_values(text));
+    if spans.is_empty() && schemes {
+        spans = declared_values(text, source, true);
+    }
     spans.sort_unstable_by_key(|span| span.start);
     spans.dedup_by(|next, span| {
         let joined = next.start <= span.end;
@@ -378,7 +395,7 @@ fn escapes(text: &str) -> usize {
 }
 
 /// The values of secrets declared with a type.
-fn declared_values(text: &str, source: &Source) -> Vec<Range<usize>> {
+fn declared_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usize>> {
     if !text.contains('=') && !text.contains(REDACTED_SECRET) {
         return Vec::new();
     }
@@ -399,10 +416,22 @@ fn declared_values(text: &str, source: &Source) -> Vec<Range<usize>> {
         let name = found.as_str().split(is_quote).nth(1)?;
         ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| found.end() - 1)
     }));
+    // With `schemes`, the credentials after a scheme instead, each to its end: on its
+    // line in the text the passes read, or where the scheme still shows, also on
+    // the next line.
+    let mut values: Vec<Range<usize>> = if schemes {
+        let known = [credentials(source.scan(), false), credentials(scan, true)];
+        let markers = scan.match_indices(REDACTED_SECRET);
+        markers
+            .filter_map(|(at, _)| credential_after(scan, at, &known))
+            .collect()
+    } else {
+        values.into_iter().map(|value| value..scan.len()).collect()
+    };
     if values.is_empty() {
         return Vec::new();
     }
-    values.sort_unstable();
+    values.sort_unstable_by_key(|value| value.start);
     // A URL has its own rules, and ends a value as it ends an assignment's. One
     // without a scheme can be any text with a `//`.
     let urls: Vec<_> = URL_RE
@@ -413,12 +442,13 @@ fn declared_values(text: &str, source: &Source) -> Vec<Range<usize>> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut read_to = 0;
     for value in values {
-        let next = urls.partition_point(|url| url.end <= value);
-        let end = urls.get(next).map_or(scan.len(), |url| url.start);
-        if value < read_to || end <= value {
+        let next = urls.partition_point(|url| url.end <= value.start);
+        let url = urls.get(next).map_or(value.end, |url| url.start);
+        let end = url.min(value.end);
+        if value.start < read_to || end <= value.start {
             continue;
         }
-        if let Some(span) = readable_value(&scan[..end], value) {
+        if let Some(span) = readable_value(&scan[..end], value.start) {
             read_to = span.end;
             spans.push(span);
         }
@@ -475,8 +505,7 @@ fn values_after_marker(text: &str, at: usize, source: &Source) -> [Option<usize>
     let quoted = before.strip_suffix(is_quote);
     let mut rest = at + REDACTED_SECRET.len();
     let Some(typed) = quoted.unwrap_or(before).trim_end().strip_suffix(':') else {
-        let name = before.trim_end_matches(is_assignment_syntax);
-        if quoted.is_some() || !ends_with_guard_word(name, &SECRET_KEY_WORD_RE) {
+        if quoted.is_some() || secret_name(before).is_none() {
             return [None; 2];
         }
         // Of Go's `[]byte("x")` the marker took the `[`.
@@ -522,16 +551,76 @@ fn values_after_marker(text: &str, at: usize, source: &Source) -> [Option<usize>
     [literal, declared]
 }
 
+/// The credential behind the marker at `at`, which took its scheme, or a blank
+/// before it, for the value of a secret's name (`X-Token: Bearer x`), with its
+/// quotes, if one of `known` has it after that name. Not one with a quoted string
+/// directly after it (`x"y"`, `"x""y"`), before which the marker of an unquoted one
+/// would read as a prefix.
+fn credential_after(text: &str, at: usize, known: &[HashSet<String>]) -> Option<Range<usize>> {
+    let rest = &text[at + REDACTED_SECRET.len()..];
+    let word = &rest[GAP_RE.find(rest).map_or(0, |gap| gap.end())..];
+    let name = credential_name(&text[..at]).filter(|_| word.len() < rest.len())?;
+    let credential = credential_at(word)?;
+    let key = format!("{name} {credential}");
+    let found = known.iter().any(|keys| keys.contains(&key));
+    let start = text.len() - word.len();
+    let quoted = usize::from(unquoted_length(word) == 0);
+    let end = start + 2 * quoted + credential.len();
+    (found && behind_literal(&text[end..]).is_none()).then_some(start..end)
+}
+
+/// Each secret's name in `text` with a scheme after it and the credential behind,
+/// as one key; on the scheme's line, unless `across_lines`.
+fn credentials(text: &str, across_lines: bool) -> HashSet<String> {
+    let credentials = SCHEME_RE.find_iter(text).filter_map(|scheme| {
+        let name = credential_name(&text[..scheme.start()])?;
+        let on_line = across_lines || !scheme.as_str().contains(['\r', '\n']);
+        let credential = credential_at(&text[scheme.end()..]).filter(|_| on_line)?;
+        Some(format!("{name} {credential}"))
+    });
+    credentials.collect()
+}
+
+/// The secret's name that ends `text` before what can stand between a name and its
+/// value, as far as it is read for one.
+fn secret_name(text: &str) -> Option<&str> {
+    let name = text.trim_end_matches(is_assignment_syntax);
+    let start = name.trim_end_matches(|c: char| c.is_alphanumeric() || "_.-".contains(c));
+    ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| &name[start.len()..])
+}
+
+/// The secret's name that ends `text` before a credential, which a scheme's word is
+/// not: a run of them (`Bearer Bearer …`) would make each one's credential the next.
+fn credential_name(text: &str) -> Option<&str> {
+    secret_name(text).filter(|name| !SCHEME_WORD_RE.is_match(name))
+}
+
+/// The credential that starts `text`: an unquoted value, up to a pipe or a
+/// redirection too (`x|nc …`), or a quoted literal.
+fn credential_at(text: &str) -> Option<&str> {
+    let value = &text[..unquoted_length(text)];
+    let length = value.find(['|', '<', '>']).unwrap_or(value.len());
+    (length > 0)
+        .then(|| &text[..length])
+        .or_else(|| literal_at(text, 0))
+}
+
+/// What base64 and text after a closing quote can start with (`"a"+b`, `"a".x`).
+const AFTER_QUOTE: [char; 3] = ['+', '/', '.'];
+
 /// What follows a quoted value that starts `text`, directly behind a marker that
 /// took what stands before it (`password:str="x"`, `b"x"`). Nothing else shows
 /// that it did, so neither a quote that ends a value counts, nor one in prose
-/// (`Bob's`).
+/// (`Bob's`). One that starts with [`AFTER_QUOTE`] counts, but not a `.` that ends
+/// a sentence.
 fn behind_literal(text: &str) -> Option<&str> {
     let quote = text.chars().next().filter(|quote| is_quote(*quote))?;
     let (value, after) = text[1..].split_once(quote)?;
-    let ends_a_value = |next: char| next.is_whitespace() || ",;:.)]}+&|<>=/\\\"'`".contains(next);
+    let ends_a_value = |next: char| next.is_whitespace() || ",;:)]}&|<>=\\\"'`".contains(next);
     let other_text = |c: char| matches!(c, '\r' | '\n') || quote == '\'' && c.is_whitespace();
-    let starts = value.chars().next().is_some_and(|next| !ends_a_value(next));
+    let ends_a_sentence = |next: char| next == '.' || ends_a_value(next);
+    let sentence = value.starts_with('.') && value[1..].chars().next().is_none_or(ends_a_sentence);
+    let starts = !sentence && value.chars().next().is_some_and(|next| !ends_a_value(next));
     (starts && !value.contains(other_text)).then_some(after)
 }
 
@@ -652,8 +741,11 @@ fn gap(text: &str) -> usize {
 /// its quotes, or all of it up to where an assignment's value ends. `text` ends
 /// where the value has to.
 fn readable_value(text: &str, value: usize) -> Option<Range<usize>> {
-    // Of a literal in a call or behind a prefix only the literal is the value.
-    let value = value + literal_start(&text[value..]).unwrap_or(0);
+    // Of a literal in a call or behind a prefix only the literal is the value. A
+    // prefix before one of `AFTER_QUOTE` stays covered, as it was, with the quotes.
+    let start = literal_start(&text[value..]).unwrap_or(0);
+    let prefix = (start > 0 && text[value + start + 1..].starts_with(AFTER_QUOTE)).then_some(value);
+    let value = value + start;
     let rest = &text[value..];
     // A `|` or `>` starts a YAML block, which no declaration holds.
     if rest.starts_with(REDACTED_SECRET) || rest.starts_with(['|', '>']) {
@@ -694,9 +786,9 @@ fn readable_value(text: &str, value: usize) -> Option<Range<usize>> {
         .trim_start_matches(|character: char| character.is_whitespace() || is_quote(character));
     if after.starts_with(['=', ':']) {
         let end = text.len() - after.len();
-        return Some(value..text[..end].trim_end().len());
+        return Some(prefix.unwrap_or(value)..text[..end].trim_end().len());
     }
-    Some(inner..closing)
+    Some(prefix.map_or(inner..closing, |prefix| prefix..closing + quote.len()))
 }
 
 /// The offset of the `quote` that closes a value whose text starts at `inner`, with

@@ -436,7 +436,7 @@ impl PrivacySanitizer {
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
         let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
-        let mut spans = uncovered_values(&lines, &source);
+        let mut spans = uncovered_values(&lines, &source, false);
         if context != SanitizationContext::CommandResult {
             spans = joined(&lines, spans);
         }
@@ -2041,7 +2041,7 @@ impl PrivacySanitizer {
         let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
         let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
         let source = Source::new(region);
-        let mut spans = uncovered_values(&lines, &source);
+        let mut spans = uncovered_values(&lines, &source, false);
         spans.extend(opened_values(
             region,
             breaks.map(|at| at - start),
