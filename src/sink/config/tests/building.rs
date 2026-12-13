@@ -53,12 +53,12 @@ fn empty_specs_reproduce_legacy_default_sinks() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
 
-    let sinks = build_sink_set(&[], &cli_defaults(&log_path)).expect("build");
+    let sinks = build_best_effort(&[], &cli_defaults(&log_path)).expect("build");
     assert!(sinks.has_canonical_first_write());
 
     let mut cli = cli_defaults(&log_path);
     cli.splunk_hec_endpoint = Some("http://127.0.0.1:8088");
-    let err = match build_sink_set(&[], &cli) {
+    let err = match build_best_effort(&[], &cli) {
         Ok(_) => panic!("endpoint without token must error"),
         Err(err) => err,
     };
@@ -90,7 +90,7 @@ sinks:
     let specs = load_outputs_config(&[path]).expect("load");
 
     // The disabled sink's secret must not be resolved: no error.
-    let sinks = build_sink_set(&specs, &cli_defaults(&log_path)).expect("build");
+    let sinks = build_best_effort(&specs, &cli_defaults(&log_path)).expect("build");
     assert!(sinks.has_canonical_first_write());
 }
 
@@ -112,7 +112,7 @@ sinks:
     );
     let specs = load_outputs_config(&[path]).expect("load");
 
-    let err = match build_sink_set(&specs, &cli_defaults(&log_path)) {
+    let err = match build_best_effort(&specs, &cli_defaults(&log_path)) {
         Ok(_) => panic!("missing env secret must error"),
         Err(err) => err,
     };

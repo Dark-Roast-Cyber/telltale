@@ -4,18 +4,33 @@ use tempfile::tempdir;
 #[cfg(unix)]
 use tempfile::tempdir_in;
 
-use super::{
-    CliSinkOverrides, ConfigDeliveryPolicy, SecretValue, SinkKind, SinkSpec, build_sink_set,
-    load_outputs_config_with_delivery,
-};
 #[cfg(unix)]
-use super::{DeliveryConfig, JsonlSpec, build_sink_set_with_presence_and_delivery_for_validation};
+use super::JsonlSpec;
+use super::{
+    CliSinkOverrides, ConfigDeliveryPolicy, DeliveryConfig, SecretValue, SinkKind, SinkSpec,
+    build_sink_set, load_outputs_config_with_delivery,
+};
 use crate::sink::outbox::{CapacityLimits, DEFAULT_MAX_PENDING_BYTES, DEFAULT_MAX_PENDING_EVENTS};
+use crate::sink::{RotationConfig, SinkSet};
 
 fn load_outputs_config(paths: &[PathBuf]) -> Result<Vec<SinkSpec>, Box<dyn std::error::Error>> {
     Ok(load_outputs_config_with_delivery(paths)?.sinks)
 }
-use crate::sink::RotationConfig;
+
+/// Build `specs` as an outputs config with best-effort delivery; no specs
+/// selects the legacy default sinks.
+fn build_best_effort(
+    specs: &[SinkSpec],
+    cli: &CliSinkOverrides<'_>,
+) -> Result<SinkSet, Box<dyn std::error::Error>> {
+    build_sink_set(
+        specs,
+        !specs.is_empty(),
+        cli,
+        &DeliveryConfig::default(),
+        true,
+    )
+}
 
 fn write_outputs(dir: &std::path::Path, file_name: &str, contents: &str) -> PathBuf {
     let path = dir.join(file_name);
@@ -36,7 +51,7 @@ fn cli_defaults<'a>(log_path: &'a std::path::Path) -> CliSinkOverrides<'a> {
 fn pure_durable_sink_set(
     log_path: &std::path::Path,
     outbox_path: &std::path::Path,
-) -> Result<crate::sink::SinkSet, Box<dyn std::error::Error>> {
+) -> Result<SinkSet, Box<dyn std::error::Error>> {
     let specs = [SinkSpec {
         name: "canonical".to_string(),
         enabled: true,
@@ -51,13 +66,7 @@ fn pure_durable_sink_set(
         outbox_path: Some(outbox_path.to_path_buf()),
         capacity_limits: CapacityLimits::default(),
     };
-    build_sink_set_with_presence_and_delivery_for_validation(
-        &specs,
-        true,
-        &cli_defaults(log_path),
-        &delivery,
-        false,
-    )
+    build_sink_set(&specs, true, &cli_defaults(log_path), &delivery, false)
 }
 
 mod building;

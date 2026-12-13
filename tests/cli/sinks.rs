@@ -1874,6 +1874,54 @@ fn config_validate_durable_does_not_create_or_migrate_outbox() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn config_validate_reports_sink_set_posture_without_creating_storage() {
+    let temp = tempdir().expect("tempdir");
+    let storage = temp.path().join("storage");
+    let durable = format!(
+        "delivery:\n  policy: durable\n  outbox_path: {}\nsinks:\n  - name: canonical\n    type: jsonl\n    path: {}\n",
+        yaml_quote(&storage.join("private-outbox").join("outbox.sqlite")),
+        yaml_quote(&storage.join("events.jsonl")),
+    );
+    for (sinks, posture, replay, queue_mode) in [
+        (
+            "sinks: []\n".to_string(),
+            "no_enabled_sinks",
+            false,
+            "not_configured",
+        ),
+        (durable, "durable_first_write", true, "not_activated"),
+    ] {
+        let config_dir = temp.path().join(posture);
+        let outputs_dir = config_dir.join("outputs.d");
+        fs::create_dir_all(&outputs_dir).expect("outputs directory");
+        fs::write(
+            outputs_dir.join("outputs.yaml"),
+            format!("version: 1\n{sinks}"),
+        )
+        .expect("outputs config");
+
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["config", "validate", "--config-dir"])
+            .arg(&config_dir)
+            .output()
+            .expect("run config validate");
+
+        assert!(
+            output.status.success(),
+            "{posture} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).expect("validation JSON");
+        let delivery = &report["outputs"]["delivery"];
+        assert_eq!(delivery["posture"], posture);
+        assert_eq!(delivery["built_in_persistent_replay"], replay);
+        assert_eq!(delivery["durable_queue_health"]["mode"], queue_mode);
+        assert!(!storage.exists(), "{posture}: validation created storage");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn scan_dry_run_durable_does_not_create_outbox_or_jsonl() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("empty-root");

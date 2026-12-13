@@ -13,8 +13,8 @@ use crate::sink::http::{RetryConfig, TlsOptions};
 use crate::sink::outbox::CapacityLimits;
 use crate::sink::splunk_hec::DEFAULT_HEC_MAX_BATCH_BYTES;
 use crate::sink::{
-    DEFAULT_ELASTIC_INDEX, DeliveryPosture, ElasticBulkSink, LocalJsonlSink, RotationConfig,
-    SinkSet, SplunkHecConfig, SplunkHecHttpSink,
+    DEFAULT_ELASTIC_INDEX, ElasticBulkSink, LocalJsonlSink, RotationConfig, SinkSet,
+    SplunkHecConfig, SplunkHecHttpSink,
 };
 
 /// The only outputs document version this build understands.
@@ -81,26 +81,6 @@ impl SinkSpec {
             SinkKind::ElasticBulk(spec) => &spec.tls,
         };
         tls.as_ref().is_some_and(|tls| tls.allow_insecure_http)
-    }
-}
-
-pub(crate) fn effective_delivery_posture(
-    specs: &[SinkSpec],
-    outputs_config_present: bool,
-) -> DeliveryPosture {
-    if !outputs_config_present {
-        return DeliveryPosture::DurableFirstWrite;
-    }
-    if !specs.iter().any(|spec| spec.enabled) {
-        return DeliveryPosture::NoEnabledSinks;
-    }
-    if specs
-        .iter()
-        .any(|spec| spec.enabled && matches!(spec.kind, SinkKind::Jsonl(_)))
-    {
-        DeliveryPosture::DurableFirstWrite
-    } else {
-        DeliveryPosture::BestEffortNoReplay
     }
 }
 
@@ -494,90 +474,23 @@ pub struct CliSinkOverrides<'a> {
     pub splunk_hec_token: Option<&'a str>,
 }
 
-/// Build the sink set for a run from merged outputs config plus CLI overlays.
+/// Build and validate the sink set for a run from merged outputs config plus
+/// CLI overlays.
 ///
 /// With no outputs config this reproduces the legacy behavior exactly: a local
 /// JSONL sink at the resolved log path, plus a Splunk HEC sink iff both
 /// `--splunk-hec-*` flags are set.
-#[cfg(test)]
-fn build_sink_set(
-    specs: &[SinkSpec],
-    cli: &CliSinkOverrides<'_>,
-) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    build_sink_set_with_presence_and_delivery(
-        specs,
-        !specs.is_empty(),
-        cli,
-        &DeliveryConfig::default(),
-        true,
-    )
-}
-
-#[cfg(test)]
-fn build_sink_set_with_presence_and_delivery(
+///
+/// Construction only resolves configuration: durable delivery settings and
+/// paths are validated, but no outbox or other storage artifact is created.
+/// Scan and watch call [`SinkSet::activate_persistent_replay`] after their
+/// command guards; configuration validation and dry-run never activate.
+pub(crate) fn build_sink_set(
     specs: &[SinkSpec],
     outputs_config_present: bool,
     cli: &CliSinkOverrides<'_>,
     delivery: &DeliveryConfig,
     emit_warnings: bool,
-) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    build_sink_set_with_presence_and_delivery_for_activation(
-        specs,
-        outputs_config_present,
-        cli,
-        delivery,
-        emit_warnings,
-        true,
-    )
-}
-
-/// Build and validate sinks without activating persistent durable storage.
-/// This is used by configuration validation and dry-run scans so they can
-/// resolve durable settings without opening SQLite or creating its artifacts.
-pub(crate) fn build_sink_set_with_presence_and_delivery_for_validation(
-    specs: &[SinkSpec],
-    outputs_config_present: bool,
-    cli: &CliSinkOverrides<'_>,
-    delivery: &DeliveryConfig,
-    emit_warnings: bool,
-) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    build_sink_set_with_presence_and_delivery_for_activation(
-        specs,
-        outputs_config_present,
-        cli,
-        delivery,
-        emit_warnings,
-        false,
-    )
-}
-
-/// Build sinks with an explicit persistent-storage activation decision. The
-/// activation flag is deliberately controlled by the caller's command mode.
-pub(crate) fn build_sink_set_with_presence_and_delivery_for_activation(
-    specs: &[SinkSpec],
-    outputs_config_present: bool,
-    cli: &CliSinkOverrides<'_>,
-    delivery: &DeliveryConfig,
-    emit_warnings: bool,
-    activate_persistent_replay: bool,
-) -> Result<SinkSet, Box<dyn std::error::Error>> {
-    build_sink_set_with_presence_and_delivery_with_activation(
-        specs,
-        outputs_config_present,
-        cli,
-        delivery,
-        emit_warnings,
-        activate_persistent_replay,
-    )
-}
-
-fn build_sink_set_with_presence_and_delivery_with_activation(
-    specs: &[SinkSpec],
-    outputs_config_present: bool,
-    cli: &CliSinkOverrides<'_>,
-    delivery: &DeliveryConfig,
-    emit_warnings: bool,
-    activate_persistent_replay: bool,
 ) -> Result<SinkSet, Box<dyn std::error::Error>> {
     let cli_hec = match (cli.splunk_hec_endpoint, cli.splunk_hec_token) {
         (None, None) => None,
@@ -736,9 +649,6 @@ fn build_sink_set_with_presence_and_delivery_with_activation(
             sink_ids,
             delivery.capacity_limits,
         );
-        if activate_persistent_replay {
-            sinks.activate_persistent_replay()?;
-        }
     }
 
     if emit_warnings && sinks.is_empty() {

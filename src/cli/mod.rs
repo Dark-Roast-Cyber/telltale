@@ -689,7 +689,7 @@ impl ScanExecutionArgs {
         )?;
         let output_specs = &loaded_outputs.sinks;
         let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
-        let sink_set = sink_config::build_sink_set_with_presence_and_delivery_for_activation(
+        let sink_set = sink_config::build_sink_set(
             output_specs,
             outputs_config_present,
             &sink_config::CliSinkOverrides {
@@ -700,7 +700,6 @@ impl ScanExecutionArgs {
             },
             &loaded_outputs.delivery,
             true,
-            false,
         )?;
         let outputs = output_snapshot_value(
             output_specs,
@@ -1530,7 +1529,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
         sink_config::load_outputs_config_with_delivery(&resolved_config.discovered.output_paths)?;
     let output_specs = &loaded_outputs.sinks;
     let outputs_config_present = !resolved_config.discovered.output_paths.is_empty();
-    let sink_set = sink_config::build_sink_set_with_presence_and_delivery_for_validation(
+    let sink_set = sink_config::build_sink_set(
         output_specs,
         outputs_config_present,
         &sink_config::CliSinkOverrides {
@@ -1542,8 +1541,7 @@ fn run_config_validate(config: &ConfigRuleCliArgs) -> Result<(), Box<dyn std::er
         &loaded_outputs.delivery,
         false,
     )?;
-    let delivery_posture =
-        sink_config::effective_delivery_posture(output_specs, outputs_config_present);
+    let delivery_posture = sink_set.delivery_posture();
     let (enabled_sink_count, durable_sink_count, remote_sink_count, delivery_source) =
         if !outputs_config_present {
             (1, 1, 0, "legacy_default")
