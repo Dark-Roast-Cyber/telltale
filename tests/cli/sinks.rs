@@ -759,13 +759,21 @@ fn scan_once_continues_and_alerts_when_splunk_hec_is_unreachable() {
     fs::create_dir_all(&root).expect("empty root");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
-    // Bind and immediately drop a listener so the port is closed: connection refused.
-    let unreachable_endpoint = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("probe listener");
-        let addr = listener.local_addr().expect("probe addr");
-        drop(listener);
-        format!("http://{addr}/services/collector")
-    };
+    // Hold the listener for the whole test so no other process can claim its port. The
+    // thread drops every connection without reading or replying, so each attempt fails.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("unreachable listener");
+    let addr = listener.local_addr().expect("unreachable listener addr");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_thread = std::sync::Arc::clone(&stop);
+    let accept_thread = thread::spawn(move || {
+        for connection in listener.incoming().flatten() {
+            if stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            drop(connection);
+        }
+    });
+    let unreachable_endpoint = format!("http://{addr}/services/collector");
 
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .args(["scan", "--once", "--no-local-config", "--root"])
@@ -827,6 +835,10 @@ fn scan_once_continues_and_alerts_when_splunk_hec_is_unreachable() {
     assert_eq!(summary["delivery"]["durable_first_write"], true);
     assert_eq!(summary["delivery"]["built_in_persistent_replay"], false);
     assert!(String::from_utf8_lossy(&output.stderr).contains("local JSONL retains"));
+
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    accept_thread.join().expect("unreachable endpoint thread");
 }
 
 #[test]
