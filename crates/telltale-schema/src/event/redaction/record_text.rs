@@ -121,8 +121,7 @@ fn settled(text: &str) -> Settled {
         .find(|at| text.is_char_boundary(*at))
         .unwrap_or(text.len());
     let changed = &text[start..end];
-    let open = open_value(text, start);
-    let in_value = open.is_some_and(|(_, quote)| {
+    let in_value = open_value(text, start).is_some_and(|quote| {
         !changed.contains(SEPARATORS) && !changed.contains('\n') && text[end..].starts_with(quote)
     });
     if in_value || shows_only(text, &reading) {
@@ -147,15 +146,15 @@ fn passes(corrected: &str, reading: &str) -> bool {
         && redact_sensitive_text(corrected) == corrected
 }
 
-/// The marker before `before` behind a quote that is still open there, and the quote.
-fn open_value(text: &str, before: usize) -> Option<(usize, char)> {
+/// The quote before the marker before `before`, if it is still open there.
+fn open_value(text: &str, before: usize) -> Option<char> {
     let marker = text[..before].rfind(REDACTED_SECRET)?;
     let quote = text[..marker]
         .chars()
         .next_back()
         .filter(|c| is_quote(*c))?;
     let rest = &text[marker + REDACTED_SECRET.len()..before];
-    (!rest.contains(quote)).then_some((marker, quote))
+    (!rest.contains(quote)).then_some(quote)
 }
 
 /// `text`, cut with the truncation suffix, cut further back: to the start of a

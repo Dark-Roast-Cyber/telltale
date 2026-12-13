@@ -213,8 +213,9 @@ fn a_declared_value_leaves_no_rest_of_another_masked_value() {
     }
 }
 
-/// What an older version stored shows its value behind that version's marker. A
-/// reader refuses such a record, since it reads the value as declared too.
+/// What an older version stored shows its value behind that version's marker.
+/// Redacting it again masks the value. A reader of records reads only the passes,
+/// which leave such text as it is, so it accepts such a record.
 #[test]
 fn a_declared_value_in_stored_text_is_masked() {
     for (stored, expected) in [
