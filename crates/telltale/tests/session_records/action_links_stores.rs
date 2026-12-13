@@ -357,7 +357,8 @@ fn a_row_whose_seq_no_ordinal_can_hold_is_not_linked() {
         assert_eq!(!unlinked(&scan(&store.source), "ses_a"), linked, "OpenCode");
         assert_eq!(!unnumbered(&store.source, "ses_a"), linked, "OpenCode");
 
-        let store = openclaw_call(UNKEYED, seq);
+        // Without the key, with the column's type.
+        let store = openclaw_call(&UNKEYED.replace("seq,", "seq INTEGER NOT NULL,"), seq);
         assert_eq!(!unlinked(&scan(&store.source), FIRST), linked, "OpenClaw");
         assert_eq!(!unnumbered(&store.source, FIRST), linked, "OpenClaw");
     }

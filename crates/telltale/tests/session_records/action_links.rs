@@ -529,6 +529,7 @@ fn a_call_past_the_text_bound_keeps_its_ordinal_and_takes_none_from_later_ones()
         let row = row("s", "a1", "assistant", json!(content.collect::<Vec<_>>()));
         let (_root, source) = claude(&[row]);
         let scan = scan(&source);
+        assert_eq!(actions(&scan, COMMAND).len(), 3, "{keyed:?}");
         // The row's message is record 0, and its calls follow it.
         let expected = places(&[("s", "c1", 1), ("s", "c2", 2), ("s", "c3", 3)]);
         assert_eq!(placed(&source, &scan), expected, "{keyed:?}");
