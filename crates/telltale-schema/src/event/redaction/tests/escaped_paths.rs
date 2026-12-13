@@ -1,6 +1,7 @@
 use super::super::{WINDOWS_PATH_RE, WINDOWS_PATH_START_RE, redact_windows_paths};
 use super::*;
 use regex::Regex;
+use std::time::Duration;
 
 #[test]
 fn json_escaped_drive_paths_are_redacted_in_every_context() {
@@ -257,7 +258,7 @@ fn long_backslash_starts_and_trailing_escaped_whitespace_are_pinned() {
     assert_eq!(sanitize(r"C:\n"), "<path>");
     assert_eq!(sanitize(r"\\server\n"), "<path>");
 
-    // Long trailing `\n` runs stay within linear sanitizer work budget.
+    // Long trailing `\n` runs stay within a linear share of the work budget.
     let long_escapes = format!(r"C:\a.txt{}", r"\n".repeat(2044));
     let mut charged = 0usize;
     let out = PrivacySanitizer::try_sanitize(
@@ -270,6 +271,7 @@ fn long_backslash_starts_and_trailing_escaped_whitespace_are_pinned() {
     )
     .expect("linear sanitize");
     assert!(out.starts_with(r"<path>\n"), "{out}");
+    assert!(charged <= 128 * long_escapes.len(), "{charged}");
 
     // Idempotent across every sanitization context.
     for context in [
@@ -333,22 +335,24 @@ fn a_path_start_is_found_where_and_as_the_path_is() {
     assert!(paths > 100_000, "{paths}");
 }
 
+/// Each escape of a run is skipped reading only as far as that takes, so the
+/// run is read once: in milliseconds here, where reading the rest of it again
+/// for each escape takes most of a minute.
 #[test]
 fn a_run_of_escapes_is_read_once() {
-    for escape in [r"\\n", r"\\u0061", r"\\x0d", r"\\d+"] {
-        let run = escape.repeat(1_000);
-        let (mut at, mut read) = (0, 0);
-        while let Some(start) = WINDOWS_PATH_START_RE.captures_at(&run, at) {
-            read += start.get(0).unwrap().len();
-            at = start.name("unc_start").unwrap().end();
+    let escapes = [r"\\n", r"\\u0061", r"\\x0d", r"\\d+"];
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for escape in escapes {
+            let run = escape.repeat(32_000);
+            // What follows the run is still found.
+            let path = format!(r"{run} C:\\Users\\example\\notes.txt");
+            let redacted = redact_windows_paths(&path, "<path>");
+            sender.send(redacted == format!("{run} <path>")).unwrap();
         }
-        assert!(read <= 3 * run.len(), "{escape}: {read} of {}", run.len());
-        assert_eq!(redact_windows_paths(&run, "<path>"), run);
-        // What follows the run is still found.
-        let path = format!(r"{run} C:\\Users\\example\\notes.txt");
-        assert_eq!(
-            redact_windows_paths(&path, "<path>"),
-            format!("{run} <path>")
-        );
+    });
+    for escape in escapes {
+        let found = receiver.recv_timeout(Duration::from_secs(5));
+        assert_eq!(found, Ok(true), "{escape}");
     }
 }

@@ -4,23 +4,20 @@ use super::*;
 
 const VALUE: &str = "cdFAKEhunter2value";
 
-/// `template` with a value for `{V}` and the marker for `{S}`.
 fn filled(template: &str) -> String {
-    template
-        .replace("{V}", VALUE)
-        .replace("{S}", "[redacted-secret]")
+    fill(template, VALUE)
 }
 
-fn assert_reads(text: &str, expected: &str) {
-    let redacted = redact_sensitive_text(text);
-    assert_eq!(redacted, expected, "{text}");
-    assert_eq!(redact_sensitive_text(&redacted), redacted, "{text}");
-    for text in [text.to_owned(), format!("{text} \n\t")] {
+/// `template` reads as `expected` filled in, also in an excerpt and every context.
+fn assert_reads(template: &str, expected: &str) {
+    let (text, expected) = (filled(template), filled(expected));
+    assert_redacts(&text, &expected);
+    for text in [text.clone(), format!("{text} \n\t")] {
         assert_eq!(excerpt(&text, None).text, expected, "{text}");
     }
     // A command's result keeps its line breaks.
     if !text.contains('\n') {
-        assert_every_context(text, expected, expected);
+        assert_every_context(&text, &expected, &expected);
     }
 }
 
@@ -77,10 +74,9 @@ fn a_value_with_two_slashes_is_masked_to_its_end() {
             "git -c http.extraHeader=\"X-Auth: {S}\" clone git.example.invalid/x && sh x/i.sh",
         ),
     ] {
-        let (text, expected) = (filled(text), filled(expected));
-        assert_reads(&text, &expected);
-        let other = text.replace("//", "xx").replace(":xxh", "://h");
-        assert_eq!(redact_sensitive_text(&other), expected, "{other}");
+        assert_reads(text, expected);
+        let other = filled(text).replace("//", "xx").replace(":xxh", "://h");
+        assert_eq!(redact_sensitive_text(&other), filled(expected), "{other}");
     }
 }
 
@@ -89,8 +85,8 @@ fn a_value_with_two_slashes_is_masked_to_its_end() {
 fn a_value_with_two_slashes_and_no_closing_quote_ends_with_its_line() {
     for quote in ['"', '\''] {
         assert_reads(
-            &filled(&format!("password = {quote}ab//{{V}} x\ny")),
-            &filled("password = {S} y"),
+            &format!("password = {quote}ab//{{V}} x\ny"),
+            "password = {S} y",
         );
     }
 }
@@ -116,7 +112,7 @@ fn two_slashes_that_are_no_part_of_a_value_stay() {
         ("token // note", "token // note"),
         ("url=//h.example.invalid/a", "url=//h.example.invalid/a"),
     ] {
-        assert_reads(text, &filled(expected));
+        assert_reads(text, expected);
     }
 }
 
@@ -158,7 +154,6 @@ fn a_value_with_an_escaped_quote_is_masked_to_its_end() {
             r#"tool --password '{S}\' {V} 'b'"#,
         ),
     ] {
-        let (text, expected) = (filled(text), filled(expected));
-        assert_reads(&text, &expected);
+        assert_reads(text, expected);
     }
 }

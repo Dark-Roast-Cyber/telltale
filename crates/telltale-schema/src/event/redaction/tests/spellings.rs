@@ -259,52 +259,40 @@ fn after_a_colon_a_literal_the_source_cannot_place_is_masked() {
     }
 }
 
-/// Of more literals behind other calls than are compared, none lets a literal
-/// that another rule masked part of read as the passes leave it.
+/// Of more literals behind other calls than are compared, a literal that another
+/// rule masked part of is masked, also after `=` in a wrapper: the text cannot tell
+/// it from one. Behind a getter a few read as the passes leave them.
 #[test]
 fn past_the_compared_literals_a_partly_masked_literal_is_masked() {
-    let getters = |count: usize| {
-        (0..count)
-            .map(|index| format!("a{index}_token: get(\"v{index}\")\n"))
-            .collect::<String>()
-    };
-    let first = r#"token: get("{V} /srv/x")"#;
-    for (count, expected) in [
-        (3, r#"token: {S}"{V} [sensitive-path]")"#),
-        (65, r#"token: {S}"{S}")"#),
+    // The first literal, the others, the first of them redacted and the first
+    // past the compared literals.
+    let getter = [
+        r#"token: get("{V} /srv/x")"#,
+        r#"a#_token: get("v#")"#,
+        r#"a0_token: {S}"v0")"#,
+        r#"token: {S}"{S}")"#,
+    ];
+    let wrapped = [
+        r#"password = SecretStr("{V} /srv/private")"#,
+        r#"a#_token = SecretStr("v#")"#,
+        r#"a0_token = {S}"{S}")"#,
+        r#"password = {S}"{S}")"#,
+    ];
+    for ([first, other, other_expected, past], under) in [
+        (getter, r#"token: {S}"{V} [sensitive-path]")"#),
+        (wrapped, r#"password = {S}"{S}")"#),
     ] {
-        let redacted = redact_sensitive_text(&filled(&format!("{first}\n{}", getters(count))));
-        assert!(
-            redacted.starts_with(&filled(expected)),
-            "{count}: {redacted}"
-        );
-        assert!(
-            redacted.contains(r#"a0_token: [redacted-secret]"v0")"#),
-            "{redacted}"
-        );
-        assert_eq!(redact_sensitive_text(&redacted), redacted);
-    }
-}
-
-/// After `=`, of more literals in wrappers than are compared, a literal that
-/// another rule masked part of is masked: the text cannot tell it from one.
-#[test]
-fn past_the_compared_literals_a_partly_masked_wrapped_literal_is_masked() {
-    let wrapped = |count: usize| {
-        (0..count)
-            .map(|index| format!("a{index}_token = SecretStr(\"v{index}\")\n"))
-            .collect::<String>()
-    };
-    let first = r#"password = SecretStr("{V} /srv/private")"#;
-    for count in [3, 65] {
-        let redacted = redact_sensitive_text(&filled(&format!("{first}\n{}", wrapped(count))));
-        let expected = filled(r#"password = {S}"{S}")"#);
-        assert!(redacted.starts_with(&expected), "{count}: {redacted}");
-        assert!(
-            redacted.contains(r#"a0_token = [redacted-secret]"[redacted-secret]")"#),
-            "{redacted}"
-        );
-        assert_eq!(redact_sensitive_text(&redacted), redacted);
+        for (count, expected) in [(3, under), (65, past)] {
+            let others = (0..count).map(|index| other.replace('#', &index.to_string()) + "\n");
+            let text = filled(&format!("{first}\n{}", others.collect::<String>()));
+            let redacted = redact_sensitive_text(&text);
+            assert!(
+                redacted.starts_with(&filled(expected)),
+                "{count}: {redacted}"
+            );
+            assert!(redacted.contains(&filled(other_expected)), "{redacted}");
+            assert_eq!(redact_sensitive_text(&redacted), redacted);
+        }
     }
 }
 
