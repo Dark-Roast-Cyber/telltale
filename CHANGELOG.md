@@ -41,19 +41,26 @@
   that the rest of that step settled and that redaction leaves as it is. So it
   shows nothing redaction hid before: record text withheld before stays
   withheld, readers accept records, and the work budget is charged as before.
+  The one exception is a record rationale withheld for its size: the marker,
+  shorter than the token, can bring it within its 256 bytes, and it is kept.
+  For the same reason, text cut to a size can keep a little more of its end.
   Record text that redaction had to correct is withheld instead where the
-  correction holds such a token.
+  correction holds such a token. Evidence of `file_path` shows only words that
+  the command shows without these markers.
   Where the encoded-blob rule masks a token's body first, its prefix stays
-  readable as before (`令牌glpat-[encoded-blob]`). Not covered: such a token in
-  text that redaction would still change or that the rest of the last step
-  does not settle, one that a field's size cut leaves only in part
-  (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`), and the rest of a `ghp_` token
-  or `sk-` key after such a `-` or `_` (`令牌sk-AbCdEfGh_…`). Records already
-  written are not rewritten and keep validating as before, also those that
-  show such a token: search stored output for these tokens in text without
-  spaces, rotate the credential, and restrict or delete the copy. A session
-  record whose text this changes gets a new `record_key`, so a read that
-  resumes from its old key fails as `session_record_cursor_changed`. See the
+  readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
+  stays readable: in text that redaction would still change or that the rest
+  of the last step does not settle, where the readings of its own do not
+  settle, directly before text that the rest of the step would then mask
+  behind its marker (`令牌hf_…//example.com/x`), where a field's size cut
+  leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`), and the
+  rest of a `ghp_` token or `sk-` key after such a `-` or `_`
+  (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
+  validating as before, also those that show such a token: search stored output
+  for these tokens in text without spaces, rotate the credential, and restrict
+  or delete the copy. A session record whose bounded text this changes gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
