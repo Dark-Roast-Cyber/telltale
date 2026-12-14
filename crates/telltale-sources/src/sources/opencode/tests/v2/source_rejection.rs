@@ -281,7 +281,10 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
             [],
         )
         .unwrap();
-    assert_eq!(store.acquire_default_error(), AcquisitionError::SourceRead);
+    assert_eq!(
+        store.acquire_default_error(),
+        AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
+    );
 
     let store = Store::v2();
     for seq in 1..=3 {

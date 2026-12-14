@@ -34,7 +34,7 @@ use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
 use crate::compression::{ZstdError, decode_zstd_metered};
-use crate::source_read::SourceReadError;
+use crate::source_read::{BoundedReadError, SourceReadError};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
 };
@@ -274,11 +274,7 @@ fn admit(bytes: &mut usize, entry: usize) -> Result<(), SourceReadError> {
 }
 
 fn limit_error() -> SourceReadError {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "production SQLite admission limit exceeded",
-    )
-    .into()
+    SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
 /// One store row of a transcript window: its entry, or the quarantine code

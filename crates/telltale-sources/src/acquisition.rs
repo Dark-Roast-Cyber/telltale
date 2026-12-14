@@ -1159,6 +1159,9 @@ fn openclaw_sqlite_records(
         options.transcript_positions.is_some(),
     )
     .map_err(|error| match error {
+        SourceReadError::Bounded(reason @ BoundedReadError::LimitExceeded) => {
+            AcquisitionError::BoundedSourceRead(reason)
+        }
         SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
         _ => AcquisitionError::SourceRead,
     })?;
@@ -1244,8 +1247,9 @@ pub fn acquire_opencode_sqlite(
         let order = options.transcript_positions.as_ref();
         let extraction =
             extract_opencode_native_source(source, read, order).map_err(|error| match error {
-                // A resumed read that selected more rows than its limit: recoverable
-                // by a fresh bootstrap read, unlike an unreadable source.
+                // A resumed read that selected more rows than its limit, which a
+                // fresh bootstrap read may recover, or a store over a row
+                // admission limit.
                 SourceReadError::Bounded(BoundedReadError::LimitExceeded) => {
                     AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
                 }

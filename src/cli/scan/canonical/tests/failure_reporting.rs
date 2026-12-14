@@ -226,6 +226,66 @@ fn a_reader_limit_fails_the_source_with_its_class_and_nothing_to_install() {
     }
 }
 
+/// A SQLite store over an admission limit fails whole at acquisition with the
+/// limit class in the summary and nothing to install: an OpenCode cell one
+/// byte over 8 MiB, and an OpenClaw store one row over its 100,000 units.
+#[test]
+fn a_store_admission_limit_fails_the_store_with_its_class_and_nothing_to_install() {
+    let directory = tempdir().unwrap();
+    let opencode = database(&directory.path().join("opencode.db"));
+    rusqlite::Connection::open(&opencode.path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO message VALUES ('big','s',1000,1000,cast(zeroblob(8388609) as text));",
+        )
+        .unwrap();
+    let openclaw = Source {
+        client: ClientId::OpenClaw,
+        kind: SourceKind::Sqlite,
+        source_id: "openclaw.sqlite".into(),
+        path: directory.path().join("openclaw-agent.sqlite"),
+    };
+    rusqlite::Connection::open(&openclaw.path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
+             event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
+             PRIMARY KEY (session_id, seq));
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+             INSERT INTO transcript_events SELECT 's', i, '{}', 0, NULL FROM n;",
+        )
+        .unwrap();
+    for source in [opencode, openclaw] {
+        let result = process_canonical_source(
+            &source,
+            &ScanState::default(),
+            CanonicalProcessingOptions::default(),
+            clock(),
+            &plan("user_context"),
+            None,
+        );
+        assert_eq!(result.status, SourceProcessingStatus::Failed);
+        assert!(result.accounting.is_empty());
+        assert_eq!(result.progress, AcquisitionProgress::None);
+        assert_eq!(result.sqlite_progress_candidate(false, false), None);
+        assert_eq!(
+            result.baseline_replacement,
+            BaselineReplacement::NoReplacement
+        );
+        assert_eq!(result.events.len(), 1);
+        assert_eq!(result.events[0].event_type, "scanner_error");
+        let summary = super::super::super::source_processing_accounting(&[result])
+            .unwrap()
+            .json();
+        assert_eq!(summary["failures"][0]["stage"], "Acquisition");
+        assert_eq!(
+            summary["failures"][0]["acquisition_code"], "source_limit_exceeded",
+            "{}",
+            source.source_id
+        );
+    }
+}
+
 #[test]
 fn acquisition_error_text_is_not_exposed() {
     let dir = tempdir().unwrap();

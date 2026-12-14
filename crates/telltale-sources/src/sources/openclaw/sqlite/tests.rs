@@ -339,7 +339,98 @@ fn failed_decodes_are_charged_to_the_source_bound() {
 
     assert_eq!(
         acquire_source(&source, options()).map(|batch| batch.quarantined.len()),
-        Err(AcquisitionError::SourceRead)
+        Err(AcquisitionError::BoundedSourceRead(
+            crate::source_read::BoundedReadError::LimitExceeded
+        ))
+    );
+}
+
+/// The store's entry byte and native unit limits fail it whole as a limit
+/// on a by-name and a resolved read, and admit it at each limit. Other read
+/// failures keep their classes.
+#[test]
+fn admission_limits_fail_the_store_as_a_limit() {
+    use crate::acquisition::acquire_resolved_source;
+    use crate::source_read::{
+        PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
+    };
+    fn outcome<T>(result: Result<T, AcquisitionError>) -> &'static str {
+        result.map_or_else(AcquisitionError::code, |_| "ok")
+    }
+    let (_directory, source) = fixture(&[]);
+    let reads = || {
+        [
+            outcome(acquire_source(&source, options())),
+            outcome(acquire_resolved_source(&source, options())),
+        ]
+    };
+    let connection = rusqlite::Connection::open(&source.path).unwrap();
+    let insert = |seq: usize, event: Option<&str>| {
+        connection
+            .execute(
+                "INSERT INTO transcript_events (session_id, seq, event_json, created_at) \
+                 VALUES (?1, ?2, ?3, 0)",
+                rusqlite::params![SESSION, seq as i64, event],
+            )
+            .unwrap();
+    };
+    let clear = || {
+        connection
+            .execute("DELETE FROM transcript_events", [])
+            .unwrap();
+    };
+    let mut table = Vec::new();
+
+    // `{}` is an entry Pi quarantines by itself, so each row is one admitted
+    // two-byte unit.
+    connection
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?2) \
+             INSERT INTO transcript_events (session_id, seq, event_json, created_at) \
+             SELECT ?1, i, '{}', 0 FROM n",
+            rusqlite::params![SESSION, PRODUCTION_NATIVE_UNITS as i64],
+        )
+        .unwrap();
+    table.push(("native units at the limit", reads()));
+    insert(PRODUCTION_NATIVE_UNITS, Some("{}"));
+    table.push(("native units one over", reads()));
+
+    clear();
+    insert(0, Some("{malformed"));
+    table.push(("malformed entry", reads()));
+    clear();
+    insert(0, None);
+    table.push(("row with neither column", reads()));
+
+    // The entry byte limit takes a 128 MiB store, so it is read only as a
+    // scan reads it (resolved).
+    clear();
+    let record = format!("{{}}{}", " ".repeat(PRODUCTION_RECORD_BYTES - 2));
+    for seq in 0..PRODUCTION_SOURCE_BYTES / PRODUCTION_RECORD_BYTES {
+        insert(seq, Some(&record));
+    }
+    let resolved = || outcome(acquire_resolved_source(&source, options()));
+    let at_limit = resolved();
+    insert(PRODUCTION_SOURCE_BYTES / PRODUCTION_RECORD_BYTES, Some("0"));
+    assert_eq!(
+        [at_limit, resolved()],
+        ["ok", "source_limit_exceeded"],
+        "entries at the source byte limit and one byte over"
+    );
+
+    drop(connection);
+    std::fs::remove_file(&source.path).unwrap();
+    table.push(("missing store", reads()));
+
+    assert_eq!(
+        table,
+        [
+            ("native units at the limit", ["ok"; 2]),
+            ("native units one over", ["source_limit_exceeded"; 2]),
+            ("malformed entry", ["source_read"; 2]),
+            ("row with neither column", ["source_read"; 2]),
+            ("missing store", ["source_read"; 2]),
+        ]
     );
 }
 
