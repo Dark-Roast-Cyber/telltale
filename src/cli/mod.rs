@@ -645,6 +645,7 @@ struct PreparedScanExecution {
     project_config_paths: Vec<PathBuf>,
     effective_configuration: serde_json::Value,
     settings: crate::settings::Settings,
+    process_chain: Option<telltale_rules::process_chain::CompiledProcessChainRules>,
 }
 
 impl ScanExecutionArgs {
@@ -671,6 +672,7 @@ impl ScanExecutionArgs {
             baseline_deviation_scoring: self.baseline_deviation_scoring,
             ..cli
         })?;
+        let process_chain = scan::load_process_chain_pack(settings.process_chain.value)?;
         let rotation = settings.rotation();
         let project_config_paths = if self.project_config_paths.is_empty() {
             crate::projects::project_config_paths_from_env()
@@ -740,6 +742,7 @@ impl ScanExecutionArgs {
             project_config_paths,
             effective_configuration,
             settings,
+            process_chain,
         })
     }
 }
@@ -776,7 +779,7 @@ impl PreparedScanExecution {
             project_config_paths: &self.project_config_paths,
             install_inventory_interval_seconds: self.settings.install_inventory_interval_seconds(),
             health_heartbeat_interval_seconds: self.settings.health_heartbeat_interval_seconds(),
-            process_chain: self.settings.process_chain.value,
+            process_chain: self.process_chain.as_ref(),
             operational_alerts: self.settings.operational_alerts(),
             max_source_bytes: self.settings.scan_max_source_bytes(),
             summary: self.summary,
