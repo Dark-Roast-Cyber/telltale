@@ -27,6 +27,20 @@ fn excerpt(text: &str, hit: Option<&str>) -> EvidenceExcerpt {
     excerpt
 }
 
+/// `template` with `value` for `{V}` and the secret's marker for `{S}`.
+fn fill(template: &str, value: &str) -> String {
+    template
+        .replace("{V}", value)
+        .replace("{S}", "[redacted-secret]")
+}
+
+/// `text` redacts to `expected`, which redacts to itself.
+fn assert_redacts(text: &str, expected: &str) {
+    let redacted = redact_sensitive_text(text);
+    assert_eq!(redacted, expected, "{text}");
+    assert_eq!(redact_sensitive_text(&redacted), redacted, "{text}");
+}
+
 fn highlighted(excerpt: &EvidenceExcerpt) -> &str {
     &excerpt.text[excerpt.highlight.clone().expect("exact highlight")]
 }

@@ -331,6 +331,22 @@ fn calls_of_one_second_join_their_records_by_ordinal_and_key() {
             assert_eq!(others.len(), 1, "{label}: {rule}");
             assert_eq!(others[0].session_record_link(), None, "{label}: {rule}");
         }
+
+        // A read that leaves the calls out returns none of them.
+        let mut earlier = transcript(None);
+        earlier.until = Some("2026-11-20T10:00:00Z".to_owned());
+        let mut later = transcript(None);
+        later.since = Some("2026-11-20T10:00:02Z".to_owned());
+        let mut prompts = transcript(None);
+        prompts.content.tool_calls = false;
+        for (mode, options) in [("earlier", earlier), ("later", later), ("prompts", prompts)] {
+            assert!(calls(&source, &options).is_empty(), "{label} {mode}");
+        }
+        // A whole read after them still holds every call.
+        let calls = calls(&source, &transcript(None));
+        for action in &commands {
+            joined(action, &calls);
+        }
     }
 }
 
@@ -493,55 +509,46 @@ fn credentials_after_escapes_are_redacted_as_the_reader_does() {
     assert!(!text.contains("needle") && !text.contains(&tail));
 }
 
-/// Scans calls of one row with these commands and returns the ordinals of the
-/// actions whose link has a key. Every action has the ordinal of its call.
-fn keyed_ordinals(commands: &[&str]) -> Vec<u64> {
-    let ids = (1..=commands.len()).map(|n| format!("c{n}"));
-    let content = ids
-        .zip(commands)
-        .map(|(id, command)| call(&id, command))
-        .collect::<Vec<_>>();
-    let (_root, source) = claude(&[row("s", "a1", "assistant", json!(content))]);
-    let scan = scan(&source);
-    let found = actions(&scan, COMMAND);
-    assert_eq!(found.len(), commands.len());
-    // The row's message is record 0, and its calls follow it.
-    let expected = (1..=commands.len() as u64)
-        .map(|n| ("s".to_owned(), format!("c{n}"), n))
-        .collect();
-    assert_eq!(placed(&source, &scan), expected);
-    let calls = calls(&source, &transcript(None));
-    let mut keyed = Vec::new();
-    for action in found {
-        if link(action).record_key().is_some() {
-            joined(action, &calls);
-            keyed.push(link(action).ordinal());
-        }
-    }
-    keyed.sort_unstable();
-    keyed
-}
-
+/// Calls of one row; every action keeps the ordinal of its call, and a call
+/// whose arguments do not fit what is left of the text bound has no key.
 #[test]
-fn a_call_the_text_bound_does_not_hold_keeps_its_ordinal() {
+fn a_call_past_the_text_bound_keeps_its_ordinal_and_takes_none_from_later_ones() {
     // One long line with a percent escape, which was once slow to redact.
     let line = format!("echo needle {}%20", ",".repeat(45_000));
     let long = format!("echo needle {}", "word ".repeat(6_000));
-    assert_eq!(
-        keyed_ordinals(&[&line, &long, "echo needle last"]),
-        [1, 3],
-        "a shorter call after one that does not fit"
-    );
-}
-
-#[test]
-fn a_call_that_uses_up_the_text_bound_takes_no_ordinal_from_later_ones() {
     // Arguments of 64 KiB less 29 bytes; those of the last call take 30.
     let text = |command: &str| json!({ "command": command }).to_string().len();
     let (start, last) = ("echo needle ", "echo needle last");
-    let first = format!("{start}{}", "x".repeat(64 * 1024 - 29 - text(start)));
-    assert_eq!((text(&first), text(last)), (64 * 1024 - 29, 30));
-    assert_eq!(keyed_ordinals(&[&first, "echo needle later", last]), [1]);
+    let full = format!("{start}{}", "x".repeat(64 * 1024 - 29 - text(start)));
+    assert_eq!((text(&full), text(last)), (64 * 1024 - 29, 30));
+    // A shorter call after one that does not fit, and calls after one that
+    // uses the bound up.
+    let cases = [
+        ([&*line, &long, last], &[1, 3][..]),
+        ([&*full, "echo needle later", last], &[1]),
+    ];
+    for (commands, keyed) in cases {
+        let content = (1..)
+            .zip(commands)
+            .map(|(n, text)| call(&format!("c{n}"), text));
+        let row = row("s", "a1", "assistant", json!(content.collect::<Vec<_>>()));
+        let (_root, source) = claude(&[row]);
+        let scan = scan(&source);
+        assert_eq!(actions(&scan, COMMAND).len(), 3, "{keyed:?}");
+        // The row's message is record 0, and its calls follow it.
+        let expected = places(&[("s", "c1", 1), ("s", "c2", 2), ("s", "c3", 3)]);
+        assert_eq!(placed(&source, &scan), expected, "{keyed:?}");
+        let calls = calls(&source, &transcript(None));
+        let mut found = Vec::new();
+        for action in actions(&scan, COMMAND) {
+            if link(action).record_key().is_some() {
+                joined(action, &calls);
+                found.push(link(action).ordinal());
+            }
+        }
+        found.sort_unstable();
+        assert_eq!(found, keyed);
+    }
 }
 
 /// Codex keeps a completed standalone search as a result of its own when the
@@ -602,34 +609,6 @@ fn process_chain_actions_link_the_call_they_anchor_on() {
         chains += 1;
     }
     assert!(chains > 0, "a process-chain action");
-}
-
-#[test]
-fn a_read_that_leaves_the_record_out_does_not_change_the_link() {
-    let (_root, source) = one_second(ClientId::Claude);
-    let scan = scan(&source);
-    let linked = actions(&scan, COMMAND)
-        .iter()
-        .map(|action| link(action).clone())
-        .collect::<Vec<_>>();
-    let mut earlier = transcript(None);
-    earlier.until = Some("2026-11-20T10:00:00Z".to_owned());
-    let mut later = transcript(None);
-    later.since = Some("2026-11-20T10:00:02Z".to_owned());
-    let mut prompts = transcript(None);
-    prompts.content.tool_calls = false;
-    for options in [earlier, later, prompts] {
-        assert!(calls(&source, &options).is_empty());
-    }
-    let calls = calls(&source, &transcript(None));
-    for link in &linked {
-        assert!(
-            calls
-                .iter()
-                .any(|(ordinal, key, _)| *ordinal == link.ordinal()
-                    && Some(key.as_str()) == link.record_key())
-        );
-    }
 }
 
 /// Hook journals are no transcripts, so their actions name no record.

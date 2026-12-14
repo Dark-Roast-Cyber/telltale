@@ -3,6 +3,7 @@
 //! times 16 plus the stage, for OpenClaw the entry's index.
 
 use super::*;
+use crate::openclaw::{self, OTHER as SECOND, SCHEMA, SESSION as FIRST, UNKEYED};
 use rusqlite::Connection;
 use telltale_core::ResumeToken;
 use telltale_schema::event::terminal_session_id;
@@ -11,6 +12,7 @@ use telltale_sources::acquisition::TranscriptOrderBudget;
 const T0: i64 = 1_775_000_000_000;
 const HOUR: i64 = 3_600_000;
 
+/// An OpenCode store; OpenClaw's is [`openclaw::Store`].
 struct Store {
     _directory: tempfile::TempDir,
     connection: Connection,
@@ -18,42 +20,41 @@ struct Store {
 }
 
 impl Store {
-    fn new(client: ClientId, schema: &str) -> Self {
-        let (source_id, file) = match client {
-            ClientId::OpenCode => ("opencode.sqlite", "opencode.db"),
-            _ => ("openclaw.sqlite", "openclaw-agent.sqlite"),
-        };
+    fn new(schema: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(file);
+        let path = directory.path().join("opencode.db");
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch(schema).unwrap();
+        let (client, kind) = (ClientId::OpenCode, SourceKind::Sqlite);
+        let source = source(client, "opencode.sqlite", kind, path);
         Self {
-            source: source(client, source_id, SourceKind::Sqlite, path),
             _directory: directory,
             connection,
+            source,
         }
     }
+}
 
-    fn calls(&self, session: &str) -> Vec<(u64, String, String)> {
-        let mut options = transcript(None);
-        options.session_id = Some(session.to_owned());
-        options.max_records = 2;
-        calls(&self.source, &options)
-    }
+/// The tool calls of `session`, read two records a page.
+fn calls_in(source: &Source, session: &str) -> Vec<(u64, String, String)> {
+    let mut options = transcript(None);
+    options.session_id = Some(session.to_owned());
+    options.max_records = 2;
+    calls(source, &options)
+}
 
-    /// Every action's session, linked call text and rule, in finding order.
-    fn joins(&self, scan: &SourceScan) -> Vec<(String, Option<String>, String)> {
-        scan.action_findings
-            .iter()
-            .map(|action| {
-                let session = action.session_id().unwrap().to_owned();
-                let text = action
-                    .session_record_link()
-                    .map(|_| joined(action, &self.calls(&session)).to_owned());
-                (session, text, action.rule_ids().join(","))
-            })
-            .collect()
-    }
+/// Every action's session, linked call text and rule, in finding order.
+fn joined_texts(source: &Source, scan: &SourceScan) -> Vec<(String, Option<String>, String)> {
+    scan.action_findings
+        .iter()
+        .map(|action| {
+            let session = action.session_id().unwrap().to_owned();
+            let text = action
+                .session_record_link()
+                .map(|_| joined(action, &calls_in(source, &session)).to_owned());
+            (session, text, action.rule_ids().join(","))
+        })
+        .collect()
 }
 
 fn unlinked(scan: &SourceScan, session: &str) -> bool {
@@ -74,14 +75,9 @@ const TABLES: &str = "
 
 /// The store's own tables and unique index.
 fn opencode() -> Store {
-    let store = Store::new(ClientId::OpenCode, TABLES);
-    store
-        .connection
-        .execute_batch(
-            "create unique index session_message_session_seq_idx on session_message (session_id, seq);",
-        )
-        .unwrap();
-    store
+    let index =
+        "create unique index session_message_session_seq_idx on session_message (session_id, seq);";
+    Store::new(&format!("{TABLES}{index}"))
 }
 
 impl Store {
@@ -121,6 +117,12 @@ fn running(id: &str, command: &str) -> Value {
         "state":{"status":"running","input":{"command":command}}})
 }
 
+/// A command the user ran, which has no request.
+fn shell(id: &str) -> Value {
+    json!({"shellID":id,"command":"echo needle","status":"exited","exit":0,
+        "output":{"output":RESULT_MARKER},"time":{"created":T0,"completed":T0 + 1}})
+}
+
 /// A call that also reports its execution and its result.
 fn settled(id: &str, command: &str) -> Value {
     json!({"type":"tool","id":id,"name":"shell","executed":true,
@@ -157,15 +159,11 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
     let old = running("c0", "echo needle old");
     store.assistant("ses_a", 1, T0 - 24 * HOUR, &[old]);
     store.prompt("ses_a", 3);
-    store.assistant(
-        "ses_a",
-        7,
-        T0 + 1,
-        &[
-            settled("c1", "echo needle one"),
-            running("c2", "echo needle twin"),
-        ],
-    );
+    let calls = [
+        settled("c1", "echo needle one"),
+        running("c2", "echo needle twin"),
+    ];
+    store.assistant("ses_a", 7, T0 + 1, &calls);
     store.assistant("ses_a", 900, T0 + 2, &[running("c3", "echo needle twin")]);
     // Another session reuses both the `seq` and the call id. Its id is
     // reported as a hash, by which the reader finds it.
@@ -185,7 +183,7 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
         places(&[c0, c1, c2, c3, other])
     );
     let read = |session: &str| {
-        let calls = store.calls(session);
+        let calls = calls_in(&store.source, session);
         calls.iter().map(|call| call.0).collect::<Vec<_>>()
     };
     assert_eq!(read("ses_a"), [c0.2, c1.2, c2.2, c3.2]);
@@ -193,7 +191,7 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
 
     // `placed` holds one ordinal per call, so the settled call's execution and
     // result name its request.
-    let joins = store.joins(&bootstrap);
+    let joins = joined_texts(&store.source, &bootstrap);
     assert!(texts_of(&joins, &hashed, COMMAND)[0].contains("other"));
     let stages = bootstrap
         .action_findings
@@ -216,19 +214,15 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
     let token = bootstrap.resume_token().unwrap().as_str().to_owned();
     let position = format!("resume:v1:opencode.sqlite:session_message:{}:", T0 + 3);
     assert!(token.starts_with(&position));
-    store.assistant(
-        "ses_a",
-        900,
-        T0 + HOUR,
-        &[settled("c3", "echo needle twin")],
-    );
+    let settled_twin = [settled("c3", "echo needle twin")];
+    store.assistant("ses_a", 900, T0 + HOUR, &settled_twin);
     store.assistant("ses_a", 901, T0 + HOUR, &[running("c4", "echo needle new")]);
     let resumed = resume(&store, &ResumeToken::parse(&token).unwrap());
     assert_eq!(
         placed(&store.source, &resumed),
         places(&[c1, c2, c3, ("ses_a", "c4", 944_766_992), other])
     );
-    let joins = store.joins(&resumed);
+    let joins = joined_texts(&store.source, &resumed);
     let commands = texts_of(&joins, "ses_a", COMMAND);
     for word in ["one", "twin", "new"] {
         assert!(commands.iter().any(|text| text.contains(word)), "{word}");
@@ -241,14 +235,7 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
 fn an_opencode_call_without_a_request_or_a_proved_order_is_not_linked() {
     // A command the user ran has no request, and so no tool-call record.
     let store = opencode();
-    store.message(
-        "ses_a",
-        1,
-        T0,
-        "shell",
-        &json!({"shellID":"c1","command":"echo needle","status":"exited","exit":0,
-            "output":{"output":RESULT_MARKER},"time":{"created":T0,"completed":T0 + 1}}),
-    );
+    store.message("ses_a", 1, T0, "shell", &shell("c1"));
     store.assistant("ses_b", 1, T0, &[running("c1", "echo needle")]);
     let found = scan(&store.source);
     assert!(unlinked(&found, "ses_a"));
@@ -262,24 +249,17 @@ fn an_opencode_call_without_a_request_or_a_proved_order_is_not_linked() {
     let resume = || resume(&store, &token);
     assert!(!unlinked(&resume(), "ses_c"));
     for seq in ["'x'", "-1", "2.5"] {
-        store
-            .connection
-            .execute(
-                &format!(
-                    "insert into session_message values ('old', 'ses_c', 'user', {seq}, 0, {}, '{{\"text\":\"old\"}}')",
-                    T0 - HOUR
-                ),
-                [],
-            )
-            .unwrap();
+        let old = format!(
+            "insert into session_message values ('old', 'ses_c', 'user', {seq}, 0, {}, '{{\"text\":\"old\"}}')",
+            T0 - HOUR
+        );
+        store.connection.execute(&old, []).unwrap();
         let resumed = resume();
         assert!(resumed.failure().is_none(), "{seq}");
         assert!(unlinked(&resumed, "ses_c"), "{seq}");
         assert!(!unlinked(&resumed, "ses_b"), "{seq}: other session");
-        store
-            .connection
-            .execute("delete from session_message where id = 'old'", [])
-            .unwrap();
+        let delete = "delete from session_message where id = 'old'";
+        store.connection.execute(delete, []).unwrap();
     }
 
     // Without the store's unique index no order is proved, whatever the rows.
@@ -289,7 +269,7 @@ fn an_opencode_call_without_a_request_or_a_proved_order_is_not_linked() {
         "create unique index other on session_message (session_id, seq, type);",
         "create unique index partial on session_message (session_id, seq) where type = 'assistant';",
     ] {
-        let store = Store::new(ClientId::OpenCode, TABLES);
+        let store = Store::new(TABLES);
         store.connection.execute_batch(index).unwrap();
         store.assistant("ses_a", 1, T0, &[running("c1", "echo needle")]);
         assert!(unlinked(&scan(&store.source), "ses_a"), "{index}");
@@ -299,7 +279,7 @@ fn an_opencode_call_without_a_request_or_a_proved_order_is_not_linked() {
 /// The reader compares session ids as the column declares, so an index that
 /// compares them another way proves nothing about what it reads.
 #[test]
-fn an_opencode_store_that_compares_ids_by_another_collation_is_not_linked() {
+fn a_store_that_compares_ids_by_another_collation_is_not_linked() {
     for (column, index, other_seq, linked) in [
         ("", "session_id, seq", 7, true),
         ("", "session_id collate binary, seq", 7, true),
@@ -310,7 +290,7 @@ fn an_opencode_store_that_compares_ids_by_another_collation_is_not_linked() {
     ] {
         let label = format!("{column} ({index})");
         let tables = TABLES.replace("session_id text", &format!("session_id text {column}"));
-        let store = Store::new(ClientId::OpenCode, &tables);
+        let store = Store::new(&tables);
         store
             .connection
             .execute_batch(&format!(
@@ -325,13 +305,13 @@ fn an_opencode_store_that_compares_ids_by_another_collation_is_not_linked() {
             assert_eq!(action.session_record_link().is_some(), linked, "{label}");
         }
         if column == "collate nocase" && other_seq == 7 {
-            let mut options = transcript(None);
-            options.session_id = Some("ses_a".to_owned());
-            assert_eq!(
-                read(&store.source, &options).err(),
-                Some("transcript_order_unavailable")
-            );
+            assert!(unnumbered(&store.source, "ses_a"));
         }
+    }
+    for (column, linked) in [("", true), ("COLLATE NOCASE", false)] {
+        let schema = UNKEYED.replacen("NOT NULL", &format!("NOT NULL {column}"), 1);
+        let found = scan(&openclaw_call(&schema, 3).source);
+        assert_eq!(!unlinked(&found, FIRST), linked, "OpenClaw {column}");
     }
 }
 
@@ -377,10 +357,8 @@ fn a_row_whose_seq_no_ordinal_can_hold_is_not_linked() {
         assert_eq!(!unlinked(&scan(&store.source), "ses_a"), linked, "OpenCode");
         assert_eq!(!unnumbered(&store.source, "ses_a"), linked, "OpenCode");
 
-        let store = openclaw("");
-        store.header(FIRST);
-        let call = [("c1", "echo needle")];
-        store.entry(FIRST, &seq.to_string(), Some("e1"), &call);
+        // Without the key, with the column's type.
+        let store = openclaw_call(&UNKEYED.replace("seq,", "seq INTEGER NOT NULL,"), seq);
         assert_eq!(!unlinked(&scan(&store.source), FIRST), linked, "OpenClaw");
         assert_eq!(!unnumbered(&store.source, FIRST), linked, "OpenClaw");
     }
@@ -447,7 +425,6 @@ fn a_scan_that_retries_a_smaller_window_keeps_its_row_budget() {
 #[test]
 fn a_legacy_opencode_store_is_not_linked() {
     let store = Store::new(
-        ClientId::OpenCode,
         r#"create table message (id text, session_id text, data text);
         create table part (id text, message_id text, session_id text, time_updated integer, data text);
         insert into message values ('a', 'ses_a', '{"role":"assistant","time":{"created":1775000000000}}');
@@ -457,45 +434,26 @@ fn a_legacy_opencode_store_is_not_linked() {
     assert!(unlinked(&scan(&store.source), "ses_a"));
 }
 
-const FIRST: &str = "0b5d6c1e-0000-7000-8000-000000000001";
-const SECOND: &str = "0b5d6c1e-0000-7000-8000-000000000002";
-
-impl Store {
-    fn event(&self, session: &str, seq: &str, event: &Value) {
-        self.connection
-            .execute(
-                &format!(
-                    "insert into transcript_events (session_id, seq, event_json, created_at) \
-                     values (?1, {seq}, ?2, 0)"
-                ),
-                rusqlite::params![session, event.to_string()],
-            )
-            .unwrap();
+/// An OpenClaw entry with text and one call per `(id, command)`. Without
+/// `entry` the row has no native id.
+fn request(entry: Option<&str>, tools: &[(&str, &str)]) -> Value {
+    let mut content = vec![json!({"type":"text","text":"synthetic answer"})];
+    content.extend(tools.iter().map(|(id, command)| {
+        json!({"type":"toolCall","id":id,"name":"exec","arguments":{"command":command}})
+    }));
+    let mut event = json!({"type":"message","timestamp":"2026-11-29T10:00:01.000Z",
+        "message":{"role":"assistant","content":content}});
+    if let Some(entry) = entry {
+        event["id"] = json!(entry);
     }
+    event
+}
 
-    fn header(&self, session: &str) {
-        self.event(
-            session,
-            "0",
-            &json!({"type":"session","version":3,"id":session,
-                "timestamp":"2026-11-29T10:00:00.000Z","cwd":"/synthetic/project"}),
-        );
-    }
-
-    /// An assistant entry with text and one call per `(id, command)`.
-    /// Without `entry` the row has no native id.
-    fn entry(&self, session: &str, seq: &str, entry: Option<&str>, tools: &[(&str, &str)]) {
-        let mut content = vec![json!({"type":"text","text":"synthetic answer"})];
-        content.extend(tools.iter().map(|(id, command)| {
-            json!({"type":"toolCall","id":id,"name":"exec","arguments":{"command":command}})
-        }));
-        let mut event = json!({"type":"message","timestamp":"2026-11-29T10:00:01.000Z",
-            "message":{"role":"assistant","content":content}});
-        if let Some(entry) = entry {
-            event["id"] = json!(entry);
-        }
-        self.event(session, seq, &event);
-    }
+/// An OpenClaw store with `schema` whose first session has one call at `seq`.
+fn openclaw_call(schema: &str, seq: i64) -> openclaw::Store {
+    let store = openclaw::Store::new(schema);
+    store.event(FIRST, seq, &request(Some("e3"), &[("c1", "echo needle")]));
+    store
 }
 
 /// The actions below as scanned before links existed. The last two are of rows
@@ -509,38 +467,22 @@ const COORDINATES: [&str; 4] = [
 
 #[test]
 fn openclaw_links_use_the_stored_seq_and_keep_action_identity() {
-    let store = Store::new(
-        ClientId::OpenClaw,
-        "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
-         event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
-         event_utf8_bytes INTEGER, navigation_json TEXT, PRIMARY KEY (session_id, seq)) STRICT;",
-    );
-    store.header(FIRST);
-    store.entry(
-        FIRST,
-        "9",
-        Some("e9"),
-        &[("c1", "echo needle one"), ("c2", "echo needle twin")],
-    );
+    let store = openclaw::Store::new(SCHEMA);
+    let calls = [("c1", "echo needle one"), ("c2", "echo needle twin")];
+    store.event(FIRST, 9, &request(Some("e9"), &calls));
     // A frame that ends after its header: quarantined, not read.
-    store
-        .connection
-        .execute(
-            "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
-             VALUES (?1, 12, 0, x'28b52ffd00')",
-            [FIRST],
-        )
-        .unwrap();
+    store.compressed(12);
     store.event(
         FIRST,
-        "40",
+        40,
         &json!({"type":"message","id":"e40","timestamp":"2026-11-29T10:00:01.000Z",
             "message":{"role":"toolResult","toolCallId":"c1","toolName":"exec","isError":false,
                 "content":[{"type":"text","text":RESULT_MARKER}]}}),
     );
-    store.entry(FIRST, "4000000", None, &[("c3", "echo needle twin")]);
-    store.header(SECOND);
-    store.entry(SECOND, "9", None, &[("c1", "echo needle other")]);
+    let twin = [("c3", "echo needle twin")];
+    store.event(FIRST, 4_000_000, &request(None, &twin));
+    store.event(SECOND, 0, &openclaw::header(SECOND));
+    store.event(SECOND, 9, &request(None, &[("c1", "echo needle other")]));
 
     let scan = scan(&store.source);
     assert_eq!(scan.quarantined().len(), 1);
@@ -555,24 +497,16 @@ fn openclaw_links_use_the_stored_seq_and_keep_action_identity() {
             (SECOND, "c1", other),
         ])
     );
-    let read = |session: &str| {
-        let calls = store.calls(session);
-        calls
-            .into_iter()
-            .map(|call| (call.0, call.2))
-            .collect::<Vec<_>>()
-    };
-    let first = read(FIRST);
-    assert_eq!(
-        first.iter().map(|call| call.0).collect::<Vec<_>>(),
-        [one, twin, other_twin]
-    );
-    for ((_, text), word) in first.iter().zip(["one", "twin", "twin"]) {
+    let first = calls_in(&store.source, FIRST);
+    let ordinals = first.iter().map(|call| call.0).collect::<Vec<_>>();
+    assert_eq!(ordinals, [one, twin, other_twin]);
+    for ((_, _, text), word) in first.iter().zip(["one", "twin", "twin"]) {
         assert!(text.contains(word), "{word}");
     }
-    assert_eq!(read(SECOND)[0].0, other);
+    assert_eq!(calls_in(&store.source, SECOND)[0].0, other);
     for action in actions(&scan, COMMAND) {
-        joined(action, &store.calls(action.session_id().unwrap()));
+        let session = action.session_id().unwrap();
+        joined(action, &calls_in(&store.source, session));
     }
     // A result is a row of its own.
     let results = actions(&scan, RESULT);
@@ -589,44 +523,19 @@ fn openclaw_links_use_the_stored_seq_and_keep_action_identity() {
 #[test]
 fn an_openclaw_session_without_distinct_seqs_is_not_linked() {
     for conflicting in ["9", "'x'", "-1", "2.5", "NULL"] {
-        // The same columns without the key, so a session can repeat a `seq`.
-        let store = Store::new(
-            ClientId::OpenClaw,
-            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq, event_json TEXT, \
-             created_at INTEGER NOT NULL, event_zstd BLOB);",
-        );
+        let store = openclaw::Store::new(UNKEYED);
+        store.event(SECOND, 0, &openclaw::header(SECOND));
         for session in [FIRST, SECOND] {
-            store.header(session);
             let entry = format!("{session}-e3");
-            store.entry(session, "3", Some(&entry), &[("c1", "echo needle")]);
+            store.event(session, 3, &request(Some(&entry), &[("c1", "echo needle")]));
         }
-        store.entry(FIRST, "9", Some("e9"), &[]);
-        store.entry(FIRST, conflicting, Some("e10"), &[]);
+        store.event(FIRST, 9, &request(Some("e9"), &[]));
+        store.event(FIRST, 10, &request(Some("e10"), &[]));
+        let update = format!("UPDATE transcript_events SET seq = {conflicting} WHERE seq = 10");
+        store.connection.execute(&update, []).unwrap();
         let scan = scan(&store.source);
         assert!(unlinked(&scan, FIRST), "{conflicting}");
         assert!(!unlinked(&scan, SECOND), "{conflicting}: other session");
-    }
-}
-
-/// A store whose session id column is declared with `column`.
-fn openclaw(column: &str) -> Store {
-    Store::new(
-        ClientId::OpenClaw,
-        &format!(
-            "CREATE TABLE transcript_events (session_id TEXT NOT NULL {column}, \
-             seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, \
-             event_zstd BLOB);"
-        ),
-    )
-}
-
-#[test]
-fn an_openclaw_store_that_compares_ids_by_another_collation_is_not_linked() {
-    for (column, linked) in [("", true), ("COLLATE NOCASE", false)] {
-        let store = openclaw(column);
-        store.header(FIRST);
-        store.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
-        assert_eq!(!unlinked(&scan(&store.source), FIRST), linked, "{column}");
     }
 }
 
@@ -736,31 +645,29 @@ fn assert_only_links_lost(whole: &SourceScan, found: &SourceScan, session: &str)
 fn an_error_in_the_order_proof_costs_only_the_links() {
     let opencode = opencode();
     opencode.assistant("ses_a", 7, T0, &[running("c1", "echo needle")]);
-    let openclaw = openclaw("");
-    openclaw.header(FIRST);
-    openclaw.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
-    for (store, session, table) in [
-        (opencode, "ses_a", c"session_message"),
-        (openclaw, FIRST, c"transcript_events"),
+    let openclaw = openclaw_call(UNKEYED, 3);
+    for (source, session, table) in [
+        (&opencode.source, "ses_a", c"session_message"),
+        (&openclaw.source, FIRST, c"transcript_events"),
     ] {
-        let whole = scan(&store.source);
-        let found = out_of_memory::in_lower(table, || scan(&store.source));
+        let whole = scan(source);
+        let found = out_of_memory::in_lower(table, || scan(source));
         assert_only_links_lost(&whole, &found, session);
     }
 }
 
 /// Gives the root page of the index `name` a type that no page has.
-fn damage(store: &Store, name: &str) {
+fn damage(source: &Source, name: &str) {
     use std::io::{Seek, SeekFrom, Write};
     let offset = "select (rootpage - 1) * page_size from sqlite_master, pragma_page_size \
                   where name = ?1";
-    let offset = store
-        .connection
+    let offset = Connection::open(&source.path)
+        .unwrap()
         .query_row(offset, [name], |row| row.get::<_, i64>(0))
         .unwrap();
     let mut file = fs::OpenOptions::new()
         .write(true)
-        .open(&store.source.path)
+        .open(&source.path)
         .unwrap();
     file.seek(SeekFrom::Start(offset.try_into().unwrap()))
         .unwrap();
@@ -776,18 +683,11 @@ fn a_damaged_index_costs_a_scan_only_what_was_read_through_it() {
     let store = opencode();
     store.assistant("ses_a", 7, T0, &[running("c1", "echo needle")]);
     let whole = scan(&store.source);
-    damage(&store, "session_message_session_seq_idx");
+    damage(&store.source, "session_message_session_seq_idx");
     assert_only_links_lost(&whole, &scan(&store.source), "ses_a");
 
-    let store = Store::new(
-        ClientId::OpenClaw,
-        "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
-         event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
-         PRIMARY KEY (session_id, seq)) STRICT;",
-    );
-    store.header(FIRST);
-    store.entry(FIRST, "3", Some("e3"), &[("c1", "echo needle")]);
-    damage(&store, "sqlite_autoindex_transcript_events_1");
+    let store = openclaw_call(SCHEMA, 3);
+    damage(&store.source, "sqlite_autoindex_transcript_events_1");
     let source = std::slice::from_ref(&store.source);
     let options = DetailedEvaluationOptions::default();
     for scans in [
@@ -816,7 +716,8 @@ fn an_opencode_session_the_reader_does_not_find_is_not_linked() {
         let found = scan(&store.source);
         let reported = terminal_session_id(session);
         assert_eq!(!unlinked(&found, &reported), linked, "{session} {listed}");
-        assert_eq!(store.calls(&reported).len(), usize::from(linked));
+        let calls = calls_in(&store.source, &reported);
+        assert_eq!(calls.len(), usize::from(linked));
     }
 }
 
@@ -852,11 +753,10 @@ fn an_opencode_stage_is_not_linked_to_the_request_of_another_row() {
         let store = opencode();
         let call = json!({"agent":"build","model":{"id":"m","providerID":"p"},
             "content":[running("c1", "echo needle")],"time":{"created":T0}});
-        let shell = json!({"shellID":"c1","command":"echo needle","status":"exited","exit":0,
-            "output":{"output":RESULT_MARKER},"time":{"created":T0,"completed":T0 + 1}});
-        for ((session, id, seq), kind, data) in
-            [(call_row, "assistant", call), (shell_row, "shell", shell)]
-        {
+        for ((session, id, seq), kind, data) in [
+            (call_row, "assistant", call),
+            (shell_row, "shell", shell("c1")),
+        ] {
             let sql = "insert into session_message values (?1, ?2, ?3, ?4, 0, ?5, ?6)";
             let row = rusqlite::params![id, session, kind, seq, T0, data.to_string()];
             store.connection.execute(sql, row).unwrap();
@@ -879,22 +779,22 @@ fn an_opencode_stage_is_not_linked_to_the_request_of_another_row() {
 /// normalized. A stored id that is not has no records under it.
 #[test]
 fn a_session_stored_under_another_form_of_its_id_is_not_linked() {
+    let links = |source: &Source| {
+        let found = scan(source).action_findings.into_iter();
+        found
+            .map(|action| action.session_record_link().is_some())
+            .collect::<Vec<_>>()
+    };
     let store = opencode();
     for (session, linked) in [("ses_\u{e9}", true), ("ses_e\u{301}", false)] {
         store.assistant(session, 7, T0, &[running("c1", "echo needle")]);
-        let found = scan(&store.source);
-        assert_eq!(found.action_findings.len(), 1);
-        let action = &found.action_findings[0];
-        assert_eq!(action.session_record_link().is_some(), linked, "OpenCode");
+        assert_eq!(links(&store.source), [linked], "OpenCode");
         let delete = "delete from session_message";
         store.connection.execute(delete, []).unwrap();
 
-        let store = openclaw("");
-        store.header(session);
-        store.entry(session, "3", Some("e3"), &[("c1", "echo needle")]);
-        let found = scan(&store.source);
-        assert_eq!(found.action_findings.len(), 1);
-        let action = &found.action_findings[0];
-        assert_eq!(action.session_record_link().is_some(), linked, "OpenClaw");
+        let store = openclaw::Store::new(UNKEYED);
+        store.event(session, 0, &openclaw::header(session));
+        store.event(session, 3, &request(Some("e3"), &[("c1", "echo needle")]));
+        assert_eq!(links(&store.source), [linked], "OpenClaw");
     }
 }

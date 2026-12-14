@@ -4,18 +4,12 @@ use super::*;
 
 const VALUE: &str = "FAKEhunter2value";
 
-/// `template` with a value for `{V}` and the marker for `{S}`.
 pub(super) fn filled(template: &str) -> String {
-    template
-        .replace("{V}", VALUE)
-        .replace("{S}", "[redacted-secret]")
+    fill(template, VALUE)
 }
 
 pub(super) fn assert_reads(template: &str, expected: &str) {
-    let text = filled(template);
-    let redacted = redact_sensitive_text(&text);
-    assert_eq!(redacted, filled(expected), "{text}");
-    assert_eq!(redact_sensitive_text(&redacted), redacted, "{text}");
+    assert_redacts(&filled(template), &filled(expected));
 }
 
 #[test]
