@@ -421,7 +421,11 @@ Codex adapter notes:
   direct result with `exit_code` as `tool.exit_code`.
 - Completed `FileChange` maps to one reported Tool result with bounded structured
   patch evidence and a parsed, field-labeled searchable result, not a file-state
-  or execution claim.
+  or execution claim. The result keeps Codex's changes keyed by path; when a
+  path is too long for an object key, the changes are listed instead, each
+  naming its `path`, so a long Windows path keeps its patch. A path or patch
+  over the 4096-byte string bound is still replaced and reported, and the
+  searchable result is left out where it would exceed that bound.
 - Completed `McpToolCall` maps to one reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the

@@ -867,18 +867,36 @@ fn search_results_searchable_result(results: &JsonValue) -> Option<String> {
 
 /// Only the closed native patch fields become text. Deletion content and both
 /// sides of a diff remain reported patch evidence, never newly written content.
+/// Changes keyed by path and changes listed with their path read the same.
 fn file_change_searchable_result(result: &JsonValue) -> Option<String> {
     let JsonValue::Object(result) = result else {
         unreachable!("validated file change")
     };
-    let JsonValue::Object(changes) = &result["changes"] else {
-        unreachable!("validated changes")
+    fn object(value: &JsonValue) -> &std::collections::BTreeMap<String, JsonValue> {
+        let JsonValue::Object(members) = value else {
+            unreachable!("validated change")
+        };
+        members
+    }
+    let changes: Vec<_> = match &result["changes"] {
+        JsonValue::Object(changes) => changes
+            .iter()
+            .map(|(path, change)| (path.as_str(), object(change)))
+            .collect(),
+        JsonValue::Array(changes) => changes
+            .iter()
+            .map(|change| {
+                let change = object(change);
+                let JsonValue::String(path) = &change["path"] else {
+                    unreachable!("validated path")
+                };
+                (path.as_str(), change)
+            })
+            .collect(),
+        _ => unreachable!("validated changes"),
     };
     let mut text = String::new();
     for (path, change) in changes {
-        let JsonValue::Object(change) = change else {
-            unreachable!("validated change")
-        };
         let JsonValue::String(kind) = &change["type"] else {
             unreachable!("validated kind")
         };

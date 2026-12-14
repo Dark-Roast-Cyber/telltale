@@ -89,12 +89,9 @@ fn completed_file_change_preserves_native_patch_status_identity_and_accounting()
                 Some(&JsonValue::try_from_source_value(&expected).unwrap())
             );
             let text = tool.searchable_result().expect("selector text");
-            assert!(text.contains("add.content added-only"));
-            assert!(text.contains("delete.content removed-only"));
-            assert!(text.contains("update.unified_diff @@ -old-only +new-only"));
-            assert!(text.contains("update.move_path /synthetic/moved.txt"));
-            assert!(
-                text.find("/synthetic/a.txt").unwrap() < text.find("/synthetic/z.txt").unwrap()
+            assert_eq!(
+                text,
+                "path /synthetic/a.txt add.content added-only path /synthetic/m.txt update.unified_diff @@ -old-only +new-only  update.move_path /synthetic/moved.txt path /synthetic/z.txt delete.content removed-only stdout  "
             );
             assert_eq!(
                 o.fact_metadata()["tool.result"].provenance(),
@@ -279,10 +276,11 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
                 CanonicalFieldCategory::ToolResult,
                 BoundDimension::StringBytes,
             ),
+            // A path is a string value once it is too long for a key.
             (
-                file_change(json!({"x".repeat(65):{"type":"add","content":"ok"}})),
+                file_change(json!({"x".repeat(4097):{"type":"add","content":"ok"}})),
                 CanonicalFieldCategory::ToolResult,
-                BoundDimension::KeyBytes,
+                BoundDimension::StringBytes,
             ),
             (
                 file_change(Value::Object(
@@ -340,7 +338,7 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
                 )]
             );
             let result = format!("{:?}", tool.result());
-            assert!(!result.contains(&"x".repeat(3500)) && !result.contains(&"x".repeat(65)));
+            assert!(!result.contains(&"x".repeat(3500)));
             assert!(!format!("{:?}", tool.bounded_values()).contains("/synthetic"));
             assert_eq!(
                 bounded_units(&batch),
@@ -422,8 +420,115 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
                 )
             );
         }
+        // A path too long for an object key, as written or once normalized,
+        // lists the changes in map order, each naming its path, and they read
+        // as keyed changes do.
+        for long in [
+            format!("/synthetic/{}", "l".repeat(55)),
+            format!("/{}", "\u{958}".repeat(21)),
+        ] {
+            let batch = acquire(
+                source,
+                &[
+                    meta(),
+                    file_change(json!({
+                        "/synthetic/a":{"type":"add","content":"added-only"},
+                        long.clone():{"type":"update","unified_diff":"@@\n+new-only\n","move_path":null}
+                    })),
+                ],
+            )
+            .unwrap();
+            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+            let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                panic!("tool")
+            };
+            assert_eq!(
+                tool.result(),
+                Some(
+                    &JsonValue::try_from_source_value(&json!({"changes":[
+                        {"path":"/synthetic/a","type":"add","content":"added-only"},
+                        {"path":long,"type":"update","unified_diff":"@@\n+new-only\n","move_path":null}
+                    ],"status":"completed"}))
+                    .unwrap()
+                )
+            );
+            let JsonValue::String(long) = JsonValue::string(&long) else {
+                unreachable!()
+            };
+            assert_eq!(
+                tool.searchable_result(),
+                Some(
+                    format!(
+                        "path /synthetic/a add.content added-only path {long} update.unified_diff @@ +new-only  "
+                    )
+                    .as_str()
+                )
+            );
+        }
+        // A map holds 32 changes and a list 64: 40 changes under short paths
+        // are replaced, and the same 40 beside one long path are kept.
+        let long = format!("/synthetic/{}", "l".repeat(55));
+        let many = |long: Option<&String>| {
+            Value::Object(
+                (0..40)
+                    .map(|i| format!("/synthetic/{i}"))
+                    .chain(long.cloned())
+                    .map(|path| (path, json!({"type":"delete","content":""})))
+                    .collect(),
+            )
+        };
+        let keyed = acquire(source, &[meta(), file_change(many(None))]).unwrap();
+        assert_eq!(
+            bounded_units(&keyed),
+            [(
+                "patch-a",
+                1,
+                BoundedTarget::Result,
+                BoundDimension::ObjectMembers
+            )]
+        );
+        let listed = acquire(source, &[meta(), file_change(many(Some(&long)))]).unwrap();
+        assert!(listed.quarantined.is_empty() && listed.bounded.is_empty());
+        let ObservationBody::Tool(tool) = listed.observations[0].body() else {
+            panic!("tool")
+        };
+        let Some(JsonValue::Object(result)) = tool.result() else {
+            panic!("result")
+        };
+        let JsonValue::Array(changes) = &result["changes"] else {
+            panic!("listed changes")
+        };
+        assert_eq!(changes.len(), 41);
         // Distinct native paths that collide under canonical NFC must reject,
         // never silently discard one change during map conversion.
         assert!(acquire(source, &[meta(), file_change(json!({"/synthetic/\u{e9}":{"type":"add","content":"one"},"/synthetic/e\u{301}":{"type":"delete","content":"two"}}))]).is_err());
+        // Listed, the colliding paths are both kept, in map order.
+        let listed = acquire(
+            source,
+            &[
+                meta(),
+                file_change(json!({
+                    "/synthetic/\u{e9}":{"type":"add","content":"one"},
+                    "/synthetic/e\u{301}":{"type":"delete","content":"two"},
+                    long.clone():{"type":"add","content":"three"}
+                })),
+            ],
+        )
+        .unwrap();
+        assert!(listed.quarantined.is_empty() && listed.bounded.is_empty());
+        let ObservationBody::Tool(tool) = listed.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(
+            tool.result(),
+            Some(
+                &JsonValue::try_from_source_value(&json!({"changes":[
+                    {"path":"/synthetic/\u{e9}","type":"delete","content":"two"},
+                    {"path":long,"type":"add","content":"three"},
+                    {"path":"/synthetic/\u{e9}","type":"add","content":"one"}
+                ],"status":"completed"}))
+                .unwrap()
+            )
+        );
     });
 }
