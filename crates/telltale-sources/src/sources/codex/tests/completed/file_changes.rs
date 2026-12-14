@@ -284,7 +284,7 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
             ),
             (
                 file_change(Value::Object(
-                    (0..33)
+                    (0..65)
                         .map(|i| {
                             (
                                 format!("/synthetic/{i}"),
@@ -294,7 +294,7 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
                         .collect(),
                 )),
                 CanonicalFieldCategory::ToolResult,
-                BoundDimension::ObjectMembers,
+                BoundDimension::ArrayItems,
             ),
             (
                 file_change(Value::Object(
@@ -465,44 +465,88 @@ fn completed_file_change_bounds_are_per_unit_content_free_and_not_truncated() {
                 )
             );
         }
-        // A map holds 32 changes and a list 64: 40 changes under short paths
-        // are replaced, and the same 40 beside one long path are kept.
-        let long = format!("/synthetic/{}", "l".repeat(55));
-        let many = |long: Option<&String>| {
-            Value::Object(
-                (0..40)
-                    .map(|i| format!("/synthetic/{i}"))
-                    .chain(long.cloned())
-                    .map(|path| (path, json!({"type":"delete","content":""})))
+        // A map holds 32 changes; 33 to 64 changes under short paths are
+        // listed in map order and kept (65, more than a list holds, is
+        // replaced above).
+        for n in [33, 64] {
+            let mut changes: Vec<_> = (0..n)
+                .map(|i| (format!("/synthetic/{i}"), format!("removed-{i}")))
+                .collect();
+            let native = Value::Object(
+                changes
+                    .iter()
+                    .map(|(path, content)| {
+                        (path.clone(), json!({"type":"delete","content":content}))
+                    })
                     .collect(),
-            )
-        };
-        let keyed = acquire(source, &[meta(), file_change(many(None))]).unwrap();
-        assert_eq!(
-            bounded_units(&keyed),
-            [(
-                "patch-a",
-                1,
-                BoundedTarget::Result,
-                BoundDimension::ObjectMembers
-            )]
-        );
-        let listed = acquire(source, &[meta(), file_change(many(Some(&long)))]).unwrap();
-        assert!(listed.quarantined.is_empty() && listed.bounded.is_empty());
-        let ObservationBody::Tool(tool) = listed.observations[0].body() else {
+            );
+            let batch = acquire(source, &[meta(), file_change(native)]).unwrap();
+            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+            let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                panic!("tool")
+            };
+            changes.sort();
+            assert_eq!(
+                changes[..3]
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect::<Vec<_>>(),
+                ["/synthetic/0", "/synthetic/1", "/synthetic/10"]
+            );
+            let listed: Vec<_> = changes
+                .iter()
+                .map(|(path, content)| json!({"path":path,"type":"delete","content":content}))
+                .collect();
+            assert_eq!(
+                tool.result(),
+                Some(
+                    &JsonValue::try_from_source_value(
+                        &json!({"changes":listed,"status":"completed"})
+                    )
+                    .unwrap()
+                )
+            );
+            let text: String = changes
+                .iter()
+                .map(|(path, content)| format!("path {path} delete.content {content} "))
+                .collect();
+            assert_eq!(tool.searchable_result(), Some(text.as_str()));
+        }
+        // Paths equal once normalized cannot both be keys, so their changes
+        // are listed and both kept, in map order, instead of failing the source.
+        let batch = acquire(
+            source,
+            &[
+                meta(),
+                file_change(json!({
+                    "/synthetic/\u{e9}":{"type":"add","content":"one"},
+                    "/synthetic/e\u{301}":{"type":"delete","content":"two"}
+                })),
+            ],
+        )
+        .unwrap();
+        assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+        let ObservationBody::Tool(tool) = batch.observations[0].body() else {
             panic!("tool")
         };
-        let Some(JsonValue::Object(result)) = tool.result() else {
-            panic!("result")
-        };
-        let JsonValue::Array(changes) = &result["changes"] else {
-            panic!("listed changes")
-        };
-        assert_eq!(changes.len(), 41);
-        // Distinct native paths that collide under canonical NFC must reject,
-        // never silently discard one change during map conversion.
-        assert!(acquire(source, &[meta(), file_change(json!({"/synthetic/\u{e9}":{"type":"add","content":"one"},"/synthetic/e\u{301}":{"type":"delete","content":"two"}}))]).is_err());
-        // Listed, the colliding paths are both kept, in map order.
+        assert_eq!(
+            tool.result(),
+            Some(
+                &JsonValue::try_from_source_value(&json!({"changes":[
+                    {"path":"/synthetic/\u{e9}","type":"delete","content":"two"},
+                    {"path":"/synthetic/\u{e9}","type":"add","content":"one"}
+                ],"status":"completed"}))
+                .unwrap()
+            )
+        );
+        assert_eq!(
+            tool.searchable_result(),
+            Some(
+                "path /synthetic/\u{e9} delete.content two path /synthetic/\u{e9} add.content one "
+            )
+        );
+        // Beside a long path, the colliding paths are also both kept.
+        let long = format!("/synthetic/{}", "l".repeat(55));
         let listed = acquire(
             source,
             &[
