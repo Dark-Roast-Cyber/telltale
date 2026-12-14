@@ -74,7 +74,7 @@
 - Codex: a completed `FileChange` lost changes that the path-keyed map of its
   result could not hold. A path longer than 64 bytes, as absolute Windows paths
   often are, lost its change with a `result` / `key_bytes` report, and more than
-  32 changes under short paths replaced the result (`result` /
+  32 changes under short paths replaced its changes (`result` /
   `object_members`), so the patch was not searchable and a rule reading
   `tool.result` missed it. Two paths equal once Unicode normalized failed the
   whole Codex source, so a crafted record could hide its session from
@@ -83,7 +83,8 @@
   (`array_items`). A path or patch over the 4096-byte string bound is still
   replaced and reported. Records the path-keyed map holds (32 changes or fewer,
   each path a distinct key that fits) keep their result, searchable text,
-  `record_key` and Event 3.0 output unchanged (#457).
+  `record_key` and Event 3.0 output unchanged; records now listed get new record
+  keys and Event 3.0 output (#457).
 
 ## 0.8.5 — published stable (2026-12-13)
 
