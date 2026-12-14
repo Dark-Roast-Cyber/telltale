@@ -99,6 +99,45 @@ fn vendor_tokens_are_masked_in_every_context_and_position() {
     }
 }
 
+/// Text in a script without spaces can run straight into a token. A letter of
+/// another script next to it is no boundary in Unicode's sense, yet it ends
+/// the token all the same.
+#[test]
+fn a_letter_of_another_script_beside_a_token_does_not_keep_it_readable() {
+    let mut tokens = vendor_tokens();
+    // Without digits the encoded-blob rule keeps a body; with them it masks it.
+    for body in [
+        "SyntheticFixtureTokenBodyValue",
+        "Synthetic0Fixture0Token0Body00",
+    ] {
+        for prefix in [
+            "gho_", "ghs_", "glpat-", "xoxc-1-", "hf_", "npm_", "Bearer ",
+        ] {
+            tokens.push(format!("{prefix}{body}"));
+        }
+    }
+    for token in tokens {
+        for (before, after) in [
+            ("令牌", ""),
+            ("é", ""),
+            ("", "令"),
+            ("", "é"),
+            ("令牌", "令"),
+        ] {
+            let input = format!("{before}{token}{after}");
+            for context in EVERY_CONTEXT {
+                let once = PrivacySanitizer::sanitize(context, &input);
+                assert_eq!(
+                    once,
+                    format!("{before}[redacted-secret]{after}"),
+                    "{context:?}: {input:?}"
+                );
+                assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
+            }
+        }
+    }
+}
+
 #[test]
 fn names_that_only_start_like_a_vendor_token_are_kept() {
     for kept in [
@@ -111,6 +150,9 @@ fn names_that_only_start_like_a_vendor_token_are_kept() {
         "glpat-short",
         "glft-notes",
         "global-configuration-settings",
+        "令牌hf_hub_download",
+        "使用npm_config_registry配置",
+        "café_glpat-short",
         "xoxo-hugs-and-kisses-forever",
         "toolu_01A2b3C4d5E6f7G8h9J0k1L2",
         "call_a1B2c3D4e5F6g7H8i9J0k1L2",

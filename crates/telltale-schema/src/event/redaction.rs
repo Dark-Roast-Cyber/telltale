@@ -195,9 +195,14 @@ const VENDOR_TOKEN: &str = concat!(
 );
 const BEARER_VALUE: &str = r"(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]{8,}(?:=+|\b)";
 
-/// `token`, in any case, at a word boundary.
+/// `token`, in any case, at a word boundary. A boundary in the ASCII sense
+/// counts too, so a letter of another script directly before or after a token
+/// (`令牌hf_…`) does not keep it whole. Either sense is accepted, never only
+/// the ASCII one, so a match never ends earlier than it did.
 fn credential_regex(token: &str) -> Regex {
-    Regex::new(&format!(r"(?i)\b{token}")).expect("credential regex")
+    let boundary = r"(?:\b|(?-u:\b))";
+    let token = token.replace(r"\b", boundary);
+    Regex::new(&format!(r"(?i){boundary}{token}")).expect("credential regex")
 }
 
 /// A run the encoded-blob rule reads.
