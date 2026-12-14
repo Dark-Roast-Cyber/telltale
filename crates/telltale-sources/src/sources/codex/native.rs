@@ -1000,7 +1000,10 @@ fn completed_web_search(
 /// The result keeps Codex's map of changes by path. A canonical object key is
 /// shorter than many absolute paths, and an over-long key would be dropped
 /// with its change, so when any path is too long for a key the changes are
-/// listed instead, in the same order, each entry naming its `path`.
+/// listed instead, in the same order, each entry naming its `path`. The forms
+/// hold different counts: a map at most `LOCAL_MAX_OBJECT_MEMBERS` (32)
+/// changes and a list `LOCAL_MAX_ARRAY_ITEMS` (64), so 40 changes under short
+/// paths are replaced, and the same 40 beside one long path are kept.
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item

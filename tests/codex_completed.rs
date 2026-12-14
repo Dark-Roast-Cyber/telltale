@@ -344,7 +344,7 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
 /// is replaced and reported.
 #[test]
 fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
-    use telltale_schema::observation::{BoundDimension, BoundedTarget};
+    use telltale_schema::observation::{BoundDimension, BoundedTarget, LOCAL_MAX_STRING_BYTES};
     const MARKER: &str = "patch-visibility-needle";
     let pipeline = Pipeline::builder()
         .without_bundled_defaults()
@@ -379,9 +379,9 @@ fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
         .unwrap();
     };
     // The searchable view of one added file is `path <path> add.content
-    // <content> `, and it holds at most 4096 bytes.
-    let longest = 4096 - "path  add.content  ".len() - MARKER.len();
-    let oversized = format!("{MARKER} {}", "x".repeat(4096));
+    // <content> `, and it is bounded as a string is.
+    let longest = LOCAL_MAX_STRING_BYTES - "path  add.content  ".len() - MARKER.len();
+    let oversized = format!("{MARKER} {}", "x".repeat(LOCAL_MAX_STRING_BYTES));
     let result = Some((BoundedTarget::Result, BoundDimension::StringBytes));
     let searchable = Some((BoundedTarget::SearchableResult, BoundDimension::StringBytes));
     let mut mismatches = Vec::new();
@@ -393,9 +393,9 @@ fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
         (longest, MARKER, true, None),
         // The change is kept; its searchable view is over its own bound.
         (longest + 1, MARKER, false, searchable),
-        (4096, MARKER, false, searchable),
+        (LOCAL_MAX_STRING_BYTES, MARKER, false, searchable),
         // A path or a patch over the bound of a string is replaced.
-        (4097, MARKER, false, result),
+        (LOCAL_MAX_STRING_BYTES + 1, MARKER, false, result),
         (27, oversized.as_str(), false, result),
         (82, oversized.as_str(), false, result),
     ] {
