@@ -182,9 +182,75 @@ fn a_token_beside_a_letter_of_another_script_leaves_other_matches_whole() {
             "令glpat-[encoded-blob]",
         ),
         ("令xoxd-ABCDEFGHIJKLMNOPQRST/UVW12", "令xoxd-[encoded-blob]"),
+        // The credential after the scheme is covered before the token, whose
+        // marker would take the name it is read behind.
+        (
+            "éBearer abcdefg.Bearer:Bearer Synth3ticValue01",
+            "é[redacted-secret]:[redacted-secret] [redacted-secret]",
+        ),
     ] {
         assert_every_context(input, evidence, evidence);
     }
+    // A marker before a path has the passes read it again, as one.
+    assert_every_context(
+        "令牌ghp_Synthetic0Fixture0Token0B/ghs_SyntheticFixtureTokenBodyV令",
+        "令牌[redacted-secret][sensitive-path]",
+        "令牌[redacted-secret]<path>",
+    );
+}
+
+/// Session text, excerpts and record text mask such a token as evidence does.
+#[test]
+fn every_path_masks_a_token_beside_a_letter_of_another_script() {
+    use super::super::{redact_multiline_bounded, redact_multiline_full};
+    let input = "说明：令牌hf_SyntheticFixtureTokenBodyValue。\n第二行 export TOKEN=x\n令牌glpat-SyntheticFixtureTokenBody 结束";
+    let joined = "说明：令牌[redacted-secret]。 第二行 export TOKEN=[redacted-secret] 令牌[redacted-secret] 结束";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    assert_eq!(
+        PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap(),
+        joined
+    );
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, joined);
+    assert_eq!(
+        redact_multiline_full(input),
+        (
+            "说明：令牌[redacted-secret]。\n第二行 export TOKEN=[redacted-secret]\n令牌[redacted-secret] 结束"
+                .to_owned(),
+            false
+        )
+    );
+    assert_eq!(
+        redact_multiline_bounded(input, 64),
+        ("说明：令牌[redacted-secret]。 [truncated]".to_owned(), true)
+    );
+}
+
+/// Joined, the open quote takes the next line, so readers refuse the text and a
+/// record withholds it. Masking the token there must not make it one they accept.
+#[test]
+fn record_text_withheld_before_stays_withheld_with_a_token_beside_another_script() {
+    let input = "note éBasic configuration; password: \"x\nnext";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, "");
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, "");
+    assert_eq!(
+        PrivacySanitizer::sanitize(SanitizationContext::Evidence, input),
+        "note éBasic configuration; password: \"[redacted-secret] next"
+    );
+}
+
+/// The record text is corrected to the reading that masks the quoted value's
+/// rest. Redaction masks the token in that correction, so it is no correction,
+/// and the record withholds the text: it shows less than it did.
+#[test]
+fn a_record_text_correction_holding_a_token_beside_another_script_is_withheld() {
+    let input = "éBasic configuration\nexport TOKEN='FAKEsix\nFAKEseven'";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, "");
 }
 
 /// A key in quotes that a marker now stands in reads as a secret's name, so the

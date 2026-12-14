@@ -346,6 +346,46 @@ fn a_credential_gets_as_many_readings_after_its_marker_as_a_value() {
     }
 }
 
+/// A token beside a letter of another script gets readings of its own after a
+/// credential's, so it takes none of theirs. Where the credential's do not settle,
+/// the text stays as they left it, the token too.
+#[test]
+fn a_token_beside_another_script_takes_no_reading_from_a_credential() {
+    // Once a marker is in, each reading adds a `+` until there are `n`.
+    let read = |n: usize| {
+        move |text: &str, _| {
+            let more = text.matches(SECRET).count() > 1 && text.matches('+').count() < n;
+            (format!("{text}{}", if more { "+" } else { "" }), false)
+        }
+    };
+    for (source, text, settled) in [
+        (
+            "éBasic configuration; X-Token: Bearer FAKEone",
+            "éBasic configuration; X-Token: [redacted-secret] FAKEone",
+            "é[redacted-secret]; X-Token: [redacted-secret] [redacted-secret]++++++",
+        ),
+        (
+            "X-Token: Bearer FAKEone 令牌hf_SyntheticFixtureTokenBodyValue",
+            "X-Token: [redacted-secret] FAKEone 令牌hf_SyntheticFixtureTokenBodyValue",
+            "X-Token: [redacted-secret] [redacted-secret] 令牌[redacted-secret]++++++",
+        ),
+    ] {
+        let source = Source::new(source);
+        for (n, expected) in [(6, settled), (7, text)] {
+            for again in [false, true] {
+                let excerpt = EvidenceExcerpt::whole(text.to_owned());
+                let end = if again {
+                    End::ReadAgain(excerpt)
+                } else {
+                    End::Final(excerpt)
+                };
+                let covered = cover(end, Vec::new(), None, &source, read(n), |_| ());
+                assert_eq!(covered.text, expected, "{n} {again}");
+            }
+        }
+    }
+}
+
 /// Found by fuzzing: the values in this text take eight readings to settle, each
 /// covered value letting the next reading find another, and a credential after a
 /// scheme stands among them. They stay covered.

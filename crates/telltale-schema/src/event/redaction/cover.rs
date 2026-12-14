@@ -41,11 +41,19 @@
 //! they left it. So no path shows anything, and no reader refuses anything, that
 //! it did not without this step.
 //!
+//! A token beside a letter of another script (`令牌hf_…`), where the passes see no
+//! word boundary, comes after all that, in readings of its own (`beside_script`):
+//! only into a text that the rest settled, or had nothing to cover in, and that
+//! its reading leaves as it is. Where they do not settle, the text stays as the
+//! rest left it. So a text the rest leaves as the passes did, or that a reader
+//! refuses, stays exactly so. A correction of record text that holds such a token
+//! is one redaction does not leave as it is, so the record withholds it.
+//!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times (at most 40 readings), and only where
+//! charged for, each a fixed number of times (at most 48 readings), and only where
 //! there is something to cover. Sharing the budget, it could fail an evaluation
 //! that passes without it.
 
@@ -56,14 +64,16 @@ use super::declared_values::{
 };
 use super::shown_words::ShownWords;
 use super::{
-    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
+    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
+    credentials_beside_script, ends_with_guard_word,
 };
 
 /// The readings of a text before it is left as it was. [`cover`] reads a text for
 /// the values, then for the credentials after a scheme, and for those again from
 /// where the words settled where they do not. Where nothing settles with the ranges
-/// told, it starts again without them. So it reads a text at most five times this
-/// often.
+/// told, it starts again without them. The tokens beside a letter of another script
+/// get as many, with the reading that checks a text first. So it reads a text at
+/// most six times this often.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -93,7 +103,7 @@ pub(super) fn cover(
     let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
     let uncovered = |text: &str| uncovered_values(text, source, true);
     if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
-        return end;
+        return beside_script(end, &read, &fit);
     }
     // `clear` gets the text where no value is left before a word is masked.
     let settle = |mut found: EvidenceExcerpt,
@@ -149,7 +159,45 @@ pub(super) fn cover(
     // A reader of `end` has only its text to go by, so that has to fail too.
     let told = !spans.is_empty();
     let alone = || told.then(|| attempt(Vec::new())).flatten();
-    attempt(spans).or_else(alone).unwrap_or(end)
+    match attempt(spans).or_else(alone) {
+        Some(found) => beside_script(found, &read, &fit),
+        None => end,
+    }
+}
+
+/// `found` with a marker over each token beside a letter of another script, read
+/// until it settles, or else as it is. Only a text that its reading leaves as it
+/// is gets these readings.
+fn beside_script(
+    found: EvidenceExcerpt,
+    read: impl Fn(&str, bool) -> (String, bool),
+    fit: impl Fn(&mut EvidenceExcerpt),
+) -> EvidenceExcerpt {
+    if credentials_beside_script(&found.text).is_empty()
+        || read(&found.text, found.elided_after).0 != found.text
+    {
+        return found;
+    }
+    let mut next = found.clone();
+    let mut again = false;
+    for _ in 0..MAX_ROUNDS {
+        if again {
+            let (text, cut) = read(&next.text, next.elided_after);
+            if text != next.text {
+                next.change(text);
+                next.elided_after |= cut;
+                continue;
+            }
+        }
+        again = true;
+        let spans = merged(credentials_beside_script(&next.text));
+        if spans.is_empty() {
+            return next;
+        }
+        next.mask(spans, REDACTED_SECRET);
+        fit(&mut next);
+    }
+    found
 }
 
 impl EvidenceExcerpt {

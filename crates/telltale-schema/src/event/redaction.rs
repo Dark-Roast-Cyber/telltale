@@ -214,9 +214,10 @@ static CREDENTIAL_BESIDE_SCRIPT_RES: LazyLock<[Regex; 5]> = LazyLock::new(|| {
     [GH_TOKEN, SK_KEY, XOX_TOKEN, VENDOR_TOKEN, BEARER_VALUE].map(credential_beside_script_regex)
 });
 
-/// The credentials of [`credential_regex`] in `text` beside a letter of another
-/// script, which the passes leave. None holds `[`, `]`, `<` or `>`, so none
-/// starts or ends inside a marker.
+/// The credentials of [`credential_regex`] in `text` at a boundary in either
+/// sense: beside a letter of another script, and wherever the passes would
+/// find one too. None holds `[`, `]`, `<` or `>`, so none starts or ends inside
+/// a marker.
 fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
     CREDENTIAL_BESIDE_SCRIPT_RES
         .iter()
