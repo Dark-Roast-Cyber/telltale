@@ -70,6 +70,132 @@ fn credential_native_profile_characterizes_token_families_and_rule_v1_difference
     }
 }
 
+/// One credential family the privacy sanitizer masks: its prefix, a synthetic
+/// body, and names that only start the same way.
+struct Family {
+    prefix: &'static str,
+    body: String,
+    twins: &'static [&'static str],
+}
+
+/// Every credential family the privacy sanitizer masks (docs/privacy-model.md,
+/// rule 4), assembled at run time so no token-shaped literal sits in the
+/// source. A family the sanitizer learns belongs here too.
+fn sanitizer_credential_families() -> Vec<Family> {
+    let plain = "Synthetic0Fixture0Token0Body0Value00";
+    let family = |prefix, body: &str, twins| Family {
+        prefix,
+        body: body.to_owned(),
+        twins,
+    };
+    let mut families = Vec::new();
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+        families.push(family(prefix, &plain[..20], &[]));
+    }
+    families.push(family(
+        "github_pat_",
+        &format!("{}_{}", &plain[..22], plain.repeat(2)),
+        &[
+            "github_pat_rotation_policy_document",
+            "github_pat_fine_grained_scopes",
+        ],
+    ));
+    for prefix in [
+        "glpat-", "gloas-", "gldt-", "glrt-", "glrtr-", "glcbt-", "glptt-", "glft-", "glimt-",
+        "glagent-", "glwt-", "glsoat-", "glffct-",
+    ] {
+        let twins: &[&str] = if prefix == "glpat-" {
+            &["glpat-short", "glft-notes", "global-configuration-settings"]
+        } else {
+            &[]
+        };
+        families.push(family(prefix, "Synthetic_fixture-token0", twins));
+    }
+    families.push(family("sk-", &plain[..20], &["sk-too-short"]));
+    families.push(family("AKIA", &plain[..16].to_ascii_uppercase(), &[]));
+    for prefix in [
+        "xoxa-", "xoxb-", "xoxc-", "xoxd-", "xoxe-", "xoxp-", "xoxr-", "xoxs-",
+    ] {
+        let twins: &[&str] = if prefix == "xoxa-" {
+            &["xoxo-hugs-and-kisses-forever"]
+        } else {
+            &[]
+        };
+        families.push(family(prefix, &format!("1-{}", &plain[..24]), twins));
+    }
+    families.push(family(
+        "hf_",
+        &plain[..34],
+        &["hf_hub_download", "hf_transfer"],
+    ));
+    families.push(family(
+        "npm_",
+        plain,
+        &[
+            "npm_config_registry",
+            "npm_package_version",
+            "npm_lifecycle_event",
+        ],
+    ));
+    families.push(family(
+        "eyJ",
+        &format!("{}.{}.{}", &plain[..10], &plain[10..20], &plain[20..30]),
+        &[],
+    ));
+    families.push(family("Bearer ", &plain[..20], &[]));
+    families
+}
+
+/// The rule and its native refinement recognize every family the sanitizer
+/// masks, with the rule's prefix case, left boundary and example exclusions,
+/// and none of the names that only start like one.
+#[test]
+fn every_sanitizer_credential_family_is_a_rule_and_native_match() {
+    use telltale_schema::event::{PrivacySanitizer, SanitizationContext};
+
+    let plan = crate::v2::bundled_plan();
+    for Family {
+        prefix,
+        body,
+        twins,
+    } in sanitizer_credential_families()
+    {
+        let token = format!("{prefix}{body}");
+        let masked = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &token);
+        assert!(
+            !masked.contains(&body[body.len() - 16..]),
+            "the sanitizer no longer masks {prefix}: {masked}"
+        );
+        for (left, matched) in [
+            ("", true),
+            (" ", true),
+            ("=", true),
+            ("_", false),
+            ("a", false),
+        ] {
+            let text = format!("{left}{token}");
+            assert_credential_projections(plan, credential_result(&text), matched, matched, &text);
+        }
+        for twin in twins {
+            assert_eq!(
+                PrivacySanitizer::sanitize(SanitizationContext::Evidence, twin),
+                *twin,
+                "the sanitizer masks {twin}"
+            );
+            assert_credential_projections(plan, credential_result(twin), false, false, twin);
+        }
+        // Prefix case and example exclusions, for the lowercase vendor
+        // prefixes: the characterization above covers AWS keys, JWTs and Bearer.
+        if prefix.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            continue;
+        }
+        let text = format!("{}{body}", prefix.to_ascii_uppercase());
+        assert_credential_projections(plan, credential_result(&text), false, false, &text);
+        let text = format!("{prefix}fabricatedexample{body}");
+        assert_credential_projections(plan, credential_result(&text), true, false, &text);
+    }
+}
+
 #[test]
 fn credential_boundaries_and_example_exemptions_apply_to_the_same_candidate() {
     let plan = crate::v2::bundled_plan();
