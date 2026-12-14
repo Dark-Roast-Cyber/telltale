@@ -1,12 +1,13 @@
 //! A message Codex stores as many `input_text` parts, one per user input item,
 //! is the same text as one part: it keeps its text while that text fits the
-//! message budgets, and is still quarantined when it does not.
+//! message budgets, and is still quarantined when it does not. A legacy raw
+//! assistant message pairs with its per-part events the same way.
 
 use super::*;
 use crate::acquisition::QuarantinedUnit;
 use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalFieldCategory, ContentPartKind, LOCAL_MAX_ARRAY_ITEMS,
-    MessageObservation, SEMANTIC_MAX_TOTAL_BYTES,
+    MessageObservation, MessageRole, SEMANTIC_MAX_TOTAL_BYTES,
 };
 
 fn user_parts(parts: Vec<Value>) -> Value {
@@ -145,5 +146,89 @@ fn parts_that_are_not_all_text_keep_the_part_limit() {
         parts.push(json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}));
         let unit = project(source, parts).unwrap_err();
         assert_eq!(bound(&unit), ("unknown_content_block", None));
+    });
+}
+
+/// The text of each projected assistant message, in order.
+fn assistant_texts(batch: &AcquisitionBatch) -> Vec<JsonValue> {
+    batch
+        .observations
+        .iter()
+        .map(|observation| {
+            let ObservationBody::Message(message) = observation.body() else {
+                panic!("message")
+            };
+            assert_eq!(message.role(), Some(MessageRole::Assistant));
+            let [part] = message.content_parts() else {
+                panic!("one part")
+            };
+            part.value().clone()
+        })
+        .collect()
+}
+
+#[test]
+fn a_legacy_raw_message_over_the_part_limit_still_stands_for_its_events() {
+    let count = LOCAL_MAX_ARRAY_ITEMS + 1;
+    let parts = |bytes: usize| {
+        (0..count)
+            .map(|index| {
+                let text = format!("synthetic part {index:03} ");
+                let padding = "x".repeat(bytes.saturating_sub(text.len()));
+                text + &padding
+            })
+            .collect::<Vec<_>>()
+    };
+    each(|source| {
+        // Each part fits on its own; joined, the second set is over the text bound.
+        for (parts, fits) in [(parts(0), true), (parts(1_100), false)] {
+            let raw = assistant(&parts.iter().map(String::as_str).collect::<Vec<_>>());
+            let events = parts.iter().map(|text| agent_message(text));
+            for reversed in [false, true] {
+                let mut values = vec![meta(json!({"history_mode":"legacy"}))];
+                if reversed {
+                    values.extend(events.clone());
+                    values.push(raw.clone());
+                } else {
+                    values.push(raw.clone());
+                    values.extend(events.clone());
+                }
+                let raw_at = if reversed { count as u64 + 1 } else { 1 };
+                let batch = acquire(source, &values).unwrap();
+                if fits {
+                    // The raw message is the one observation, with one joined
+                    // part; its per-part events are not projected.
+                    assert!(batch.quarantined.is_empty());
+                    assert_eq!(
+                        assistant_texts(&batch),
+                        [JsonValue::string(parts.join("\n"))]
+                    );
+                    assert_eq!(
+                        batch.observations[0].source().source_sequence(),
+                        Some(raw_at)
+                    );
+                    assert_eq!(
+                        batch.accounting.coverage,
+                        AccountingCoverage::CompleteSource
+                    );
+                } else {
+                    // The quarantined raw message hides no text: each event
+                    // is projected with its own part.
+                    let [unit] = &batch.quarantined[..] else {
+                        panic!("one quarantined unit")
+                    };
+                    assert_eq!(
+                        bound(unit),
+                        ("unbounded_value", parts_bound(BoundDimension::StringBytes))
+                    );
+                    assert_eq!(unit.source_sequence, raw_at);
+                    assert_eq!(
+                        assistant_texts(&batch),
+                        parts.iter().map(JsonValue::string).collect::<Vec<_>>()
+                    );
+                    assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+                }
+            }
+        }
     });
 }
