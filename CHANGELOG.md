@@ -46,7 +46,9 @@
   For the same reason, text cut to a size can keep a little more of its end.
   Record text that redaction had to correct is withheld instead where the
   correction holds such a token. Evidence of `file_path` shows only words that
-  the command shows without these markers.
+  the command shows without these markers. An excerpt's highlight is dropped
+  where such a marker covers its first or last character, or where a reading
+  after the marker changes the text; it never moves to other text.
   Where the encoded-blob rule masks a token's body first, its prefix stays
   readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
   stays readable: in text that redaction would still change or that the rest
