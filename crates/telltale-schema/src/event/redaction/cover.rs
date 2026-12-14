@@ -35,16 +35,18 @@
 //! command, and nothing reads such a text again but those readers. If the text
 //! does not settle, it stays as the passes leave it. A credential after a scheme
 //! is covered once no other value is left, before the words an excerpt does not
-//! show, in readings of its own: where those do not settle, the text stays as the
-//! other values and those words left it. So no path shows anything, and no reader
-//! refuses anything, that it did not without this step.
+//! show, in readings of its own, which mask those words again: where they do not
+//! settle, it is read for again from where the other values and those words
+//! settled, and where that does not settle either, the text stays as they left it.
+//! So no path shows anything, and no reader refuses anything, that it did not
+//! without this step.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times, and only where there is something to
-//! cover. Sharing the budget, it could fail an evaluation that passes without it.
+//! charged for, each a fixed number of times (at most 32 readings), and only where
+//! there is something to cover. Sharing the budget, it could fail an evaluation that passes without it.
 
 use std::ops::Range;
 
@@ -58,7 +60,8 @@ use super::{
 
 /// The readings of a text before it is left as it was: for the values, again
 /// without the ranges told where those do not settle, then for the credentials
-/// after a scheme. So [`cover`] reads a text at most three times this often.
+/// after a scheme, and again from where the words settled where those do not. So
+/// [`cover`] reads a text at most four times this often.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -136,11 +139,15 @@ pub(super) fn cover(
     }
     // Credentials after a scheme come in readings of their own, so that they never
     // leave the other values fewer: after the values, and before words the command
-    // does not show, of which one can be the credential's name.
+    // does not show, of which one can be the credential's name. Masking those again
+    // can take the readings the credentials need: then they start where it settled.
     match found {
         Some(found) => {
-            let from = clear.unwrap_or_else(|| found.clone());
-            settle(from, Vec::new(), false, true, &mut None).unwrap_or(found)
+            let credentials = |from| settle(from, Vec::new(), false, true, &mut None);
+            clear
+                .and_then(credentials)
+                .or_else(|| credentials(found.clone()))
+                .unwrap_or(found)
         }
         None => end,
     }

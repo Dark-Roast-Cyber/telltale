@@ -227,6 +227,26 @@ fn a_credential_is_covered_before_a_name_the_command_does_not_show() {
     assert_eq!(excerpt.unwrap().text, expected);
 }
 
+/// The credentials' readings start before the words a command does not show are
+/// masked, so they mask those again. Where that takes the readings the credentials
+/// would need, the credentials are read for again from where the words settled.
+#[test]
+fn a_credential_is_covered_where_masking_hidden_words_takes_its_readings() {
+    let shown = ShownWords::of("password=zzz", &[], "X-Token: FAKEone").unwrap();
+    // Once `zzz` is masked, each reading adds a `+` until there are six, so the
+    // words settle in the eighth reading.
+    let read = |text: &str, _| {
+        let more = !text.contains("zzz") && text.matches('+').count() < 6;
+        (format!("{text}{}", if more { "+" } else { "" }), false)
+    };
+    let text = "X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("X-Token: Bearer FAKEone zzz");
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
+    let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]++++++";
+    assert_eq!(covered.text, expected);
+}
+
 /// After its first marker, a credential after a scheme gets as many readings as a
 /// value does: seven. Of a value's eight, the first is the one before any marker,
 /// and the credentials' readings start from a text that one left as it was. A text
