@@ -807,8 +807,8 @@ impl Pipeline {
     /// read that exceeds its part limit fails with
     /// `AcquisitionError::BoundedSourceRead(LimitExceeded)`: drop the token and
     /// scan again from bootstrap, treating the gap as unevaluated history. A
-    /// selected row over the store's admission bounds fails the same way, and
-    /// so does a bootstrap read that selects it.
+    /// read over the store's admission bounds fails the same way, and so does
+    /// a bootstrap read that selects the same rows.
     /// A store with no part at or after the token's high-water (restored,
     /// replaced, or newest parts deleted) fails with
     /// `AcquisitionError::ResumeRegressed` and the same bootstrap recovery.
