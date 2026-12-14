@@ -448,6 +448,7 @@ pub enum SourceCoverage {
 pub struct SourceScanFailure {
     stage: SourceFailureStage,
     acquisition: Option<AcquisitionError>,
+    processing: Option<telltale_detect::v2::ProcessingError>,
 }
 
 impl SourceScanFailure {
@@ -457,6 +458,12 @@ impl SourceScanFailure {
     /// Present only for acquisition failures.
     pub fn acquisition_error(&self) -> Option<AcquisitionError> {
         self.acquisition
+    }
+    /// Closed reason a processing stage failed, such as
+    /// `canonical_processing_bounds`; `None` for acquisition failures.
+    pub fn processing_code(&self) -> Option<&'static str> {
+        self.processing
+            .map(telltale_detect::v2::ProcessingError::code)
     }
     /// The closed code carried by the source's Event 3 `scanner_error`.
     pub fn code(&self) -> &'static str {
@@ -603,6 +610,7 @@ impl SourceScan {
                 failure: Some(SourceScanFailure {
                     stage: error.stage,
                     acquisition: error.acquisition,
+                    processing: error.processing,
                 }),
                 visibility_limits: Vec::new(),
                 quarantined: Vec::new(),

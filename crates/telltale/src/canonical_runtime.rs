@@ -246,15 +246,13 @@ fn process_verified(
         // The rows of this window, should even its smallest size not fit.
         let units = window.map(|_| window_units(&batch.observations));
         let work = EvaluationWorkBudget::for_source(batch.source_scale);
-        let capacity = std::cell::Cell::new(false);
-        let result =
-            finish_batch_with_work(source, instance, batch, context, detailed, &work, &capacity);
+        let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
         let over_capacity = result.as_ref().is_err_and(|failure| {
             matches!(
                 failure.stage,
                 FailureStage::Evaluation | FailureStage::Projection
-            )
-        }) && (work.is_exhausted() || capacity.get());
+            ) && (work.is_exhausted() || failure.processing == Some(ProcessingError::Bounds))
+        });
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
         // evaluate a smaller one. Every attempt must shrink the window, so
@@ -293,7 +291,6 @@ fn process_verified(
                 context,
                 detailed,
                 &EvaluationWorkBudget::default(),
-                &std::cell::Cell::new(false),
             )
             .map(|mut result| {
                 result.window_bytes = bounds.window_bytes();
@@ -348,7 +345,6 @@ fn finish_batch(
         context,
         None,
         &EvaluationWorkBudget::default(),
-        &std::cell::Cell::new(false),
     )
 }
 
@@ -359,24 +355,12 @@ fn finish_batch_with_work(
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     work: &EvaluationWorkBudget,
-    // Set when evaluation or projection failed on a capacity bound, which a
-    // smaller selection can satisfy, rather than on invalid input.
-    capacity: &std::cell::Cell<bool>,
 ) -> Result<SourceResult, SourceFailure> {
-    let bounded = |error: ProcessingError, stage| {
-        capacity.set(error == ProcessingError::Bounds);
-        SourceFailure {
-            stage,
-            progress: batch.progress,
-            acquisition: None,
-            processing: Some(error),
-        }
-    };
-    let fail = |stage| SourceFailure {
+    let fail = |error: ProcessingError, stage| SourceFailure {
         stage,
         progress: batch.progress,
         acquisition: None,
-        processing: None,
+        processing: Some(error),
     };
     let input = CanonicalSourceInput {
         client: source.client,
@@ -394,7 +378,7 @@ fn finish_batch_with_work(
         ),
         None => evaluate_source_with_work_budget(input, context.rules, context.process, work),
     }
-    .map_err(|error| bounded(error, FailureStage::Evaluation))?;
+    .map_err(|error| fail(error, FailureStage::Evaluation))?;
     let sessions = batch
         .accounting
         .sessions
@@ -420,7 +404,7 @@ fn finish_batch_with_work(
             sessions: &sessions,
         },
     )
-    .map_err(|error| bounded(error, FailureStage::Projection))?;
+    .map_err(|error| fail(error, FailureStage::Projection))?;
     let activity = evaluate_activity(
         &evaluation,
         &batch.accounting,
@@ -428,7 +412,7 @@ fn finish_batch_with_work(
         context.prior,
         context.baseline_deviation,
     )
-    .map_err(|_| fail(FailureStage::Activity))?;
+    .map_err(|error| fail(error, FailureStage::Activity))?;
     // Diagnostic-only comparison over the same acquisition. No second source read,
     // no legacy record conversion. Work exhaustion still discards the source;
     // other comparison failures remain diagnostic-only.
@@ -446,7 +430,7 @@ fn finish_batch_with_work(
         )
     });
     if work.is_exhausted() {
-        return Err(bounded(ProcessingError::Bounds, FailureStage::Evaluation));
+        return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {
         let before = before.as_ref().map_err(|_| PolicyMatchAccountingError)?;
@@ -490,7 +474,7 @@ fn finish_batch_with_work(
     });
     let mcp =
         telltale_detect::mcp::project_mcp_usage(source, &batch.accounting, context.mcp_servers)
-            .map_err(|_| fail(FailureStage::Activity))?;
+            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
     if detailed.is_some() {
