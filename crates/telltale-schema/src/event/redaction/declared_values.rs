@@ -7,7 +7,7 @@
 //! `//`, which they read as a URL; and a credential after a scheme
 //! (`Proxy-Authorization: Basic x`).
 //!
-//! This reads what they leave, and [`super::cover`] puts a marker over what it
+//! This reads what they leave, and [`super::cover()`] puts a marker over what it
 //! finds, once the passes are done with the text. So it can show nothing they
 //! hide, whatever it finds or misses.
 //!
