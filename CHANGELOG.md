@@ -36,6 +36,13 @@
   supersedes the 0.8.5 note that such an explanation can still make a record
   fail its schema. Bundled rules' rationales, rule matches, scores, semantic
   identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- Redacted text cut to its size could end in part of a marker that a second
+  redaction reads as a secret's value: `password: [redacted-secre[truncated]`
+  became `password: [redacted-secret]]`. Where such a cut leaves text that
+  redaction would change, it now moves back by at most 32 bytes, past the
+  secret's name if needed; elsewhere the byte cut stays. No secret was shown,
+  and 0.8.5 behaves the same. Event 3.0 evidence, excerpts and session-record
+  text are unchanged, and records readers accepted are still accepted.
 - A scan now reports an `openclaw.sqlite` or `opencode.sqlite` store over the
   reader's admission limits as `source_limit_exceeded` instead of
   `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
