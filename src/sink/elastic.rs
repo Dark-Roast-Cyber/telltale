@@ -7,12 +7,12 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use crate::event::Event;
-use crate::sink::http::{
-    HttpClient, RetryBudget, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments,
-};
+use crate::sink::http::{HttpClient, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
 pub const DEFAULT_ELASTIC_INDEX: &str = "telltale-events";
+/// The subject of every bulk request failure diagnostic.
+const ELASTIC_REQUEST: &str = "Elasticsearch bulk request";
 /// Elasticsearch's default `http.max_content_length` is 100 MB; 5 MiB per
 /// request keeps bulk bodies well under typical proxy limits.
 pub const DEFAULT_ELASTIC_MAX_BATCH_BYTES: usize = 5 * 1024 * 1024;
@@ -91,24 +91,21 @@ impl ElasticBulkSink {
         if let Some(auth) = &self.auth_header {
             headers.push(("Authorization", auth));
         }
-        let mut budget = RetryBudget::new(self.client.retry_config());
+        let mut budget = self.client.retry_budget();
         let mut pending: Vec<&[u8]> = segments.iter().map(Vec::as_slice).collect();
         let mut rejected = BulkItemErrorSummary::default();
         loop {
-            let response = self
-                .client
-                .post_with_budget(
+            let body = join_segments(&pending);
+            let response = budget.retry(|| {
+                self.client.post_once(
+                    ELASTIC_REQUEST,
                     &self.bulk_url,
                     &headers,
                     "application/x-ndjson",
-                    &join_segments(&pending),
-                    &mut budget,
+                    &body,
                 )
-                .map_err(elastic_transport_error)?;
-            let attempts = response.attempts;
-            if !(200..300).contains(&response.status) {
-                return Err(elastic_status_error(response.status, attempts).into());
-            }
+            })?;
+            let attempts = budget.used();
             let failures = bulk_item_failures(&response.body).map_err(|reason| {
                 DeliveryError::new(
                     DeliveryErrorClass::SinkApplicationRejected,
@@ -189,49 +186,14 @@ impl EventSink for ElasticBulkSink {
         if let Some(auth) = &self.auth_header {
             headers.push(("Authorization", auth));
         }
-        let response = self
-            .client
-            .post_once(&self.bulk_url, &headers, "application/x-ndjson", &segment)
-            .map_err(elastic_transport_error)?;
-        if !(200..300).contains(&response.status) {
-            return Err(elastic_status_error(response.status, response.attempts).into());
-        }
-        validate_durable_bulk_response(&response.body, &event_id, response.attempts)
-    }
-}
-
-fn elastic_transport_error(err: crate::sink::http::HttpPostError) -> DeliveryError {
-    let class = match err.kind {
-        crate::sink::http::HttpPostErrorKind::NoResponse => DeliveryErrorClass::TransportNoResponse,
-        crate::sink::http::HttpPostErrorKind::Timeout => DeliveryErrorClass::Timeout,
-    };
-    DeliveryError::new(
-        class,
-        err.attempts,
-        format!("Elasticsearch bulk request failed: {}", err.message),
-    )
-}
-
-fn elastic_status_error(status: u16, attempts: u32) -> DeliveryError {
-    let class = match status {
-        300..=399 => DeliveryErrorClass::SinkResponseBlocked,
-        401 | 403 => DeliveryErrorClass::AuthenticationBlocked { status },
-        status => DeliveryErrorClass::HttpStatus { status },
-    };
-    DeliveryError::new(
-        class,
-        attempts,
-        format!("Elasticsearch bulk request failed with HTTP {status}"),
-    )
-}
-
-#[test]
-fn redirects_are_releasable_not_poison() {
-    for status in [301, 302, 303, 307, 308] {
-        assert_eq!(
-            elastic_status_error(status, 1).class,
-            DeliveryErrorClass::SinkResponseBlocked
-        );
+        let response = self.client.post_once(
+            ELASTIC_REQUEST,
+            &self.bulk_url,
+            &headers,
+            "application/x-ndjson",
+            &segment,
+        )?;
+        validate_durable_bulk_response(&response.body, &event_id, 1)
     }
 }
 

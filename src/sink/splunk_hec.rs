@@ -13,6 +13,8 @@ use crate::sink::http::{
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
 const DEFAULT_HEC_TIMEOUT: Duration = Duration::from_secs(10);
+/// The subject of every HEC request failure diagnostic.
+const HEC_REQUEST: &str = "Splunk HEC request";
 /// Splunk's conservative default `max_content_length` is 1 MiB.
 pub const DEFAULT_HEC_MAX_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -73,50 +75,10 @@ impl SplunkHecHttpSink {
     }
 
     fn post_once(&self, headers: &[(&str, &str)], body: &[u8]) -> Result<(), DeliveryError> {
-        let response = self
-            .client
-            .post_once(&self.url, headers, "application/json", body)
-            .map_err(splunk_transport_error)?;
+        let response =
+            self.client
+                .post_once(HEC_REQUEST, &self.url, headers, "application/json", body)?;
         splunk_response_result(&response)
-    }
-
-    fn post(&self, headers: &[(&str, &str)], body: &[u8]) -> Result<(), DeliveryError> {
-        let retry = self.client.retry_config();
-        let mut delay = Duration::from_millis(retry.base_delay_ms);
-        let mut last_response_error = None;
-        // One budget covers transport, HTTP, and HEC application failures.
-        for attempt in 1..=retry.max_attempts.max(1) {
-            match self.post_once(headers, body) {
-                Ok(()) => return Ok(()),
-                Err(mut error) => {
-                    let no_response = matches!(
-                        error.class,
-                        DeliveryErrorClass::TransportNoResponse | DeliveryErrorClass::Timeout
-                    );
-                    error.attempts = attempt;
-                    let retryable = match error.class {
-                        DeliveryErrorClass::HttpStatus { status } => {
-                            status == 429 || (500..600).contains(&status)
-                        }
-                        class => class.is_retryable(),
-                    };
-                    if !retryable || attempt == retry.max_attempts.max(1) {
-                        if no_response {
-                            // Preserve the last observed rejection when later attempts obtain no response.
-                            error = last_response_error.unwrap_or(error);
-                            error.attempts = attempt;
-                        }
-                        return Err(error);
-                    }
-                    if !no_response {
-                        last_response_error = Some(error);
-                    }
-                    std::thread::sleep(delay);
-                    delay = delay.saturating_mul(2);
-                }
-            }
-        }
-        unreachable!("at least one attempt")
     }
 }
 
@@ -137,7 +99,11 @@ impl EventSink for SplunkHecHttpSink {
             ("X-Splunk-Request-Channel", self.request_channel.as_str()),
         ];
         for range in chunk_segment_ranges(&segments, self.max_batch_bytes) {
-            self.post(&headers, &join_segments(&segments[range]))?;
+            let body = join_segments(&segments[range]);
+            // One budget covers transport, HTTP and HEC application failures.
+            self.client
+                .retry_budget()
+                .retry(|| self.post_once(&headers, &body))?;
         }
         Ok(())
     }
@@ -154,10 +120,8 @@ impl EventSink for SplunkHecHttpSink {
     }
 }
 
+/// Interpret a 2xx HEC answer by its application code.
 fn splunk_response_result(response: &HttpResponse) -> Result<(), DeliveryError> {
-    if !(200..300).contains(&response.status) {
-        return Err(splunk_status_error(response.status, response.attempts));
-    }
     // Never carry response text or JSON parser errors across the diagnostic boundary.
     let code = serde_json::from_str::<serde_json::Value>(&response.body)
         .ok()
@@ -177,47 +141,12 @@ fn splunk_response_result(response: &HttpResponse) -> Result<(), DeliveryError> 
     };
     Err(DeliveryError::new(
         class,
-        response.attempts,
+        1,
         format!(
-            "Splunk HEC request failed with HTTP {}: {detail}",
+            "{HEC_REQUEST} failed with HTTP {}: {detail}",
             response.status
         ),
     ))
-}
-
-fn splunk_transport_error(err: crate::sink::http::HttpPostError) -> DeliveryError {
-    let class = match err.kind {
-        crate::sink::http::HttpPostErrorKind::NoResponse => DeliveryErrorClass::TransportNoResponse,
-        crate::sink::http::HttpPostErrorKind::Timeout => DeliveryErrorClass::Timeout,
-    };
-    DeliveryError::new(
-        class,
-        err.attempts,
-        format!("Splunk HEC request failed: {}", err.message),
-    )
-}
-
-fn splunk_status_error(status: u16, attempts: u32) -> DeliveryError {
-    let class = match status {
-        300..=399 => DeliveryErrorClass::SinkResponseBlocked,
-        401 | 403 => DeliveryErrorClass::AuthenticationBlocked { status },
-        status => DeliveryErrorClass::HttpStatus { status },
-    };
-    DeliveryError::new(
-        class,
-        attempts,
-        format!("Splunk HEC request failed with HTTP {status}"),
-    )
-}
-
-#[test]
-fn redirects_are_releasable_not_poison() {
-    for status in [301, 302, 303, 307, 308] {
-        assert_eq!(
-            splunk_status_error(status, 1).class,
-            DeliveryErrorClass::SinkResponseBlocked
-        );
-    }
 }
 
 fn append_json_field<T: serde::Serialize>(

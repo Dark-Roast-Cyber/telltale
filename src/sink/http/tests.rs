@@ -4,9 +4,10 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    HttpClient, RetryConfig, TlsOptions, chunk_segment_ranges, is_retryable_status, join_segments,
+    HttpClient, HttpResponse, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments,
 };
 use crate::sink::test_support::read_mock_request;
+use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 /// Mock HTTP server answering each connection with the next status in
 /// `statuses`, then exiting.
@@ -100,18 +101,35 @@ fn redirects_never_forward_authorization_or_payload() {
         )
         .unwrap();
         let response = client.post_once(
+            "synthetic request",
             &url,
             &[("Authorization", "Bearer synthetic")],
             "application/json",
             b"{}",
         );
         server.join().unwrap();
-        assert_eq!(response.unwrap().status, status);
+        assert_eq!(
+            response.unwrap_err().class,
+            DeliveryErrorClass::SinkResponseBlocked
+        );
         assert_eq!(
             destination.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+/// POST `{}` under one fresh retry budget; returns the result and the
+/// attempts the budget used.
+fn post_with_retries(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> (Result<HttpResponse, DeliveryError>, u32) {
+    let mut budget = client.retry_budget();
+    let result = budget
+        .retry(|| client.post_once("synthetic request", url, headers, "application/json", b"{}"));
+    (result, budget.used())
 }
 
 #[test]
@@ -124,17 +142,10 @@ fn post_retries_5xx_until_success() {
     )
     .expect("client");
 
-    let response = client
-        .post(
-            &url,
-            &[("Authorization", "Bearer x")],
-            "application/json",
-            b"{}",
-        )
-        .expect("response");
+    let (response, attempts) = post_with_retries(&client, &url, &[("Authorization", "Bearer x")]);
 
-    assert_eq!(response.status, 200);
-    assert_eq!(response.attempts, 3);
+    assert_eq!(response.expect("response").status, 200);
+    assert_eq!(attempts, 3);
     let requests = handle.join().expect("mock join");
     assert_eq!(requests.len(), 3);
     assert!(
@@ -154,12 +165,10 @@ fn post_retries_429_until_success() {
     )
     .expect("client");
 
-    let response = client
-        .post(&url, &[], "application/json", b"{}")
-        .expect("response");
+    let (response, attempts) = post_with_retries(&client, &url, &[]);
 
-    assert_eq!(response.status, 200);
-    assert_eq!(response.attempts, 2);
+    assert_eq!(response.expect("response").status, 200);
+    assert_eq!(attempts, 2);
     assert_eq!(handle.join().expect("mock join").len(), 2);
 }
 
@@ -173,12 +182,12 @@ fn post_once_does_not_retry_a_retryable_status() {
     )
     .expect("client");
 
-    let response = client
-        .post_once(&url, &[], "application/json", b"{}")
-        .expect("one response");
+    let error = client
+        .post_once("synthetic request", &url, &[], "application/json", b"{}")
+        .expect_err("one 503");
 
-    assert_eq!(response.status, 503);
-    assert_eq!(response.attempts, 1);
+    assert_eq!(error.class, DeliveryErrorClass::HttpStatus { status: 503 });
+    assert_eq!(error.attempts, 1);
     assert_eq!(handle.join().expect("mock join").len(), 1);
 }
 
@@ -192,12 +201,11 @@ fn post_returns_last_retryable_status_after_exhaustion() {
     )
     .expect("client");
 
-    let response = client
-        .post(&url, &[], "application/json", b"{}")
-        .expect("response");
+    let (response, _) = post_with_retries(&client, &url, &[]);
 
-    assert_eq!(response.status, 503);
-    assert_eq!(response.attempts, 2);
+    let error = response.expect_err("exhausted");
+    assert_eq!(error.class, DeliveryErrorClass::HttpStatus { status: 503 });
+    assert_eq!(error.attempts, 2);
     handle.join().expect("mock join");
 }
 
@@ -211,12 +219,14 @@ fn post_does_not_retry_non_retryable_status() {
     )
     .expect("client");
 
-    let response = client
-        .post(&url, &[], "application/json", b"{}")
-        .expect("response");
+    let (response, _) = post_with_retries(&client, &url, &[]);
 
-    assert_eq!(response.status, 401);
-    assert_eq!(response.attempts, 1);
+    let error = response.expect_err("not retried");
+    assert_eq!(
+        error.class,
+        DeliveryErrorClass::AuthenticationBlocked { status: 401 }
+    );
+    assert_eq!(error.attempts, 1);
     let requests = handle.join().expect("mock join");
     assert_eq!(requests.len(), 1);
 }
@@ -231,13 +241,12 @@ fn post_errors_with_attempt_count_when_peer_closes_without_response() {
     )
     .expect("client");
 
-    let err = client
-        .post(&url, &[], "application/json", b"{}")
-        .expect_err("unreachable");
+    let (response, _) = post_with_retries(&client, &url, &[]);
+    let err = response.expect_err("unreachable");
     handle.join().expect("mock join");
 
     assert_eq!(err.attempts, 2);
-    assert_eq!(err.kind, super::HttpPostErrorKind::NoResponse);
+    assert_eq!(err.class, DeliveryErrorClass::TransportNoResponse);
 }
 
 #[test]
@@ -276,10 +285,12 @@ fn chunk_ranges_cap_joined_bodies_including_trailing_newlines() {
 
 #[test]
 fn retryable_statuses_are_429_and_5xx() {
-    assert!(is_retryable_status(429));
-    assert!(is_retryable_status(500));
-    assert!(is_retryable_status(503));
-    assert!(!is_retryable_status(200));
-    assert!(!is_retryable_status(400));
-    assert!(!is_retryable_status(401));
+    let retries = |status| super::retries_request(DeliveryErrorClass::HttpStatus { status });
+    assert!(retries(429));
+    assert!(retries(500));
+    assert!(retries(503));
+    assert!(!retries(200));
+    assert!(!retries(400));
+    assert!(!retries(401));
+    assert!(!retries(408));
 }
