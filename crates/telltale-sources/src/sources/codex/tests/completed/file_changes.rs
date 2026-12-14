@@ -89,12 +89,9 @@ fn completed_file_change_preserves_native_patch_status_identity_and_accounting()
                 Some(&JsonValue::try_from_source_value(&expected).unwrap())
             );
             let text = tool.searchable_result().expect("selector text");
-            assert!(text.contains("add.content added-only"));
-            assert!(text.contains("delete.content removed-only"));
-            assert!(text.contains("update.unified_diff @@ -old-only +new-only"));
-            assert!(text.contains("update.move_path /synthetic/moved.txt"));
-            assert!(
-                text.find("/synthetic/a.txt").unwrap() < text.find("/synthetic/z.txt").unwrap()
+            assert_eq!(
+                text,
+                "path /synthetic/a.txt add.content added-only path /synthetic/m.txt update.unified_diff @@ -old-only +new-only  update.move_path /synthetic/moved.txt path /synthetic/z.txt delete.content removed-only stdout  "
             );
             assert_eq!(
                 o.fact_metadata()["tool.result"].provenance(),
