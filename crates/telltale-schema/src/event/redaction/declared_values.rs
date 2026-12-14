@@ -4,8 +4,9 @@
 //! `$'x'`, `SecretStr("x")`), where they take what comes before it; one after
 //! `:=`, where they take the `=`; one of a subscript that names a secret
 //! (`os.environ["PASSWORD"] = "x"`), which they do not read; one that holds a
-//! `//`, which they read as a URL; and a credential after a scheme
-//! (`Proxy-Authorization: Basic x`).
+//! `//`, which they read as a URL; a credential after a scheme
+//! (`Proxy-Authorization: Basic x`); and a token beside a letter of another
+//! script (`令牌hf_x`), where they see no word boundary.
 //!
 //! This reads what they leave, and [`super::cover`] puts a marker over what it
 //! finds, once the passes are done with the text. So it can show nothing they
@@ -26,7 +27,7 @@ use regex::Regex;
 use super::{
     AUTHORIZATION_KEY_WORDS, DecodedAssignmentSyntax, REDACTED_SECRET, REPLACEMENT_MARKERS,
     SECRET_KEY_WORD_RE, TRUNCATED_SUFFIX, URL_RE, authorization_value_end,
-    decode_assignment_syntax, ends_with_guard_word, line_end,
+    credentials_beside_script, decode_assignment_syntax, ends_with_guard_word, line_end,
 };
 
 /// The longest rest of a type, with a run of whitespace as one byte.
@@ -308,12 +309,16 @@ fn literal_after(text: &str, quote: usize) -> Option<(&str, bool)> {
 /// The ranges of `text` to cover with a marker, in order and apart. `source` is
 /// the text that the passes made `text` from. With `schemes`, a credential after a
 /// scheme too, once there is no other value, so that its marker takes no name one
-/// is read behind; not in lines that are joined later, which can show one.
+/// is read behind; not in lines that are joined later, which can show one. Then,
+/// once there is none of these either, a token beside a letter of another script.
 pub(super) fn uncovered_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usize>> {
     let mut spans = declared_values(text, source, false);
     spans.extend(cut_values(text));
     if spans.is_empty() && schemes {
         spans = declared_values(text, source, true);
+    }
+    if spans.is_empty() && schemes {
+        spans = credentials_beside_script(text);
     }
     merged(spans)
 }

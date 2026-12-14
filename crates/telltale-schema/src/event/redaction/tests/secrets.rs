@@ -104,18 +104,28 @@ fn vendor_tokens_are_masked_in_every_context_and_position() {
 /// the token all the same.
 #[test]
 fn a_letter_of_another_script_beside_a_token_does_not_keep_it_readable() {
-    let mut tokens = vendor_tokens();
-    // Without digits the encoded-blob rule keeps a body; with them it masks it.
-    for body in [
-        "SyntheticFixtureTokenBodyValue",
-        "Synthetic0Fixture0Token0Body00",
-    ] {
-        for prefix in [
-            "gho_", "ghs_", "glpat-", "xoxc-1-", "hf_", "npm_", "Bearer ",
-        ] {
-            tokens.push(format!("{prefix}{body}"));
+    let assert_masked = |input: &str, expected: &str| {
+        for context in EVERY_CONTEXT {
+            let once = PrivacySanitizer::sanitize(context, input);
+            assert_eq!(once, expected, "{context:?}: {input:?}");
+            assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
         }
-    }
+    };
+    // The encoded-blob rule reads no run in these, so a token pattern masks
+    // each whole.
+    let mut tokens: Vec<String> = [
+        "gho_", "ghu_", "ghs_", "ghr_", "xoxc-1-", "xoxd-", "xoxe-", "sk-proj-", "Bearer ",
+        "Basic ",
+    ]
+    .iter()
+    .map(|prefix| format!("{prefix}SyntheticFixtureTokenBodyValue"))
+    .collect();
+    tokens.extend(
+        vendor_tokens()
+            .into_iter()
+            .filter(|token| !token.starts_with("xox")),
+    );
+    tokens.push("sk-proj-Synth3tic_Fixture0Key0Body0Value".to_owned());
     for token in tokens {
         for (before, after) in [
             ("令牌", ""),
@@ -125,16 +135,71 @@ fn a_letter_of_another_script_beside_a_token_does_not_keep_it_readable() {
             ("令牌", "令"),
         ] {
             let input = format!("{before}{token}{after}");
-            for context in EVERY_CONTEXT {
-                let once = PrivacySanitizer::sanitize(context, &input);
-                assert_eq!(
-                    once,
-                    format!("{before}[redacted-secret]{after}"),
-                    "{context:?}: {input:?}"
-                );
-                assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
-            }
+            assert_masked(&input, &format!("{before}[redacted-secret]{after}"));
+            // The last step masks it, and readers do without that step: they
+            // accept a record written before, which shows the token, as then.
+            assert!(PrivacySanitizer::passes_leave_unchanged(
+                SanitizationContext::Evidence,
+                &input
+            ));
         }
+    }
+    // With digits it masks a body after `-` or a blank first, and leaves no
+    // token for the patterns. After `_` it reads no run.
+    let body = "Synthetic0Fixture0Token0Body00";
+    for (prefix, masked) in [
+        ("gho_", "[redacted-secret]"),
+        ("hf_", "[redacted-secret]"),
+        ("glpat-", "glpat-[encoded-blob]"),
+        ("xoxc-1-", "xoxc-1-[encoded-blob]"),
+        ("Bearer ", "Bearer [encoded-blob]"),
+    ] {
+        for before in ["令牌", "é"] {
+            assert_masked(
+                &format!("{before}{prefix}{body}"),
+                &format!("{before}{masked}"),
+            );
+        }
+        assert_masked(&format!("{prefix}{body}令"), "[redacted-secret]令");
+    }
+}
+
+/// A token beside a letter of another script is masked last, in what the passes
+/// leave, so it never takes the place of a match they make.
+#[test]
+fn a_token_beside_a_letter_of_another_script_leaves_other_matches_whole() {
+    for (input, evidence) in [
+        (
+            "éBearer abcdefg.Bearer Synth3ticValue01",
+            "éBearer abcdefg.[redacted-secret]",
+        ),
+        (
+            "éBasic abcdefg:Basic Synth3ticValue01",
+            "éBasic abcdefg:[redacted-secret]",
+        ),
+        (
+            "令glpat-ABCDEFGHIJKLMNOPQRST+UVW12",
+            "令glpat-[encoded-blob]",
+        ),
+        ("令xoxd-ABCDEFGHIJKLMNOPQRST/UVW12", "令xoxd-[encoded-blob]"),
+    ] {
+        assert_every_context(input, evidence, evidence);
+    }
+}
+
+/// A key in quotes that a marker now stands in reads as a secret's name, so the
+/// value is masked too, and the text settles there.
+#[test]
+fn a_masked_token_in_a_quoted_key_settles() {
+    let input = r#"{"令牌hf_SyntheticFixtureTokenBodyValueAbCdEf":"plainvalue"}"#;
+    for context in EVERY_CONTEXT {
+        let once = PrivacySanitizer::sanitize(context, input);
+        assert_eq!(
+            once, r#"{"令牌[redacted-secret]":"[redacted-secret]"}"#,
+            "{context:?}"
+        );
+        assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
+        assert!(PrivacySanitizer::passes_leave_unchanged(context, &once));
     }
 }
 

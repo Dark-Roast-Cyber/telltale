@@ -224,7 +224,7 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "06e78e0ab1721c9a243e2f9b6b39280b038ae2d09870dc33bcb0bdb484fabaa6"
+        "a652c3988b253986d27487456cc6e3569af840f4ab9d55c1fe342a551ad0bb6a"
     );
 }
 

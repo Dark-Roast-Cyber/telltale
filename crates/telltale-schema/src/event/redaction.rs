@@ -195,14 +195,33 @@ const VENDOR_TOKEN: &str = concat!(
 );
 const BEARER_VALUE: &str = r"(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=:-]{8,}(?:=+|\b)";
 
-/// `token`, in any case, at a word boundary. A boundary in the ASCII sense
-/// counts too, so a letter of another script directly before or after a token
-/// (`令牌hf_…`) does not keep it whole. Either sense is accepted, never only
-/// the ASCII one, so a match never ends earlier than it did.
+/// `token`, in any case, at a word boundary.
 fn credential_regex(token: &str) -> Regex {
+    Regex::new(&format!(r"(?i)\b{token}")).expect("credential regex")
+}
+
+/// [`credential_regex`] at a boundary in either sense. A letter of another
+/// script directly before or after a token (`令牌hf_…`) is no Unicode boundary,
+/// but it is one in the ASCII sense.
+fn credential_beside_script_regex(token: &str) -> Regex {
+    debug_assert!(!token.contains(r"\\"), "the rewrite reads `\\b` as text");
     let boundary = r"(?:\b|(?-u:\b))";
     let token = token.replace(r"\b", boundary);
     Regex::new(&format!(r"(?i){boundary}{token}")).expect("credential regex")
+}
+
+static CREDENTIAL_BESIDE_SCRIPT_RES: LazyLock<[Regex; 5]> = LazyLock::new(|| {
+    [GH_TOKEN, SK_KEY, XOX_TOKEN, VENDOR_TOKEN, BEARER_VALUE].map(credential_beside_script_regex)
+});
+
+/// The credentials of [`credential_regex`] in `text` beside a letter of another
+/// script, which the passes leave. None holds `[`, `]`, `<` or `>`, so none
+/// starts or ends inside a marker.
+fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
+    CREDENTIAL_BESIDE_SCRIPT_RES
+        .iter()
+        .flat_map(|credential| credential.find_iter(text).map(|found| found.range()))
+        .collect()
 }
 
 /// A run the encoded-blob rule reads.
