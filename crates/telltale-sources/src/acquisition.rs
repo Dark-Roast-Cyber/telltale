@@ -758,7 +758,7 @@ impl SourceAccess<'_> {
         }
     }
 
-    /// Whether a read failure keeps its bounded reason code.
+    /// Whether a read failure other than a limit keeps its bounded reason code.
     fn reports_bounded_reason(self) -> bool {
         matches!(self, Self::Direct(_) | Self::Anchored(_))
     }
@@ -1009,21 +1009,8 @@ fn acquire_source_impl(
             observations
         }
         ClientId::Copilot => {
-            let events =
-                extract_copilot_native_events_with(source, access).map_err(
-                    |error| match error {
-                        SourceReadError::Bounded(reason @ BoundedReadError::LimitExceeded) => {
-                            AcquisitionError::BoundedSourceRead(reason)
-                        }
-                        // Scans keep the plain read failure; only a transcript
-                        // read reports its bounded reason. Bounded
-                        // investigation reads never reach here.
-                        error if matches!(access, SourceAccess::Anchored(_)) => {
-                            map_source_read(error, access)
-                        }
-                        _ => AcquisitionError::SourceRead,
-                    },
-                )?;
+            let events = extract_copilot_native_events_with(source, access)
+                .map_err(|error| map_source_read(error, access))?;
             use crate::sources::copilot::native::CopilotNativeEvent;
             use telltale_schema::record::RecordKind;
             for event in &events {
@@ -1216,17 +1203,21 @@ fn replaced_by_sequence(
     replaced
 }
 
+/// A read limit keeps its class on every read; any other failure keeps its
+/// bounded reason only where the access reports one.
 fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> AcquisitionError {
-    if !access.reports_bounded_reason() {
-        return AcquisitionError::SourceRead;
-    }
-    AcquisitionError::BoundedSourceRead(match error {
+    let reason = match error {
         SourceReadError::Bounded(reason) => reason,
         SourceReadError::Json(_) | SourceReadError::SchemaDrift { .. } => {
             BoundedReadError::MalformedSource
         }
         _ => BoundedReadError::Unreadable,
-    })
+    };
+    if reason == BoundedReadError::LimitExceeded || access.reports_bounded_reason() {
+        AcquisitionError::BoundedSourceRead(reason)
+    } else {
+        AcquisitionError::SourceRead
+    }
 }
 
 /// OpenCode-only bounded reads; these controls are not shared acquisition options.

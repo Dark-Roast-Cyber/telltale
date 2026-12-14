@@ -90,6 +90,132 @@ fn copilot_scan_read_failures_stay_plain_source_read_failures() {
     );
 }
 
+/// A scan read reports each limit of the production JSONL reader with the
+/// class a transcript read reports, and admits the same input at each limit.
+/// Other read failures keep their classes.
+#[test]
+fn production_reader_limits_report_one_class_on_every_read() {
+    use super::super::{
+        TranscriptReadOptions, acquire_resolved_source, acquire_source, acquire_transcript,
+    };
+    use crate::source_read::{
+        PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
+    };
+    use std::io::Write;
+    fn outcome<T>(result: Result<T, AcquisitionError>) -> &'static str {
+        result.map_or_else(AcquisitionError::code, |_| "ok")
+    }
+    // The resolved read refuses links; macOS aliases the temporary directory.
+    let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    // Pi quarantines an entry with no type by itself, so `{}` is an admitted
+    // three-byte unit.
+    let source = Source {
+        client: ClientId::Pi,
+        kind: SourceKind::Jsonl,
+        source_id: "pi.sessions".into(),
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    // By name, resolved, and as a transcript.
+    let reads = || {
+        [
+            outcome(acquire_source(&source, options())),
+            outcome(acquire_resolved_source(&source, options())),
+            outcome(acquire_transcript(
+                &source,
+                options(),
+                TranscriptReadOptions {
+                    root: None,
+                    max_source_bytes: PRODUCTION_SOURCE_BYTES,
+                    session_id: None,
+                    from_position: None,
+                },
+            )),
+        ]
+    };
+    let line = |bytes: usize, first: &[u8]| {
+        let mut line = vec![b' '; bytes];
+        line[..first.len()].copy_from_slice(first);
+        line[bytes - 1] = b'\n';
+        line
+    };
+
+    // The source byte limit takes a 128 MiB file, so it is read only as a
+    // scan reads it (resolved); the small rows below cover every read.
+    let mut file = std::fs::File::create(&source.path).unwrap();
+    let blank = line(1024 * 1024, b"");
+    for _ in 0..PRODUCTION_SOURCE_BYTES / blank.len() {
+        file.write_all(&blank).unwrap();
+    }
+    let resolved = || outcome(acquire_resolved_source(&source, options()));
+    let at_limit = resolved();
+    file.write_all(b"\n").unwrap();
+    assert_eq!(
+        [at_limit, resolved()],
+        ["ok", "source_limit_exceeded"],
+        "source at the byte limit and one byte over"
+    );
+    drop(file);
+
+    let mut table = Vec::new();
+    std::fs::write(&source.path, line(PRODUCTION_RECORD_BYTES, b"{}")).unwrap();
+    table.push(("line at the record limit", reads()));
+    std::fs::write(&source.path, line(PRODUCTION_RECORD_BYTES + 1, b"{}")).unwrap();
+    table.push(("line one byte over", reads()));
+
+    let units = b"{}\n".repeat(PRODUCTION_NATIVE_UNITS);
+    std::fs::write(&source.path, &units).unwrap();
+    table.push(("native units at the limit", reads()));
+    std::fs::write(&source.path, [&units[..], b"{}"].concat()).unwrap();
+    table.push(("native units one over", reads()));
+
+    let header = |id: &str| {
+        serde_json::json!({"type":"session","version":3,"id":id,
+            "timestamp":"2026-11-19T04:29:36.252Z","cwd":"/synthetic/project"})
+    };
+    let ownership = format!(
+        "{}\n{}\n",
+        header("01a1f211-0000-7000-8000-000000000001"),
+        header("01a1f211-0000-7000-8000-000000000002")
+    );
+    for (label, content) in [
+        ("malformed JSON", b"{malformed".as_slice()),
+        ("invalid UTF-8", b"{}\n\xff\n"),
+        ("ownership conflict", ownership.as_bytes()),
+    ] {
+        std::fs::write(&source.path, content).unwrap();
+        table.push((label, reads()));
+    }
+    std::fs::remove_file(&source.path).unwrap();
+    table.push(("missing", reads()));
+    std::fs::create_dir(&source.path).unwrap();
+    table.push(("directory", reads()));
+
+    let limit = ["source_limit_exceeded"; 3];
+    assert_eq!(
+        table,
+        [
+            ("line at the record limit", ["ok"; 3]),
+            ("line one byte over", limit),
+            ("native units at the limit", ["ok"; 3]),
+            ("native units one over", limit),
+            (
+                "malformed JSON",
+                ["source_read", "source_read", "malformed_source"]
+            ),
+            (
+                "invalid UTF-8",
+                ["source_read", "source_read", "source_unreadable"]
+            ),
+            ("ownership conflict", ["conflicting_session_ownership"; 3]),
+            ("missing", ["source_read", "source_read", "source_missing"]),
+            (
+                "directory",
+                ["source_read", "source_read", "non_regular_source"]
+            ),
+        ]
+    );
+}
+
 #[test]
 fn bounded_acquisition_keeps_its_jsonl_only_subset() {
     let directory = tempdir().unwrap();

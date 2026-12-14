@@ -46,6 +46,15 @@
   Another shape of either (such as a `raw_response_completed` without Guardian
   attribution) and unknown payload types are still quarantined by themselves
   (#438).
+- A scan now reports a JSONL session source over the reader's limits (128 MiB
+  read, 8 MiB per line, or more native units than its size admits) as
+  `source_limit_exceeded` instead of `source_read`, as a transcript read of the
+  same source and a Copilot process log already did. This changes the scan
+  summary's `failures[].acquisition_code`; for embedders,
+  `SourceScanFailure::acquisition_error()`, `acquire_source` and
+  `acquire_resolved_source` return `BoundedSourceRead(LimitExceeded)` instead of
+  `SourceRead`. The same sources are admitted, such a source still fails whole,
+  and the `scanner_error` event, exit status and scanner state are unchanged.
 
 ## 0.8.5 — published stable (2026-12-13)
 
