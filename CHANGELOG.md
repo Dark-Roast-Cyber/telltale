@@ -53,6 +53,14 @@
   other than its `data` over 8 MiB, or 128 MiB of selected cells) reports
   `source_limit_exceeded` too. When such a window is not a page's first, it now
   ends the page before it instead of failing it, and a later read fails.
+- An action in an `opencode.sqlite` or `openclaw.sqlite` session whose id is
+  reported as a hash no longer has a `session_record_link()` where
+  `read_session_records` cannot find that session. Its bounded scan of stored
+  ids stops at an id over 4 KiB, after 100,000 ids or past 8 MiB of them, and
+  the read failed there as `source_limit_exceeded` while the link still named
+  the call. Links the reader can follow, scan findings, events, action records
+  and resume tokens are unchanged. See
+  [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
