@@ -166,6 +166,9 @@ fn a_stage_without_a_position_is_not_linked() {
     assert!(requested.contains(&true) && requested.contains(&false));
     assert!(!linked(&batch).contains(&false));
     let request = batch.transcript_positions.get(0);
-    batch.transcript_positions = TranscriptPositions::Rows(vec![request, None, None]);
+    batch.transcript_positions = TranscriptPositions::Rows {
+        positions: vec![request, None, None],
+        unfound: Default::default(),
+    };
     assert_eq!(linked(&batch), requested);
 }

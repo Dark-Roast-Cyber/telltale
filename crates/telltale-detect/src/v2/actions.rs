@@ -524,8 +524,9 @@ impl ActionFinding {
     /// or, where the source stores a call's later stages in the request's own
     /// entry, is a later stage of. `None` for every other action, such as one
     /// on a result stored on its own or on a message, and when the source has
-    /// no transcript or no provable order; never guessed from call ids or
-    /// times. It changes no other output.
+    /// no transcript, no provable order, or a session its reader does not
+    /// find within its bounds; never guessed from call ids or times. It
+    /// changes no other output.
     pub fn session_record_link(&self) -> Option<&SessionRecordLink> {
         self.session_record_link.as_ref()
     }

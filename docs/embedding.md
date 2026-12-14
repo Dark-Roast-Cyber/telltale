@@ -1057,17 +1057,16 @@ source over `max_source_bytes` (128 MiB at most) fails as
 - An `opencode.sqlite` or `openclaw.sqlite` session named by its hashed
   terminal form is found by scanning at most 100,000 stored session ids of up
   to 4 KiB each (8 MiB in all); past those bounds the read fails as
-  `source_limit_exceeded`.
+  `source_limit_exceeded`, and the session's actions have no link.
 
 ### From an action to its record
 
 `ActionFinding::session_record_link()` names the `tool_call` record of an
 action on a tool request. The scan computes `ordinal()` and `record_key()` with this
 reader's own code, so they are the values `read_session_records` returns for
-that call while the store is unchanged and the reader can find the session. In
-a SQLite store, a session with a hashed id is found by a bounded scan (see the
-accepted limits above); past it the read fails while the link's ordinal stays
-exact:
+that call while the store is unchanged. In a SQLite store, a session with a
+hashed id is found by a bounded scan (see the accepted limits above); a session
+that scan does not reach has no link:
 
 ```rust
 for action in &scan.action_findings {
@@ -1127,17 +1126,23 @@ The link is `None` for:
 - an `opencode.sqlite` session whose id is reported as a hash and has no row in
   `session_v2`, where the reader looks for it, or whose store declares a
   collation for that table;
+- a session of either SQLite store whose id is reported as a hash and that the
+  reader's bounded scan does not reach: in the order SQLite lists the stored
+  ids, it comes after an id over 4 KiB, after the first 100,000 ids, or past
+  their first 8 MiB;
 - a call without a name and without arguments, for which the reader has no
   record;
 - an `opencode.sqlite` session past the 500,000 rows that one scan checks for
-  `seq`, over all the windows it tries.
+  `seq`, over all the windows it tries, rows of sessions the reader does not
+  reach included.
 
 Every other call gets its ordinal, however many have an action. Only keys have a
 limit, because they take redacted text: one scan of a source computes them for
 calls with up to 64 KiB of arguments in total, counted before redaction, which
 is about 300 short commands or a handful of file writes. A call that does not fit what is left has a link
 without a key, and a shorter one after it can still have one. Only calls with an
-action count, each once and in the order of `action_findings`. One stored
+action count, each once and in the order of `action_findings`, including calls in
+a session the reader does not reach, which have no link. One stored
 without arguments takes nothing from the limit, so it always has a key.
 
 A quarantined unit is not evaluated, so it has no action to link. Linking never

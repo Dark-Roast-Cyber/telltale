@@ -55,10 +55,16 @@ fn links(
         .iter()
         .map(|finding| {
             let anchor = anchors.get(finding.observation_id()).copied().flatten()?;
-            links
-                .entry(request(batch, anchor)?)
+            let request = request(batch, anchor)?;
+            let link = links
+                .entry(request)
                 .or_insert_with_key(|request| record_link(batch, *request, &mut text_left))
-                .clone()
+                .clone();
+            // Only after its key was paid for, so no other link changes.
+            link.filter(|_| {
+                let observation = &batch.observations[request];
+                batch.transcript_positions.reaches(observation)
+            })
         })
         .collect()
 }

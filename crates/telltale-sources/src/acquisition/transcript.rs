@@ -3,6 +3,7 @@
 //! the store only grows. Harness knowledge stays in the source modules; this
 //! is the one place that dispatches to them.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -82,10 +83,14 @@ pub enum TranscriptPositions {
     Unknown,
     /// A source read whole: the observation's index.
     Index,
-    /// Store rows: one entry per observation, `None` where the read does not
-    /// prove the order of its session or cannot number its whole row, and no
-    /// entry for a store that has no order.
-    Rows(Vec<Option<u64>>),
+    /// Store rows: one position per observation, `None` where the read does
+    /// not prove the order of its session or cannot number its whole row, and
+    /// none for a store that has no order. `unfound` names the sessions whose
+    /// order is proved but whose transcript read does not reach them.
+    Rows {
+        positions: Vec<Option<u64>>,
+        unfound: BTreeSet<String>,
+    },
 }
 
 impl TranscriptPositions {
@@ -94,7 +99,19 @@ impl TranscriptPositions {
         match self {
             Self::Unknown => None,
             Self::Index => Some(index as u64),
-            Self::Rows(positions) => positions.get(index).copied().flatten(),
+            Self::Rows { positions, .. } => positions.get(index).copied().flatten(),
+        }
+    }
+
+    /// Whether the transcript read reaches the session of `observation`. A
+    /// position it does not reach still counts wherever positions are
+    /// counted, so that no other one changes by it, but is never shown.
+    pub fn reaches(&self, observation: &CanonicalObservationV2) -> bool {
+        match self {
+            Self::Rows { unfound, .. } => observation
+                .session_id()
+                .is_none_or(|session| !unfound.contains(session.value())),
+            _ => true,
         }
     }
 }

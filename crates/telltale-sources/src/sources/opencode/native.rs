@@ -1,8 +1,6 @@
 //! Crate-private OpenCode SQLite message and tool-state structures, and their
 //! bounded extraction.
 
-use std::collections::BTreeSet;
-
 use super::session_message::{
     NativeSchema, OpenCodeSessionMessageExtraction, commit_with, extract_session_messages,
     ordered_sessions, select_native_schema,
@@ -320,11 +318,12 @@ fn extract_opencode_native_source_admitted(
         }
         NativeSchema::SessionMessages => {
             let mut extraction = extract_session_messages(&snapshot, options, admission)?;
-            extraction.ordered_sessions = commit_with(snapshot, |snapshot| {
-                transcript_order.map_or_else(BTreeSet::new, |budget| {
-                    ordered_sessions(snapshot, &extraction.records, budget)
-                })
-            })?;
+            (extraction.ordered_sessions, extraction.unfound_sessions) =
+                commit_with(snapshot, |snapshot| {
+                    transcript_order.map_or_else(Default::default, |budget| {
+                        ordered_sessions(snapshot, &extraction.records, budget)
+                    })
+                })?;
             Ok(OpenCodeNativeExtraction::SessionMessages(extraction))
         }
     }
