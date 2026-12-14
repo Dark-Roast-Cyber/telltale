@@ -71,15 +71,19 @@
   `acquire_resolved_source` return `BoundedSourceRead(LimitExceeded)` instead of
   `SourceRead`. The same sources are admitted, such a source still fails whole,
   and the `scanner_error` event, exit status and scanner state are unchanged.
-- Codex: a completed `FileChange` with a path longer than 64 bytes, as absolute
-  Windows paths often are, lost that path's change with a `result` /
-  `key_bytes` report, so its patch was not searchable and a rule reading
-  `tool.result` missed it. Where any path is too long for an object key, the
-  changes are now listed, each with its `path` as a value, and such a record
-  keeps up to 64 changes where the path-keyed map keeps 32. A path or patch over
-  the 4096-byte string bound is still replaced and reported. Records whose
-  paths all fit keep the path-keyed map, so their result, searchable text,
-  `record_key` and Event 3.0 output are unchanged (#457).
+- Codex: a completed `FileChange` lost changes that the path-keyed map of its
+  result could not hold. A path longer than 64 bytes, as absolute Windows paths
+  often are, lost its change with a `result` / `key_bytes` report, and more than
+  32 changes under short paths replaced the result (`result` /
+  `object_members`), so the patch was not searchable and a rule reading
+  `tool.result` missed it. Two paths equal once Unicode normalized failed the
+  whole Codex source, so a crafted record could hide its session from
+  detection. In each case the changes are now listed, each with its `path` as a
+  value, up to 64 changes; over 64 the list is replaced and reported
+  (`array_items`). A path or patch over the 4096-byte string bound is still
+  replaced and reported. Records the path-keyed map holds (32 changes or fewer,
+  each path a distinct key that fits) keep their result, searchable text,
+  `record_key` and Event 3.0 output unchanged (#457).
 
 ## 0.8.5 — published stable (2026-12-13)
 
