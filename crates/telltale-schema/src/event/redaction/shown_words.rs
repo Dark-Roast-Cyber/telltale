@@ -4,7 +4,7 @@
 //! in each way a shell may read them, without the word a stage starts with and
 //! most of them once. A secret's value can stand there without its name, so
 //! redaction cannot find it. Its evidence therefore shows only the words that the
-//! redacted command shows, and [`super::cover`] puts a marker over every other.
+//! redacted command shows, and [`super::cover()`] puts a marker over every other.
 
 use std::collections::HashSet;
 use std::ops::Range;
