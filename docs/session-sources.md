@@ -415,6 +415,13 @@ Codex adapter notes:
   of any of these three is quarantined by itself), and completed
   `Reasoning`, `ContextCompaction`, `EnteredReviewMode` and
   `ExitedReviewMode` items.
+- Codex writes one `input_text` part for each text input of a user turn,
+  however many there are. A text-only message with more parts than a
+  canonical message holds (64) keeps its text as one part: its parts in
+  order joined by newlines, empty parts included, which is the text message
+  selectors such as `message.user_text` read from separate parts, under the
+  same message text budgets. A message with any other part kind keeps the
+  part limit.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the
@@ -564,7 +571,7 @@ Every column occurrence charges its name plus SQLite-exposed UTF-8 TEXT bytes,
 BLOB bytes, zero for NULL or eight for numeric cells, including unknown fields,
 overwritten aliases, suppressed metadata and repeated joined context. Zero-row
 schemas check names but charge no aggregate bytes. Oversized sources fail
-atomically with safe source-read diagnostics and unchanged source baseline/cursor.
+atomically as `source_limit_exceeded`, with unchanged source baseline/cursor.
 These fixed internal limits have no public configuration.
 
 Admission precedes owned row construction and retains one complete native batch

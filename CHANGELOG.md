@@ -58,6 +58,23 @@
   supersedes the 0.8.5 note that such an explanation can still make a record
   fail its schema. Bundled rules' rationales, rule matches, scores, semantic
   identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- A scan now reports an `openclaw.sqlite` or `opencode.sqlite` store over the
+  reader's admission limits as `source_limit_exceeded` instead of
+  `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
+  or of zstd decode work, or more rows than the store's size admits; for
+  OpenCode, a cell or column name over 8 MiB (a v2 message's `data` cell over
+  it is quarantined instead), 128 MiB of selected rows, or 100,000 rows. This
+  changes the scan summary's `failures[].acquisition_code`; for embedders,
+  `SourceScanFailure::acquisition_error()`, `acquire_source`,
+  `acquire_resolved_source` and `acquire_opencode_sqlite` return
+  `BoundedSourceRead(LimitExceeded)` instead of `SourceRead`. The same stores
+  are admitted, such a store still fails whole, and the `scanner_error` event,
+  exit status and scanner state are unchanged. An OpenCode transcript read
+  (`Pipeline::read_session_records`, `telltale investigate transcript`,
+  `acquire_transcript`) of a window over the store's admission bounds (a cell
+  other than its `data` over 8 MiB, or 128 MiB of selected cells) reports
+  `source_limit_exceeded` too. When such a window is not a page's first, it now
+  ends the page before it instead of failing it, and a later read fails.
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
@@ -84,6 +101,19 @@
   Another shape of either (such as a `raw_response_completed` without Guardian
   attribution) and unknown payload types are still quarantined by themselves
   (#438).
+- Codex: a message stored as more than 64 text parts (Codex writes one
+  `input_text` part per text input of a turn) was quarantined as
+  `unbounded_value` even when its text fit, so rules on its text missed it and
+  `investigate transcript` skipped it. A text-only message over the part limit
+  is now kept as one text part, its parts joined in order by newlines, which is
+  the text message selectors such as `message.user_text` already read, within
+  the same message text budgets. Too much text, and other part kinds past the
+  limit, are still quarantined. Messages of 64 parts or fewer keep their record
+  keys, transcript text and Event 3.0 output. In a legacy rollout, an assistant
+  message kept this way whose text is also written as one `agent_message` event
+  per part, directly before or after it, now stands for those events as one
+  observation, where the events stood alone before; their record keys and
+  Event 3.0 output change (#456).
 - A scan now reports a JSONL session source over the reader's limits (128 MiB
   read, 8 MiB per line, or more native units than its size admits) as
   `source_limit_exceeded` instead of `source_read`, as a transcript read of the

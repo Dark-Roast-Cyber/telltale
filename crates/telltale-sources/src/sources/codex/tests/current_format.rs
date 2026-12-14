@@ -118,6 +118,7 @@ fn agent_message(text: &str) -> Value {
 }
 
 mod legacy_mirrors;
+mod message_parts;
 mod record_gaps;
 mod subagent_history;
 mod web_search;

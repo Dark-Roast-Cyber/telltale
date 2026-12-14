@@ -947,7 +947,7 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
-/// [`cover`] for session text that the passes made of `source`. `read` gets it
+/// [`cover()`] for session text that the passes made of `source`. `read` gets it
 /// without the suffix of a cut.
 fn cover_multiline(
     source: &str,
