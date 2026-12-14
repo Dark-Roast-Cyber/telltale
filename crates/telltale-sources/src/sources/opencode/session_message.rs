@@ -138,6 +138,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) next_time_updated: Option<i64>,
     /// See [`ordered_sessions`]; empty unless the caller asked for it.
     pub(crate) ordered_sessions: BTreeSet<String>,
+    /// Of those, the ones whose transcript read does not reach them.
+    pub(crate) unfound_sessions: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +386,7 @@ pub(super) fn extract_session_messages(
         truncated,
         next_time_updated,
         ordered_sessions: BTreeSet::new(),
+        unfound_sessions: BTreeSet::new(),
     })
 }
 
@@ -966,42 +969,47 @@ pub(crate) fn is_reported_as_stored(stored: &str) -> bool {
 
 /// The sessions of `records` that their transcript read finds by the id they
 /// are reported by, and whose rows each hold a distinct non-negative integer
-/// `seq`, as it requires. It looks for an id that is reported as a hash in
-/// `session_v2` by a bounded walk ([`found_by_hash`]), here only where that
-/// table compares ids by their bytes. A conflicting row can lie outside the
-/// selection, so the whole session is judged, in the caller's snapshot. The
-/// store's unique index on `(session_id, seq)` proves the values distinct,
-/// and walking a session's part of it shows their types without reading a
-/// row. Without that index, for a session `budget` does not cover to its end,
-/// and on a read error, nothing is proved, and the scan goes on without it.
+/// `seq`, as it requires, and then those of them the read does not reach. It
+/// looks for an id that is reported as a hash in `session_v2`, by a bounded
+/// walk ([`unfound_by_hash`]): such a session is ordered, and spends `budget`,
+/// when that table lists it by its bytes, and is named as unreached when the
+/// walk stops before it. A conflicting row can lie outside the selection, so
+/// the whole session is judged, in the caller's snapshot. The store's unique
+/// index on `(session_id, seq)` proves the values distinct, and walking a
+/// session's part of it shows their types without reading a row. Without that
+/// index, for a session `budget` does not cover to its end, and on a read
+/// error, nothing is proved, and the scan goes on without it.
 pub(super) fn ordered_sessions(
     conn: &Connection,
     records: &[OpenCodeSessionMessageRecord],
     budget: &TranscriptOrderBudget,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut ordered = BTreeSet::new();
     let Ok(Some(index)) = unique_seq_index(conn) else {
-        return ordered;
+        return Default::default();
     };
     let Ok(mut rows) = conn.prepare(&format!(
         "select count(*), ifnull(max(typeof(seq) != 'integer' or seq < 0), 0) from \
          (select seq from session_message indexed by \"{}\" where session_id = ?1 limit ?2)",
         index.replace('"', "\"\"")
     )) else {
-        return ordered;
+        return Default::default();
     };
+    let Ok(mut listed) = conn.prepare("select 1 from session_v2 where id = ?1 collate binary")
+    else {
+        return Default::default();
+    };
+    // With another collation, SQLite would walk the table to find each id.
+    let by_bytes = compares_bytes(conn, "session_v2").unwrap_or(false);
     let sessions = records
         .iter()
         .filter_map(|record| record.session_id.as_deref())
         .filter(|session| is_reported_as_stored(session))
         .collect::<BTreeSet<_>>();
-    let found = if compares_bytes(conn, "session_v2").unwrap_or(false) {
-        found_by_hash(conn, sessions.iter().copied(), SESSION_SCAN)
-    } else {
-        BTreeSet::new()
-    };
     for session in sessions {
-        if terminal_session_id(session) != session && !found.contains(session) {
+        if terminal_session_id(session) != session
+            && !(by_bytes && listed.exists([session]).unwrap_or(false))
+        {
             continue;
         }
         let left = budget.left();
@@ -1019,7 +1027,9 @@ pub(super) fn ordered_sessions(
             ordered.insert(session.to_owned());
         }
     }
-    ordered
+    // The reader's own bounds, not `budget`: charging that would change what is ordered.
+    let unfound = unfound_by_hash(conn, ordered.iter().map(String::as_str), SESSION_SCAN);
+    (ordered, unfound)
 }
 
 /// A unique index over exactly `(session_id, seq)` of every message row, which
@@ -1225,10 +1235,10 @@ pub(crate) fn stored_session_id(
     Ok(found)
 }
 
-/// Of `sessions`, the stored ids reported as a hash that [`stored_session_id`]
-/// finds with `scan` in this snapshot: each the first id it lists with that
-/// hash, before its walk passes a bound. One walk serves all of them.
-pub(crate) fn found_by_hash<'a>(
+/// Of `sessions`, the ids reported as a hash that [`stored_session_id`] does
+/// not find with `scan` in this snapshot: before its walk passes a bound, it
+/// lists no id with that hash, or another one first. One walk serves all.
+pub(crate) fn unfound_by_hash<'a>(
     conn: &Connection,
     sessions: impl IntoIterator<Item = &'a str>,
     scan: &str,
@@ -1238,17 +1248,20 @@ pub(crate) fn found_by_hash<'a>(
         .map(|session| (terminal_session_id(session), session))
         .filter(|(hash, session)| hash != session)
         .collect::<std::collections::BTreeMap<_, _>>();
-    let mut found = BTreeSet::new();
+    let mut unfound = BTreeSet::new();
     if !pending.is_empty() {
         // A walk that fails has found what it listed before.
         let _ = walk_stored_session_ids(conn, scan, |stored| {
-            if pending.remove(&terminal_session_id(stored)) == Some(stored) {
-                found.insert(stored.to_owned());
+            if let Some(session) = pending.remove(&terminal_session_id(stored))
+                && session != stored
+            {
+                unfound.insert(session.to_owned());
             }
             pending.is_empty()
         });
     }
-    found
+    unfound.extend(pending.into_values().map(str::to_owned));
+    unfound
 }
 
 /// Gives `visit` each id `scan` lists until it returns true. Past any bound

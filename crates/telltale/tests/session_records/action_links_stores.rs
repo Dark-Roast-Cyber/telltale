@@ -752,15 +752,9 @@ fn a_session_the_bounded_lookup_does_not_reach_is_not_linked() {
     let reported = terminal_session_id(MIXED_CASE);
     let mut options = transcript(None);
     options.session_id = Some(reported.clone());
-    let [over, within] = [4_097, 4_096].map(|bytes| format!("ses_{}", "a".repeat(bytes - 4)));
-    let opencode = opencode();
-    let listed = "insert into session_v2 values (?1, null, null)";
-    opencode.connection.execute(listed, [&over]).unwrap();
+    let within = format!("ses_{}", "a".repeat(4_092));
+    let (opencode, openclaw) = behind_an_oversized_id();
     opencode.assistant(MIXED_CASE, 7, T0, &[running("c1", "echo needle")]);
-    let openclaw = openclaw::Store::new(SCHEMA);
-    let unread = "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
-                  VALUES (?1, 0, 0, x'28b52ffd00')";
-    openclaw.connection.execute(unread, [&over]).unwrap();
     let call = request(Some("e3"), &[("c1", "echo needle")]);
     openclaw.event(MIXED_CASE, 3, &call);
     for (connection, source, table, column) in [
@@ -776,12 +770,129 @@ fn a_session_the_bounded_lookup_does_not_reach_is_not_linked() {
         let failed = read(source, &options).err();
         assert_eq!(failed, Some("source_limit_exceeded"), "{table}");
         let shorten = format!("update {table} set {column} = ?2 where {column} = ?1");
-        connection.execute(&shorten, [&over, &within]).unwrap();
+        connection
+            .execute(&shorten, [&oversized_id(), &within])
+            .unwrap();
         let whole = scan(source);
         for action in actions(&whole, COMMAND) {
             joined(action, &calls_in(source, &reported));
         }
         assert_only_links_lost(&whole, &found, &reported);
+    }
+}
+
+/// An id of 4,097 bytes, over the bound of the reader's walk, before
+/// [`MIXED_CASE`] in the order of rows and of ids.
+fn oversized_id() -> String {
+    format!("ses_{}", "a".repeat(4_093))
+}
+
+/// A store of each SQLite adapter whose walk stops at [`oversized_id`]: listed
+/// in OpenCode's `session_v2`, and a row OpenClaw does not read.
+fn behind_an_oversized_id() -> (Store, openclaw::Store) {
+    let opencode = opencode();
+    let listed = "insert into session_v2 values (?1, null, null)";
+    opencode
+        .connection
+        .execute(listed, [oversized_id()])
+        .unwrap();
+    let openclaw = openclaw::Store::new(SCHEMA);
+    let unread = "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
+                  VALUES (?1, 0, 0, x'28b52ffd00')";
+    openclaw
+        .connection
+        .execute(unread, [oversized_id()])
+        .unwrap();
+    (opencode, openclaw)
+}
+
+/// Keys share 64 KiB of argument text, spent in finding order. A session the
+/// reader does not reach spends its share as every session with a proved
+/// order does, and loses its links only after that, so no later call gains or
+/// loses a key by it.
+#[test]
+fn an_unreached_session_spends_the_key_budget_as_before() {
+    // Arguments `bytes` long as canonical JSON, the text a key is taken of.
+    let arguments = |id: &str, bytes: usize| {
+        let command = format!("echo needle {id}");
+        let empty = json!({"command":command,"description":""});
+        let filler = "word ".repeat(bytes / 5)[..bytes - empty.to_string().len()].to_owned();
+        json!({"command":command,"description":filler})
+    };
+    let opencode_call = |id: &str, bytes| {
+        json!({"type":"tool","id":id,"name":"shell","executed":false,"time":{"created":T0},
+            "state":{"status":"running","input":arguments(id, bytes)}})
+    };
+    let openclaw_call = |id: &str, bytes| {
+        let arguments = arguments(id, bytes);
+        let call = json!({"type":"toolCall","id":id,"name":"exec","arguments":arguments});
+        json!({"type":"message","id":id,"timestamp":"2026-11-29T10:00:01.000Z",
+            "message":{"role":"assistant","content":[call]}})
+    };
+    // 2,000 bytes unreached and 16 x 3,875 reached leave 1,536: too little
+    // for 3,000 bytes, enough for the 1,000 after them.
+    let reached = || {
+        std::iter::repeat_n(3_875, 16)
+            .chain([3_000, 1_000])
+            .zip(1..)
+    };
+    let (opencode, openclaw) = behind_an_oversized_id();
+    opencode.assistant(MIXED_CASE, 1, T0, &[opencode_call("u1", 2_000)]);
+    openclaw.event(MIXED_CASE, 1, &openclaw_call("u1", 2_000));
+    for (bytes, seq) in reached() {
+        let id = format!("c{seq}");
+        opencode.assistant("ses_z", seq, T0, &[opencode_call(&id, bytes)]);
+        openclaw.event("ses_z", seq, &openclaw_call(&id, bytes));
+    }
+    let mut expected = vec![true; 16];
+    expected.extend([false, true]);
+    for source in [&opencode.source, &openclaw.source] {
+        let found = scan(source);
+        assert!(unlinked(&found, &terminal_session_id(MIXED_CASE)));
+        let reachable = actions(&found, COMMAND)
+            .into_iter()
+            .filter(|action| action.session_id() == Some("ses_z"))
+            .collect::<Vec<_>>();
+        let keyed = reachable
+            .iter()
+            .map(|action| link(action).record_key().is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(keyed, expected, "{}", source.source_id);
+        let calls = calls_in(source, "ses_z");
+        for action in reachable
+            .iter()
+            .filter(|action| link(action).record_key().is_some())
+        {
+            joined(action, &calls);
+        }
+    }
+}
+
+/// The rows a scan may check for order are spent as before on a session the
+/// reader does not reach, so a later session is proved exactly when it was.
+/// OpenClaw proves its order without such a budget.
+#[test]
+fn an_unreached_session_spends_the_order_budget_as_before() {
+    let (store, _) = behind_an_oversized_id();
+    for seq in 1..=2 {
+        let call = running(&format!("u{seq}"), "echo needle");
+        store.assistant(MIXED_CASE, seq, T0, &[call]);
+    }
+    store.assistant("ses_z", 1, T0, &[running("c1", "echo needle")]);
+    // Two rows of the unreached session, then one of `ses_z`.
+    for (rows, proved) in [(3, false), (4, true)] {
+        let order = TranscriptOrderBudget::new(rows);
+        let options = acquisition().with_transcript_positions(&order);
+        let batch = acquire_source(&store.source, options).unwrap();
+        let positioned = batch
+            .observations
+            .iter()
+            .enumerate()
+            .any(|(index, observation)| {
+                observation.session_id().unwrap().value() == "ses_z"
+                    && batch.transcript_positions.get(index).is_some()
+            });
+        assert_eq!(positioned, proved, "{rows} rows");
     }
 }
 

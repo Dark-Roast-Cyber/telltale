@@ -854,7 +854,8 @@ fn acquire_source_impl(
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
     let mut source_scale = SourceScale::FLOOR;
-    // The stored `seq` of each row of an OpenClaw store, by `source_sequence`.
+    // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
+    // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
     let observations = match reader {
         ClientId::Claude => {
@@ -1120,10 +1121,13 @@ fn acquire_source_impl(
         transcript_positions: if options.transcript_positions.is_none() || hook_journal {
             TranscriptPositions::Unknown
         } else {
-            stored_seqs.map_or(TranscriptPositions::Index, |seqs| {
-                TranscriptPositions::Rows(transcript::openclaw_positions(&observations, |row| {
-                    seqs.get(usize::try_from(row).ok()?).copied().flatten()
-                }))
+            stored_seqs.map_or(TranscriptPositions::Index, |(seqs, unfound)| {
+                TranscriptPositions::Rows {
+                    positions: transcript::openclaw_positions(&observations, |row| {
+                        seqs.get(usize::try_from(row).ok()?).copied().flatten()
+                    }),
+                    unfound,
+                }
             })
         },
         observations,
@@ -1137,15 +1141,18 @@ fn acquire_source_impl(
     })
 }
 
+type StoredSeqs = (Vec<Option<u64>>, std::collections::BTreeSet<String>);
+
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
 /// added to `quarantined` and, when `options` ask for transcript positions,
-/// each row's stored `seq` in `stored_seqs`.
+/// each row's stored `seq` and the sessions its transcript read does not
+/// reach in `stored_seqs`.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
-    stored_seqs: &mut Option<Vec<Option<u64>>>,
+    stored_seqs: &mut Option<StoredSeqs>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1166,7 +1173,7 @@ fn openclaw_sqlite_records(
         _ => AcquisitionError::SourceRead,
     })?;
     quarantined.extend(read.quarantined);
-    *stored_seqs = read.stored_seqs;
+    *stored_seqs = read.stored_seqs.map(|seqs| (seqs, read.unfound_sessions));
     Ok((
         read.records,
         read.bytes,
@@ -1180,7 +1187,7 @@ fn openclaw_sqlite_records(
     _: &Source,
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
-    _: &mut Option<Vec<Option<u64>>>,
+    _: &mut Option<StoredSeqs>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1261,6 +1268,7 @@ pub fn acquire_opencode_sqlite(
         let mut message_overlap_from = None;
         // Stays empty for the legacy schema, which orders nothing per session.
         let mut positions = Vec::new();
+        let mut unfound = std::collections::BTreeSet::new();
         let (observations, progress) = match extraction {
             OpenCodeNativeExtraction::Legacy(extraction) => {
                 for record in &extraction.records {
@@ -1301,6 +1309,7 @@ pub fn acquire_opencode_sqlite(
                 )
             }
             OpenCodeNativeExtraction::SessionMessages(extraction) => {
+                unfound = extraction.unfound_sessions;
                 // Map rows in update order and end the window on the row
                 // boundary where retained semantics would exceed the
                 // source-wide budget. Later rows roll to the next window.
@@ -1543,7 +1552,7 @@ pub fn acquire_opencode_sqlite(
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {
-                TranscriptPositions::Rows(positions)
+                TranscriptPositions::Rows { positions, unfound }
             }),
             accounting,
         })

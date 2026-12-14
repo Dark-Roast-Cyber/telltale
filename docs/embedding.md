@@ -1133,14 +1133,16 @@ The link is `None` for:
 - a call without a name and without arguments, for which the reader has no
   record;
 - an `opencode.sqlite` session past the 500,000 rows that one scan checks for
-  `seq`, over all the windows it tries.
+  `seq`, over all the windows it tries, rows of sessions the reader does not
+  reach included.
 
 Every other call gets its ordinal, however many have an action. Only keys have a
 limit, because they take redacted text: one scan of a source computes them for
 calls with up to 64 KiB of arguments in total, counted before redaction, which
 is about 300 short commands or a handful of file writes. A call that does not fit what is left has a link
 without a key, and a shorter one after it can still have one. Only calls with an
-action count, each once and in the order of `action_findings`. One stored
+action count, each once and in the order of `action_findings`, including calls in
+a session the reader does not reach, which have no link. One stored
 without arguments takes nothing from the limit, so it always has a key.
 
 A quarantined unit is not evaluated, so it has no action to link. Linking never
