@@ -106,6 +106,35 @@ fn no_correction_shows_a_word_the_reading_masks() {
     assert_eq!(record_text(text.to_owned()), "");
 }
 
+/// Record text settles a byte cut inside a marker itself, with every check of a
+/// correction. Here no correction passes, so the text is withheld. A cut moved
+/// back before this step would pass the readers' check and show the literal after
+/// `token:`, which redaction masks once the line break before it is gone.
+#[test]
+fn record_text_settles_a_cut_inside_a_marker_itself() {
+    let filler = format!("{}x", "x-".repeat(203));
+    let text = format!(
+        "token: get(\"FAKE\") key: abc note\n\"FAKE\" {filler} password: xyz {}",
+        "y-".repeat(300)
+    );
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let cut = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &text);
+    assert!(
+        cut.ends_with("password: [redacted-secret[truncated]"),
+        "{cut}"
+    );
+    assert!(!accepted(&cut));
+
+    assert_eq!(
+        PrivacySanitizer::try_sanitize_record_text(&text, charge),
+        Ok(String::new())
+    );
+    assert_eq!(
+        PrivacySanitizer::try_sanitize_record_rationale(&text, charge),
+        Ok(crate::scoring::DEFAULT_RISK_RATIONALE.to_owned())
+    );
+}
+
 /// A correction that redaction would change again is not taken: here redaction,
 /// run on the reading, masks a literal the reading still shows.
 #[test]

@@ -243,6 +243,87 @@ fn event3_evidence_cut_never_splits_a_replacement_marker() {
     }
 }
 
+/// A cut inside the marker over a secret's value keeps the byte cut, in every
+/// context. Behind the secret's name the passes can read what it leaves of the
+/// marker as the value, so a second redaction masks it again and drops
+/// `[truncated]`. Event 3 evidence is cut at the marker's start instead, and the
+/// passes read `[truncated]` alone the same way where the result fits its bound:
+/// `[redacted-secret]]` is 7 bytes longer, so where the cut fell at least 7 bytes
+/// into the marker. No value shows either way.
+#[test]
+fn a_cut_inside_a_secret_marker_keeps_its_byte_cut() {
+    let marker = "[redacted-secret]";
+    let longer = format!("{marker}]").len() - "[truncated]".len();
+    for context in EVERY_CONTEXT {
+        let mut read_as_value = Vec::new();
+        let mut event3_changed = Vec::new();
+        for inside in 1..marker.len() {
+            let source = "password: str = \"FAKEone\"";
+            let input = marker_across_cap(context, source, "password: ", inside);
+            let filler = input.split(' ').next().unwrap();
+            let byte_cut = format!("{filler} password: {}[truncated]", &marker[..inside]);
+            let case = format!("{context:?} cut {inside} bytes in");
+
+            assert_eq!(
+                PrivacySanitizer::sanitize(context, &input),
+                byte_cut,
+                "{case}"
+            );
+            let again = PrivacySanitizer::sanitize(context, &byte_cut);
+            if again != byte_cut {
+                assert_eq!(again, format!("{filler} password: {marker}]"), "{case}");
+                read_as_value.push(inside);
+            }
+
+            let at_start = format!("{filler} password: [truncated]");
+            assert_eq!(event3_evidence(context, &input), at_start, "{case}");
+            let again = event3_evidence(context, &at_start);
+            if again != at_start {
+                assert_eq!(again, format!("{filler} password: {marker}]"), "{case}");
+                event3_changed.push(inside);
+            }
+        }
+        // `[` alone is no value; the whole marker but its `]` is.
+        assert!(
+            !read_as_value.contains(&1),
+            "{context:?}: {read_as_value:?}"
+        );
+        assert!(
+            read_as_value.contains(&(marker.len() - 1)),
+            "{context:?}: {read_as_value:?}"
+        );
+        assert_eq!(
+            event3_changed,
+            (longer..marker.len()).collect::<Vec<_>>(),
+            "{context:?}"
+        );
+    }
+}
+
+/// A text redacted again, as a process path is after its evidence redaction, is
+/// read with what its cut kept: the literal after `token:` is masked as a value
+/// only while the text still holds `"FAKE_key":` at its end. A cut moved back
+/// before that would leave the literal readable.
+#[test]
+fn a_cut_text_redacted_again_keeps_what_its_reading_needs() {
+    let filler = "x-".repeat(204);
+    let input = format!(
+        "token: get(\"FAKE_key\") {filler} key: abc note\n\"FAKE_key\": xyz {}",
+        "y-".repeat(300)
+    );
+    let first = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input);
+    assert!(
+        first.ends_with("\"FAKE_key\": [redacted-secret[truncated]"),
+        "{first}"
+    );
+    let path = PrivacySanitizer::sanitize(SanitizationContext::Path, &first);
+    assert!(
+        path.starts_with("token: [redacted-secret]\"[redacted-secret]\")"),
+        "{path}"
+    );
+    assert!(!path.contains("FAKE"), "{path}");
+}
+
 #[test]
 fn event3_evidence_cut_never_splits_the_input_bound_marker() {
     let blob_prefix = " [encoded-blob] ";
