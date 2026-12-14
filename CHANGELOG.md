@@ -30,13 +30,23 @@
   directly before or after it, as in text without spaces (`令牌hf_…`, `…的`),
   could stay readable in Event 3.0 evidence, action records, hooks records and
   session-record text. This affected `gho_`, `ghu_`, `ghs_` and `ghr_` tokens,
-  fine-grained GitHub tokens, GitLab tokens, Slack `xoxc-`, `xoxd-` and `xoxe-`
-  tokens, Hugging Face and npm tokens, and Bearer and Basic values; `ghp_`,
-  `sk-`, AWS keys, the other Slack tokens and JWTs were already masked. Where
-  `credential.api_key.pattern` matched such a token, its evidence showed it.
-  Such a token is now masked, and nothing that was masked becomes readable. A
-  session record with such text gets a new `record_key`, so a read that resumes
-  from its old key fails as `session_record_cursor_changed`. See the
+  fine-grained GitHub tokens, GitLab tokens, `sk-` keys with a `-` or `_` in
+  the first eight characters after `sk-` (`sk-proj-`, `sk-ant-`), Slack
+  `xoxc-`, `xoxd-` and `xoxe-` tokens, Hugging Face and npm tokens, and Bearer
+  and Basic values; `ghp_` tokens, other `sk-` keys, AWS keys, the other Slack
+  tokens and JWTs were already masked. Where `credential.api_key.pattern`
+  matched such a token, its evidence showed it. The last redaction step now
+  masks such a token once no other value is left, so it shows nothing the other
+  rules hide, readers accept records and the work budget is charged as before.
+  Where the encoded-blob rule masks a token's body first, its prefix stays
+  readable as before (`令牌glpat-[encoded-blob]`). Record text that was withheld
+  because such a token kept its redaction from settling can now settle and be
+  shown, as Event 3.0 evidence showed it. Records already written are not
+  rewritten and keep validating as before, also those that show such a token:
+  search stored output for these tokens in text without spaces, rotate the
+  credential, and restrict or delete the copy. A session record with such text
+  gets a new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
