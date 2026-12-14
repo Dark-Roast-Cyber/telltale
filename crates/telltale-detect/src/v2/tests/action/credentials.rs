@@ -94,7 +94,7 @@ struct Family {
 /// token-shaped literal sits in the source. A family the sanitizer learns
 /// belongs here too. Not here, on purpose: Basic values and PEM private-key
 /// blocks, which this rule does not read, and the shorter bodies the sanitizer
-/// also masks (`ghp_` with 16 to 19 characters or a `-`, Bearer with 8 to 19).
+/// also masks (`gh[pousr]_` with 16 to 19 characters or a `-`, Bearer with 8 to 19).
 fn sanitizer_vendor_token_families() -> Vec<Family> {
     // No digits, so the encoded-blob rule cannot mask the body for the
     // token patterns.
@@ -209,6 +209,7 @@ fn every_vendor_token_family_the_sanitizer_masks_is_a_rule_and_native_match() {
             assert_eq!(events.len(), 1, "{text}");
             let event = serde_json::to_string(&events[0]).unwrap();
             assert!(!event.contains(&body[body.len() - 16..]), "{text}: {event}");
+            assert!(!event.contains(&body[..16]), "{text}: {event}");
         }
         for twin in twins {
             assert_eq!(
