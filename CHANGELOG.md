@@ -39,10 +39,15 @@
 - Redacted text cut to its size could end in part of a marker that a second
   redaction reads as a secret's value: `password: [redacted-secre[truncated]`
   became `password: [redacted-secret]]`. Where such a cut leaves text that
-  redaction would change, it now moves back by at most 32 bytes, past the
-  secret's name if needed; elsewhere the byte cut stays. No secret was shown,
-  and 0.8.5 behaves the same. Event 3.0 evidence, excerpts and session-record
-  text are unchanged, and records readers accepted are still accepted.
+  redaction would change, it now moves back to the first place at most 32 bytes
+  before it that redaction leaves as it is, past the secret's name if needed;
+  where no such place exists, the byte cut stays. This shortens the end of such
+  text in diagnostics, in Event 3.0 fields other than evidence (process command
+  lines and paths, `detection_reason`, `time_override_reason`), and in Event 3.0
+  evidence whose producer redacted the text this way first, such as an MCP
+  inventory error. No secret was shown, and 0.8.5 has the same behavior. For the
+  same input, Event 3.0 evidence's own cut, excerpts, session-record text and
+  action and hooks record text are unchanged.
 - A scan now reports an `openclaw.sqlite` or `opencode.sqlite` store over the
   reader's admission limits as `source_limit_exceeded` instead of
   `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
