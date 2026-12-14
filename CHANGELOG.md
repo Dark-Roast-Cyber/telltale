@@ -38,6 +38,12 @@
   that is too long passes. 0.8.5 could write it as an empty string: where the
   record's own redaction withheld the rationale. An explanation withheld before
   it became a rationale was already the default.
+- Embedding: `SourceScanFailure::processing_code()` returns the closed
+  processing reason (such as `canonical_processing_bounds` or
+  `canonical_invalid_source`) for a failure at any stage after acquisition.
+  A failure at the activity stage now keeps its reason, so its
+  `failures[].processing_code` in the scan summary is no longer null. Event 3
+  `scanner_error` codes are unchanged.
 - Codex: a session's `raw_response_completed` events (the token usage of a
   Guardian classifier response, written to sessions since Codex 0.175) and
   `configuration_update` response items (the reasoning effort Codex places in
