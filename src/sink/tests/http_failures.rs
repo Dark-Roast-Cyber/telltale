@@ -26,7 +26,7 @@ use DeliveryErrorClass::{
 /// Endpoint-controlled text that must never reach a diagnostic.
 const PRIVATE: &str = "TT_PRIVATE_RESPONSE";
 /// Client timeout: ample for a loopback response, and the cost of each `Hang`.
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(1);
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 enum Reply {

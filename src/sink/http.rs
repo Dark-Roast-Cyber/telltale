@@ -235,7 +235,7 @@ impl RetryBudget {
     fn begin_attempt(&mut self) {
         if self.used > 0 {
             thread::sleep(self.delay);
-            self.delay *= 2;
+            self.delay = self.delay.saturating_mul(2);
         }
         self.used += 1;
     }
@@ -249,6 +249,7 @@ impl RetryBudget {
         &mut self,
         mut attempt: impl FnMut() -> Result<T, DeliveryError>,
     ) -> Result<T, DeliveryError> {
+        debug_assert!(!self.exhausted(), "retry needs an attempt left");
         let mut last_response_error = None;
         loop {
             self.begin_attempt();
