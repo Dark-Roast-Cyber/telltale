@@ -571,7 +571,7 @@ Every column occurrence charges its name plus SQLite-exposed UTF-8 TEXT bytes,
 BLOB bytes, zero for NULL or eight for numeric cells, including unknown fields,
 overwritten aliases, suppressed metadata and repeated joined context. Zero-row
 schemas check names but charge no aggregate bytes. Oversized sources fail
-atomically with safe source-read diagnostics and unchanged source baseline/cursor.
+atomically as `source_limit_exceeded`, with unchanged source baseline/cursor.
 These fixed internal limits have no public configuration.
 
 Admission precedes owned row construction and retains one complete native batch

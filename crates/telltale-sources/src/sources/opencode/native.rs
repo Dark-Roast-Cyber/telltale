@@ -671,7 +671,7 @@ impl SqliteAdmission {
 }
 
 fn admission_error() -> SourceReadError {
-    part_read_error("SQLite row admission limit exceeded")
+    SourceReadError::Bounded(crate::source_read::BoundedReadError::LimitExceeded)
 }
 
 impl SqliteAdmission {

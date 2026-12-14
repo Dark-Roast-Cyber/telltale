@@ -36,6 +36,23 @@
   supersedes the 0.8.5 note that such an explanation can still make a record
   fail its schema. Bundled rules' rationales, rule matches, scores, semantic
   identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- A scan now reports an `openclaw.sqlite` or `opencode.sqlite` store over the
+  reader's admission limits as `source_limit_exceeded` instead of
+  `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
+  or of zstd decode work, or more rows than the store's size admits; for
+  OpenCode, a cell or column name over 8 MiB (a v2 message's `data` cell over
+  it is quarantined instead), 128 MiB of selected rows, or 100,000 rows. This
+  changes the scan summary's `failures[].acquisition_code`; for embedders,
+  `SourceScanFailure::acquisition_error()`, `acquire_source`,
+  `acquire_resolved_source` and `acquire_opencode_sqlite` return
+  `BoundedSourceRead(LimitExceeded)` instead of `SourceRead`. The same stores
+  are admitted, such a store still fails whole, and the `scanner_error` event,
+  exit status and scanner state are unchanged. An OpenCode transcript read
+  (`Pipeline::read_session_records`, `telltale investigate transcript`,
+  `acquire_transcript`) of a window over the store's admission bounds (a cell
+  other than its `data` over 8 MiB, or 128 MiB of selected cells) reports
+  `source_limit_exceeded` too. When such a window is not a page's first, it now
+  ends the page before it instead of failing it, and a later read fails.
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
