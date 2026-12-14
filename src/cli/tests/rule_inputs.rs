@@ -146,8 +146,18 @@ fn scan_args(temp: &Path, extra: &[String]) -> Vec<String> {
 }
 
 fn source(tier: &str, path: &Path) -> String {
+    format!("{tier}:{}#document:0", label(path))
+}
+
+/// The canonical path as a rule source names it: without the `\\?\` that
+/// canonicalizing a Windows drive path adds.
+fn label(path: &Path) -> String {
     let path = path.canonicalize().expect("canonical path");
-    format!("{tier}:{}#document:0", path.display())
+    let path = path.display().to_string();
+    match path.strip_prefix(r"\\?\") {
+        Some(plain) if plain.as_bytes().get(1) == Some(&b':') => plain.to_owned(),
+        _ => path,
+    }
 }
 
 /// Every command maps each rule folder to its tier, reads the overrides and
@@ -159,10 +169,12 @@ fn scan_rules_and_config_commands_assemble_the_same_rule_inputs() {
     let rules = rules_validate(&root.args("rules validate", &[])).expect("rules validate");
     let config = config_validate(&root.args("config validate", &[])).expect("config validate");
 
-    let package = root.package.canonicalize().expect("canonical package");
     let expected_sources = vec![
         "builtin:telltale.default".to_owned(),
-        format!("package:acme.rules@1.0.0:{}#document:0", package.display()),
+        format!(
+            "package:acme.rules@1.0.0:{}#document:0",
+            label(&root.package)
+        ),
         source("organization", &root.organization),
         source("deployment", &root.deployment),
         source("local-ui", &root.local),
