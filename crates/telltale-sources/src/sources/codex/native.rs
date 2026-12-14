@@ -997,13 +997,13 @@ fn completed_web_search(
     Ok(None)
 }
 
-/// The result keeps Codex's map of changes by path. A canonical object key is
-/// shorter than many absolute paths, and an over-long key would be dropped
-/// with its change, so when any path is too long for a key the changes are
-/// listed instead, in the same order, each entry naming its `path`. The forms
-/// hold different counts: a map at most `LOCAL_MAX_OBJECT_MEMBERS` (32)
-/// changes and a list `LOCAL_MAX_ARRAY_ITEMS` (64), so 40 changes under short
-/// paths are replaced, and the same 40 beside one long path are kept.
+/// The result keeps Codex's map of changes by path when a canonical object
+/// can hold it. Otherwise the changes are listed instead, in the same order,
+/// each entry naming its `path`: when any path is too long for a key (as many
+/// absolute paths are), two paths are equal once normalized (one key would
+/// fail the whole source), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
+/// (32) changes (the map would be replaced). A list holds
+/// `LOCAL_MAX_ARRAY_ITEMS` (64) changes; past that it is replaced and reported.
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
@@ -1040,7 +1040,12 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
         }
         admitted.push((path, fields));
     }
-    let changes = if admitted.iter().all(|(path, _)| fits_key(path)) {
+    let mut keys = std::collections::BTreeSet::new();
+    let keyed = admitted.len() <= telltale_schema::observation::LOCAL_MAX_OBJECT_MEMBERS
+        && admitted
+            .iter()
+            .all(|(path, _)| object_key(path).is_some_and(|key| keys.insert(key)));
+    let changes = if keyed {
         Value::Object(
             admitted
                 .into_iter()
@@ -1076,15 +1081,18 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
     Ok((!unsupported).then_some(Value::Object(result)))
 }
 
-/// Whether `path` is admitted as a canonical object key, as written and once
-/// normalized (normalization can lengthen it).
-fn fits_key(path: &str) -> bool {
+/// The canonical object key for `path`, normalized, if it is admitted as a key
+/// as written and once normalized (normalization can lengthen it).
+fn object_key(path: &str) -> Option<String> {
     use telltale_schema::observation::{JsonValue, LOCAL_MAX_KEY_BYTES};
-    path.len() <= LOCAL_MAX_KEY_BYTES
-        && match JsonValue::string(path) {
-            JsonValue::String(key) => key.len() <= LOCAL_MAX_KEY_BYTES,
-            _ => false,
+    match JsonValue::string(path) {
+        JsonValue::String(key)
+            if path.len() <= LOCAL_MAX_KEY_BYTES && key.len() <= LOCAL_MAX_KEY_BYTES =>
+        {
+            Some(key)
         }
+        _ => None,
+    }
 }
 
 fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str> {

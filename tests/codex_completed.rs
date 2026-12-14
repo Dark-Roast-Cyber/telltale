@@ -459,6 +459,103 @@ fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
     }
 }
 
+/// A `FileChange` whose changes cannot all be object keys, because two paths
+/// are equal once normalized or there are more changes than an object holds,
+/// does not fail its source or lose its patch: a rule sees a marker in it.
+/// Only more changes than a list holds are replaced and reported.
+#[test]
+fn a_file_change_whose_paths_cannot_all_be_keys_keeps_its_patch_evidence() {
+    use telltale_schema::observation::{
+        BoundDimension, BoundedTarget, LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_OBJECT_MEMBERS,
+    };
+    const MARKER: &str = "patch-visibility-needle";
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(FILE_CHANGE_RULES)
+        .build()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Codex,
+        source_id: "codex.sessions".into(),
+        kind: SourceKind::Jsonl,
+        path: temp.path().join("codex/sessions/synthetic.jsonl"),
+    };
+    let file_change = |changes: Value| json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"FileChange","id":"patch-a","status":"completed","changes":changes}}});
+    // `count` changes under short paths, one of them adding the marker.
+    let short = |count: usize| {
+        Value::Object(
+            (1..count)
+                .map(|i| {
+                    (
+                        format!("/synthetic/{i}"),
+                        json!({"type":"delete","content":""}),
+                    )
+                })
+                .chain([(
+                    "/synthetic/0".to_owned(),
+                    json!({"type":"add","content":MARKER}),
+                )])
+                .collect(),
+        )
+    };
+    let reported = Some((BoundedTarget::Result, BoundDimension::ArrayItems));
+    let mut mismatches = Vec::new();
+    for (case, changes, detected, bounded) in [
+        (
+            "normalization collision",
+            json!({
+                "/synthetic/\u{e9}":{"type":"add","content":MARKER},
+                "/synthetic/e\u{301}":{"type":"delete","content":""}
+            }),
+            true,
+            None,
+        ),
+        (
+            "object members",
+            short(LOCAL_MAX_OBJECT_MEMBERS),
+            true,
+            None,
+        ),
+        (
+            "over object members",
+            short(LOCAL_MAX_OBJECT_MEMBERS + 1),
+            true,
+            None,
+        ),
+        ("array items", short(LOCAL_MAX_ARRAY_ITEMS), true, None),
+        (
+            "over array items",
+            short(LOCAL_MAX_ARRAY_ITEMS + 1),
+            false,
+            reported,
+        ),
+    ] {
+        command_session(temp.path(), &[file_change(changes)]);
+        let scan = pipeline
+            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .unwrap()
+            .remove(0);
+        let failed = scan.failure().is_some();
+        let found = detections(&scan)
+            .iter()
+            .any(|event| event["rule_ids"] == json!(["synthetic.patch"]));
+        let units = scan
+            .bounded_units()
+            .iter()
+            .map(|unit| (unit.target, unit.dimension))
+            .collect::<Vec<_>>();
+        if failed
+            || !scan.quarantined().is_empty()
+            || found != detected
+            || units != Vec::from_iter(bounded)
+        {
+            mismatches.push((case, failed, found, units));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
 fn input() -> String {
     let text = format!(
         "api_key=SYNTHETIC-COMPLETED-SECRET {}needle",
