@@ -53,6 +53,15 @@
   Another shape of either (such as a `raw_response_completed` without Guardian
   attribution) and unknown payload types are still quarantined by themselves
   (#438).
+- Codex: a message stored as more than 64 text parts (Codex writes one
+  `input_text` part per text input of a turn) was quarantined as
+  `unbounded_value` even when its text fit, so rules on its text missed it and
+  `investigate transcript` skipped it. A text-only message over the part limit
+  is now kept as one text part, its parts joined in order by newlines, which is
+  the text detection already reads, within the same message text budgets. Too
+  much text, and other part kinds past the limit, are still quarantined.
+  Messages of 64 parts or fewer keep their record keys, transcript text and
+  Event 3.0 output (#456).
 - A scan now reports a JSONL session source over the reader's limits (128 MiB
   read, 8 MiB per line, or more native units than its size admits) as
   `source_limit_exceeded` instead of `source_read`, as a transcript read of the
