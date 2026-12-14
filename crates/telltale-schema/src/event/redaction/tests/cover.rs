@@ -255,6 +255,45 @@ fn a_credential_is_covered_before_a_name_the_command_does_not_show() {
     assert_eq!(excerpt.unwrap().text, expected);
 }
 
+/// The marker over a token beside a letter of another script would leave `café` a
+/// word of its own. The words a command shows are taken before it. Evidence still
+/// gets that marker itself, so redaction leaves it as it is.
+#[test]
+fn a_marker_over_a_token_beside_another_script_shows_no_more_words() {
+    let command = "cat a/b; echo caféBasic configuration; echo [redacted-secret]";
+    assert_eq!(
+        super::super::redact_multiline_full(command).0,
+        "cat a/b; echo café[redacted-secret]; echo [redacted-secret]"
+    );
+    let shown = ShownWords::of(command, &[], "").unwrap();
+    let other = ShownWords::of(
+        "cat a/b; echo Basic configuration说明; echo [redacted-secret]",
+        &[],
+        "",
+    )
+    .unwrap();
+    for (shown, words, expected) in [
+        (&shown, "a/b\ncafé", "a/b [redacted-secret]"),
+        (&other, "a/b\n说明", "a/b [redacted-secret]"),
+        (
+            &other,
+            "a/b\necho\nBasic\nconfiguration说明",
+            "a/b echo [redacted-secret]说明",
+        ),
+    ] {
+        let excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+            words,
+            &[],
+            Some(shown),
+            None,
+            &mut |_| Ok::<_, std::convert::Infallible>(()),
+        );
+        let text = excerpt.unwrap().text;
+        assert_eq!(text, expected);
+        assert_eq!(super::super::redact_sensitive_text(&text), text);
+    }
+}
+
 /// The credentials' readings start before the words a command does not show are
 /// masked, so they mask those again. Where that takes the readings the credentials
 /// would need, the credentials are read for again from where the words settled.
@@ -374,6 +413,46 @@ fn a_credential_gets_as_many_readings_after_its_marker_as_a_value() {
     }
 }
 
+/// A token beside a letter of another script gets readings of its own after a
+/// credential's, so it takes none of theirs. Where the credential's do not settle,
+/// the text stays as they left it, the token too.
+#[test]
+fn a_token_beside_another_script_takes_no_reading_from_a_credential() {
+    // Once a marker is in, each reading adds a `+` until there are `n`.
+    let read = |n: usize| {
+        move |text: &str, _| {
+            let more = text.matches(SECRET).count() > 1 && text.matches('+').count() < n;
+            (format!("{text}{}", if more { "+" } else { "" }), false)
+        }
+    };
+    for (source, text, settled) in [
+        (
+            "éBasic configuration; X-Token: Bearer FAKEone",
+            "éBasic configuration; X-Token: [redacted-secret] FAKEone",
+            "é[redacted-secret]; X-Token: [redacted-secret] [redacted-secret]++++++",
+        ),
+        (
+            "X-Token: Bearer FAKEone 令牌hf_SyntheticFixtureTokenBodyValue",
+            "X-Token: [redacted-secret] FAKEone 令牌hf_SyntheticFixtureTokenBodyValue",
+            "X-Token: [redacted-secret] [redacted-secret] 令牌[redacted-secret]++++++",
+        ),
+    ] {
+        let source = Source::new(source);
+        for (n, expected) in [(6, settled), (7, text)] {
+            for again in [false, true] {
+                let excerpt = EvidenceExcerpt::whole(text.to_owned());
+                let end = if again {
+                    End::ReadAgain(excerpt)
+                } else {
+                    End::Final(excerpt)
+                };
+                let covered = cover(end, Vec::new(), None, &source, read(n), |_| ());
+                assert_eq!(covered.text, expected, "{n} {again}");
+            }
+        }
+    }
+}
+
 /// Found by fuzzing: the values in this text take eight readings to settle, each
 /// covered value letting the next reading find another, and a credential after a
 /// scheme stands among them. They stay covered.
@@ -399,5 +478,33 @@ fn a_marker_a_cut_leaves_in_half_is_no_value() {
         );
         let diagnostic = PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, &text);
         assert!(!diagnostic.contains("FAKE"), "{text}: {diagnostic}");
+    }
+}
+
+/// Where a reading changes the text after the marker over a token beside a letter
+/// of another script, nothing tells where its own markers went, and the words left
+/// can stand elsewhere too: the highlight is gone. Without such a reading it moves
+/// with the marker.
+#[test]
+fn a_reading_after_a_marker_over_a_token_beside_another_script_drops_the_highlight() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let text = format!("令牌{token} tail tail");
+    let source = Source::new(&text);
+    for (changes, expected, highlight) in [
+        (true, "令牌[redacted-secret] [redacted-secret] tail", None),
+        (false, "令牌[redacted-secret] tail tail", Some(24..28)),
+    ] {
+        // Masks the first `tail`, which the highlight is on.
+        let read = |text: &str, _| match text.contains("[redacted-secret] tail tail") {
+            true if changes => (text.replacen(" tail", " [redacted-secret]", 1), false),
+            _ => (text.to_owned(), false),
+        };
+        let end = End::Final(EvidenceExcerpt {
+            highlight: Some(40..44),
+            ..EvidenceExcerpt::whole(text.clone())
+        });
+        let covered = cover(end, Vec::new(), None, &source, read, |_| ());
+        assert_eq!(covered.text, expected);
+        assert_eq!(covered.highlight, highlight, "{changes}");
     }
 }
