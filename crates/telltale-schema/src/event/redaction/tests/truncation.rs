@@ -243,109 +243,67 @@ fn event3_evidence_cut_never_splits_a_replacement_marker() {
     }
 }
 
-/// Behind a secret's name the passes read what a cut leaves of the marker over
-/// its value, or `[truncated]` alone, as the value, so a second redaction would
-/// change the text. There the cut moves back past the name, in every context;
-/// where they leave the cut text as it is, it stays.
+/// A cut inside the marker over a secret's value keeps the byte cut, in every
+/// context. Behind the secret's name the passes read what it leaves of the marker
+/// as the value, so a second redaction masks it again and drops `[truncated]`. No
+/// value shows either way.
 #[test]
-fn a_cut_inside_a_secret_marker_moves_back_past_its_name() {
+fn a_cut_inside_a_secret_marker_keeps_its_byte_cut() {
     let marker = "[redacted-secret]";
     for context in EVERY_CONTEXT {
-        let mut moved = Vec::new();
+        let mut read_as_value = Vec::new();
         for inside in 1..marker.len() {
             let source = "password: str = \"FAKEone\"";
             let input = marker_across_cap(context, source, "password: ", inside);
             let filler = input.split(' ').next().unwrap();
             let byte_cut = format!("{filler} password: {}[truncated]", &marker[..inside]);
-            let redacted = PrivacySanitizer::sanitize(context, &input);
             let case = format!("{context:?} cut {inside} bytes in");
 
             assert_eq!(
-                PrivacySanitizer::sanitize(context, &redacted),
-                redacted,
+                PrivacySanitizer::sanitize(context, &input),
+                byte_cut,
                 "{case}"
             );
-            if PrivacySanitizer::sanitize(context, &byte_cut) == byte_cut {
-                assert_eq!(redacted, byte_cut, "{case}");
-            }
-            if redacted != byte_cut {
-                assert_eq!(redacted, format!("{filler} [truncated]"), "{case}");
-                moved.push(inside);
+            let again = PrivacySanitizer::sanitize(context, &byte_cut);
+            if again != byte_cut {
+                assert_eq!(again, format!("{filler} password: {marker}]"), "{case}");
+                read_as_value.push(inside);
             }
         }
         // `[` alone is no value; the whole marker but its `]` is.
-        assert!(!moved.contains(&1), "{context:?}: {moved:?}");
         assert!(
-            moved.contains(&(marker.len() - 1)),
-            "{context:?}: {moved:?}"
+            !read_as_value.contains(&1),
+            "{context:?}: {read_as_value:?}"
+        );
+        assert!(
+            read_as_value.contains(&(marker.len() - 1)),
+            "{context:?}: {read_as_value:?}"
         );
     }
 }
 
-/// A cut inside a marker moves back at most 32 bytes, also where whitespace,
-/// which a command result keeps as it is, runs before the word it moves to.
+/// A text redacted again, as a process path is after its evidence redaction, is
+/// read with what its cut kept: the literal after `token:` is masked as a value
+/// only while the text still holds `"FAKE_key":` at its end. A cut moved back
+/// before that would leave the literal readable.
 #[test]
-fn a_cut_moves_back_at_most_32_bytes() {
-    let marker = "[redacted-secret]";
-    let inside = marker.len() - 1;
-    for context in EVERY_CONTEXT {
-        let mut moved = 0;
-        for space in [" ", "\t", "\n", "\t \n"] {
-            for run in [1, 2, 6, 7, 20, 41] {
-                let gap = space.repeat(run);
-                let kept = if context == SanitizationContext::CommandResult {
-                    gap.clone()
-                } else {
-                    " ".to_owned()
-                };
-                let before = output_cap(context) - "[truncated]".len() - inside;
-                let filler = "x-"
-                    .repeat(before)
-                    .chars()
-                    .take(before - kept.len() - "password: ".len())
-                    .collect::<String>();
-                let input = format!("{filler}{gap}password: xyz {}", "y-".repeat(300));
-                let byte_cut = format!("{filler}{kept}password: {}[truncated]", &marker[..inside]);
-                let redacted = PrivacySanitizer::sanitize(context, &input);
-                let case = format!("{context:?} {run} of {space:?}");
-
-                if redacted != byte_cut {
-                    let back = byte_cut.len() + 1 - redacted.len();
-                    assert!(back <= 32, "{case}: {back} bytes back");
-                    assert_eq!(redacted, format!("{filler} [truncated]"), "{case}");
-                    moved += 1;
-                }
-            }
-        }
-        assert!(moved > 0, "{context:?}");
-    }
-}
-
-/// Where no place at most 32 bytes before a cut inside a marker settles, the
-/// byte cut stays, though a second redaction changes it: here no space comes
-/// before the secret's name.
-#[test]
-fn a_cut_with_no_place_to_settle_stays() {
-    let marker = "[redacted-secret]";
-    let inside = marker.len() - 1;
-    for context in EVERY_CONTEXT {
-        let before = output_cap(context) - "[truncated]".len() - inside;
-        let filler = "x-"
-            .repeat(before)
-            .chars()
-            .take(before - ";password: ".len())
-            .collect::<String>();
-        let input = format!("{filler};password: xyz {}", "y-".repeat(300));
-        let byte_cut = format!("{filler};password: {}[truncated]", &marker[..inside]);
-        let redacted = PrivacySanitizer::sanitize(context, &input);
-
-        assert_eq!(redacted, byte_cut, "{context:?}");
-        assert_ne!(
-            PrivacySanitizer::sanitize(context, &redacted),
-            redacted,
-            "{context:?}"
-        );
-    }
+fn a_cut_text_redacted_again_keeps_what_its_reading_needs() {
+    let filler = "x-".repeat(204);
+    let input = format!(
+        "token: get(\"FAKE_key\") {filler} key: abc note\n\"FAKE_key\": xyz {}",
+        "y-".repeat(300)
+    );
+    let first = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input);
+    assert!(
+        first.ends_with("\"FAKE_key\": [redacted-secret[truncated]"),
+        "{first}"
+    );
+    let path = PrivacySanitizer::sanitize(SanitizationContext::Path, &first);
+    assert!(
+        path.starts_with("token: [redacted-secret]\"[redacted-secret]\")"),
+        "{path}"
+    );
+    assert!(!path.contains("FAKE"), "{path}");
 }
 
 #[test]

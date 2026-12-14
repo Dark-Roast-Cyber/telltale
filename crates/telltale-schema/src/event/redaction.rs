@@ -373,7 +373,8 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_record_cut(text, charge).map(record_text::record_text)
+        Self::try_sanitize(SanitizationContext::Evidence, text, charge)
+            .map(record_text::record_text)
     }
 
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
@@ -385,7 +386,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_record_cut(text, charge).map(|text| {
+        Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
             let text =
                 record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
             if text.is_empty() {
@@ -399,54 +400,39 @@ impl PrivacySanitizer {
     /// Budget-aware evidence sanitization. Composite scanners reserve conservative
     /// byte visits before entering their bounded decode/assignment passes; simple
     /// replacement passes charge their current input independently.
-    ///
-    /// The text is cut to its context's size in bytes. Where that cut ends inside
-    /// a replacement marker and leaves text that the passes would change, it
-    /// moves back by at most 32 bytes to the first place the passes leave as it
-    /// is, if there is one (`settled_cut`): behind a secret's name the passes read
-    /// part of a marker, or `[truncated]` alone, as the secret's value. Only text
-    /// that the readers of action and hooks records refuse anyway moves; other
-    /// text keeps the byte cut.
     pub fn try_sanitize<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, byte_cut(context), true)
-    }
-
-    /// [`Self::try_sanitize`] in the evidence context, with its byte cut kept
-    /// where it ends inside a marker: `record_text` settles that cut itself, and
-    /// withholds a text where no place passes all its checks.
-    fn try_sanitize_record_cut<E>(
-        text: &str,
-        charge: &mut impl FnMut(usize) -> Result<(), E>,
-    ) -> Result<String, E> {
-        let context = SanitizationContext::Evidence;
-        Self::try_sanitize_cut(context, text, charge, byte_cut(context), false)
+        Self::try_sanitize_cut(context, text, charge, |text| {
+            truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
+        })
     }
 
     /// [`Self::try_sanitize`] for an Event 3 evidence value, with the same
     /// work and charges, except that a cut inside a replacement marker moves
-    /// to the marker's start, and no further.
+    /// to the marker's start. Other text keeps the byte cut: action and hooks
+    /// record readers accept only text the sanitizer leaves unchanged, so
+    /// changing that cut would reject records they already accepted.
     #[doc(hidden)]
     pub fn try_sanitize_event3_evidence<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        let cut = |text: &str| truncate_outside_markers(text, max_output_bytes(context));
-        Self::try_sanitize_cut(context, text, charge, cut, false)
+        Self::try_sanitize_cut(context, text, charge, |text| {
+            truncate_outside_markers(text, max_output_bytes(context))
+        })
     }
 
-    /// Sanitized text cut by `cut`, and with `settle`, cut back by `settled_cut`,
-    /// with every charge of [`Self::try_sanitize`].
+    /// Sanitized text cut by `cut`, with every charge of
+    /// [`Self::try_sanitize`].
     fn try_sanitize_cut<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
         cut: impl Fn(&str) -> String,
-        settle: bool,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
         let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
@@ -456,18 +442,8 @@ impl PrivacySanitizer {
         }
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
-        let covered = |kept: &str, spans| {
-            let end = End::ReadAgain(EvidenceExcerpt::whole(kept.to_owned()));
-            cover(end, spans, None, &source, read, |_| ()).text
-        };
-        let text = covered(&kept, spans.clone());
-        // Where `cover` leaves the cut text as it is, the passes can still change it.
-        let settled = (settle && text == kept)
-            .then(|| settled_cut(&kept, &normalized, |kept| read(kept, false).0));
-        Ok(match settled.flatten() {
-            Some(settled) => covered(&settled, carried(&kept, &settled, spans)),
-            None => text,
-        })
+        let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
+        Ok(cover(end, spans, None, &source, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -519,12 +495,8 @@ fn readers_reading(text: &str) -> String {
 }
 
 fn readers_reading_in(context: SanitizationContext, text: &str) -> String {
-    redact_again(context, text, byte_cut(context))
-}
-
-/// The cut of text to `context`'s size in bytes.
-fn byte_cut(context: SanitizationContext) -> impl Fn(&str) -> String {
-    move |text| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
+    let cut = |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
+    redact_again(context, text, cut)
 }
 
 /// What the passes leave of `text` at the end, without a charge.
@@ -4891,36 +4863,6 @@ fn before_split_marker(text: &str, end: usize) -> usize {
         }
         _ => end,
     }
-}
-
-/// `text`, cut from `uncut` with the truncation suffix inside a replacement
-/// marker, where `read`, the passes, would change it: cut back as a record text
-/// the readers refuse is (`record_text::cuts_back`), to the first place that
-/// `read` leaves as it is, that shows no word its reading of `text` masks, and
-/// that is at most [`record_text::MAX_CUT_BACK_BYTES`] before the cut. Each place
-/// is the text before a word or the marker's start, so it shows no byte that
-/// `text` does not. Behind a secret's name the passes read what a cut leaves of a
-/// marker as the secret's value, and `[truncated]` as well, so the cut can have to
-/// move back past the name. As `cover`'s readings, these are not charged, and
-/// only made where a cut ends inside a marker and `cover` left the text as it is:
-/// one reading of `text` and one of each of at most [`record_text::MAX_CUTS`]
-/// places, each a whole `redact_again` with its bounded settling rounds, and where
-/// the cut moves, one more `cover`.
-fn settled_cut(text: &str, uncut: &str, read: impl Fn(&str) -> String) -> Option<String> {
-    let body = text.strip_suffix(TRUNCATED_SUFFIX)?;
-    if !uncut.starts_with(body) || before_split_marker(uncut, body.len()) == body.len() {
-        return None;
-    }
-    let reading = read(text);
-    if reading == text {
-        return None;
-    }
-    // A place keeps the text before it, trimmed, and ` [truncated]`: trimming can
-    // move it back further, over a run of whitespace.
-    let back = |cut: &String| text.len() + 1 - cut.len();
-    record_text::cuts_back(text)
-        .filter(|cut| back(cut) <= record_text::MAX_CUT_BACK_BYTES)
-        .find(|cut| record_text::shows_only(cut, &reading) && read(cut) == *cut)
 }
 
 struct BoundedInput {

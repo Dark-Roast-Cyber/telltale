@@ -106,11 +106,10 @@ fn no_correction_shows_a_word_the_reading_masks() {
     assert_eq!(record_text(text.to_owned()), "");
 }
 
-/// Record text settles redaction's byte cut itself, with every check of a
-/// correction. Here the cut ends inside a marker and no correction passes, so the
-/// text is withheld. Redaction's own cut back would show it: the readers accept
-/// that text, but redaction would change it, as without its line break the
-/// literal after `token:` reads as the value.
+/// Record text settles a byte cut inside a marker itself, with every check of a
+/// correction. Here no correction passes, so the text is withheld. A cut moved
+/// back before this step would pass the readers' check and show the literal after
+/// `token:`, which redaction masks once the line break before it is gone.
 #[test]
 fn record_text_settles_a_cut_inside_a_marker_itself() {
     let filler = format!("{}x", "x-".repeat(203));
@@ -119,13 +118,12 @@ fn record_text_settles_a_cut_inside_a_marker_itself() {
         "y-".repeat(300)
     );
     let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
-    let cut_back = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &text);
+    let cut = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &text);
     assert!(
-        cut_back.ends_with(&format!("{filler} [truncated]")),
-        "{cut_back}"
+        cut.ends_with("password: [redacted-secret[truncated]"),
+        "{cut}"
     );
-    assert!(accepted(&cut_back));
-    assert_ne!(redact_sensitive_text(&cut_back), cut_back);
+    assert!(!accepted(&cut));
 
     assert_eq!(
         PrivacySanitizer::try_sanitize_record_text(&text, charge),
