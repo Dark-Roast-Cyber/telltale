@@ -31,8 +31,8 @@ correlation are Telltale's own.
 
 Set `TELLTALE_PROCESS_CHAIN_DETECTIONS=0` to turn the pack off for a scan.
 While it is on, `scan` and `watch` compile it once at startup; a pack that
-fails to compile exits 1 with `process_chain_pack_invalid` before any state or
-output is written.
+fails to compile exits 1 with `process_chain_pack_invalid` before any scanner
+state or sink output is written.
 
 ## Detection v2 convergence status
 
