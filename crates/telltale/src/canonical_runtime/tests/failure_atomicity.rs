@@ -129,15 +129,8 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
         e.redacted_value
             .contains("\"attribution_method\":\"declared_tools\"")
     }));
-    // An overflow in session activity, then one in MCP projection alone.
-    let overflows: [fn(&mut telltale_sources::acquisition::NativeCounts); 2] = [
-        |counts| counts.record_counts.user_message = u64::from(u32::MAX) + 1,
-        |counts| counts.tool_usage.get_mut("lookup").unwrap().count = u64::from(u32::MAX) + 1,
-    ];
-    for overflow in overflows {
-        let mut accounting = accounting.clone();
-        overflow(&mut accounting.sessions[0].counts);
-        let result = finish_batch(
+    let scan = |accounting, mcp_servers: &[crate::inventory::McpServerInventory]| {
+        finish_batch(
             &source,
             &CorrelationId::new("instance", CorrelationOrigin::TelltaleOriginated).unwrap(),
             AcquisitionBatch {
@@ -151,16 +144,28 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
                 accounting,
             },
             SourceContext {
-                mcp_servers: &servers,
+                mcp_servers,
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
                 process: None,
                 prior: &BaselineSnapshotStore::default(),
                 baseline_deviation: Default::default(),
             },
-        );
+        )
+    };
+    // An overflow in session activity fails the source without MCP servers
+    // too; one in MCP tool usage alone fails it only through MCP projection.
+    for in_activity in [true, false] {
+        let mut accounting = accounting.clone();
+        let counts = &mut accounting.sessions[0].counts;
+        if in_activity {
+            counts.record_counts.user_message = u64::from(u32::MAX) + 1;
+        } else {
+            counts.tool_usage.get_mut("lookup").unwrap().count = u64::from(u32::MAX) + 1;
+        }
+        assert_eq!(scan(accounting.clone(), &[]).is_err(), in_activity);
         assert!(matches!(
-            result,
+            scan(accounting, &servers),
             Err(SourceFailure {
                 stage: FailureStage::Activity,
                 processing: Some(ProcessingError::Projection),
