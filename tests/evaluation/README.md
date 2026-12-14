@@ -178,9 +178,9 @@ view raises the same credential finding. Search results that name
 `npm_config_registry`, `hf_hub_download`, `github_pat_fine_grained_scopes` and
 `glpat-short` hold no token: shell 15, with the credential rule absent. They
 increase the scored corpus from 81 to 83, both true negatives; no existing label,
-expectation, score, rule set or contribution changed. Each token family the
-privacy sanitizer masks is covered, for the rule and the action view, by
-`every_sanitizer_credential_family_is_a_rule_and_native_match` in
+expectation, score, rule set or contribution changed. Each vendor token family
+the privacy sanitizer masks is covered, for the rule and the action view, by
+`every_vendor_token_family_the_sanitizer_masks_is_a_rule_and_native_match` in
 `crates/telltale-detect/src/v2/tests/action/credentials.rs`.
 
 ## Native source inputs only

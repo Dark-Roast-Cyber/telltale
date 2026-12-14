@@ -58,6 +58,17 @@ fn credential_native_profile_characterizes_token_families_and_rule_v1_difference
         ("ghp_placeholderZq3Wt9LmP2kR7vX4nB8c", true, false),
         ("ghp_REDACTEDZq3Wt9LmP2kR7vX4nB8c", true, false),
         ("ghp_fabricatedexampleZq3Wt9LmP2kR7vX4nB8c", true, false),
+        // The native token runs past the `_` of a fine-grained token, as the
+        // sanitizer's does, so an example word in its second part excludes it.
+        (
+            concat!(
+                "github_pat_",
+                "SyntheticFixtureTokenB",
+                "_fabricatedexample"
+            ),
+            true,
+            false,
+        ),
         ("AKIAIOSFODNN7EXAMPLE and AKIA2E0A8F3B244C9986", true, true),
         ("AKIA2E0A8F3B244C9986 and AKIAIOSFODNN7EXAMPLE", true, true),
     ] {
@@ -70,19 +81,24 @@ fn credential_native_profile_characterizes_token_families_and_rule_v1_difference
     }
 }
 
-/// One credential family the privacy sanitizer masks: its prefix, a synthetic
-/// body, and names that only start the same way.
+/// One vendor token family the privacy sanitizer masks: its prefix, a
+/// synthetic body, and names that only start the same way.
 struct Family {
     prefix: &'static str,
     body: String,
     twins: &'static [&'static str],
 }
 
-/// Every credential family the privacy sanitizer masks (docs/privacy-model.md,
-/// rule 4), assembled at run time so no token-shaped literal sits in the
-/// source. A family the sanitizer learns belongs here too.
-fn sanitizer_credential_families() -> Vec<Family> {
-    let plain = "Synthetic0Fixture0Token0Body0Value00";
+/// Every vendor token family the privacy sanitizer masks (docs/privacy-model.md,
+/// rule 4), with AWS keys, JWTs and Bearer values, assembled at run time so no
+/// token-shaped literal sits in the source. A family the sanitizer learns
+/// belongs here too. Not here, on purpose: Basic values and PEM private-key
+/// blocks, which this rule does not read, and the shorter bodies the sanitizer
+/// also masks (`ghp_` with 16 to 19 characters or a `-`, Bearer with 8 to 19).
+fn sanitizer_vendor_token_families() -> Vec<Family> {
+    // No digits, so the encoded-blob rule cannot mask the body for the
+    // token patterns.
+    let plain = "SyntheticFixtureTokenBodyValueAbCdEf";
     let family = |prefix, body: &str, twins| Family {
         prefix,
         body: body.to_owned(),
@@ -146,11 +162,13 @@ fn sanitizer_credential_families() -> Vec<Family> {
     families
 }
 
-/// The rule and its native refinement recognize every family the sanitizer
-/// masks, with the rule's prefix case, left boundary and example exclusions,
-/// and none of the names that only start like one.
+/// The rule and its native refinement recognize every vendor token family the
+/// sanitizer masks, with the rule's prefix case, left boundary and example
+/// exclusions, and none of the names that only start like one. Beside a
+/// letter of another script both still match, and what they emit shows no
+/// token.
 #[test]
-fn every_sanitizer_credential_family_is_a_rule_and_native_match() {
+fn every_vendor_token_family_the_sanitizer_masks_is_a_rule_and_native_match() {
     use telltale_schema::event::{PrivacySanitizer, SanitizationContext};
 
     let plan = crate::v2::bundled_plan();
@@ -158,7 +176,7 @@ fn every_sanitizer_credential_family_is_a_rule_and_native_match() {
         prefix,
         body,
         twins,
-    } in sanitizer_credential_families()
+    } in sanitizer_vendor_token_families()
     {
         let token = format!("{prefix}{body}");
         let masked = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &token);
@@ -175,6 +193,22 @@ fn every_sanitizer_credential_family_is_a_rule_and_native_match() {
         ] {
             let text = format!("{left}{token}");
             assert_credential_projections(plan, credential_result(&text), matched, matched, &text);
+        }
+        for (before, after) in [("令牌", ""), ("é", ""), ("", "令")] {
+            let text = format!("{before}{token}{after}");
+            assert_credential_projections(plan, credential_result(&text), true, true, &text);
+            let evaluation = actions(&[credential_result(&text)]);
+            let evidence = evaluation.sessions()[0].action_findings()[0].evidence();
+            assert_eq!(evidence.len(), 1, "{text}");
+            assert_eq!(
+                evidence[0].redacted_value(),
+                format!("{before}[redacted-secret]{after}"),
+                "{text}"
+            );
+            let events = projected(&evaluation).events;
+            assert_eq!(events.len(), 1, "{text}");
+            let event = serde_json::to_string(&events[0]).unwrap();
+            assert!(!event.contains(&body[body.len() - 16..]), "{text}: {event}");
         }
         for twin in twins {
             assert_eq!(
