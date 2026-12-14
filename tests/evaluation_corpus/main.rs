@@ -1033,6 +1033,7 @@ fn action_precision_cases_raise_only_the_expected_actions() {
         ("BC-PREC-CURL-READ-FLAGS-001", &["network.download"]),
         ("BC-PREC-IMDS-TOKEN-001", &["network.download"]),
         ("BC-PREC-PATH-NOT-ENCODED-001", &["network.download"]),
+        ("BC-PREC-REMOTE-TOKEN-001", &["credential.api_key.pattern"]),
         ("RX-IMDS-TOKEN-UPLOAD-001", &["exfil.outbound_upload"]),
     ];
     let root = repo_root();
@@ -1073,7 +1074,7 @@ fn action_precision_cases_raise_only_the_expected_actions() {
         assert_eq!(actions, expected, "{}", case.id);
         cases += 1;
     }
-    assert_eq!(cases, 17);
+    assert_eq!(cases, 19);
 }
 
 /// One source file's bundled session rules, session score and native action

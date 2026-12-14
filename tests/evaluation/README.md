@@ -48,7 +48,7 @@ rules or contributions that `DEFAULT_PROFILE_EXPECTED_DIFFERENCES` does not list
 or on a listed difference that does not occur. The list is currently empty.
 
 The two profiles' counts are reported separately and never combined. Each
-currently reports session security-review confusion of **TP 24 / FP 7 / TN 48 /
+currently reports session security-review confusion of **TP 24 / FP 7 / TN 50 /
 FN 2**. The default report's rule coverage lists the community rules as uncovered
 because no manifest case exercises them; the coverage gate applies to core-only.
 The CLI canonical-efficacy test runs each fixture under both profiles with a
@@ -167,6 +167,21 @@ score, rule set or contribution changed.
 `imds_token_verdict_is_the_same_on_every_source_shape` runs the same commands
 through the Claude, Codex `exec_command`, Codex argv and Copilot shapes, because
 the latter three also store the raw JSON call as `arguments`.
+
+## Vendor token cases
+
+`BC-PREC-REMOTE-TOKEN-001` and `BC-PREC-VENDOR-TOKEN-NAMES-001` are a pair
+labeled from the scenario before the detector ran. A requested `git remote -v`
+that prints a Hugging Face token stored in the remote URL is noteworthy but needs
+no review: `credential.api_key.pattern` 30 + shell 15, score 45, and the action
+view raises the same credential finding. Search results that name
+`npm_config_registry`, `hf_hub_download`, `github_pat_fine_grained_scopes` and
+`glpat-short` hold no token: shell 15, with the credential rule absent. They
+increase the scored corpus from 81 to 83, both true negatives; no existing label,
+expectation, score, rule set or contribution changed. Each token family the
+privacy sanitizer masks is covered, for the rule and the action view, by
+`every_sanitizer_credential_family_is_a_rule_and_native_match` in
+`crates/telltale-detect/src/v2/tests/action/credentials.rs`.
 
 ## Native source inputs only
 
