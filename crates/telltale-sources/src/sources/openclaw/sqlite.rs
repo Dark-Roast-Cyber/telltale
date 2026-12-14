@@ -29,8 +29,10 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
+use telltale_schema::event::terminal_session_id;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
@@ -40,7 +42,7 @@ use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
 };
 use crate::sources::opencode::session_message::{
-    commit_with, compares_bytes, is_reported_as_stored,
+    commit_with, compares_bytes, found_by_hash, is_reported_as_stored,
 };
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
@@ -88,7 +90,8 @@ pub(crate) struct OpenClawSqliteRead {
     /// When asked for, each row's stored `seq`, by the store-wide sequence
     /// number its entry has here. `None` for every row of a session that does
     /// not hold distinct non-negative integers, as its transcript read
-    /// requires, or whose id that read does not find by its bytes.
+    /// requires, or whose id that read does not find: by its bytes, or when
+    /// reported as a hash, within the bounds of its lookup.
     pub(crate) stored_seqs: Option<Vec<Option<u64>>>,
 }
 
@@ -111,8 +114,13 @@ pub(crate) fn extract_openclaw_sqlite_records(
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source, with_seqs)?;
-    let by_bytes = commit_with(snapshot, |snapshot| {
-        with_seqs && compares_bytes(snapshot, "transcript_events").unwrap_or(false)
+    let (by_bytes, found) = commit_with(snapshot, |snapshot| {
+        if !with_seqs || !compares_bytes(snapshot, "transcript_events").unwrap_or(false) {
+            return (false, BTreeSet::new());
+        }
+        let sessions = rows.0.iter().map(|row| row.session_id.as_str());
+        let sessions = sessions.collect::<BTreeSet<_>>();
+        (true, found_by_hash(snapshot, sessions, SESSION_SCAN))
     })?;
 
     let mut read = OpenClawSqliteRead {
@@ -134,6 +142,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
             // Rows come in `seq` order, so equal ones are neighbors.
             let ordered = by_bytes
                 && is_reported_as_stored(&session_id)
+                && (terminal_session_id(&session_id) == session_id || found.contains(&session_id))
                 && session.iter().all(|row| row.seq.is_some())
                 && session.windows(2).all(|pair| pair[0].seq != pair[1].seq);
             stored_seqs.extend(session.iter().map(|row| row.seq.filter(|_| ordered)));

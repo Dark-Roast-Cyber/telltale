@@ -740,6 +740,51 @@ fn an_opencode_session_is_not_looked_up_under_another_collation() {
     assert!(!unlinked(&found, "ses_a"));
 }
 
+/// The reader finds a session that is reported as a hash by walking the
+/// stored ids, which stops at the first one over 4 KiB. A session behind such
+/// an id has no link, and loses nothing else: its scan is the one with an id
+/// of 4 KiB there, whose link the reader returns. That id stands before the
+/// session in the order of rows and of ids. It is only listed in OpenCode's
+/// `session_v2`; OpenClaw does not read its row, and a scan fails on a row it
+/// reads under such an id.
+#[test]
+fn a_session_the_bounded_lookup_does_not_reach_is_not_linked() {
+    let reported = terminal_session_id(MIXED_CASE);
+    let mut options = transcript(None);
+    options.session_id = Some(reported.clone());
+    let [over, within] = [4_097, 4_096].map(|bytes| format!("ses_{}", "a".repeat(bytes - 4)));
+    let opencode = opencode();
+    let listed = "insert into session_v2 values (?1, null, null)";
+    opencode.connection.execute(listed, [&over]).unwrap();
+    opencode.assistant(MIXED_CASE, 7, T0, &[running("c1", "echo needle")]);
+    let openclaw = openclaw::Store::new(SCHEMA);
+    let unread = "INSERT INTO transcript_events (session_id, seq, created_at, event_zstd) \
+                  VALUES (?1, 0, 0, x'28b52ffd00')";
+    openclaw.connection.execute(unread, [&over]).unwrap();
+    let call = request(Some("e3"), &[("c1", "echo needle")]);
+    openclaw.event(MIXED_CASE, 3, &call);
+    for (connection, source, table, column) in [
+        (&opencode.connection, &opencode.source, "session_v2", "id"),
+        (
+            &openclaw.connection,
+            &openclaw.source,
+            "transcript_events",
+            "session_id",
+        ),
+    ] {
+        let found = scan(source);
+        let failed = read(source, &options).err();
+        assert_eq!(failed, Some("source_limit_exceeded"), "{table}");
+        let shorten = format!("update {table} set {column} = ?2 where {column} = ?1");
+        connection.execute(&shorten, [&over, &within]).unwrap();
+        let whole = scan(source);
+        for action in actions(&whole, COMMAND) {
+            joined(action, &calls_in(source, &reported));
+        }
+        assert_only_links_lost(&whole, &found, &reported);
+    }
+}
+
 /// Only the entry that holds a request has its later stages: not the first
 /// entry of the next row, even where the two ids are equal once normalized or
 /// the next row is another session's with the same `seq`.
