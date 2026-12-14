@@ -27,6 +27,10 @@
 //! Where the reading's own cut ends inside a marker, it moves back to the marker's
 //! start first.
 //!
+//! Redaction's own cut to a text's size (`settled_cut`) moves back over the same
+//! places, with the same bounds, where it ends inside a marker and the passes would
+//! change what it leaves. Record text keeps that cut as it is and settles it here.
+//!
 //! The reading itself is never taken where it may hide the next command, and no
 //! correction shows what the reading masks, so a value left open before a command
 //! is withheld. Text the readers accept keeps every byte, except a rationale that
@@ -46,9 +50,9 @@ use super::{
 };
 
 /// The most a cut moves back.
-const MAX_CUT_BACK_BYTES: usize = 32;
+pub(super) const MAX_CUT_BACK_BYTES: usize = 32;
 /// The places a cut is tried at.
-const MAX_CUTS: usize = 9;
+pub(super) const MAX_CUTS: usize = 9;
 const SEPARATORS: [char; 3] = [';', '|', '&'];
 
 /// `text` as the readers of records accept it: as it is, corrected, or empty.

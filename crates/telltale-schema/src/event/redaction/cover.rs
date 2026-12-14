@@ -15,7 +15,9 @@
 //!   the lines are joined, the text is cut to its size, and read again until it
 //!   settles. The step comes after that. Where it leaves a text cut inside a
 //!   marker as it is and the passes would still change that text, the cut moves
-//!   back and the step runs again.
+//!   back to a place at most 32 bytes before that they leave as it is, if there
+//!   is one, and the step runs again. Record text keeps the cut and settles it
+//!   itself (`record_text`).
 //! - Excerpts in action and hooks records
 //!   ([`PrivacySanitizer::try_sanitize_excerpt`](super::PrivacySanitizer::try_sanitize_excerpt)):
 //!   the window around the match is cut out and, if that cut anything, read again.

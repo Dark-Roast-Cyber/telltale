@@ -119,6 +119,7 @@ fn a_cut_leaves_no_part_of_a_value_or_marker() {
             let text = format!("{}{text}", "e".repeat(before % 8));
             let redacted = redact_sensitive_text(&text);
             let cut = excerpt(&text, None).text;
+            // An excerpt keeps its byte cut, so this counts where that cut lands.
             in_line += usize::from(cut.contains("password") && !cut.contains("token"));
             for shown in [&redacted, &cut, &excerpt(&text, Some("token")).text] {
                 assert!(!shown.contains("FAKE"), "{text}: {shown}");

@@ -265,6 +265,9 @@ fn a_cut_inside_a_secret_marker_moves_back_past_its_name() {
                 redacted,
                 "{case}"
             );
+            if PrivacySanitizer::sanitize(context, &byte_cut) == byte_cut {
+                assert_eq!(redacted, byte_cut, "{case}");
+            }
             if redacted != byte_cut {
                 assert_eq!(redacted, format!("{filler} [truncated]"), "{case}");
                 moved.push(inside);
@@ -275,6 +278,72 @@ fn a_cut_inside_a_secret_marker_moves_back_past_its_name() {
         assert!(
             moved.contains(&(marker.len() - 1)),
             "{context:?}: {moved:?}"
+        );
+    }
+}
+
+/// A cut inside a marker moves back at most 32 bytes, also where whitespace,
+/// which a command result keeps as it is, runs before the word it moves to.
+#[test]
+fn a_cut_moves_back_at_most_32_bytes() {
+    let marker = "[redacted-secret]";
+    let inside = marker.len() - 1;
+    for context in EVERY_CONTEXT {
+        let mut moved = 0;
+        for space in [" ", "\t", "\n", "\t \n"] {
+            for run in [1, 2, 6, 7, 20, 41] {
+                let gap = space.repeat(run);
+                let kept = if context == SanitizationContext::CommandResult {
+                    gap.clone()
+                } else {
+                    " ".to_owned()
+                };
+                let before = output_cap(context) - "[truncated]".len() - inside;
+                let filler = "x-"
+                    .repeat(before)
+                    .chars()
+                    .take(before - kept.len() - "password: ".len())
+                    .collect::<String>();
+                let input = format!("{filler}{gap}password: xyz {}", "y-".repeat(300));
+                let byte_cut = format!("{filler}{kept}password: {}[truncated]", &marker[..inside]);
+                let redacted = PrivacySanitizer::sanitize(context, &input);
+                let case = format!("{context:?} {run} of {space:?}");
+
+                if redacted != byte_cut {
+                    let back = byte_cut.len() + 1 - redacted.len();
+                    assert!(back <= 32, "{case}: {back} bytes back");
+                    assert_eq!(redacted, format!("{filler} [truncated]"), "{case}");
+                    moved += 1;
+                }
+            }
+        }
+        assert!(moved > 0, "{context:?}");
+    }
+}
+
+/// Where no place at most 32 bytes before a cut inside a marker settles, the
+/// byte cut stays, though a second redaction changes it: here no space comes
+/// before the secret's name.
+#[test]
+fn a_cut_with_no_place_to_settle_stays() {
+    let marker = "[redacted-secret]";
+    let inside = marker.len() - 1;
+    for context in EVERY_CONTEXT {
+        let before = output_cap(context) - "[truncated]".len() - inside;
+        let filler = "x-"
+            .repeat(before)
+            .chars()
+            .take(before - ";password: ".len())
+            .collect::<String>();
+        let input = format!("{filler};password: xyz {}", "y-".repeat(300));
+        let byte_cut = format!("{filler};password: {}[truncated]", &marker[..inside]);
+        let redacted = PrivacySanitizer::sanitize(context, &input);
+
+        assert_eq!(redacted, byte_cut, "{context:?}");
+        assert_ne!(
+            PrivacySanitizer::sanitize(context, &redacted),
+            redacted,
+            "{context:?}"
         );
     }
 }
