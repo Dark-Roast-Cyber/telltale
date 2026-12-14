@@ -194,16 +194,13 @@ fn transport_policy_and_persistence_role_are_independent() {
         "http",
         Box::new(remote),
         DeliveryPolicy::Durable,
-        PersistenceRole::DeliveryState,
+        PersistenceRole::None,
     );
 
     assert_eq!(sinks.entries[0].delivery_policy, DeliveryPolicy::BestEffort);
     assert_eq!(sinks.entries[0].persistence_role, PersistenceRole::None);
     assert_eq!(sinks.entries[1].delivery_policy, DeliveryPolicy::Durable);
-    assert_eq!(
-        sinks.entries[1].persistence_role,
-        PersistenceRole::DeliveryState
-    );
+    assert_eq!(sinks.entries[1].persistence_role, PersistenceRole::None);
     assert_eq!(sinks.entries[0].transport, "local_collector");
     assert_eq!(sinks.entries[1].transport, "http");
     assert_eq!(

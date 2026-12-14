@@ -16,7 +16,7 @@ fn durable_mode_requires_canonical_jsonl_and_private_outbox() {
     let loaded = load_outputs_config_with_delivery(&[path]).expect("load durable config");
     // SAFETY: test-only env mutation; key is unique to this test.
     unsafe { std::env::set_var("TELLTALE_TEST_DURABLE_TOKEN", "synthetic-token") };
-    let sinks = super::super::build_sink_set_with_presence_and_delivery(
+    let mut sinks = build_sink_set(
         &loaded.sinks,
         true,
         &CliSinkOverrides {
@@ -30,7 +30,14 @@ fn durable_mode_requires_canonical_jsonl_and_private_outbox() {
     )
     .expect("durable config");
     unsafe { std::env::remove_var("TELLTALE_TEST_DURABLE_TOKEN") };
+    assert!(
+        !outbox_path.parent().expect("outbox parent").exists(),
+        "construction created outbox storage"
+    );
 
+    sinks
+        .activate_persistent_replay()
+        .expect("activate durable replay");
     assert!(sinks.has_persistent_replay());
     assert!(sinks.durable_sink_ids.contains(&"remote-a".to_string()));
     assert!(outbox_path.is_file());
@@ -53,7 +60,7 @@ fn durable_mode_without_jsonl_is_rejected_without_forcing_a_local_sink() {
         ),
     );
     let loaded = load_outputs_config_with_delivery(&[path]).expect("load durable config");
-    let result = super::super::build_sink_set_with_presence_and_delivery(
+    let result = build_sink_set(
         &loaded.sinks,
         true,
         &CliSinkOverrides {
@@ -87,7 +94,7 @@ fn durable_mode_retains_existing_tls_validation() {
     );
     let loaded = load_outputs_config_with_delivery(&[path]).expect("load durable config");
     let log_path = temp.path().join("events.jsonl");
-    let result = super::super::build_sink_set_with_presence_and_delivery(
+    let result = build_sink_set(
         &loaded.sinks,
         true,
         &CliSinkOverrides {

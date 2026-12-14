@@ -30,12 +30,12 @@ pub(crate) enum DeliveryPolicy {
 }
 
 /// The persistence responsibility associated with a sink. A canonical event
-/// log is a first-write record; downstream delivery state is a separate role.
+/// log is a first-write record; durable downstream delivery is a
+/// [`DeliveryPolicy`], not a persistence role.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum PersistenceRole {
     None,
     CanonicalFirstWrite,
-    DeliveryState,
 }
 
 /// Stable classification for delivery failures. Callers can make retry or
@@ -248,7 +248,6 @@ impl SinkSet {
         for entry in &mut self.entries {
             if sink_ids.iter().any(|sink_id| sink_id == entry.sink.name()) {
                 entry.delivery_policy = DeliveryPolicy::Durable;
-                entry.persistence_role = PersistenceRole::DeliveryState;
             }
         }
         self.durable_outbox_path = Some(outbox_path);
@@ -258,8 +257,8 @@ impl SinkSet {
     }
 
     /// Activate persistent replay after pure sink/configuration validation.
-    /// Scan/watch activate only after command guards; validation and dry-run
-    /// construction deliberately do not activate.
+    /// Sink construction never activates: scan/watch call this only after
+    /// command guards; validation and dry-run deliberately do not.
     pub(crate) fn activate_persistent_replay(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if self.durable_outbox_path.is_none() {
             return Ok(());

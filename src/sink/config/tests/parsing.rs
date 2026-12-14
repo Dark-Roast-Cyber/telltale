@@ -171,7 +171,7 @@ sinks:
     );
     let specs = load_outputs_config(&[path]).expect("load");
 
-    let err = match build_sink_set(&specs, &cli_defaults(&log_path)) {
+    let err = match build_best_effort(&specs, &cli_defaults(&log_path)) {
         Ok(_) => panic!("conflicting auth must error"),
         Err(err) => err,
     };
