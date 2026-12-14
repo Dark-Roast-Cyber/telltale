@@ -700,6 +700,10 @@ fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command
         ("aws_secret_access_key: str=\"VALUE\"", '+', bash),
         ("password = SecretBytes(\"VALUE\")", '/', bash),
         ("password: [\"VALUE\"]", '.', bash),
+        // After a colon, a prefix or a call is read apart from those after `=`.
+        ("password: b\"VALUE\"", '/', bash),
+        ("password: SecretStr(\"VALUE\")", '.', bash),
+        ("tool --password @\"VALUE\"", '+', bash),
         ("password = b\"VALUE /srv/x\"", '+', bash),
         // After a colon, a literal whose `//` start another rule masks stays
         // masked, also behind another call.
