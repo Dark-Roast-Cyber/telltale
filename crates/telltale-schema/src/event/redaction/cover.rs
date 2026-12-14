@@ -44,10 +44,16 @@
 //! A token beside a letter of another script (`令牌hf_…`), where the passes see no
 //! word boundary, comes after all that, in readings of its own (`beside_script`):
 //! only into a text that the rest settled, or had nothing to cover in, and that
-//! its reading leaves as it is. Where they do not settle, the text stays as the
-//! rest left it. So a text the rest leaves as the passes did, or that a reader
-//! refuses, stays exactly so. A correction of record text that holds such a token
-//! is one redaction does not leave as it is, so the record withholds it.
+//! its reading leaves as it is. Where they do not settle, or the rest would cover
+//! more in what they leave (a `//` behind a marker reads as a value), the text stays
+//! as the rest left it. So a text the rest leaves as the passes did, or that a
+//! reader refuses, stays exactly so, and redaction leaves what this step leaves as
+//! it is. A correction of record text that holds such a token is one redaction does
+//! not leave as it is, so the record withholds it. The words a command shows come
+//! from the rest alone ([`cover_values`]): a marker over a token would split a word
+//! into parts that evidence could then show on their own. In the evidence of a
+//! command's words, the marker over such a token there can still leave a part of a
+//! word that the command shows standing beside it.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
@@ -96,6 +102,22 @@ pub(super) fn cover(
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
+    match cover_values(end, spans, shown, source, &read, &fit) {
+        Ok(found) => beside_script(found, source, &read, &fit),
+        Err(end) => end,
+    }
+}
+
+/// [`cover`] without the tokens beside a letter of another script: `Err` with the
+/// text as the passes left it where it does not settle.
+pub(super) fn cover_values(
+    end: End,
+    spans: Vec<Range<usize>>,
+    shown: Option<&ShownWords>,
+    source: &Source,
+    read: impl Fn(&str, bool) -> (String, bool),
+    fit: impl Fn(&mut EvidenceExcerpt),
+) -> Result<EvidenceExcerpt, EvidenceExcerpt> {
     let (end, again) = match end {
         End::Final(end) => (end, false),
         End::ReadAgain(end) => (end, true),
@@ -103,7 +125,7 @@ pub(super) fn cover(
     let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
     let uncovered = |text: &str| uncovered_values(text, source, true);
     if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
-        return beside_script(end, &read, &fit);
+        return Ok(end);
     }
     // `clear` gets the text where no value is left before a word is masked.
     let settle = |mut found: EvidenceExcerpt,
@@ -159,17 +181,15 @@ pub(super) fn cover(
     // A reader of `end` has only its text to go by, so that has to fail too.
     let told = !spans.is_empty();
     let alone = || told.then(|| attempt(Vec::new())).flatten();
-    match attempt(spans).or_else(alone) {
-        Some(found) => beside_script(found, &read, &fit),
-        None => end,
-    }
+    attempt(spans).or_else(alone).ok_or(end)
 }
 
 /// `found` with a marker over each token beside a letter of another script, read
-/// until it settles, or else as it is. Only a text that its reading leaves as it
-/// is gets these readings.
+/// until it settles, where no value of `source` is then left to cover, or else as
+/// it is. Only a text that its reading leaves as it is gets these readings.
 fn beside_script(
     found: EvidenceExcerpt,
+    source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
@@ -192,7 +212,9 @@ fn beside_script(
         again = true;
         let spans = merged(credentials_beside_script(&next.text));
         if spans.is_empty() {
-            return next;
+            // The rest reads on from a marker, as at a `//` behind it.
+            let left = uncovered_values(&next.text, source, true).is_empty();
+            return if left { next } else { found };
         }
         next.mask(spans, REDACTED_SECRET);
         fit(&mut next);

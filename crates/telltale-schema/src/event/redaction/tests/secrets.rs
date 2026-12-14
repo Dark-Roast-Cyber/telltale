@@ -242,6 +242,56 @@ fn record_text_withheld_before_stays_withheld_with_a_token_beside_another_script
     );
 }
 
+/// The rest of the last step reads a `//` behind a marker as a value. So such a
+/// token stays readable there, and what redaction leaves, it leaves as it is.
+#[test]
+fn a_token_beside_another_script_stays_readable_where_its_marker_would_be_read_on() {
+    use super::super::{redact_multiline_bounded, redact_multiline_full};
+    let input = "令牌hf_SyntheticFixtureTokenBodyValue//example.com/x";
+    assert_every_context(input, input, input);
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, input);
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, input);
+    assert_eq!(redact_multiline_full(input), (input.to_owned(), false));
+    assert_eq!(
+        redact_multiline_bounded(input, 4096),
+        (input.to_owned(), false)
+    );
+}
+
+/// A value can hold the scheme of the next credential. Both are masked: the second
+/// left alone would be found where a reading drops the other script, as the
+/// rationale of an exported event does.
+#[test]
+fn a_credential_that_starts_inside_another_beside_another_script_is_masked() {
+    let input = "令牌Bearer abcdefg.Bearer Synth3ticValue01令";
+    assert_every_context(input, "令牌[redacted-secret]令", "令牌[redacted-secret]令");
+    let emitted = crate::scoring::RiskContribution::emitted_rationale(input);
+    assert_eq!(emitted, "redacted-secret");
+    assert_eq!(
+        crate::scoring::RiskContribution::emitted_rationale(&emitted),
+        emitted
+    );
+}
+
+/// A marker is shorter than its token, so a rationale that did not fit in its 256
+/// bytes can fit now, and is no longer withheld for its size.
+#[test]
+fn a_rationale_a_marker_brings_within_its_size_is_kept() {
+    let words = "word ".repeat(40);
+    // Split so that secret scanners do not read the synthetic token as one.
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValueAbCd");
+    let input = format!("{words}令牌{token}说明文字说明文字说明文");
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let rationale = PrivacySanitizer::try_sanitize_record_rationale(&input, charge).unwrap();
+    assert_eq!(
+        rationale,
+        format!("{words}令牌[redacted-secret]说明文字说明文字说明文")
+    );
+}
+
 /// The record text is corrected to the reading that masks the quoted value's
 /// rest. Redaction masks the token in that correction, so it is no correction,
 /// and the record withholds the text: it shows less than it did.

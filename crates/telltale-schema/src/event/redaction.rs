@@ -15,7 +15,7 @@ mod cover;
 mod declared_values;
 mod record_text;
 mod shown_words;
-use cover::{End, carried, cover, joined, opened_values};
+use cover::{End, carried, cover, cover_values, joined, opened_values};
 use declared_values::{Source, quoted_value_end, uncovered_values};
 pub use shown_words::ShownWords;
 
@@ -216,13 +216,24 @@ static CREDENTIAL_BESIDE_SCRIPT_RES: LazyLock<[Regex; 5]> = LazyLock::new(|| {
 
 /// The credentials of [`credential_regex`] in `text` at a boundary in either
 /// sense: beside a letter of another script, and wherever the passes would
-/// find one too. None holds `[`, `]`, `<` or `>`, so none starts or ends inside
-/// a marker.
+/// find one too. Also one that starts inside another, as a scheme can in a
+/// value (`Bearer abcdefg.Bearer Synth3ticValue01`): else no reading would
+/// mask it, and a reading without the other script could find it on its own.
+/// None holds `[`, `]`, `<` or `>`, so none starts or ends inside a marker.
 fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
-    CREDENTIAL_BESIDE_SCRIPT_RES
-        .iter()
-        .flat_map(|credential| credential.find_iter(text).map(|found| found.range()))
-        .collect()
+    let mut found = Vec::new();
+    for credential in CREDENTIAL_BESIDE_SCRIPT_RES.iter() {
+        let mut from = 0;
+        while let Some(next) = credential.find_at(text, from) {
+            found.push(next.range());
+            from = next.start()
+                + text[next.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+        }
+    }
+    found
 }
 
 /// A run the encoded-blob rule reads.
@@ -948,12 +959,14 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
-/// [`cover()`] for session text that the passes made of `source`. `read` gets it
-/// without the suffix of a cut.
+/// [`cover()`] for session text that the passes made of `source`, or with
+/// `beside_script` false [`cover_values`]. `read` gets it without the suffix of a
+/// cut.
 fn cover_multiline(
     source: &str,
     text: String,
     truncated: bool,
+    beside_script: bool,
     read: impl Fn(&str, bool) -> (String, bool),
 ) -> (String, bool) {
     let end = EvidenceExcerpt {
@@ -965,7 +978,12 @@ fn cover_multiline(
         read(kept.map_or(text, str::trim_end), truncated)
     };
     let source = Source::new(source);
-    let covered = cover(End::Final(end), Vec::new(), None, &source, read, |_| ());
+    let end = End::Final(end);
+    let covered = if beside_script {
+        cover(end, Vec::new(), None, &source, read, |_| ())
+    } else {
+        cover_values(end, Vec::new(), None, &source, read, |_| ()).unwrap_or_else(|end| end)
+    };
     (covered.text, covered.elided_after)
 }
 
@@ -1023,13 +1041,24 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
+    redact_session_text_full(text, chunk_limit, input_limit, true)
+}
+
+/// [`redact_multiline_full_with_limits`], and with `beside_script` false without
+/// masking a token beside a letter of another script.
+fn redact_session_text_full(
+    text: &str,
+    chunk_limit: usize,
+    input_limit: usize,
+    beside_script: bool,
+) -> (String, bool) {
     let passes = |text: &str| {
         let (input, over) = multiline_input(text, input_limit);
         redact_multiline_full_uncovered(&input, over, chunk_limit)
     };
     let (input, over) = multiline_input(text, input_limit);
     let (body, truncated) = redact_multiline_full_uncovered(&input, over, chunk_limit);
-    cover_multiline(&input, body, truncated, |text, truncated| {
+    cover_multiline(&input, body, truncated, beside_script, |text, truncated| {
         let (mut body, cut) = passes(text);
         if truncated && !cut {
             mark_truncated(&mut body);
@@ -1187,7 +1216,7 @@ fn redact_multiline_with_limits(
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
     let (input, over) = multiline_input(text, input_limit);
     let (text, truncated) = redact_multiline_uncovered(&input, over, max_output_bytes, chunk_limit);
-    cover_multiline(&input, text, truncated, |text, truncated| {
+    cover_multiline(&input, text, truncated, true, |text, truncated| {
         redact_then_fit(text.to_owned(), truncated, maximum)
     })
 }

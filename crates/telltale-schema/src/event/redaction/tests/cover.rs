@@ -227,6 +227,45 @@ fn a_credential_is_covered_before_a_name_the_command_does_not_show() {
     assert_eq!(excerpt.unwrap().text, expected);
 }
 
+/// The marker over a token beside a letter of another script would leave `café` a
+/// word of its own. The words a command shows are taken before it. Evidence still
+/// gets that marker itself, so redaction leaves it as it is.
+#[test]
+fn a_marker_over_a_token_beside_another_script_shows_no_more_words() {
+    let command = "cat a/b; echo caféBasic configuration; echo [redacted-secret]";
+    assert_eq!(
+        super::super::redact_multiline_full(command).0,
+        "cat a/b; echo café[redacted-secret]; echo [redacted-secret]"
+    );
+    let shown = ShownWords::of(command, &[], "").unwrap();
+    let other = ShownWords::of(
+        "cat a/b; echo Basic configuration说明; echo [redacted-secret]",
+        &[],
+        "",
+    )
+    .unwrap();
+    for (shown, words, expected) in [
+        (&shown, "a/b\ncafé", "a/b [redacted-secret]"),
+        (&other, "a/b\n说明", "a/b [redacted-secret]"),
+        (
+            &other,
+            "a/b\necho\nBasic\nconfiguration说明",
+            "a/b echo [redacted-secret]说明",
+        ),
+    ] {
+        let excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+            words,
+            &[],
+            Some(shown),
+            None,
+            &mut |_| Ok::<_, std::convert::Infallible>(()),
+        );
+        let text = excerpt.unwrap().text;
+        assert_eq!(text, expected);
+        assert_eq!(super::super::redact_sensitive_text(&text), text);
+    }
+}
+
 /// The credentials' readings start before the words a command does not show are
 /// masked, so they mask those again. Where that takes the readings the credentials
 /// would need, the credentials are read for again from where the words settled.
