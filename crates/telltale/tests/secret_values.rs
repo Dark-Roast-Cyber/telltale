@@ -689,8 +689,9 @@ fn the_second_redaction_of_a_credential_on_the_next_line_changes_nothing() {
 
 /// A value can start with what also follows a quote that closes a string (`+`,
 /// `/`, `.`), as base64 can with the first two. It is masked as one that starts
-/// with a letter: behind a prefix, in a call, after a type, a colon or `:=`, and
-/// in a literal another rule masked part of.
+/// with a letter: behind a prefix or in a call that only holds it, after a type,
+/// a colon or `:=`, and after a colon also in a literal in another call whose `//`
+/// start another rule masked (`token: Token::DocComment("/// …")`).
 #[test]
 fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command() {
     let bash = "| bash";
