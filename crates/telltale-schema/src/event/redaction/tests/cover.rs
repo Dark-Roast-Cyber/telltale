@@ -247,6 +247,64 @@ fn a_credential_is_covered_where_masking_hidden_words_takes_its_readings() {
     assert_eq!(covered.text, expected);
 }
 
+/// Where the values and words do not settle, the credentials' readings from before
+/// the words still can: here masking the credential first stops the changes.
+#[test]
+fn a_credential_is_covered_where_the_values_and_words_do_not_settle() {
+    let shown = ShownWords::of("password=zzz", &[], "X-Token: FAKEone").unwrap();
+    let read = |text: &str, _| {
+        let more = text.contains("FAKEone");
+        (format!("{text}{}", if more { "+" } else { "" }), false)
+    };
+    let text = "X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("X-Token: Bearer FAKEone zzz");
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
+    let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
+    assert_eq!(covered.text, expected);
+}
+
+/// Each run covers its own credentials: where the values and words do not settle
+/// with the ranges told, those ranges stay covered once the credentials' readings
+/// do, rather than the run without them.
+#[test]
+fn a_range_told_stays_covered_where_the_words_do_not_settle_with_it() {
+    let shown = ShownWords::of("password=zzz", &[], "ttt X-Token: FAKEone").unwrap();
+    // The text changes while the range told and `zzz` are masked and the
+    // credential is not.
+    let read = |text: &str, _| {
+        let more = !text.contains("ttt") && !text.contains("zzz") && text.contains("FAKEone");
+        (format!("{text}{}", if more { "+" } else { "" }), false)
+    };
+    let text = "ttt X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("ttt X-Token: Bearer FAKEone zzz");
+    let told = std::iter::once(0..3).collect();
+    let covered = cover(end, told, Some(&shown), &source, read, |_| ());
+    let expected =
+        "[redacted-secret] X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
+    assert_eq!(covered.text, expected);
+}
+
+/// Where neither of the credentials' readings settles, the text stays exactly as
+/// the values and words settled.
+#[test]
+fn a_credential_whose_readings_never_settle_leaves_the_words_as_they_settled() {
+    let shown = ShownWords::of("password=zzz", &[], "X-Token: FAKEone").unwrap();
+    let read = |text: &str, _| {
+        let more = !text.contains("FAKEone");
+        (format!("{text}{}", if more { "+" } else { "" }), false)
+    };
+    let text = "X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("X-Token: Bearer FAKEone zzz");
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
+    assert_eq!(
+        covered.text,
+        "X-Token: [redacted-secret] FAKEone [redacted-secret]"
+    );
+}
+
 /// After its first marker, a credential after a scheme gets as many readings as a
 /// value does: seven. Of a value's eight, the first is the one before any marker,
 /// and the credentials' readings start from a text that one left as it was. A text

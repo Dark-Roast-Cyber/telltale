@@ -37,16 +37,17 @@
 //! is covered once no other value is left, before the words an excerpt does not
 //! show, in readings of its own, which mask those words again: where they do not
 //! settle, it is read for again from where the other values and those words
-//! settled, and where that does not settle either, the text stays as they left it.
-//! So no path shows anything, and no reader refuses anything, that it did not
-//! without this step.
+//! settled, if they did, and where that does not settle either, the text stays as
+//! they left it. So no path shows anything, and no reader refuses anything, that
+//! it did not without this step.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times (at most 32 readings), and only where
-//! there is something to cover. Sharing the budget, it could fail an evaluation that passes without it.
+//! charged for, each a fixed number of times (at most 40 readings), and only where
+//! there is something to cover. Sharing the budget, it could fail an evaluation
+//! that passes without it.
 
 use std::ops::Range;
 
@@ -58,10 +59,11 @@ use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE, ends_with_guard_word,
 };
 
-/// The readings of a text before it is left as it was: for the values, again
-/// without the ranges told where those do not settle, then for the credentials
-/// after a scheme, and again from where the words settled where those do not. So
-/// [`cover`] reads a text at most four times this often.
+/// The readings of a text before it is left as it was. [`cover`] reads a text for
+/// the values, then for the credentials after a scheme, and for those again from
+/// where the words settled where they do not. Where nothing settles with the ranges
+/// told, it starts again without them. So it reads a text at most five times this
+/// often.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -117,9 +119,11 @@ pub(super) fn cover(
             }
             let mut marker = REDACTED_SECRET;
             if let Some(shown) = shown.filter(|_| spans.is_empty()) {
-                clear.get_or_insert_with(|| found.clone());
                 spans = shown.hidden(&found.text);
                 marker = shown.marker;
+                if !spans.is_empty() {
+                    clear.get_or_insert_with(|| found.clone());
+                }
             }
             if spans.is_empty() {
                 return Some(found);
@@ -129,28 +133,23 @@ pub(super) fn cover(
         }
         None
     };
-    // A reader of `end` has only its text to go by, so that has to fail too.
-    let told = !spans.is_empty();
-    let mut clear = None;
-    let mut found = settle(end.clone(), spans, again, false, &mut clear);
-    if found.is_none() && told {
-        clear = None;
-        found = settle(end.clone(), Vec::new(), again, false, &mut clear);
-    }
     // Credentials after a scheme come in readings of their own, so that they never
     // leave the other values fewer: after the values, and before words the command
     // does not show, of which one can be the credential's name. Masking those again
     // can take the readings the credentials need: then they start where it settled.
-    match found {
-        Some(found) => {
-            let credentials = |from| settle(from, Vec::new(), false, true, &mut None);
-            clear
-                .and_then(credentials)
-                .or_else(|| credentials(found.clone()))
-                .unwrap_or(found)
-        }
-        None => end,
-    }
+    // Each run reads for its own credentials from where no value is left, as one
+    // run for both would, so they cover all that it would.
+    let credentials = |from| settle(from, Vec::new(), false, true, &mut None);
+    let attempt = |spans| {
+        let mut clear = None;
+        let found = settle(end.clone(), spans, again, false, &mut clear);
+        let settled = |found: EvidenceExcerpt| credentials(found.clone()).unwrap_or(found);
+        clear.and_then(credentials).or_else(|| found.map(settled))
+    };
+    // A reader of `end` has only its text to go by, so that has to fail too.
+    let told = !spans.is_empty();
+    let alone = || told.then(|| attempt(Vec::new())).flatten();
+    attempt(spans).or_else(alone).unwrap_or(end)
 }
 
 impl EvidenceExcerpt {
