@@ -1247,9 +1247,7 @@ pub fn acquire_opencode_sqlite(
         let order = options.transcript_positions.as_ref();
         let extraction =
             extract_opencode_native_source(source, read, order).map_err(|error| match error {
-                // A resumed read that selected more rows than its limit, which a
-                // fresh bootstrap read may recover, or a store over a row
-                // admission limit.
+                // A resumed read's part limit, or a cell, column-name, byte or row admission bound.
                 SourceReadError::Bounded(BoundedReadError::LimitExceeded) => {
                     AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
                 }
