@@ -47,7 +47,7 @@ impl Root {
             rule("acme.synthetic", "5d0f6c4e-8a1b-4c2d-9e3f-0a1b2c3d4e5f")
         );
         write(
-            &root.join("settings.d/rules.yaml"),
+            &root.join("settings.d").join("rules.yaml"),
             "version: 1\nrules:\n  community: false\n",
         );
         Self {
@@ -56,24 +56,24 @@ impl Root {
                 &rule("pack.explicit", "0b6f1c3e-2a4d-4e5f-8a6b-7c8d9e0f1a2b"),
             ),
             organization: write(
-                &root.join("organization-rules.d/org.yaml"),
+                &root.join("organization-rules.d").join("org.yaml"),
                 &rule("pack.organization", "9a04a9f7-ed35-4eb6-af76-195901bbeebd"),
             ),
             deployment: write(
-                &root.join("rules.d/deployment.yaml"),
+                &root.join("rules.d").join("deployment.yaml"),
                 &rule("pack.deployment", "52a80838-036a-496c-9b5a-3c98e100b064"),
             ),
             local: write(
-                &root.join("ui-rules.d/local.yml"),
+                &root.join("ui-rules.d").join("local.yml"),
                 &rule("pack.local", "2434a7c2-b9a5-4521-afe1-3a36ec3346ce"),
             ),
-            package: write(&root.join("rule-packages.d/acme.yaml"), &package),
+            package: write(&root.join("rule-packages.d").join("acme.yaml"), &package),
             override_file: write(
-                &root.join("overrides.d/tune.yaml"),
+                &root.join("overrides.d").join("tune.yaml"),
                 "version: 1\noverrides:\n  - rule_id: pack.local\n    reason: Synthetic.\n    score: 5\n",
             ),
             policy: write(
-                &root.join("policies.d/policy.yaml"),
+                &root.join("policies.d").join("policy.yaml"),
                 "name: local-policy\ndisabled_categories: [network]\n",
             ),
             root,
