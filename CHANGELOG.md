@@ -33,20 +33,27 @@
   fine-grained GitHub tokens, GitLab tokens, `sk-` keys with a `-` or `_` in
   the first eight characters after `sk-` (`sk-proj-`, `sk-ant-`), Slack
   `xoxc-`, `xoxd-` and `xoxe-` tokens, Hugging Face and npm tokens, and Bearer
-  and Basic values; `ghp_` tokens, other `sk-` keys, AWS keys, the other Slack
-  tokens and JWTs were already masked. Where `credential.api_key.pattern`
+  and Basic values. AWS keys, the other Slack tokens and JWTs were already
+  masked, and so were `ghp_` tokens and other `sk-` keys, up to a `-` or `_`
+  after their first eight letters or digits. Where `credential.api_key.pattern`
   matched such a token, its evidence showed it. The last redaction step now
-  masks such a token once no other value is left, so it shows nothing the other
-  rules hide, readers accept records and the work budget is charged as before.
+  masks such a token after all else, in readings of its own, and only in text
+  that the rest of that step settled and that redaction leaves as it is. So it
+  shows nothing redaction hid before: record text withheld before stays
+  withheld, readers accept records, and the work budget is charged as before.
+  Record text that redaction had to correct is withheld instead where the
+  correction holds such a token.
   Where the encoded-blob rule masks a token's body first, its prefix stays
-  readable as before (`令牌glpat-[encoded-blob]`). Record text that was withheld
-  because such a token kept its redaction from settling can now settle and be
-  shown, as Event 3.0 evidence showed it. Records already written are not
-  rewritten and keep validating as before, also those that show such a token:
-  search stored output for these tokens in text without spaces, rotate the
-  credential, and restrict or delete the copy. A session record with such text
-  gets a new `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. See the
+  readable as before (`令牌glpat-[encoded-blob]`). Not covered: such a token in
+  text that redaction would still change or that the rest of the last step
+  does not settle, one that a field's size cut leaves only in part
+  (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`), and the rest of a `ghp_` token
+  or `sk-` key after such a `-` or `_` (`令牌sk-AbCdEfGh_…`). Records already
+  written are not rewritten and keep validating as before, also those that
+  show such a token: search stored output for these tokens in text without
+  spaces, rotate the credential, and restrict or delete the copy. A session
+  record whose text this changes gets a new `record_key`, so a read that
+  resumes from its old key fails as `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
