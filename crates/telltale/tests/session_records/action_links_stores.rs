@@ -630,7 +630,10 @@ fn delivered(scan: &SourceScan) -> (Vec<String>, usize, Vec<String>) {
 /// `found` lacks the links that `whole` has for `session`, and nothing else.
 /// The messages leave the session id out: it names a stored session.
 fn assert_only_links_lost(whole: &SourceScan, found: &SourceScan, session: &str) {
-    assert!(!unlinked(whole, session), "the whole scan links the session");
+    assert!(
+        !unlinked(whole, session),
+        "the whole scan links the session"
+    );
     assert!(unlinked(found, session), "the session is not linked");
     assert_eq!(delivered(found), delivered(whole), "only links differ");
     assert_eq!(
