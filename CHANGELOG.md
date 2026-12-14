@@ -26,6 +26,18 @@
   part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
   literal in single quotes with a blank in it behind a prefix or in a call
   (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
+- Security: a token or Bearer/Basic value with a letter of another script
+  directly before or after it, as in text without spaces (`令牌hf_…`, `…的`),
+  could stay readable in Event 3.0 evidence, action records, hooks records and
+  session-record text. This affected `gho_`, `ghu_`, `ghs_` and `ghr_` tokens,
+  fine-grained GitHub tokens, GitLab tokens, Slack `xoxc-`, `xoxd-` and `xoxe-`
+  tokens, Hugging Face and npm tokens, and Bearer and Basic values; `ghp_`,
+  `sk-`, AWS keys, the other Slack tokens and JWTs were already masked. Where
+  `credential.api_key.pattern` matched such a token, its evidence showed it.
+  Such a token is now masked, and nothing that was masked becomes readable. A
+  session record with such text gets a new `record_key`, so a read that resumes
+  from its old key fails as `session_record_cursor_changed`. See the
+  [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema
