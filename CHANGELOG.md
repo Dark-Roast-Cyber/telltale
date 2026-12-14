@@ -48,8 +48,8 @@
   (`Pipeline::read_session_records`, `telltale investigate transcript`,
   `acquire_transcript`) of a window over the store's admission bounds (a cell
   other than its `data` over 8 MiB, or 128 MiB of selected cells) reports
-  `source_limit_exceeded` too. In a page's later window such a window now ends
-  the page there instead of failing it, and a later read fails.
+  `source_limit_exceeded` too. When such a window is not a page's first, it now
+  ends the page before it instead of failing it, and a later read fails.
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
