@@ -138,7 +138,10 @@ fn a_cut_leaves_no_part_of_a_value_or_marker() {
             if again != redacted {
                 let body = redacted.strip_suffix("[truncated]").expect(&redacted);
                 let open = body.rfind('[').expect(&redacted);
-                assert!(SECRET.starts_with(&body[open..]), "{text}: {redacted}");
+                assert!(
+                    body.len() - open < SECRET.len() && SECRET.starts_with(&body[open..]),
+                    "{text}: {redacted}"
+                );
                 assert_eq!(again, format!("{}{SECRET}]", &body[..open]), "{text}");
                 read_as_value += 1;
             }

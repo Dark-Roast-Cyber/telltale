@@ -244,14 +244,19 @@ fn event3_evidence_cut_never_splits_a_replacement_marker() {
 }
 
 /// A cut inside the marker over a secret's value keeps the byte cut, in every
-/// context. Behind the secret's name the passes read what it leaves of the marker
-/// as the value, so a second redaction masks it again and drops `[truncated]`. No
-/// value shows either way.
+/// context. Behind the secret's name the passes can read what it leaves of the
+/// marker as the value, so a second redaction masks it again and drops
+/// `[truncated]`. Event 3 evidence is cut at the marker's start instead, and the
+/// passes read `[truncated]` alone the same way where the result fits its bound:
+/// `[redacted-secret]]` is 7 bytes longer, so where the cut fell at least 7 bytes
+/// into the marker. No value shows either way.
 #[test]
 fn a_cut_inside_a_secret_marker_keeps_its_byte_cut() {
     let marker = "[redacted-secret]";
+    let longer = format!("{marker}]").len() - "[truncated]".len();
     for context in EVERY_CONTEXT {
         let mut read_as_value = Vec::new();
+        let mut event3_changed = Vec::new();
         for inside in 1..marker.len() {
             let source = "password: str = \"FAKEone\"";
             let input = marker_across_cap(context, source, "password: ", inside);
@@ -269,6 +274,14 @@ fn a_cut_inside_a_secret_marker_keeps_its_byte_cut() {
                 assert_eq!(again, format!("{filler} password: {marker}]"), "{case}");
                 read_as_value.push(inside);
             }
+
+            let at_start = format!("{filler} password: [truncated]");
+            assert_eq!(event3_evidence(context, &input), at_start, "{case}");
+            let again = event3_evidence(context, &at_start);
+            if again != at_start {
+                assert_eq!(again, format!("{filler} password: {marker}]"), "{case}");
+                event3_changed.push(inside);
+            }
         }
         // `[` alone is no value; the whole marker but its `]` is.
         assert!(
@@ -278,6 +291,11 @@ fn a_cut_inside_a_secret_marker_keeps_its_byte_cut() {
         assert!(
             read_as_value.contains(&(marker.len() - 1)),
             "{context:?}: {read_as_value:?}"
+        );
+        assert_eq!(
+            event3_changed,
+            (longer..marker.len()).collect::<Vec<_>>(),
+            "{context:?}"
         );
     }
 }
