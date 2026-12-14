@@ -276,6 +276,20 @@ fn a_credential_that_starts_inside_another_beside_another_script_is_masked() {
     );
 }
 
+/// The marker over such a token places a highlight by its own range: one on text
+/// it covers is gone, and none moves to the same word elsewhere.
+#[test]
+fn a_marker_over_a_token_beside_another_script_moves_no_highlight() {
+    let input = "éBasic configuration configuration";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    for (hit, highlight) in [(8..21, None), (22..35, Some(20..33)), (0..35, Some(0..33))] {
+        let excerpt =
+            PrivacySanitizer::try_sanitize_excerpt(input, Some(hit.clone()), charge).unwrap();
+        assert_eq!(excerpt.text, "é[redacted-secret] configuration");
+        assert_eq!(excerpt.highlight, highlight, "{hit:?}");
+    }
+}
+
 /// A marker is shorter than its token, so a rationale that did not fit in its 256
 /// bytes can fit now, and is no longer withheld for its size.
 #[test]

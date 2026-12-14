@@ -1986,7 +1986,10 @@ impl PrivacySanitizer {
     /// [`Self::try_sanitize_excerpt`] for text of a command. A shell reader has
     /// put line breaks into it at `breaks`: where one stands behind a quote that
     /// opens a secret's value, the first word after it is masked too. With `shown`,
-    /// so is each word that is not among these.
+    /// so is each word that is not among these. Its text is a fixed point of
+    /// [`redact_sensitive_text`], as of every excerpt, but with `shown` not always
+    /// of this function with the same words: action evidence is redacted once from
+    /// its field, and after that only the readers of records read it, without them.
     #[doc(hidden)]
     pub fn try_sanitize_command_excerpt<E>(
         text: &str,

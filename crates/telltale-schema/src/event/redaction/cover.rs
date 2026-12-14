@@ -53,7 +53,12 @@
 //! from the rest alone ([`cover_values`]): a marker over a token would split a word
 //! into parts that evidence could then show on their own. In the evidence of a
 //! command's words, the marker over such a token there can still leave a part of a
-//! word that the command shows standing beside it.
+//! word that the command shows standing beside it, which a second reading with
+//! those words would mask: nothing reads that evidence so, only the readers of
+//! records, without them. These markers place a highlight by their own ranges, not
+//! by the words that are left, which can stand elsewhere in the text too: a
+//! highlight whose first or last character goes behind one, or in a text that a
+//! reading then changes, is gone, and none moves.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
@@ -204,7 +209,9 @@ fn beside_script(
         if again {
             let (text, cut) = read(&next.text, next.elided_after);
             if text != next.text {
-                next.change(text);
+                // Nothing tells where the reading put its markers.
+                next.highlight = None;
+                next.text = text;
                 next.elided_after |= cut;
                 continue;
             }
@@ -216,7 +223,7 @@ fn beside_script(
             let left = uncovered_values(&next.text, source, true).is_empty();
             return if left { next } else { found };
         }
-        next.mask(spans, REDACTED_SECRET);
+        next.mask_in_place(spans, REDACTED_SECRET);
         fit(&mut next);
     }
     found
@@ -224,14 +231,38 @@ fn beside_script(
 
 impl EvidenceExcerpt {
     /// Put `marker` over each of `spans`.
-    fn mask(&mut self, mut spans: Vec<Range<usize>>, marker: &str) {
-        // One marker does for a value whose rest already has one.
+    fn mask(&mut self, spans: Vec<Range<usize>>, marker: &str) {
+        let spans = self.reaching(spans, marker);
+        self.change(covered(&self.text, &spans, marker));
+    }
+
+    /// [`Self::mask`], with the highlight placed by `spans` themselves rather than
+    /// by the text that is left, which can hold the same words elsewhere: one whose
+    /// first or last character goes behind a marker is gone, and none moves.
+    fn mask_in_place(&mut self, spans: Vec<Range<usize>>, marker: &str) {
+        let spans = self.reaching(spans, marker);
+        let masked = |offset: usize| spans.iter().any(|span| span.contains(&offset));
+        let place = |offset: usize| {
+            let before = spans.iter().filter(|span| span.end <= offset);
+            before.fold(offset, |offset, span| offset - span.len() + marker.len())
+        };
+        self.highlight = self
+            .highlight
+            .take()
+            .filter(|at| !at.is_empty() && !masked(at.start) && !masked(at.end - 1))
+            .map(|at| place(at.start)..place(at.end));
+        self.text = covered(&self.text, &spans, marker);
+    }
+
+    /// `spans` merged, each over the marker after it: one marker does for a value
+    /// whose rest already has one.
+    fn reaching(&self, mut spans: Vec<Range<usize>>, marker: &str) -> Vec<Range<usize>> {
         for span in &mut spans {
             if self.text[span.end..].starts_with(marker) {
                 span.end += marker.len();
             }
         }
-        self.change(covered(&self.text, &merged(spans), marker));
+        merged(spans)
     }
 
     /// Take `text` for what this one has become. A highlight that started or ended

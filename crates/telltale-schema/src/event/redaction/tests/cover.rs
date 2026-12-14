@@ -452,3 +452,31 @@ fn a_marker_a_cut_leaves_in_half_is_no_value() {
         assert!(!diagnostic.contains("FAKE"), "{text}: {diagnostic}");
     }
 }
+
+/// Where a reading changes the text after the marker over a token beside a letter
+/// of another script, nothing tells where its own markers went, and the words left
+/// can stand elsewhere too: the highlight is gone. Without such a reading it moves
+/// with the marker.
+#[test]
+fn a_reading_after_a_marker_over_a_token_beside_another_script_drops_the_highlight() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let text = format!("令牌{token} tail tail");
+    let source = Source::new(&text);
+    for (changes, expected, highlight) in [
+        (true, "令牌[redacted-secret] [redacted-secret] tail", None),
+        (false, "令牌[redacted-secret] tail tail", Some(24..28)),
+    ] {
+        // Masks the first `tail`, which the highlight is on.
+        let read = |text: &str, _| match text.contains("[redacted-secret] tail tail") {
+            true if changes => (text.replacen(" tail", " [redacted-secret]", 1), false),
+            _ => (text.to_owned(), false),
+        };
+        let end = End::Final(EvidenceExcerpt {
+            highlight: Some(40..44),
+            ..EvidenceExcerpt::whole(text.clone())
+        });
+        let covered = cover(end, Vec::new(), None, &source, read, |_| ());
+        assert_eq!(covered.text, expected);
+        assert_eq!(covered.highlight, highlight, "{changes}");
+    }
+}
