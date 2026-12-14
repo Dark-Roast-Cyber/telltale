@@ -418,9 +418,10 @@ Codex adapter notes:
 - Codex writes one `input_text` part for each text input of a user turn,
   however many there are. A text-only message with more parts than a
   canonical message holds (64) keeps its text as one part: its parts in
-  order joined by newlines, the text detection reads from separate parts,
-  under the same message text budgets. A message with any other part kind
-  keeps the part limit.
+  order joined by newlines, empty parts included, which is the text message
+  selectors such as `message.user_text` read from separate parts, under the
+  same message text budgets. A message with any other part kind keeps the
+  part limit.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the

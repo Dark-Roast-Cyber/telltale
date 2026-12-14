@@ -349,9 +349,13 @@ fn build_message_body(
 
 /// Codex writes one text part for each text input of a turn, however many
 /// there are. A text-only message with more parts than an observation holds
-/// is one text part instead: its parts in order joined by newlines, the text
-/// detection reads from separate parts, within the same text budgets. A
-/// message within the part limit keeps its parts.
+/// is one text part instead: its parts in order joined by newlines, empty
+/// parts included, which is the text the message selectors read from separate
+/// parts, within the same text budgets. A message within the part limit keeps
+/// its parts. A harness-output tag split across parts (`<user_shell` then
+/// `_command>`) is recognized while the parts are separate but not once they
+/// are joined, so a transcript lists that message as a user message; detection
+/// is unaffected.
 fn joined_text_parts(blocks: &[CodexContentBlock]) -> Option<String> {
     if blocks.len() <= LOCAL_MAX_ARRAY_ITEMS {
         return None;

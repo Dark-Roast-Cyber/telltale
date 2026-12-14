@@ -84,7 +84,7 @@ fn text_parts_over_the_part_limit_keep_their_text_and_order() {
                 );
             } else {
                 // Above the part limit the parts are one text, in order, the
-                // way detection reads separate parts.
+                // way the message selectors read separate parts.
                 assert_eq!(many, one, "{count} parts");
                 assert_eq!(many.content_parts().len(), 1);
                 assert_eq!(many.content_parts()[0].kind(), ContentPartKind::Text);
