@@ -338,6 +338,127 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
     }
 }
 
+/// Codex keys a `FileChange`'s changes by absolute path, and an ordinary
+/// Windows path is often longer than an object key may be. Such a change keeps
+/// its patch: a rule sees a marker in it, and only a value over its own bound
+/// is replaced and reported.
+#[test]
+fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
+    use telltale_schema::observation::{BoundDimension, BoundedTarget};
+    const MARKER: &str = "patch-visibility-needle";
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(FILE_CHANGE_RULES)
+        .build()
+        .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("stores");
+    let directory = root.join("codex").join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let source = Source {
+        client: ClientId::Codex,
+        source_id: "codex.sessions".into(),
+        kind: SourceKind::Jsonl,
+        path: directory.join("synthetic.jsonl"),
+    };
+    // `C:\synthetic\<padding>\notes.txt`, exactly `bytes` long.
+    let path = |bytes: usize| format!(r"C:\synthetic\{}\notes.txt", "d".repeat(bytes - 23));
+    let write = |path: &str, content: &str| {
+        let values = [
+            json!({"type":"session_meta","payload":{"id":"child","history_mode":"paginated"}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"FileChange","id":"patch-a","status":"completed","changes":{path:{"type":"add","content":content}}}}}),
+        ];
+        fs::write(
+            &source.path,
+            values
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+    };
+    // The searchable view of one added file is `path <path> add.content
+    // <content> `, and it holds at most 4096 bytes.
+    let longest = 4096 - "path  add.content  ".len() - MARKER.len();
+    let oversized = format!("{MARKER} {}", "x".repeat(4096));
+    let result = Some((BoundedTarget::Result, BoundDimension::StringBytes));
+    let searchable = Some((BoundedTarget::SearchableResult, BoundDimension::StringBytes));
+    let mut mismatches = Vec::new();
+    for (bytes, content, detected, reported) in [
+        (27, MARKER, true, None),
+        (64, MARKER, true, None),
+        (65, MARKER, true, None),
+        (82, MARKER, true, None),
+        (longest, MARKER, true, None),
+        // The change is kept; its searchable view is over its own bound.
+        (longest + 1, MARKER, false, searchable),
+        (4096, MARKER, false, searchable),
+        // A path or a patch over the bound of a string is replaced.
+        (4097, MARKER, false, result),
+        (27, oversized.as_str(), false, result),
+        (82, oversized.as_str(), false, result),
+    ] {
+        write(&path(bytes), content);
+        let scan = pipeline
+            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .unwrap()
+            .remove(0);
+        assert!(scan.failure().is_none() && scan.quarantined().is_empty());
+        let found = detections(&scan)
+            .iter()
+            .any(|event| event["rule_ids"] == json!(["synthetic.patch"]));
+        let bounded = scan
+            .bounded_units()
+            .iter()
+            .map(|unit| (unit.target, unit.dimension))
+            .collect::<Vec<_>>();
+        if found != detected || bounded != Vec::from_iter(reported) {
+            mismatches.push((bytes, content.len(), found, bounded));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+
+    // The CLI scan detects the Windows path's patch and reports no bounded value.
+    write(&path(82), MARKER);
+    let rules = temp.path().join("rules.yaml");
+    fs::write(&rules, FILE_CHANGE_RULES).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("XDG_CONFIG_HOME", temp.path().join("config"))
+        .args([
+            "scan",
+            "--once",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--no-default-rules",
+            "--install-inventory-disabled",
+            "--client",
+            "codex",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--rules")
+        .arg(&rules)
+        .arg("--log-path")
+        .arg(temp.path().join("events.jsonl"))
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["detection_count"], 1);
+    for count in ["bounded_value_unit_count", "quarantined_unit_count"] {
+        assert_eq!(summary["source_processing"][count], 0, "{count}");
+    }
+}
+
 fn input() -> String {
     let text = format!(
         "api_key=SYNTHETIC-COMPLETED-SECRET {}needle",

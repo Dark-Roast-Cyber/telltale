@@ -997,13 +997,17 @@ fn completed_web_search(
     Ok(None)
 }
 
+/// The result keeps Codex's map of changes by path. A canonical object key is
+/// shorter than many absolute paths, and an over-long key would be dropped
+/// with its change, so when any path is too long for a key the changes are
+/// listed instead, in the same order, each entry naming its `path`.
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
         .get("changes")
         .and_then(Value::as_object)
         .ok_or(invalid)?;
-    let mut admitted = serde_json::Map::new();
+    let mut admitted = Vec::new();
     let mut unsupported = false;
     for (path, change) in changes {
         let kind = change.get("type").and_then(Value::as_str).ok_or(invalid)?;
@@ -1031,9 +1035,27 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
             }
             fields.insert("move_path".to_owned(), path.clone());
         }
-        admitted.insert(path.clone(), Value::Object(fields));
+        admitted.push((path, fields));
     }
-    let mut result = serde_json::Map::from_iter([("changes".to_owned(), Value::Object(admitted))]);
+    let changes = if admitted.iter().all(|(path, _)| fits_key(path)) {
+        Value::Object(
+            admitted
+                .into_iter()
+                .map(|(path, fields)| (path.clone(), Value::Object(fields)))
+                .collect(),
+        )
+    } else {
+        Value::Array(
+            admitted
+                .into_iter()
+                .map(|(path, mut fields)| {
+                    fields.insert("path".to_owned(), Value::String(path.clone()));
+                    Value::Object(fields)
+                })
+                .collect(),
+        )
+    };
+    let mut result = serde_json::Map::from_iter([("changes".to_owned(), changes)]);
     for key in ["status", "auto_approved", "stdout", "stderr"] {
         if let Some(value) = item.get(key) {
             if !value.is_null()
@@ -1049,6 +1071,17 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
         }
     }
     Ok((!unsupported).then_some(Value::Object(result)))
+}
+
+/// Whether `path` is admitted as a canonical object key, as written and once
+/// normalized (normalization can lengthen it).
+fn fits_key(path: &str) -> bool {
+    use telltale_schema::observation::{JsonValue, LOCAL_MAX_KEY_BYTES};
+    path.len() <= LOCAL_MAX_KEY_BYTES
+        && match JsonValue::string(path) {
+            JsonValue::String(key) => key.len() <= LOCAL_MAX_KEY_BYTES,
+            _ => false,
+        }
 }
 
 fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str> {
