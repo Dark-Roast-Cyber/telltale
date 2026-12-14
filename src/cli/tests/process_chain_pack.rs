@@ -1,37 +1,24 @@
 //! The bundled process-chain pack at `scan` and `watch` startup. The shipped
-//! binary embeds the pack, so these tests replace its text through a
-//! unit-test-only override that `scan::load_process_chain_pack` reads.
+//! binary embeds the pack, so these tests replace its text through the
+//! unit-test-only override beside `scan::load_process_chain_pack`.
 
-use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 
+use super::super::scan::{PROCESS_CHAIN_PACK_LOADS, PROCESS_CHAIN_PACK_OVERRIDE};
 use super::super::*;
-
-thread_local! {
-    static PACK: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static LOADS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// The pack text compiled in unit tests, counted per load: the bundled pack
-/// unless a test on this thread replaced it.
-pub(crate) fn pack() -> &'static str {
-    LOADS.with(|loads| loads.set(loads.get() + 1));
-    PACK.with(Cell::get)
-        .unwrap_or_else(telltale_rules::process_chain::bundled_process_chain_yaml)
-}
 
 const BROKEN_PACK: &str = "version: [synthetic-broken-pack";
 const COMMANDS: [&[&str]; 2] = [&["scan", "--once"], &["watch"]];
 
 /// Replaces the pack on this thread and resets its load count.
 fn use_pack(pack: Option<&'static str>) {
-    PACK.with(|cell| cell.set(pack));
-    LOADS.with(|loads| loads.set(0));
+    PROCESS_CHAIN_PACK_OVERRIDE.with(|cell| cell.set(pack));
+    PROCESS_CHAIN_PACK_LOADS.with(|loads| loads.set(0));
 }
 
 fn loads() -> usize {
-    LOADS.with(Cell::get)
+    PROCESS_CHAIN_PACK_LOADS.with(|loads| loads.get())
 }
 
 struct Host {
@@ -130,13 +117,16 @@ fn disabled_process_chain_never_loads_the_pack() {
     }
 }
 
+/// `scan --once` compiles the pack at startup and not again in its scan.
+/// `watch` is not exercised: [`Host::start`] stops it before any scan. What
+/// keeps `run_scan` from loading the pack, for `watch` and
+/// `scan --interval-seconds` scans too, is the type of
+/// `ScanExecutionConfig.process_chain`, `Option<&CompiledProcessChainRules>`.
 #[test]
-fn startup_compiles_the_enabled_pack_once() {
-    for command in COMMANDS {
-        let host = Host::new(None);
-        use_pack(None);
-        host.start(command)
-            .unwrap_or_else(|error| panic!("{command:?}: {error}"));
-        assert_eq!(loads(), 1, "{command:?}");
-    }
+fn scan_once_compiles_the_enabled_pack_once() {
+    let host = Host::new(None);
+    use_pack(None);
+    host.start(&["scan", "--once"])
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(loads(), 1);
 }

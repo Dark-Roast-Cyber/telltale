@@ -2095,8 +2095,9 @@ enum PolicyMatchAccountingState {
 
 /// Compiles the bundled process-chain pack once for a `scan` or `watch`
 /// process, or returns `None` without reading it when the operator turned
-/// `detections.process_chain` off. A pack that fails to compile is a closed
-/// code that stops startup, never mistaken for a disabled pack.
+/// `detections.process_chain` off. A pack that fails to compile stops startup
+/// and is reported as the closed code `process_chain_pack_invalid`; the pack's
+/// own error is withheld. It is never mistaken for a disabled pack.
 pub(super) fn load_process_chain_pack(
     enabled: bool,
 ) -> Result<Option<CompiledProcessChainRules>, &'static str> {
@@ -2106,10 +2107,27 @@ pub(super) fn load_process_chain_pack(
     #[cfg(not(test))]
     let pack = telltale_rules::process_chain::bundled_process_chain_yaml();
     #[cfg(test)]
-    let pack = super::tests::process_chain_pack::pack();
+    let pack = {
+        PROCESS_CHAIN_PACK_LOADS.with(|loads| loads.set(loads.get() + 1));
+        PROCESS_CHAIN_PACK_OVERRIDE
+            .with(|pack| pack.get())
+            .unwrap_or_else(telltale_rules::process_chain::bundled_process_chain_yaml)
+    };
     telltale_rules::process_chain::load_process_chain_rules(pack)
         .map(Some)
         .map_err(|_| "process_chain_pack_invalid")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The pack text [`load_process_chain_pack`] compiles in unit tests on
+    /// this thread instead of the embedded pack, which the shipped binary
+    /// always uses.
+    pub(super) static PROCESS_CHAIN_PACK_OVERRIDE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+    /// How often [`load_process_chain_pack`] read a pack on this thread.
+    pub(super) static PROCESS_CHAIN_PACK_LOADS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 fn detection_flow_accounting(detections: &[(Source, Event)]) -> DetectionFlowAccounting {
