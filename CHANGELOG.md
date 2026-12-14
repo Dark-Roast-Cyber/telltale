@@ -40,6 +40,17 @@
   and `scan --interval-seconds` no longer compile it for every scan, and its
   compile time counts in the first diagnostics record's `startup_us` instead of
   each scan's `preparation_us` and `scan_duration_ms`.
+- `credential.api_key.pattern` now matches GitLab tokens (every documented
+  `gl…-` prefix, such as `glpat-`), fine-grained GitHub tokens
+  (`github_pat_`), Hugging Face (`hf_`) and npm (`npm_`) tokens, and Slack
+  `xoxc-`, `xoxd-` and `xoxe-` tokens. The privacy sanitizer already masked
+  these, so such a token was redacted from evidence but raised no finding.
+  Prefix case, the left boundary and the action view's example exclusions are
+  unchanged, and names that only start like a token (`npm_config_registry`,
+  `hf_hub_download`) still do not match. Sessions holding such tokens can
+  produce new detections. **The native action profile is 20**, and the bundled
+  rule set's fingerprint changes, so every `semantic_identity` changes once
+  (replay identities do not); rebaseline as after a rule change.
 - A rule's rationale that an action or hooks record withholds is now the default
   `risk contribution`, as the 0.8.5 notes say, also where no cut of a rationale
   that is too long passes. 0.8.5 could write it as an empty string: where the
