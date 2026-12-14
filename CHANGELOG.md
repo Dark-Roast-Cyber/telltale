@@ -40,7 +40,7 @@
   it became a rationale was already the default.
 - Embedding: `SourceScanFailure::processing_code()` returns the closed
   processing reason (such as `canonical_processing_bounds` or
-  `canonical_invalid_source`) for a failure at any stage after acquisition.
+  `canonical_invalid_source`) for a failure at any stage but acquisition.
   A failure at the activity stage now keeps its reason, so its
   `failures[].processing_code` in the scan summary is no longer null. Event 3
   `scanner_error` codes are unchanged.
