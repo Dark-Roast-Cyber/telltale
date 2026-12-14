@@ -210,6 +210,38 @@ fn a_literal_another_rule_masked_part_of_is_masked() {
     }
 }
 
+/// A literal whose `//` start another rule masked cannot be told from one that
+/// starts with a `/` in the text before the passes. Behind a secret's name it is
+/// masked behind a prefix or in a call that only holds it, and after a colon also
+/// in another call, as a literal there is that the text cannot show behind it.
+/// After `=` in another call it reads as the passes leave it, as any literal
+/// there does (`token = DocComment("abc")`), and so it does behind no secret's name.
+#[test]
+fn a_slashed_literal_is_masked_behind_a_wrapper_or_a_colon_and_not_in_another_call_after_an_equals()
+{
+    for (text, expected) in [
+        (
+            r#"password = SecretStr("/// {V}")"#,
+            r#"password = {S}"{S}")"#,
+        ),
+        (r#"password = b"//{V} x""#, r#"password = {S}"{S}""#),
+        (
+            r#"token: Token::DocComment("/// {V}")"#,
+            r#"token: {S}"{S}")"#,
+        ),
+        (
+            r#"doc = DocComment("/// {V}")"#,
+            r#"doc = DocComment("[redacted-url] {V}")"#,
+        ),
+        (
+            r#"token = DocComment("/// {V}")"#,
+            r#"token = {S}"[redacted-url] {V}")"#,
+        ),
+    ] {
+        assert_reads(text, expected);
+    }
+}
+
 /// After a colon a literal is masked unless the text before the passes shows it
 /// behind another call there. Where that text cannot tell (a line break in the
 /// literal, a leading path, a URL's user name, too many literals), it is masked.

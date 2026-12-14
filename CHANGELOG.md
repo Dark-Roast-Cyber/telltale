@@ -9,20 +9,23 @@
 - Security: more forms of a secret's value are now redacted where they stayed
   readable in Event 3.0 evidence, action records, hooks records and
   session-record text: a credential after `Basic` or `Bearer` behind a secret's
-  name, where redaction masked only the scheme (`Proxy-Authorization: Basic …`,
-  `X-Auth-Token: Bearer …`, `?token=Bearer …`), and a value that starts with
-  `+`, `/` or `.`, as base64 can, behind a prefix, in a call or after a type
-  (`aws_secret_access_key: str="+…"`, `password = b"/…"`). The last redaction
-  step masks these, so readers accept records and the work budget is charged as
-  before. Only the credential itself is masked, so a command or destination
-  after it stays readable. A session record with such text gets a new
-  `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. Not covered, as before: a credential on the line
-  after a scheme that redaction masks (`Authorization: Basic` with the
+  name, where redaction masked only the scheme or another value of that name
+  (`Proxy-Authorization: Basic …`, `X-Auth-Token: Bearer …`, `?token=Bearer …`),
+  a value that starts with `+`, `/` or `.` (base64 can start with the first two)
+  behind a prefix, in a call or after a type (`aws_secret_access_key: str="+…"`,
+  `password = b"/…"`), and one whose `//` start another rule masked, behind a
+  prefix or in a call that only holds it (`password = SecretStr("/// …")`). The
+  last redaction step masks these, so readers accept records and the work budget
+  is charged as before. Only the credential itself is masked, so a command or
+  destination after it stays readable. A session record with such text gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. Not covered, as before: a credential on the
+  line after a scheme that redaction masks (`Authorization: Basic` with the
   credential on the next line), one in an excerpt that starts between the
   secret's name and the credential, one that a field's size cut leaves only in
-  part, and curl's `-u`, `--user`, `-U` and `--proxy-user` credentials. See the
-  [privacy model](docs/privacy-model.md).
+  part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
+  literal in single quotes with a blank in it behind a prefix or in a call
+  (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema

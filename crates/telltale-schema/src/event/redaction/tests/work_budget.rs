@@ -116,6 +116,33 @@ fn encoded_url_search_reads_text_without_escapes_once() {
     }
 }
 
+/// The credentials after a scheme in the text the passes read are looked up once
+/// for all the readings of what they leave, not again for each.
+#[test]
+fn the_credentials_after_a_scheme_are_looked_up_once() {
+    let text = format!("token=x {}", "token Bearer ".repeat(2_000));
+    let schemes = |text: &str| text.matches("Bearer").count();
+    let read = |redact: &dyn Fn(&str)| {
+        let count = || super::super::declared_values::SCHEMES_READ.with(std::cell::Cell::get);
+        let before = count();
+        redact(&text);
+        count() - before
+    };
+    let evidence = read(&|text| {
+        PrivacySanitizer::sanitize(SanitizationContext::Evidence, text);
+    });
+    let bounded = read(&|text| {
+        super::super::redact_multiline_bounded(text, 4096);
+    });
+    let full = read(&|text| {
+        super::super::redact_multiline_full(text);
+    });
+    let source = schemes(&text);
+    assert!(evidence < 2 * schemes(&text[..4096]), "{evidence}");
+    assert!(bounded < 2 * source, "{bounded}");
+    assert!(full < 2 * source, "{full}");
+}
+
 #[test]
 fn work_budget_percent_fast_path_preserves_synthetic_redaction_outputs() {
     use sha2::{Digest, Sha256};

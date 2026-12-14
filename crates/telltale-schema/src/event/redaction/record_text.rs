@@ -33,9 +33,9 @@
 //! its markers make longer than the records' 256 bytes: it is cut back the same
 //! way to fit ([`record_text_within`]), or else withheld. As with [`super::cover`],
 //! none of this is charged to a work budget: it reads only record text, of at most
-//! 512 bytes, once, and at most 11 more times where the readers refuse it or 9 more
-//! where a rationale is too long, and redacts again each correction the readers
-//! accept.
+//! 512 bytes, once, and at most 11 more times where the readers refuse it and 9
+//! more where a rationale is too long, and redacts again each correction the
+//! readers accept.
 
 use std::collections::HashMap;
 

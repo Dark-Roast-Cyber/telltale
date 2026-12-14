@@ -721,6 +721,21 @@ fn a_value_that_starts_with_a_plus_a_slash_or_a_dot_is_in_no_output_of_a_command
     }
 }
 
+/// Of a literal that starts with `//`, another rule masks the start. Behind a
+/// secret's name and a prefix or a call that only holds it, the rest is the value
+/// too. In another call after `=` (`token = DocComment("/// …")`) it stays
+/// readable, as any literal in such a call does.
+#[test]
+fn a_slashed_literal_behind_a_prefix_or_a_holding_call_is_in_no_output_of_a_command() {
+    for form in [
+        "password = SecretStr(\"/// VALUE\")",
+        "password = b\"//VALUE x\"",
+    ] {
+        let form = form.replace("VALUE", VALUE);
+        assert_secret_is_masked(&format!("echo '{form}' >> settings; {DOWNLOAD}"));
+    }
+}
+
 /// `file_path` holds the words of a command without the word a stage starts
 /// with, and each word once, so a value can stand there without its name.
 #[test]
