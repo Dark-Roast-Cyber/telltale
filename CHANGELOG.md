@@ -61,7 +61,11 @@
   the text message selectors such as `message.user_text` already read, within
   the same message text budgets. Too much text, and other part kinds past the
   limit, are still quarantined. Messages of 64 parts or fewer keep their record
-  keys, transcript text and Event 3.0 output (#456).
+  keys, transcript text and Event 3.0 output. In a legacy rollout, an assistant
+  message over the part limit that has its text again in one `agent_message`
+  event per part now stands for those events as one observation, where the
+  events stood alone before; their record keys and Event 3.0 output change
+  (#456).
 - A scan now reports a JSONL session source over the reader's limits (128 MiB
   read, 8 MiB per line, or more native units than its size admits) as
   `source_limit_exceeded` instead of `source_read`, as a transcript read of the
