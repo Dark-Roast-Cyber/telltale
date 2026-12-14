@@ -27,10 +27,7 @@ use crate::install_inventory::{
     collect_install_inventory, install_inventory_due, snapshot_to_event,
 };
 use crate::process_chain::ProcessChainConfig;
-use crate::rules::{
-    CompiledRuleSet, RuleLoadMode, RulePackPaths,
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements,
-};
+use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::load_thresholds;
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
@@ -77,11 +74,7 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) emit_activity: bool,
     pub(crate) emit_session_risk_summary: bool,
     pub(crate) allow_fixtures: bool,
-    pub(crate) rule_pack_paths: &'a RulePackPaths,
-    pub(crate) rule_paths: &'a [PathBuf],
-    pub(crate) override_paths: &'a [PathBuf],
-    pub(crate) rule_load_mode: RuleLoadMode,
-    pub(crate) policy_path: Option<&'a Path>,
+    pub(crate) rules: &'a RuleInputs,
     pub(crate) allowlist_path: Option<&'a Path>,
     pub(crate) baseline_deviation_scoring: bool,
     pub(crate) clients: &'a [ClientId],
@@ -231,14 +224,7 @@ pub(super) fn validate_scan_execution(
     execution: ScanExecutionConfig<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        execution.rule_pack_paths,
-        execution.rule_paths,
-        execution.policy_path,
-        execution.rule_load_mode,
-        execution.override_paths,
-        &[],
-    )?;
+    let resolution = execution.rules.resolve()?;
     cached_rule_plan(&resolution.rule_set.compatibility_export())?;
     load_allowlist(execution.allowlist_path)?;
     Ok(())
@@ -373,16 +359,9 @@ fn run_scan_with_recorder(
     } else {
         Some(StateLock::acquire(config.execution.state_path)?)
     };
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        config.execution.rule_pack_paths,
-        config.execution.rule_paths,
-        config.execution.policy_path,
-        config.execution.rule_load_mode,
-        config.execution.override_paths,
-        &[],
-    )?;
+    let resolution = config.execution.rules.resolve()?;
     let diagnostics = super::rule_diagnostics_value(&resolution.diagnostics);
-    let policy_active = config.execution.policy_path.is_some();
+    let policy_active = config.execution.rules.policy.is_some();
     let rule_set = resolution.rule_set;
     let content = resolution.content;
     let mut effective_configuration = config.execution.effective_configuration.clone();

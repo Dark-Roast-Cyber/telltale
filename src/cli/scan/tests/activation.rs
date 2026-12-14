@@ -90,7 +90,6 @@ impl Fixture {
         dry_run: bool,
         backfill: bool,
     ) -> Result<ScanRunResult, Box<dyn std::error::Error>> {
-        let packs = RulePackPaths::default();
         let value = serde_json::json!({});
         let process_chain =
             telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
@@ -105,11 +104,7 @@ impl Fixture {
                 emit_activity: true,
                 emit_session_risk_summary: false,
                 allow_fixtures: true,
-                rule_pack_paths: &packs,
-                rule_paths: &[],
-                override_paths: &[],
-                rule_load_mode: RuleLoadMode::IncludeDefault,
-                policy_path: None,
+                rules: &RuleInputs::default(),
                 allowlist_path: None,
                 baseline_deviation_scoring: false,
                 clients: &[ClientId::Codex, ClientId::OpenCode],
@@ -210,7 +205,6 @@ struct ThresholdHarness {
     dir: tempfile::TempDir,
     log: PathBuf,
     state: PathBuf,
-    packs: RulePackPaths,
     runtime: serde_json::Value,
     clients: Vec<ClientId>,
     sources: Vec<Source>,
@@ -243,7 +237,6 @@ impl ThresholdHarness {
         Self {
             log: dir.path().join("events.jsonl"),
             state: dir.path().join("state.json"),
-            packs: RulePackPaths::default(),
             runtime: serde_json::json!({}),
             clients,
             sources,
@@ -271,11 +264,7 @@ impl ThresholdHarness {
                 emit_activity: false,
                 emit_session_risk_summary: false,
                 allow_fixtures: true,
-                rule_pack_paths: &self.packs,
-                rule_paths: &[],
-                override_paths: &[],
-                rule_load_mode: RuleLoadMode::IncludeDefault,
-                policy_path: None,
+                rules: &RuleInputs::default(),
                 allowlist_path: None,
                 baseline_deviation_scoring: false,
                 clients: &self.clients,

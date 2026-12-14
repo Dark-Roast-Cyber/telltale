@@ -1,4 +1,8 @@
 use super::*;
+use crate::rules::{
+    RuleLoadMode, RulePackPaths,
+    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements,
+};
 
 #[test]
 fn detection_evidence_uses_loaded_custom_and_package_severities_not_aggregate_risk() {

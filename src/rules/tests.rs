@@ -74,18 +74,14 @@ fn fixture_pack_paths(name: &str) -> RulePackPaths {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/rule_packs")
         .join(name);
-    let discovered = crate::config::discover_local_config_files(
+    crate::config::discover_local_config_files(
         std::slice::from_ref(&root),
         false,
         crate::config::LocalConfigDiscoveryKind::Rules,
     )
-    .expect("fixture pack discovery");
-    RulePackPaths {
-        organization: discovered.organization_rule_paths,
-        deployment: discovered.deployment_rule_paths,
-        local: discovered.local_rule_paths,
-        ..RulePackPaths::default()
-    }
+    .and_then(|discovered| discovered.rule_inputs(CommunityRules::default(), None))
+    .expect("fixture pack discovery")
+    .packs
 }
 
 fn package_yaml(id: &str, namespace: &str, document: &str) -> String {

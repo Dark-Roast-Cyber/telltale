@@ -2,31 +2,17 @@
 //! discovered under a root, normally the synthetic fixtures.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::discovery::discover_sources_best_effort;
-use crate::rules::{
-    RuleLoadMode, RulePackPaths,
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements,
-};
+use crate::rules::RuleInputs;
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, terminal_identifier};
 
 pub(crate) fn run_rules_coverage(
     root: &Path,
-    rule_pack_paths: &RulePackPaths,
-    rule_paths: &[PathBuf],
-    override_paths: &[PathBuf],
-    policy_path: Option<&Path>,
-    rule_load_mode: RuleLoadMode,
+    rules: &RuleInputs,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        rule_pack_paths,
-        rule_paths,
-        policy_path,
-        rule_load_mode,
-        override_paths,
-        &[],
-    )?;
+    let resolution = rules.resolve()?;
     let rule_set = &resolution.rule_set;
     let (all_falsepositives, all_rule_categories) = load_rule_metadata(&resolution.content);
 

@@ -187,8 +187,9 @@ fn write(root: &Path, relative: &str, text: &str) -> PathBuf {
     path
 }
 
-/// The hooks configuration takes its rule content from the same folders as
-/// `scan`, and its settings from the `hooks:` section, later roots winning.
+/// The hooks configuration takes its rule content and `rules:` settings from
+/// the same folders as `scan`, and its own settings from the `hooks:` section,
+/// later roots winning.
 #[test]
 fn load_config_reads_the_hooks_section_and_the_shared_rule_folders() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,9 +203,11 @@ fn load_config_reads_the_hooks_section_and_the_shared_rule_folders() {
     let settings = write(
         &second,
         "settings.d/10-hooks.yaml",
-        "version: 1\nhooks:\n  on_error: ask\n  self_protection_rules: false\n",
+        "version: 1\nrules:\n  community: false\nhooks:\n  on_error: ask\n  self_protection_rules: false\n",
     );
     let rules = write(&first, "rules.d/local.yaml", "version: 1\nrules: []\n");
+    let local = write(&first, "ui-rules.d/local.yml", "version: 1\nrules: []\n");
+    let package = write(&second, "rule-packages.d/acme.yaml", "packaged\n");
     let organization = write(
         &second,
         "organization-rules.d/org.yaml",
@@ -227,6 +230,12 @@ fn load_config_reads_the_hooks_section_and_the_shared_rule_folders() {
     assert_eq!(
         config.rules.packs.organization,
         vec![absolute(&organization)]
+    );
+    assert_eq!(config.rules.packs.local, vec![absolute(&local)]);
+    assert_eq!(config.rules.packs.packages, vec![absolute(&package)]);
+    assert_eq!(
+        config.rules.packs.community,
+        crate::rules::CommunityRules::Disabled
     );
     assert_eq!(config.rules.overrides, vec![absolute(&override_file)]);
     assert_eq!(config.rules.policy, Some(absolute(&policy)));
@@ -291,4 +300,40 @@ fn link_targets_in_a_config_root_are_protected() {
             target.display()
         );
     }
+}
+
+/// Hooks protects the target of each folder it reads through a link, and
+/// only those: `allowlists.d` and `outputs.d` are not hooks configuration.
+#[cfg(unix)]
+#[test]
+fn every_folder_hooks_reads_is_protected_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let read = [
+        "settings.d",
+        "organization-rules.d",
+        "rules.d",
+        "ui-rules.d",
+        "rule-packages.d",
+        "overrides.d",
+        "policies.d",
+        "grants.d",
+    ];
+    let link = |folder: &str| {
+        let target = base.join("targets").join(folder);
+        std::fs::create_dir_all(&target).unwrap();
+        symlink(&target, root.join(folder)).unwrap();
+        target
+    };
+    let targets = read.map(link);
+    link("allowlists.d");
+    link("outputs.d");
+
+    let config = load_config(std::slice::from_ref(&root)).unwrap();
+    let mut expected = vec![root];
+    expected.extend(targets);
+    assert_eq!(config.sources, expected);
 }
