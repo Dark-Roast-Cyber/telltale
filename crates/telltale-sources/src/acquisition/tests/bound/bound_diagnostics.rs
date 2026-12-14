@@ -416,8 +416,10 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::Depth,
             ),
+            // Text-only parts past the part limit become one text part; a
+            // message with any other part keeps the limit.
             (
-                json!({"type":"assistant", "session_id":"synthetic", "content":vec![json!({"type":"text", "text":"ok"});65]}),
+                json!({"type":"assistant", "session_id":"synthetic", "content":([vec![json!({"type":"text", "text":"ok"});64], vec![json!({"type":"tool_use", "name":"exec", "input":{}})]].concat())}),
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::ArrayItems,
             ),
