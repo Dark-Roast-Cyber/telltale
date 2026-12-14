@@ -50,7 +50,12 @@
   `hf_hub_download`) still do not match. Sessions holding such tokens can
   produce new detections. **The native action profile is 20**, and the bundled
   rule set's fingerprint changes, so every `semantic_identity` changes once
-  (replay identities do not); rebaseline as after a rule change.
+  (replay identities do not); rebaseline as after a rule change. A replacement
+  of `credential.api_key.pattern` in a rule tier that copied the previous
+  pattern no longer has the bundled rule's matchers, so its action findings
+  use those matchers without the native refinements, such as the example
+  exclusions, and `rules validate` reports `native_profile_not_applied`; copy
+  the new pattern from `telltale rules export-default`.
 - A rule's rationale that an action or hooks record withholds is now the default
   `risk contribution`, as the 0.8.5 notes say, also where no cut of a rationale
   that is too long passes. 0.8.5 could write it as an empty string: where the
