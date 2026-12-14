@@ -70,14 +70,23 @@ fn path_evidence_shows_only_what_the_command_shows() {
 /// that the command masks. That word, shown elsewhere, is masked there too.
 #[test]
 fn a_credential_behind_a_name_the_command_masks_stays_masked() {
-    for command in [
-        "tool V Authorization: <'X-Token: Bearer V'; cat a/b",
-        "cat a/b; Authorization: < 'api_key= Bearer V'; echo V",
+    for (command, shown) in [
+        (
+            "tool V Authorization: <'X-Token: Bearer V'; cat a/b",
+            "V Authorization: [redacted-secret] [redacted-secret] [redacted-secret] [redacted-secret]",
+        ),
+        (
+            "cat a/b; Authorization: < 'api_key= Bearer V'; echo V",
+            "a/b < V [redacted-secret] [redacted-secret] [redacted-secret]",
+        ),
     ] {
         let command = command.replace('V', VALUE);
         let found = evidence("path", "a/b", &command);
-        let shown = found.redacted_value();
-        assert_eq!(shown.matches(VALUE).count(), 1, "{command}: {shown}");
+        assert_eq!(
+            found.redacted_value(),
+            shown.replace('V', VALUE),
+            "{command}"
+        );
     }
 }
 
