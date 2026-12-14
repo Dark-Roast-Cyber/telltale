@@ -102,26 +102,32 @@ fn a_covered_range_follows_the_text_around_it() {
 }
 
 /// The cut of a text to its size can fall anywhere in or behind a value, and into
-/// the marker over it.
+/// the marker over it. The words are long enough that the byte limit cuts before
+/// the token limit does.
 #[test]
 fn a_cut_leaves_no_part_of_a_value_or_marker() {
     for value in ["\"FAKEone FAKEtwo\"", "\"FAKEone FAKEtwo", "FAKEone"] {
+        let mut in_line = 0;
         for before in 430..520 {
             let line = format!("password: str = {value}; token: int = 2");
+            let words = |word: &str, count| format!("{word} ").repeat(count);
             let text = format!(
                 "{}\n{line} {}",
-                "a b ".repeat(before / 4),
-                "c d ".repeat(90)
+                words("abcdefg", before / 8),
+                words("cdefghi", 45)
             );
-            let text = format!("{}{text}", "e".repeat(before % 4));
+            let text = format!("{}{text}", "e".repeat(before % 8));
             let redacted = redact_sensitive_text(&text);
-            for shown in [&redacted, &excerpt(&text, Some("token")).text] {
+            let cut = excerpt(&text, None).text;
+            in_line += usize::from(cut.contains("password") && !cut.contains("token"));
+            for shown in [&redacted, &cut, &excerpt(&text, Some("token")).text] {
                 assert!(!shown.contains("FAKE"), "{text}: {shown}");
                 let rest = shown.replace(SECRET, "");
                 assert!(!rest.contains("secret]"), "{text}: {shown}");
             }
             assert_eq!(redact_sensitive_text(&redacted), redacted, "{text}");
         }
+        assert!(in_line > 0, "{value}: no cut falls in the line");
     }
 }
 

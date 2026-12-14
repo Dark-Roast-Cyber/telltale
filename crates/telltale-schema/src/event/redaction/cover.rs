@@ -13,7 +13,9 @@
 //! - Event evidence, diagnostics and context
 //!   ([`PrivacySanitizer::try_sanitize`](super::PrivacySanitizer::try_sanitize)):
 //!   the lines are joined, the text is cut to its size, and read again until it
-//!   settles. The step comes after that.
+//!   settles. The step comes after that. Where it leaves a text cut inside a
+//!   marker as it is and the passes would still change that text, the cut moves
+//!   back and the step runs again.
 //! - Excerpts in action and hooks records
 //!   ([`PrivacySanitizer::try_sanitize_excerpt`](super::PrivacySanitizer::try_sanitize_excerpt)):
 //!   the window around the match is cut out and, if that cut anything, read again.

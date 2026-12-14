@@ -243,6 +243,42 @@ fn event3_evidence_cut_never_splits_a_replacement_marker() {
     }
 }
 
+/// Behind a secret's name the passes read what a cut leaves of the marker over
+/// its value, or `[truncated]` alone, as the value, so a second redaction would
+/// change the text. There the cut moves back past the name, in every context;
+/// where they leave the cut text as it is, it stays.
+#[test]
+fn a_cut_inside_a_secret_marker_moves_back_past_its_name() {
+    let marker = "[redacted-secret]";
+    for context in EVERY_CONTEXT {
+        let mut moved = Vec::new();
+        for inside in 1..marker.len() {
+            let source = "password: str = \"FAKEone\"";
+            let input = marker_across_cap(context, source, "password: ", inside);
+            let filler = input.split(' ').next().unwrap();
+            let byte_cut = format!("{filler} password: {}[truncated]", &marker[..inside]);
+            let redacted = PrivacySanitizer::sanitize(context, &input);
+            let case = format!("{context:?} cut {inside} bytes in");
+
+            assert_eq!(
+                PrivacySanitizer::sanitize(context, &redacted),
+                redacted,
+                "{case}"
+            );
+            if redacted != byte_cut {
+                assert_eq!(redacted, format!("{filler} [truncated]"), "{case}");
+                moved.push(inside);
+            }
+        }
+        // `[` alone is no value; the whole marker but its `]` is.
+        assert!(!moved.contains(&1), "{context:?}: {moved:?}");
+        assert!(
+            moved.contains(&(marker.len() - 1)),
+            "{context:?}: {moved:?}"
+        );
+    }
+}
+
 #[test]
 fn event3_evidence_cut_never_splits_the_input_bound_marker() {
     let blob_prefix = " [encoded-blob] ";

@@ -412,9 +412,10 @@ impl PrivacySanitizer {
 
     /// [`Self::try_sanitize`] for an Event 3 evidence value, with the same
     /// work and charges, except that a cut inside a replacement marker moves
-    /// to the marker's start. Other text keeps the byte cut: action and hooks
-    /// record readers accept only text the sanitizer leaves unchanged, so
-    /// changing that cut would reject records they already accepted.
+    /// to the marker's start. Other text keeps the byte cut unless it leaves
+    /// part of a marker that the passes would change: action and hooks record
+    /// readers accept only text the sanitizer leaves unchanged, so changing that
+    /// cut would reject records they already accepted.
     #[doc(hidden)]
     pub fn try_sanitize_event3_evidence<E>(
         context: SanitizationContext,
@@ -442,8 +443,18 @@ impl PrivacySanitizer {
         }
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
-        let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, &source, read, |_| ()).text)
+        let covered = |kept: &str, spans| {
+            let end = End::ReadAgain(EvidenceExcerpt::whole(kept.to_owned()));
+            cover(end, spans, None, &source, read, |_| ()).text
+        };
+        let text = covered(&kept, spans.clone());
+        // Where `cover` leaves the cut text as it is, the passes can still change it.
+        let settled =
+            (text == kept).then(|| settled_cut(&kept, &normalized, |kept| read(kept, false).0));
+        Ok(match settled.flatten() {
+            Some(settled) => covered(&settled, carried(&kept, &settled, spans)),
+            None => text,
+        })
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -4863,6 +4874,27 @@ fn before_split_marker(text: &str, end: usize) -> usize {
         }
         _ => end,
     }
+}
+
+/// `text`, cut from `uncut` with the truncation suffix inside a replacement
+/// marker, where `read`, the passes, would change it: cut back as a record text
+/// the readers refuse is, to the first place that `read` leaves as it is and that
+/// shows no word its reading of `text` masks. Behind a secret's name the passes
+/// read what a cut leaves of a marker as the secret's value, and `[truncated]` as
+/// well, so the cut can have to move back past the name. As `cover`'s readings,
+/// these are not charged: at most ten, and only where a cut ends inside a marker
+/// and `cover` left the text as it is; where the cut moves, `cover` runs again.
+fn settled_cut(text: &str, uncut: &str, read: impl Fn(&str) -> String) -> Option<String> {
+    let body = text.strip_suffix(TRUNCATED_SUFFIX)?;
+    if !uncut.starts_with(body) || before_split_marker(uncut, body.len()) == body.len() {
+        return None;
+    }
+    let reading = read(text);
+    if reading == text {
+        return None;
+    }
+    record_text::cuts_back(text)
+        .find(|cut| record_text::shows_only(cut, &reading) && read(cut) == *cut)
 }
 
 struct BoundedInput {

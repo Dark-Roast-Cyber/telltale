@@ -159,7 +159,7 @@ fn open_value(text: &str, before: usize) -> Option<char> {
 
 /// `text`, cut with the truncation suffix, cut further back: to the start of a
 /// marker the cut is inside, and to each word before.
-fn cuts_back(text: &str) -> impl Iterator<Item = String> + '_ {
+pub(super) fn cuts_back(text: &str) -> impl Iterator<Item = String> + '_ {
     let body = cut_body(text);
     let least = least_end(body);
     let words = std::iter::successors(Some(body.len()), |end| body[..*end].rfind(' ')).skip(1);
@@ -200,7 +200,7 @@ fn cut_at(body: &str, end: usize) -> String {
 
 /// Whether each word `text` shows outside markers shows at least as often in
 /// `reading`.
-fn shows_only(text: &str, reading: &str) -> bool {
+pub(super) fn shows_only(text: &str, reading: &str) -> bool {
     let mut shown = HashMap::new();
     for word in words(reading) {
         *shown.entry(word).or_insert(0usize) += 1;

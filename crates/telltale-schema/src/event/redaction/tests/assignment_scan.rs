@@ -219,11 +219,14 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// with a type and masked too. In two a secret's value is a URL without a scheme,
 /// which is masked with it. In one a URL's query takes `Bearer` for a secret's
 /// value (`?token=Bearer x`), and the word after it is masked as the credential.
+/// In seven, evidence or a diagnostic is cut inside the marker over a secret's
+/// value, which a second reading would take for the value: the cut moves back to
+/// a word before it.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "8b8ca72dfe8fdb1902b73fd520a938b81fe4458e80e2804beab5b9e0ff54cf70"
+        "ea97c1674383dbb2cc193a0a7ec4dc58953e1fbfe33f68bb0609d5bb52ee8de0"
     );
 }
 
