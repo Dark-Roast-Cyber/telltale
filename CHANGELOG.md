@@ -37,13 +37,18 @@
   reader's admission limits as `source_limit_exceeded` instead of
   `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
   or of zstd decode work, or more rows than the store's size admits; for
-  OpenCode, a cell or column name over 8 MiB, 128 MiB of selected rows, or
-  100,000 rows. This changes the scan summary's `failures[].acquisition_code`;
-  for embedders, `SourceScanFailure::acquisition_error()`, `acquire_source`,
+  OpenCode, a cell or column name over 8 MiB (a v2 message's `data` cell over
+  it is quarantined instead), 128 MiB of selected rows, or 100,000 rows. This
+  changes the scan summary's `failures[].acquisition_code`; for embedders,
+  `SourceScanFailure::acquisition_error()`, `acquire_source`,
   `acquire_resolved_source` and `acquire_opencode_sqlite` return
   `BoundedSourceRead(LimitExceeded)` instead of `SourceRead`. The same stores
   are admitted, such a store still fails whole, and the `scanner_error` event,
-  exit status and scanner state are unchanged.
+  exit status and scanner state are unchanged. An OpenCode transcript read
+  (`Pipeline::read_session_records`, `telltale investigate transcript`,
+  `acquire_transcript`) of a window row with a cell other than its `data` over
+  8 MiB reports `source_limit_exceeded` too. In a page's later window such a
+  row now ends the page there instead of failing it, and a following read fails.
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
