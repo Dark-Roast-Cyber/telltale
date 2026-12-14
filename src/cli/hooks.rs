@@ -629,18 +629,6 @@ fn hook_flags(flags: &[&str]) -> Option<(Vec<PathBuf>, bool, bool, bool)> {
     ))
 }
 
-/// The folders of a config root that hooks read (src/config.rs discovery).
-const HOOKS_CONFIG_FOLDERS: &[&str] = &[
-    "settings.d",
-    "organization-rules.d",
-    "rules.d",
-    "ui-rules.d",
-    "rule-packages.d",
-    "overrides.d",
-    "policies.d",
-    telltale_core::hooks::grants::GRANTS_DIR,
-];
-
 /// The hooks configuration in `config_dirs` (or the default config roots):
 /// the `hooks:` section of `settings.d` and the environment, and the same
 /// rule content and rule settings as `scan`. An error is described for stderr
@@ -661,25 +649,19 @@ fn load_config_observing_files(
         observe,
     )
     .map_err(|error| error.to_string())?;
-    let discovered = crate::config::discover_local_config_files(
+    let community = super::community_rules(settings.community_rules.value);
+    let rules = crate::config::discover_local_config_files(
         config_dirs,
         false,
         crate::config::LocalConfigDiscoveryKind::Rules,
     )
+    .and_then(|discovered| discovered.rule_inputs(community, None))
     .map_err(|error| error.to_string())?;
-    let policy = crate::config::resolve_policy_path(None, &discovered.policy_paths)
-        .map_err(|error| error.to_string())?;
     let mut config = settings.hooks.config();
     config.rules = RuleContent {
-        packs: crate::rules::RulePackPaths {
-            organization: discovered.organization_rule_paths,
-            deployment: discovered.deployment_rule_paths,
-            local: discovered.local_rule_paths,
-            packages: discovered.rule_package_paths,
-            community: super::community_rules(settings.community_rules.value),
-        },
-        overrides: discovered.override_paths,
-        policy,
+        packs: rules.packs,
+        overrides: rules.overrides,
+        policy: rules.policy,
         process_chain: settings.process_chain.value,
         self_protection: settings.hooks.self_protection_rules.value,
         tamper_prevention: settings.hooks.tamper_prevention_enabled.value,
@@ -700,12 +682,14 @@ fn load_config_observing_files(
     let roots = crate::config::config_roots(config_dirs);
     // Discovery follows symlinks (dotfile managers link a root, a folder or a
     // file), so a link's target is protected too, including files added to a
-    // linked folder later.
+    // linked folder later: the folders of the rule commands, and grants.
+    let folders = std::iter::once(crate::config::SETTINGS_FOLDER)
+        .chain(crate::config::RULE_FOLDERS)
+        .chain([telltale_core::hooks::grants::GRANTS_DIR]);
     let targets = roots
         .iter()
         .flat_map(|root| {
-            std::iter::once(root.clone())
-                .chain(HOOKS_CONFIG_FOLDERS.iter().map(|folder| root.join(folder)))
+            std::iter::once(root.clone()).chain(folders.clone().map(|folder| root.join(folder)))
         })
         .chain(settings.files().iter().cloned())
         .chain(config.rules.files().cloned())
@@ -788,7 +772,7 @@ fn pinned_over(hooks: &crate::settings::HooksSettings) -> Vec<String> {
 fn settings_declare_enforce(config_dirs: &[PathBuf]) -> bool {
     evaluator::panic_if_forced("declare");
     crate::config::config_roots(config_dirs).iter().any(|root| {
-        let Ok(entries) = std::fs::read_dir(root.join("settings.d")) else {
+        let Ok(entries) = std::fs::read_dir(root.join(crate::config::SETTINGS_FOLDER)) else {
             return false;
         };
         entries.flatten().any(|entry| {

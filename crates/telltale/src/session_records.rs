@@ -462,7 +462,8 @@ pub fn read_session_records(
             Ok(batch) => batch,
             // The next store row does not fit what is left of this read's
             // budget; the next read starts at it with the whole budget. Only a
-            // row larger than the whole budget fails.
+            // row larger than the whole budget fails, and a window over the
+            // store's admission bounds, which a later read then reports.
             Err(error) if window > 0 && error.code() == "source_limit_exceeded" => break,
             Err(error) => return Err(read_error(error.code())),
         };

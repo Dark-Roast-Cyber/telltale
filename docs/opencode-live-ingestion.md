@@ -80,8 +80,9 @@ so a large backlog is read a window at a time. A v2 selection is evaluated in
    evaluate one window per call, with `session_message_window:` tokens carrying
    both checkpoint and cut. The ten-minute overlap returns once a
   window completes;
-- only one timestamp holding more rows than a whole window fails, as
-  `LimitExceeded`.
+- of the window bounds, only one timestamp holding more rows than a whole
+  window fails, as `LimitExceeded`; a row over the SQLite admission bounds
+  below fails the same way.
 
 Drain checkpoints remain monotone, independently of the raw continuation. If a
 cut falls below the prior checkpoint, the next read starts after the raw cut,

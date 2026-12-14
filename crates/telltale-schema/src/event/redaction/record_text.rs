@@ -8,7 +8,7 @@
 //! lines are joined, a cut ends inside a marker or a URL, a quoted key that ends
 //! in a masked token reads as a secret's name, a path starts after
 //! `[encoded-blob]`. So a record text the readers refuse is corrected, after
-//! [`super::cover`], or else withheld.
+//! [`super::cover()`], or else withheld.
 //!
 //! A corrected record text shows no byte that the record text before it hid, as
 //! each correction is that text or its reading, cut back, and no word that the
@@ -31,11 +31,11 @@
 //! correction shows what the reading masks, so a value left open before a command
 //! is withheld. Text the readers accept keeps every byte, except a rationale that
 //! its markers make longer than the records' 256 bytes: it is cut back the same
-//! way to fit ([`record_text_within`]), or else withheld. As with [`super::cover`],
+//! way to fit ([`record_text_within`]), or else withheld. As with [`super::cover()`],
 //! none of this is charged to a work budget: it reads only record text, of at most
-//! 512 bytes, once, and at most 11 more times where the readers refuse it or 9 more
-//! where a rationale is too long, and redacts again each correction the readers
-//! accept.
+//! 512 bytes, once, and at most 11 more times where the readers refuse it and 9
+//! more where a rationale is too long, and redacts again each correction the
+//! readers accept.
 
 use std::collections::HashMap;
 

@@ -29,17 +29,19 @@
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
 use crate::compression::{ZstdError, decode_zstd_metered};
-use crate::source_read::SourceReadError;
+use crate::source_read::{BoundedReadError, SourceReadError};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
 };
 use crate::sources::opencode::session_message::{
-    commit_with, compares_bytes, is_reported_as_stored,
+    commit_with, compares_bytes, is_reported_as_stored, unfound_by_hash,
 };
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
@@ -89,6 +91,9 @@ pub(crate) struct OpenClawSqliteRead {
     /// not hold distinct non-negative integers, as its transcript read
     /// requires, or whose id that read does not find by its bytes.
     pub(crate) stored_seqs: Option<Vec<Option<u64>>>,
+    /// When asked for, the sessions reported as a hash that their transcript
+    /// read does not reach within the bounds of its lookup.
+    pub(crate) unfound_sessions: BTreeSet<String>,
 }
 
 struct Row {
@@ -110,8 +115,13 @@ pub(crate) fn extract_openclaw_sqlite_records(
     connection.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = connection.transaction()?;
     let rows = read_rows(&snapshot, source, with_seqs)?;
-    let by_bytes = commit_with(snapshot, |snapshot| {
-        with_seqs && compares_bytes(snapshot, "transcript_events").unwrap_or(false)
+    let (by_bytes, unfound_sessions) = commit_with(snapshot, |snapshot| {
+        if !with_seqs || !compares_bytes(snapshot, "transcript_events").unwrap_or(false) {
+            return (false, BTreeSet::new());
+        }
+        let sessions = rows.0.iter().map(|row| row.session_id.as_str());
+        let sessions = sessions.collect::<BTreeSet<_>>();
+        (true, unfound_by_hash(snapshot, sessions, SESSION_SCAN))
     })?;
 
     let mut read = OpenClawSqliteRead {
@@ -119,6 +129,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
         bytes: 0,
         quarantined: Vec::new(),
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
+        unfound_sessions,
     };
     let mut sequence = 0u64;
     let mut index = 0;
@@ -274,11 +285,7 @@ fn admit(bytes: &mut usize, entry: usize) -> Result<(), SourceReadError> {
 }
 
 fn limit_error() -> SourceReadError {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "production SQLite admission limit exceeded",
-    )
-    .into()
+    SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
 /// One store row of a transcript window: its entry, or the quarantine code
@@ -425,7 +432,8 @@ fn session_window(
             window.more = true;
             break;
         }
-        let seq = u64::try_from(seq).map_err(|_| limit_error())?;
+        // Not reached: a negative `seq` makes the session `Unordered` above.
+        let seq = u64::try_from(seq).map_err(|_| std::io::Error::from(ErrorKind::InvalidData))?;
         let length: Option<i64> = row.get(1)?;
         let text: Option<String> = row.get(2)?;
         let frame: Option<Vec<u8>> = row.get(3)?;
@@ -447,7 +455,7 @@ fn session_window(
             }
             (Some(_), Some(text), _) => Ok(text.into_bytes()),
             // Not reached: a length within the budget is within `load`.
-            (Some(_), None, _) => return Err(limit_error()),
+            (Some(_), None, _) => return Err(std::io::Error::from(ErrorKind::InvalidData).into()),
             (None, _, Some(frame)) => {
                 let (decoded, work) = decode_event(&frame);
                 decode_work = decode_work.saturating_add(work);

@@ -7,11 +7,26 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::rules::{CommunityRules, RuleInputs, RulePackPaths};
+
 #[cfg(windows)]
 mod windows;
 
 #[cfg(not(windows))]
 const SYSTEM_CONFIG_ROOT: &str = "/etc/telltale";
+
+pub(crate) const SETTINGS_FOLDER: &str = "settings.d";
+
+/// The rule folders of a config root: organization, deployment and local
+/// rules, rule packages, overrides and policies.
+pub(crate) const RULE_FOLDERS: [&str; 6] = [
+    "organization-rules.d",
+    "rules.d",
+    "ui-rules.d",
+    "rule-packages.d",
+    "overrides.d",
+    "policies.d",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalConfigFiles {
@@ -50,9 +65,17 @@ pub fn discover_local_config_files(
     } else {
         (Vec::new(), Vec::new())
     };
-    let organization_rule_paths = discover_yaml_files(&roots, "organization-rules.d")?;
-    let deployment_rule_paths = discover_yaml_files(&roots, "rules.d")?;
-    let local_rule_paths = discover_yaml_files(&roots, "ui-rules.d")?;
+    let [
+        organization,
+        deployment,
+        local,
+        packages,
+        overrides,
+        policies,
+    ] = RULE_FOLDERS;
+    let organization_rule_paths = discover_yaml_files(&roots, organization)?;
+    let deployment_rule_paths = discover_yaml_files(&roots, deployment)?;
+    let local_rule_paths = discover_yaml_files(&roots, local)?;
     let rule_paths = organization_rule_paths
         .iter()
         .chain(deployment_rule_paths.iter())
@@ -64,12 +87,36 @@ pub fn discover_local_config_files(
         deployment_rule_paths,
         local_rule_paths,
         rule_paths,
-        rule_package_paths: discover_yaml_files(&roots, "rule-packages.d")?,
-        override_paths: discover_yaml_files(&roots, "overrides.d")?,
-        policy_paths: discover_yaml_files(&roots, "policies.d")?,
+        rule_package_paths: discover_yaml_files(&roots, packages)?,
+        override_paths: discover_yaml_files(&roots, overrides)?,
+        policy_paths: discover_yaml_files(&roots, policies)?,
         allowlist_paths,
         output_paths,
     })
+}
+
+impl LocalConfigFiles {
+    /// The rule inputs these files supply, with no `--rules` files and the
+    /// bundled defaults loaded. A `--policy` replaces the discovered policy
+    /// files; without one, more than one discovered is an error.
+    pub(crate) fn rule_inputs(
+        &self,
+        community: CommunityRules,
+        policy: Option<&Path>,
+    ) -> Result<RuleInputs, Box<dyn std::error::Error>> {
+        Ok(RuleInputs {
+            packs: RulePackPaths {
+                organization: self.organization_rule_paths.clone(),
+                deployment: self.deployment_rule_paths.clone(),
+                local: self.local_rule_paths.clone(),
+                packages: self.rule_package_paths.clone(),
+                community,
+            },
+            overrides: self.override_paths.clone(),
+            policy: resolve_policy_path(policy, &self.policy_paths)?,
+            ..RuleInputs::default()
+        })
+    }
 }
 
 /// `settings.d/*.yaml` files in root order, sorted within each root.
@@ -80,7 +127,7 @@ pub fn discover_settings_files(
     if no_local_config {
         return Ok(Vec::new());
     }
-    discover_yaml_files(&active_config_roots(explicit_roots)?, "settings.d")
+    discover_yaml_files(&active_config_roots(explicit_roots)?, SETTINGS_FOLDER)
 }
 
 pub fn effective_rule_paths(discovered: &[PathBuf], explicit: &[PathBuf]) -> Vec<PathBuf> {

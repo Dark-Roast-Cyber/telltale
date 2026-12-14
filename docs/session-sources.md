@@ -415,13 +415,28 @@ Codex adapter notes:
   of any of these three is quarantined by itself), and completed
   `Reasoning`, `ContextCompaction`, `EnteredReviewMode` and
   `ExitedReviewMode` items.
+- Codex writes one `input_text` part for each text input of a user turn,
+  however many there are. A text-only message with more parts than a
+  canonical message holds (64) keeps its text as one part: its parts in
+  order joined by newlines, empty parts included, which is the text message
+  selectors such as `message.user_text` read from separate parts, under the
+  same message text budgets. A message with any other part kind keeps the
+  part limit.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the
   direct result with `exit_code` as `tool.exit_code`.
 - Completed `FileChange` maps to one reported Tool result with bounded structured
   patch evidence and a parsed, field-labeled searchable result, not a file-state
-  or execution claim.
+  or execution claim. The result keeps Codex's changes keyed by path; when a
+  path is too long for an object key, two paths are equal once Unicode
+  normalized, or there are more than the 32 members an object holds, the
+  changes are listed instead, each naming its `path`. So a long Windows path
+  keeps its patch, a record with colliding paths keeps both changes instead
+  of failing the source, and a record keeps up to the 64 items a list holds;
+  past that the list is replaced and reported. A path or patch over the
+  4096-byte string bound is still replaced and reported, and the searchable
+  result is left out where it would exceed that bound.
 - Completed `McpToolCall` maps to one reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
@@ -560,7 +575,7 @@ Every column occurrence charges its name plus SQLite-exposed UTF-8 TEXT bytes,
 BLOB bytes, zero for NULL or eight for numeric cells, including unknown fields,
 overwritten aliases, suppressed metadata and repeated joined context. Zero-row
 schemas check names but charge no aggregate bytes. Oversized sources fail
-atomically with safe source-read diagnostics and unchanged source baseline/cursor.
+atomically as `source_limit_exceeded`, with unchanged source baseline/cursor.
 These fixed internal limits have no public configuration.
 
 Admission precedes owned row construction and retains one complete native batch

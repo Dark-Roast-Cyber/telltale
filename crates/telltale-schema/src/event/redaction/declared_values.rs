@@ -7,7 +7,7 @@
 //! `//`, which they read as a URL; and a credential after a scheme
 //! (`Proxy-Authorization: Basic x`).
 //!
-//! This reads what they leave, and [`super::cover`] puts a marker over what it
+//! This reads what they leave, and [`super::cover()`] puts a marker over what it
 //! finds, once the passes are done with the text. So it can show nothing they
 //! hide, whatever it finds or misses.
 //!
@@ -133,6 +133,8 @@ pub(super) struct Source<'a> {
     /// After secrets' names and a colon: the literals behind another call or a
     /// marker, and the others.
     after_colon: OnceCell<[HashSet<String>; 2]>,
+    /// The credentials after a scheme on its line, with their names.
+    credentials: OnceCell<HashSet<String>>,
 }
 
 impl<'a> Source<'a> {
@@ -142,7 +144,13 @@ impl<'a> Source<'a> {
             decoded: OnceCell::new(),
             wrapped: OnceCell::new(),
             after_colon: OnceCell::new(),
+            credentials: OnceCell::new(),
         }
+    }
+
+    fn credentials(&self) -> &HashSet<String> {
+        self.credentials
+            .get_or_init(|| credentials(self.scan(), false))
     }
 
     /// Whether the text holds `literal` after a secret's name behind a prefix or
@@ -209,7 +217,9 @@ impl<'a> Source<'a> {
 /// Whether the text before the passes holds `literal`, of `literals` found there:
 /// as it is, or with markers in place of parts of it, where another rule masked
 /// them. Of more literals than [`MAX_MASKED_SOURCES`] none is compared that way,
-/// so of a literal with a marker in it this tells nothing (`None`).
+/// so of a literal with a marker in it this tells nothing (`None`). Nor does a
+/// marker at the start for one of [`AFTER_QUOTE`], which was not looked up
+/// before (`DocComment("/// x")`), unless another literal reads so.
 fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     if literals.contains(literal) {
         return Some(true);
@@ -228,20 +238,24 @@ fn holds(literals: &HashSet<String>, literal: &str) -> Option<bool> {
     let [first, middle @ .., last] = pieces.as_slice() else {
         return Some(false);
     };
-    (literals.len() <= MAX_MASKED_SOURCES).then(|| {
-        literals
-            .iter()
-            .any(|source| masked_as(source, first, middle, last))
-    })
+    if literals.len() > MAX_MASKED_SOURCES {
+        return None;
+    }
+    let found = |sure: bool| {
+        literals.iter().any(|source| {
+            let unsure = first.is_empty() && source.starts_with(AFTER_QUOTE);
+            unsure != sure && masked_as(source, first, middle, last)
+        })
+    };
+    let sure = found(true);
+    (sure || !found(false)).then_some(sure)
 }
 
 /// Whether `source` reads as `first`, `middle` and `last` with a marker for at
-/// least one character between each two, but not a marker at the start for one
-/// of [`AFTER_QUOTE`], which was not looked up before (`DocComment("/// x")`).
+/// least one character between each two.
 fn masked_as(source: &str, first: &str, middle: &[&str], last: &str) -> bool {
     let past = |at: usize| source[at..].chars().next().map(|c| at + c.len_utf8());
-    let after_quote = first.is_empty() && source.starts_with(AFTER_QUOTE);
-    if after_quote || !source.starts_with(first) || !source.ends_with(last) {
+    if !source.starts_with(first) || !source.ends_with(last) {
         return false;
     }
     let mut at = first.len();
@@ -412,7 +426,7 @@ fn declared_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usiz
     // line in the text the passes read, or where the scheme still shows, also on
     // the next line.
     let mut values: Vec<Range<usize>> = if schemes {
-        let known = [credentials(source.scan(), false), credentials(scan, true)];
+        let known = [source.credentials(), &credentials(scan, true)];
         let markers = scan.match_indices(REDACTED_SECRET);
         markers
             .filter_map(|(at, _)| credential_after(scan, at, &known))
@@ -561,7 +575,7 @@ fn values_after_marker(text: &str, at: usize, source: &Source) -> [Option<usize>
 /// quotes, if one of `known` has it after that name. Not one with a quoted string
 /// directly after it (`x"y"`, `"x""y"`), before which the marker of an unquoted one
 /// would read as a prefix.
-fn credential_after(text: &str, at: usize, known: &[HashSet<String>]) -> Option<Range<usize>> {
+fn credential_after(text: &str, at: usize, known: &[&HashSet<String>]) -> Option<Range<usize>> {
     let rest = &text[at + REDACTED_SECRET.len()..];
     let word = &rest[GAP_RE.find(rest).map_or(0, |gap| gap.end())..];
     let name = credential_name(&text[..at]).filter(|_| word.len() < rest.len())?;
@@ -578,12 +592,20 @@ fn credential_after(text: &str, at: usize, known: &[HashSet<String>]) -> Option<
 /// as one key; on the scheme's line, unless `across_lines`.
 fn credentials(text: &str, across_lines: bool) -> HashSet<String> {
     let credentials = SCHEME_RE.find_iter(text).filter_map(|scheme| {
+        #[cfg(test)]
+        SCHEMES_READ.with(|read| read.set(read.get() + 1));
         let name = credential_name(&text[..scheme.start()])?;
         let on_line = across_lines || !scheme.as_str().contains(['\r', '\n']);
         let credential = credential_at(&text[scheme.end()..]).filter(|_| on_line)?;
         Some(format!("{name} {credential}"))
     });
     credentials.collect()
+}
+
+// The schemes `credentials` read on this thread, for tests.
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCHEMES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The secret's name that ends `text` before what can stand between a name and its

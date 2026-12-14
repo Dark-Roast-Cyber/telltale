@@ -174,7 +174,8 @@ fn malformed_serialized_message_data_fails_atomically_but_metadata_only_succeeds
 
 #[test]
 #[cfg(feature = "opencode-sqlite")]
-fn sqlite_admission_failure_is_source_read_without_partial_acquisition() {
+fn sqlite_admission_failure_is_a_limit_without_partial_acquisition() {
+    let limit = AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded);
     let (_directory, connection, source) = database();
     let before = super::super::acquire_source(&source, options()).unwrap();
     connection.execute_batch("alter table message add column unknown blob; alter table part add column unknown blob;").unwrap();
@@ -197,11 +198,20 @@ fn sqlite_admission_failure_is_source_read_without_partial_acquisition() {
         .execute("delete from part where id='unselected'", [])
         .unwrap();
     for table in ["message", "part"] {
+        // A cell at the 8 MiB limit is admitted.
+        connection
+            .execute_batch(&format!("update {table} set unknown=zeroblob(8388608)"))
+            .unwrap();
+        let at_limit = super::super::acquire_source(&source, options()).unwrap();
+        assert_eq!(
+            format!("{:?}", at_limit.observations),
+            format!("{:?}", before.observations)
+        );
         connection
             .execute_batch(&format!("update {table} set unknown=zeroblob(8388609)"))
             .unwrap();
         let error = acquisition_error(super::super::acquire_source(&source, options()));
-        assert_eq!(error, AcquisitionError::SourceRead);
+        assert_eq!(error, limit);
         assert!(!format!("{error:?} {error}").contains("unknown"));
         connection
             .execute_batch(&format!("update {table} set unknown=null"))
@@ -217,7 +227,7 @@ fn sqlite_admission_failure_is_source_read_without_partial_acquisition() {
     connection.execute_batch("insert into message values('metadata-only','another-session',4,4,'{}',zeroblob(8388609));").unwrap();
     assert_eq!(
         acquisition_error(super::super::acquire_source(&source, options())),
-        AcquisitionError::SourceRead
+        limit
     );
 }
 

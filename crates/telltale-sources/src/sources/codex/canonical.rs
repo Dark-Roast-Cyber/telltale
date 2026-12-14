@@ -6,9 +6,10 @@ use telltale_schema::clients::{ClientId, NativeSource};
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
-    FactProvenance, Fidelity, IngestionMode, JsonValue, MessageObservation, MessageRole,
-    ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet, Sensitivity,
-    SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation, ToolStatus,
+    FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, MessageObservation,
+    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
+    Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
+    ToolStatus,
 };
 
 use telltale_schema::observation::BoundedTarget;
@@ -336,6 +337,8 @@ fn build_message_body(
                 |error| error.with_bound_category(CanonicalFieldCategory::MessageContent),
             )?);
         }
+    } else if let Some(text) = joined_text_parts(blocks) {
+        body = body.with_content_part(text_part(&text)?);
     } else {
         for block in blocks {
             body = body.with_content_part(content_part(block)?);
@@ -344,24 +347,46 @@ fn build_message_body(
     Ok(body)
 }
 
+/// Codex writes one text part for each text input of a turn, however many
+/// there are. A text-only message with more parts than an observation holds
+/// is one text part instead: its parts in order joined by newlines, empty
+/// parts included, which is the text the message selectors read from separate
+/// parts, within the same text budgets. A message within the part limit keeps
+/// its parts. A harness-output tag split across parts (`<user_shell` then
+/// `_command>`) is recognized while the parts are separate but not once they
+/// are joined, so a transcript lists that message as a user message; detection
+/// is unaffected.
+fn joined_text_parts(blocks: &[CodexContentBlock]) -> Option<String> {
+    if blocks.len() <= LOCAL_MAX_ARRAY_ITEMS {
+        return None;
+    }
+    let texts = blocks
+        .iter()
+        .map(|block| match block {
+            CodexContentBlock::Text { text } => text.as_deref(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(texts.join("\n"))
+}
+
+fn text_part(text: &str) -> Result<ContentPart, CanonicalError> {
+    Ok(ContentPart::new(
+        ContentPartKind::Text,
+        JsonValue::try_from_source_message_text(text).map_err(|error| {
+            error.with_bound_category(CanonicalFieldCategory::MessageContentParts)
+        })?,
+    ))
+}
+
 fn content_part(block: &CodexContentBlock) -> Result<ContentPart, CanonicalError> {
     match block {
-        CodexContentBlock::Text { text } => {
-            let text = text.as_deref().ok_or_else(|| {
-                mapping(
-                    "invalid_content_block",
-                    "text content block has no text value",
-                )
-            })?;
-            Ok(ContentPart::new(
-                ContentPartKind::Text,
-                JsonValue::try_from_source_message_text(text).map_err(|error| {
-                    error.with_bound_category(
-                        telltale_schema::observation::CanonicalFieldCategory::MessageContentParts,
-                    )
-                })?,
-            ))
-        }
+        CodexContentBlock::Text { text } => text_part(text.as_deref().ok_or_else(|| {
+            mapping(
+                "invalid_content_block",
+                "text content block has no text value",
+            )
+        })?),
         CodexContentBlock::ToolUse {
             id,
             name,
@@ -867,18 +892,36 @@ fn search_results_searchable_result(results: &JsonValue) -> Option<String> {
 
 /// Only the closed native patch fields become text. Deletion content and both
 /// sides of a diff remain reported patch evidence, never newly written content.
+/// Changes keyed by path and changes listed with their path read the same.
 fn file_change_searchable_result(result: &JsonValue) -> Option<String> {
     let JsonValue::Object(result) = result else {
         unreachable!("validated file change")
     };
-    let JsonValue::Object(changes) = &result["changes"] else {
-        unreachable!("validated changes")
+    fn object(value: &JsonValue) -> &std::collections::BTreeMap<String, JsonValue> {
+        let JsonValue::Object(members) = value else {
+            unreachable!("validated change")
+        };
+        members
+    }
+    let changes: Vec<_> = match &result["changes"] {
+        JsonValue::Object(changes) => changes
+            .iter()
+            .map(|(path, change)| (path.as_str(), object(change)))
+            .collect(),
+        JsonValue::Array(changes) => changes
+            .iter()
+            .map(|change| {
+                let change = object(change);
+                let JsonValue::String(path) = &change["path"] else {
+                    unreachable!("validated path")
+                };
+                (path.as_str(), change)
+            })
+            .collect(),
+        _ => unreachable!("validated changes"),
     };
     let mut text = String::new();
     for (path, change) in changes {
-        let JsonValue::Object(change) = change else {
-            unreachable!("validated change")
-        };
         let JsonValue::String(kind) = &change["type"] else {
             unreachable!("validated kind")
         };

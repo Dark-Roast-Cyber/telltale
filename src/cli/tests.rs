@@ -34,5 +34,6 @@ fn executable_observation_degrades_without_error_text() {
 }
 
 mod process_chain_pack;
+mod rule_inputs;
 #[cfg(test)]
 mod runtime_dispatch;

@@ -9,19 +9,60 @@
 - Security: more forms of a secret's value are now redacted where they stayed
   readable in Event 3.0 evidence, action records, hooks records and
   session-record text: a credential after `Basic` or `Bearer` behind a secret's
-  name, where redaction masked only the scheme (`Proxy-Authorization: Basic …`,
-  `X-Auth-Token: Bearer …`, `?token=Bearer …`), and a value that starts with
-  `+`, `/` or `.`, as base64 can, behind a prefix, in a call or after a type
-  (`aws_secret_access_key: str="+…"`, `password = b"/…"`). The last redaction
-  step masks these, so readers accept records and the work budget is charged as
-  before. Only the credential itself is masked, so a command or destination
-  after it stays readable. A session record with such text gets a new
-  `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. Not covered, as before: a credential on the line
-  after a scheme that redaction masks (`Authorization: Basic` with the
+  name, where redaction masked only the scheme or another value of that name
+  (`Proxy-Authorization: Basic …`, `X-Auth-Token: Bearer …`, `?token=Bearer …`),
+  a value that starts with `+`, `/` or `.` (base64 can start with the first two)
+  behind a prefix, in a call or after a type (`aws_secret_access_key: str="+…"`,
+  `password = b"/…"`), and one whose `//` start another rule masked, behind a
+  prefix or in a call that only holds it (`password = SecretStr("/// …")`). The
+  last redaction step masks these, so readers accept records and the work budget
+  is charged as before. Only the credential itself is masked, so a command or
+  destination after it stays readable. A session record with such text gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. Not covered, as before: a credential on the
+  line after a scheme that redaction masks (`Authorization: Basic` with the
   credential on the next line), one in an excerpt that starts between the
   secret's name and the credential, one that a field's size cut leaves only in
-  part, and curl's `-u`, `--user`, `-U` and `--proxy-user` credentials. See the
+  part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
+  literal in single quotes with a blank in it behind a prefix or in a call
+  (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
+- Security: a token or Bearer/Basic value with a letter of another script
+  directly before or after it, as in text without spaces (`令牌hf_…`, `…的`),
+  could stay readable in Event 3.0 evidence, action records, hooks records and
+  session-record text. This affected `gho_`, `ghu_`, `ghs_` and `ghr_` tokens,
+  fine-grained GitHub tokens, GitLab tokens, `sk-` keys with a `-` or `_` in
+  the first eight characters after `sk-` (`sk-proj-`, `sk-ant-`), Slack
+  `xoxc-`, `xoxd-` and `xoxe-` tokens, Hugging Face and npm tokens, and Bearer
+  and Basic values. AWS keys, the other Slack tokens and JWTs were already
+  masked, and so were `ghp_` tokens and other `sk-` keys, up to a `-` or `_`
+  after their first eight letters or digits. Where `credential.api_key.pattern`
+  matched such a token, its evidence showed it. The last redaction step now
+  masks such a token after all else, in readings of its own, and only in text
+  that the rest of that step settled and that redaction leaves as it is. So it
+  shows nothing redaction hid before: record text withheld before stays
+  withheld, readers accept records, and the work budget is charged as before.
+  The one exception is a record rationale withheld for its size: the marker,
+  shorter than the token, can bring it within its 256 bytes, and it is kept.
+  For the same reason, text cut to a size can keep a little more of its end.
+  Record text that redaction had to correct is withheld instead where the
+  correction holds such a token. Evidence of `file_path` shows only words that
+  the command shows without these markers. An excerpt's highlight is dropped
+  where such a marker covers its first or last character, or where a reading
+  after the marker changes the text; it never moves to other text.
+  Where the encoded-blob rule masks a token's body first, its prefix stays
+  readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
+  stays readable: in text that redaction would still change or that the rest
+  of the last step does not settle, where the readings of its own do not
+  settle, directly before text that the rest of the step would then mask
+  behind its marker (`令牌hf_…//example.com/x`), where a field's size cut
+  leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`), and the
+  rest of a `ghp_` token or `sk-` key after such a `-` or `_`
+  (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
+  validating as before, also those that show such a token: search stored output
+  for these tokens in text without spaces, rotate the credential, and restrict
+  or delete the copy. A session record whose bounded text this changes gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
@@ -33,6 +74,31 @@
   supersedes the 0.8.5 note that such an explanation can still make a record
   fail its schema. Bundled rules' rationales, rule matches, scores, semantic
   identity, delivery keys, evidence hashes and Event 3.0 output are unchanged.
+- A scan now reports an `openclaw.sqlite` or `opencode.sqlite` store over the
+  reader's admission limits as `source_limit_exceeded` instead of
+  `source_read`, as JSONL sources do. For OpenClaw these are 128 MiB of entries
+  or of zstd decode work, or more rows than the store's size admits; for
+  OpenCode, a cell or column name over 8 MiB (a v2 message's `data` cell over
+  it is quarantined instead), 128 MiB of selected rows, or 100,000 rows. This
+  changes the scan summary's `failures[].acquisition_code`; for embedders,
+  `SourceScanFailure::acquisition_error()`, `acquire_source`,
+  `acquire_resolved_source` and `acquire_opencode_sqlite` return
+  `BoundedSourceRead(LimitExceeded)` instead of `SourceRead`. The same stores
+  are admitted, such a store still fails whole, and the `scanner_error` event,
+  exit status and scanner state are unchanged. An OpenCode transcript read
+  (`Pipeline::read_session_records`, `telltale investigate transcript`,
+  `acquire_transcript`) of a window over the store's admission bounds (a cell
+  other than its `data` over 8 MiB, or 128 MiB of selected cells) reports
+  `source_limit_exceeded` too. When such a window is not a page's first, it now
+  ends the page before it instead of failing it, and a later read fails.
+- An action in an `opencode.sqlite` or `openclaw.sqlite` session whose id is
+  reported as a hash no longer has a `session_record_link()` where
+  `read_session_records` cannot find that session. Its bounded scan of stored
+  ids stops at an id over 4 KiB, after 100,000 ids or past 8 MiB of them, and
+  the read failed there as `source_limit_exceeded` while the link still named
+  the call. Links the reader can follow, scan findings, events, action records
+  and resume tokens are unchanged. See
+  [from an action to its record](docs/embedding.md#from-an-action-to-its-record).
 - `scan` and `watch` now exit 1 at startup with `process_chain_pack_invalid`
   when the bundled process-chain pack fails to compile, before any scanner state
   or sink output is written. A broken pack used to turn process-chain detection
@@ -75,6 +141,19 @@
   Another shape of either (such as a `raw_response_completed` without Guardian
   attribution) and unknown payload types are still quarantined by themselves
   (#438).
+- Codex: a message stored as more than 64 text parts (Codex writes one
+  `input_text` part per text input of a turn) was quarantined as
+  `unbounded_value` even when its text fit, so rules on its text missed it and
+  `investigate transcript` skipped it. A text-only message over the part limit
+  is now kept as one text part, its parts joined in order by newlines, which is
+  the text message selectors such as `message.user_text` already read, within
+  the same message text budgets. Too much text, and other part kinds past the
+  limit, are still quarantined. Messages of 64 parts or fewer keep their record
+  keys, transcript text and Event 3.0 output. In a legacy rollout, an assistant
+  message kept this way whose text is also written as one `agent_message` event
+  per part, directly before or after it, now stands for those events as one
+  observation, where the events stood alone before; their record keys and
+  Event 3.0 output change (#456).
 - A scan now reports a JSONL session source over the reader's limits (128 MiB
   read, 8 MiB per line, or more native units than its size admits) as
   `source_limit_exceeded` instead of `source_read`, as a transcript read of the
@@ -84,6 +163,20 @@
   `acquire_resolved_source` return `BoundedSourceRead(LimitExceeded)` instead of
   `SourceRead`. The same sources are admitted, such a source still fails whole,
   and the `scanner_error` event, exit status and scanner state are unchanged.
+- Codex: a completed `FileChange` lost changes that the path-keyed map of its
+  result could not hold. A path longer than 64 bytes, as absolute Windows paths
+  often are, lost its change with a `result` / `key_bytes` report, and more than
+  32 changes under short paths replaced its changes (`result` /
+  `object_members`), so the patch was not searchable and a rule reading
+  `tool.result` missed it. Two paths equal once Unicode normalized failed the
+  whole Codex source, so a crafted record could hide its session from
+  detection. In each case the changes are now listed, each with its `path` as a
+  value, up to 64 changes; over 64 the list is replaced and reported
+  (`array_items`). A path or patch over the 4096-byte string bound is still
+  replaced and reported. Records the path-keyed map holds (32 changes or fewer,
+  each path a distinct key that fits) keep their result, searchable text,
+  `record_key` and Event 3.0 output unchanged; records now listed get new record
+  keys and Event 3.0 output (#457).
 
 ## 0.8.5 — published stable (2026-12-13)
 

@@ -1,10 +1,14 @@
-//! Minimal HTTP client for network sinks: endpoint validation, bounded retry
-//! with structured error classes, TLS options and batch chunking.
+//! Minimal HTTP client for network sinks: endpoint validation, transport and
+//! HTTP status classification, the best-effort request retry budget, TLS
+//! options and batch chunking. Sinks interpret only successful response
+//! bodies.
 
 use std::fs;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
+
+use crate::sink::{DeliveryError, DeliveryErrorClass};
 
 /// Retry policy for network sink requests: `max_attempts` total attempts with
 /// exponential backoff starting at `base_delay_ms`.
@@ -60,38 +64,15 @@ pub(crate) fn validate_endpoint(
     }
 }
 
+/// A 2xx response.
 #[derive(Debug)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
-    pub attempts: u32,
 }
 
-/// A transport-level failure after retries were exhausted.
-#[derive(Debug)]
-pub struct HttpPostError {
-    pub attempts: u32,
-    pub kind: HttpPostErrorKind,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum HttpPostErrorKind {
-    NoResponse,
-    Timeout,
-}
-
-impl std::fmt::Display for HttpPostError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (after {} attempts)", self.message, self.attempts)
-    }
-}
-
-impl std::error::Error for HttpPostError {}
-
-/// Synchronous HTTP client shared by the network sinks: ureq with rustls,
-/// a global timeout, and retry with exponential backoff on transport errors
-/// and retryable statuses (429 and 5xx).
+/// Synchronous HTTP client shared by the network sinks: ureq with rustls, a
+/// global timeout, no redirects, and the sink's retry configuration.
 pub struct HttpClient {
     agent: ureq::Agent,
     retry: RetryConfig,
@@ -99,8 +80,9 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    pub(crate) fn retry_config(&self) -> &RetryConfig {
-        &self.retry
+    /// A fresh attempt budget for one best-effort request.
+    pub(crate) fn retry_budget(&self) -> RetryBudget {
+        RetryBudget::new(&self.retry)
     }
 
     pub fn new(
@@ -167,19 +149,25 @@ impl HttpClient {
         })
     }
 
-    fn post_once_inner(
+    /// POST a body exactly once; never sleeps or retries. A transport failure
+    /// or a non-2xx status becomes a classified error naming `operation`, and
+    /// response text never reaches its diagnostic. Durable delivery calls
+    /// this directly because the outbox owns retry scheduling.
+    pub(crate) fn post_once(
         &self,
+        operation: &str,
         url: &str,
         headers: &[(&str, &str)],
         content_type: &str,
         body: &[u8],
-    ) -> Result<HttpResponse, HttpPostError> {
-        let uri =
-            validate_endpoint(url, self.allow_insecure_http).map_err(|message| HttpPostError {
-                attempts: 0,
-                kind: HttpPostErrorKind::NoResponse,
-                message: message.into(),
-            })?;
+    ) -> Result<HttpResponse, DeliveryError> {
+        let uri = validate_endpoint(url, self.allow_insecure_http).map_err(|message| {
+            DeliveryError::new(
+                DeliveryErrorClass::TransportNoResponse,
+                0,
+                format!("{operation} failed: {message}"),
+            )
+        })?;
         let mut request = self.agent.post(url).content_type(content_type);
         if uri.scheme_str() == Some("http") {
             // Never let an ambient proxy turn loopback's plaintext exemption
@@ -189,114 +177,37 @@ impl HttpClient {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        match request.send(body) {
-            Ok(mut response) => {
-                let status = response.status().as_u16();
-                let body = response
-                    .body_mut()
-                    .read_to_string()
-                    .unwrap_or_else(|err| format!("<unreadable response body: {err}>"));
-                Ok(HttpResponse {
-                    status,
-                    body,
-                    attempts: 1,
-                })
-            }
-            Err(err) => {
-                let kind = if matches!(&err, ureq::Error::Timeout(_)) {
-                    HttpPostErrorKind::Timeout
-                } else {
-                    HttpPostErrorKind::NoResponse
-                };
-                Err(HttpPostError {
-                    attempts: 1,
-                    kind,
-                    message: err.to_string(),
-                })
-            }
-        }
-    }
-
-    /// POST a body exactly once. Durable delivery owns retry scheduling, so
-    /// this operation never sleeps or retries a response/status.
-    pub fn post_once(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        content_type: &str,
-        body: &[u8],
-    ) -> Result<HttpResponse, HttpPostError> {
-        self.post_once_inner(url, headers, content_type, body)
-    }
-
-    /// POST a body, retrying transport errors, 429, and 5xx with exponential
-    /// backoff. Returns the final response (which may still be non-2xx for
-    /// non-retryable statuses, or a retryable status once attempts are
-    /// exhausted); `Err` means no response was obtained at all. Production
-    /// callers own a `RetryBudget` and call `post_with_budget`.
-    #[cfg(test)]
-    pub fn post(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        content_type: &str,
-        body: &[u8],
-    ) -> Result<HttpResponse, HttpPostError> {
-        let mut budget = RetryBudget::new(&self.retry);
-        self.post_with_budget(url, headers, content_type, body, &mut budget)
-    }
-
-    /// `post` drawing attempts and backoff from a caller-owned budget, so a
-    /// caller that resends part of a request (Elasticsearch bulk item
-    /// retries) shares one `max_attempts` cap and one backoff sequence with
-    /// the transport/status retries. Reported attempts are the budget's
-    /// running total. Must be called with attempts remaining.
-    pub(crate) fn post_with_budget(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        content_type: &str,
-        body: &[u8],
-        budget: &mut RetryBudget,
-    ) -> Result<HttpResponse, HttpPostError> {
-        let mut last_error = None;
-        let mut last_response = None;
-        while !budget.exhausted() {
-            budget.begin_attempt();
-            match self.post_once_inner(url, headers, content_type, body) {
-                Ok(mut response) => {
-                    response.attempts = budget.used();
-                    if is_retryable_status(response.status) && !budget.exhausted() {
-                        last_response = Some(response);
-                        continue;
-                    }
-                    return Ok(response);
-                }
-                Err(err) => {
-                    last_error = Some((err.kind, err.message));
-                    continue;
-                }
-            }
-        }
-        if let Some(response) = last_response {
-            return Ok(HttpResponse {
-                attempts: budget.used(),
-                ..response
-            });
-        }
-        let (kind, message) =
-            last_error.unwrap_or((HttpPostErrorKind::NoResponse, "request failed".to_string()));
-        Err(HttpPostError {
-            attempts: budget.used(),
-            kind,
-            message,
-        })
+        let mut response = request.send(body).map_err(|err| {
+            let class = if matches!(&err, ureq::Error::Timeout(_)) {
+                DeliveryErrorClass::Timeout
+            } else {
+                DeliveryErrorClass::TransportNoResponse
+            };
+            DeliveryError::new(class, 1, format!("{operation} failed: {err}"))
+        })?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_else(|err| format!("<unreadable response body: {err}>"));
+        let class = match status {
+            200..=299 => return Ok(HttpResponse { status, body }),
+            300..=399 => DeliveryErrorClass::SinkResponseBlocked,
+            401 | 403 => DeliveryErrorClass::AuthenticationBlocked { status },
+            status => DeliveryErrorClass::HttpStatus { status },
+        };
+        Err(DeliveryError::new(
+            class,
+            1,
+            format!("{operation} failed with HTTP {status}"),
+        ))
     }
 }
 
-/// One request's attempt cap and exponential backoff state. The first
+/// One best-effort request's attempt cap and exponential backoff. The first
 /// attempt does not sleep; each later attempt sleeps the current delay and
-/// doubles it.
+/// doubles it. Elasticsearch item resends draw from the same budget as the
+/// request retries of their chunk.
 #[derive(Debug)]
 pub(crate) struct RetryBudget {
     max_attempts: u32,
@@ -305,7 +216,7 @@ pub(crate) struct RetryBudget {
 }
 
 impl RetryBudget {
-    pub(crate) fn new(retry: &RetryConfig) -> Self {
+    fn new(retry: &RetryConfig) -> Self {
         Self {
             max_attempts: retry.max_attempts.max(1),
             used: 0,
@@ -324,14 +235,56 @@ impl RetryBudget {
     fn begin_attempt(&mut self) {
         if self.used > 0 {
             thread::sleep(self.delay);
-            self.delay *= 2;
+            self.delay = self.delay.saturating_mul(2);
         }
         self.used += 1;
     }
+
+    /// Run `attempt` until it succeeds, fails in a way the request layer does
+    /// not retry, or the budget is exhausted. A failure without a response
+    /// never replaces an earlier failure that had one. The returned error
+    /// reports the budget's running total. Must be called with attempts
+    /// remaining.
+    pub(crate) fn retry<T>(
+        &mut self,
+        mut attempt: impl FnMut() -> Result<T, DeliveryError>,
+    ) -> Result<T, DeliveryError> {
+        debug_assert!(!self.exhausted(), "retry needs an attempt left");
+        let mut last_response_error = None;
+        loop {
+            self.begin_attempt();
+            let error = match attempt() {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let no_response = matches!(
+                error.class,
+                DeliveryErrorClass::TransportNoResponse | DeliveryErrorClass::Timeout
+            );
+            if !retries_request(error.class) || self.exhausted() {
+                let mut error = if no_response {
+                    last_response_error.unwrap_or(error)
+                } else {
+                    error
+                };
+                error.attempts = self.used;
+                return Err(error);
+            }
+            if !no_response {
+                last_response_error = Some(error);
+            }
+        }
+    }
 }
 
-fn is_retryable_status(status: u16) -> bool {
-    status == 429 || (500..600).contains(&status)
+/// The best-effort request layer retries no response, 429, 5xx and retryable
+/// application answers. Unlike durable scheduling and Elasticsearch item
+/// resends, it does not retry 408.
+fn retries_request(class: DeliveryErrorClass) -> bool {
+    match class {
+        DeliveryErrorClass::HttpStatus { status } => status == 429 || (500..600).contains(&status),
+        class => class.is_retryable(),
+    }
 }
 
 /// Group per-event payload segments, in order, into the index ranges of request

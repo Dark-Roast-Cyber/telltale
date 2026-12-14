@@ -99,6 +99,240 @@ fn vendor_tokens_are_masked_in_every_context_and_position() {
     }
 }
 
+/// Text in a script without spaces can run straight into a token. A letter of
+/// another script next to it is no boundary in Unicode's sense, yet it ends
+/// the token all the same.
+#[test]
+fn a_letter_of_another_script_beside_a_token_does_not_keep_it_readable() {
+    let assert_masked = |input: &str, expected: &str| {
+        for context in EVERY_CONTEXT {
+            let once = PrivacySanitizer::sanitize(context, input);
+            assert_eq!(once, expected, "{context:?}: {input:?}");
+            assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
+        }
+    };
+    // The encoded-blob rule reads no run in these, so a token pattern masks
+    // each whole.
+    let mut tokens: Vec<String> = [
+        "gho_", "ghu_", "ghs_", "ghr_", "xoxc-1-", "xoxd-", "xoxe-", "sk-proj-", "Bearer ",
+        "Basic ",
+    ]
+    .iter()
+    .map(|prefix| format!("{prefix}SyntheticFixtureTokenBodyValue"))
+    .collect();
+    tokens.extend(
+        vendor_tokens()
+            .into_iter()
+            .filter(|token| !token.starts_with("xox")),
+    );
+    tokens.push("sk-proj-Synth3tic_Fixture0Key0Body0Value".to_owned());
+    for token in tokens {
+        for (before, after) in [
+            ("令牌", ""),
+            ("é", ""),
+            ("", "令"),
+            ("", "é"),
+            ("令牌", "令"),
+        ] {
+            let input = format!("{before}{token}{after}");
+            assert_masked(&input, &format!("{before}[redacted-secret]{after}"));
+            // The last step masks it, and readers do without that step: they
+            // accept a record written before, which shows the token, as then.
+            assert!(PrivacySanitizer::passes_leave_unchanged(
+                SanitizationContext::Evidence,
+                &input
+            ));
+        }
+    }
+    // With digits it masks a body after `-` or a blank first, and leaves no
+    // token for the patterns. After `_` it reads no run.
+    let body = "Synthetic0Fixture0Token0Body00";
+    for (prefix, masked) in [
+        ("gho_", "[redacted-secret]"),
+        ("hf_", "[redacted-secret]"),
+        ("glpat-", "glpat-[encoded-blob]"),
+        ("xoxc-1-", "xoxc-1-[encoded-blob]"),
+        ("Bearer ", "Bearer [encoded-blob]"),
+    ] {
+        for before in ["令牌", "é"] {
+            assert_masked(
+                &format!("{before}{prefix}{body}"),
+                &format!("{before}{masked}"),
+            );
+        }
+        assert_masked(&format!("{prefix}{body}令"), "[redacted-secret]令");
+    }
+}
+
+/// A token beside a letter of another script is masked last, in what the passes
+/// leave, so it never takes the place of a match they make.
+#[test]
+fn a_token_beside_a_letter_of_another_script_leaves_other_matches_whole() {
+    for (input, evidence) in [
+        (
+            "éBearer abcdefg.Bearer Synth3ticValue01",
+            "éBearer abcdefg.[redacted-secret]",
+        ),
+        (
+            "éBasic abcdefg:Basic Synth3ticValue01",
+            "éBasic abcdefg:[redacted-secret]",
+        ),
+        (
+            "令glpat-ABCDEFGHIJKLMNOPQRST+UVW12",
+            "令glpat-[encoded-blob]",
+        ),
+        ("令xoxd-ABCDEFGHIJKLMNOPQRST/UVW12", "令xoxd-[encoded-blob]"),
+        // The credential after the scheme is covered before the token, whose
+        // marker would take the name it is read behind.
+        (
+            "éBearer abcdefg.Bearer:Bearer Synth3ticValue01",
+            "é[redacted-secret]:[redacted-secret] [redacted-secret]",
+        ),
+    ] {
+        assert_every_context(input, evidence, evidence);
+    }
+    // A marker before a path has the passes read it again, as one.
+    assert_every_context(
+        "令牌ghp_Synthetic0Fixture0Token0B/ghs_SyntheticFixtureTokenBodyV令",
+        "令牌[redacted-secret][sensitive-path]",
+        "令牌[redacted-secret]<path>",
+    );
+}
+
+/// Session text, excerpts and record text mask such a token as evidence does.
+#[test]
+fn every_path_masks_a_token_beside_a_letter_of_another_script() {
+    use super::super::{redact_multiline_bounded, redact_multiline_full};
+    let input = "说明：令牌hf_SyntheticFixtureTokenBodyValue。\n第二行 export TOKEN=x\n令牌glpat-SyntheticFixtureTokenBody 结束";
+    let joined = "说明：令牌[redacted-secret]。 第二行 export TOKEN=[redacted-secret] 令牌[redacted-secret] 结束";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    assert_eq!(
+        PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap(),
+        joined
+    );
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, joined);
+    assert_eq!(
+        redact_multiline_full(input),
+        (
+            "说明：令牌[redacted-secret]。\n第二行 export TOKEN=[redacted-secret]\n令牌[redacted-secret] 结束"
+                .to_owned(),
+            false
+        )
+    );
+    assert_eq!(
+        redact_multiline_bounded(input, 64),
+        ("说明：令牌[redacted-secret]。 [truncated]".to_owned(), true)
+    );
+}
+
+/// Joined, the open quote takes the next line, so readers refuse the text and a
+/// record withholds it. Masking the token there must not make it one they accept.
+#[test]
+fn record_text_withheld_before_stays_withheld_with_a_token_beside_another_script() {
+    let input = "note éBasic configuration; password: \"x\nnext";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, "");
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, "");
+    assert_eq!(
+        PrivacySanitizer::sanitize(SanitizationContext::Evidence, input),
+        "note éBasic configuration; password: \"[redacted-secret] next"
+    );
+}
+
+/// The rest of the last step reads a `//` behind a marker as a value. So such a
+/// token stays readable there, and what redaction leaves, it leaves as it is.
+#[test]
+fn a_token_beside_another_script_stays_readable_where_its_marker_would_be_read_on() {
+    use super::super::{redact_multiline_bounded, redact_multiline_full};
+    let input = "令牌hf_SyntheticFixtureTokenBodyValue//example.com/x";
+    assert_every_context(input, input, input);
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(input, None, charge).unwrap();
+    assert_eq!(excerpt.text, input);
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, input);
+    assert_eq!(redact_multiline_full(input), (input.to_owned(), false));
+    assert_eq!(
+        redact_multiline_bounded(input, 4096),
+        (input.to_owned(), false)
+    );
+}
+
+/// A value can hold the scheme of the next credential. Both are masked: the second
+/// left alone would be found where a reading drops the other script, as the
+/// rationale of an exported event does.
+#[test]
+fn a_credential_that_starts_inside_another_beside_another_script_is_masked() {
+    let input = "令牌Bearer abcdefg.Bearer Synth3ticValue01令";
+    assert_every_context(input, "令牌[redacted-secret]令", "令牌[redacted-secret]令");
+    let emitted = crate::scoring::RiskContribution::emitted_rationale(input);
+    assert_eq!(emitted, "redacted-secret");
+    assert_eq!(
+        crate::scoring::RiskContribution::emitted_rationale(&emitted),
+        emitted
+    );
+}
+
+/// The marker over such a token places a highlight by its own range: one on text
+/// it covers is gone, and none moves to the same word elsewhere.
+#[test]
+fn a_marker_over_a_token_beside_another_script_moves_no_highlight() {
+    let input = "éBasic configuration configuration";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    for (hit, highlight) in [(8..21, None), (22..35, Some(20..33)), (0..35, Some(0..33))] {
+        let excerpt =
+            PrivacySanitizer::try_sanitize_excerpt(input, Some(hit.clone()), charge).unwrap();
+        assert_eq!(excerpt.text, "é[redacted-secret] configuration");
+        assert_eq!(excerpt.highlight, highlight, "{hit:?}");
+    }
+}
+
+/// A marker is shorter than its token, so a rationale that did not fit in its 256
+/// bytes can fit now, and is no longer withheld for its size.
+#[test]
+fn a_rationale_a_marker_brings_within_its_size_is_kept() {
+    let words = "word ".repeat(40);
+    // Split so that secret scanners do not read the synthetic token as one.
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValueAbCd");
+    let input = format!("{words}令牌{token}说明文字说明文字说明文");
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let rationale = PrivacySanitizer::try_sanitize_record_rationale(&input, charge).unwrap();
+    assert_eq!(
+        rationale,
+        format!("{words}令牌[redacted-secret]说明文字说明文字说明文")
+    );
+}
+
+/// The record text is corrected to the reading that masks the quoted value's
+/// rest. Redaction masks the token in that correction, so it is no correction,
+/// and the record withholds the text: it shows less than it did.
+#[test]
+fn a_record_text_correction_holding_a_token_beside_another_script_is_withheld() {
+    let input = "éBasic configuration\nexport TOKEN='FAKEsix\nFAKEseven'";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
+    assert_eq!(record, "");
+}
+
+/// A key in quotes that a marker now stands in reads as a secret's name, so the
+/// value is masked too, and the text settles there.
+#[test]
+fn a_masked_token_in_a_quoted_key_settles() {
+    let input = r#"{"令牌hf_SyntheticFixtureTokenBodyValueAbCdEf":"plainvalue"}"#;
+    for context in EVERY_CONTEXT {
+        let once = PrivacySanitizer::sanitize(context, input);
+        assert_eq!(
+            once, r#"{"令牌[redacted-secret]":"[redacted-secret]"}"#,
+            "{context:?}"
+        );
+        assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
+        assert!(PrivacySanitizer::passes_leave_unchanged(context, &once));
+    }
+}
+
 #[test]
 fn names_that_only_start_like_a_vendor_token_are_kept() {
     for kept in [
@@ -111,6 +345,9 @@ fn names_that_only_start_like_a_vendor_token_are_kept() {
         "glpat-short",
         "glft-notes",
         "global-configuration-settings",
+        "令牌hf_hub_download",
+        "使用npm_config_registry配置",
+        "café_glpat-short",
         "xoxo-hugs-and-kisses-forever",
         "toolu_01A2b3C4d5E6f7G8h9J0k1L2",
         "call_a1B2c3D4e5F6g7H8i9J0k1L2",

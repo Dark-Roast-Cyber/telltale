@@ -997,13 +997,20 @@ fn completed_web_search(
     Ok(None)
 }
 
+/// The result keeps Codex's map of changes by path when a canonical object
+/// can hold it. Otherwise the changes are listed instead, in the same order,
+/// each entry naming its `path`: when any path is too long for a key (as many
+/// absolute paths are), two paths are equal once normalized (one key would
+/// fail the whole source), or there are more than `LOCAL_MAX_OBJECT_MEMBERS`
+/// (32) changes (the map would be replaced). A list holds
+/// `LOCAL_MAX_ARRAY_ITEMS` (64) changes; past that it is replaced and reported.
 fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static str> {
     let invalid = "Codex completed file change field has invalid type";
     let changes = item
         .get("changes")
         .and_then(Value::as_object)
         .ok_or(invalid)?;
-    let mut admitted = serde_json::Map::new();
+    let mut admitted = Vec::new();
     let mut unsupported = false;
     for (path, change) in changes {
         let kind = change.get("type").and_then(Value::as_str).ok_or(invalid)?;
@@ -1031,9 +1038,32 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
             }
             fields.insert("move_path".to_owned(), path.clone());
         }
-        admitted.insert(path.clone(), Value::Object(fields));
+        admitted.push((path, fields));
     }
-    let mut result = serde_json::Map::from_iter([("changes".to_owned(), Value::Object(admitted))]);
+    let mut keys = std::collections::BTreeSet::new();
+    let keyed = admitted.len() <= telltale_schema::observation::LOCAL_MAX_OBJECT_MEMBERS
+        && admitted
+            .iter()
+            .all(|(path, _)| object_key(path).is_some_and(|key| keys.insert(key)));
+    let changes = if keyed {
+        Value::Object(
+            admitted
+                .into_iter()
+                .map(|(path, fields)| (path.clone(), Value::Object(fields)))
+                .collect(),
+        )
+    } else {
+        Value::Array(
+            admitted
+                .into_iter()
+                .map(|(path, mut fields)| {
+                    fields.insert("path".to_owned(), Value::String(path.clone()));
+                    Value::Object(fields)
+                })
+                .collect(),
+        )
+    };
+    let mut result = serde_json::Map::from_iter([("changes".to_owned(), changes)]);
     for key in ["status", "auto_approved", "stdout", "stderr"] {
         if let Some(value) = item.get(key) {
             if !value.is_null()
@@ -1049,6 +1079,20 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
         }
     }
     Ok((!unsupported).then_some(Value::Object(result)))
+}
+
+/// The canonical object key for `path`, normalized, if it is admitted as a key
+/// as written and once normalized (normalization can lengthen it).
+fn object_key(path: &str) -> Option<String> {
+    use telltale_schema::observation::{JsonValue, LOCAL_MAX_KEY_BYTES};
+    match JsonValue::string(path) {
+        JsonValue::String(key)
+            if path.len() <= LOCAL_MAX_KEY_BYTES && key.len() <= LOCAL_MAX_KEY_BYTES =>
+        {
+            Some(key)
+        }
+        _ => None,
+    }
 }
 
 fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str> {
