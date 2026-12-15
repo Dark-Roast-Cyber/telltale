@@ -3795,17 +3795,17 @@ fn has_percent_escape(text: &str) -> bool {
 }
 
 /// Reads per byte, at most, of [`find_encoded_url_candidate`] and the decoding
-/// around it in a charged text with a percent escape. At each character: up to
-/// 13 probes for a literal URL, at most one per 4 bytes of up to 16 KiB, which
-/// holds for charged texts: [`bounded_input`] and an excerpt's region keep them
-/// to about 4 KiB, and what the passes make of them stays under 16 KiB. Where a
-/// run of scheme characters is read again, at each of the 3 decodings `p`, 5
-/// decoded bytes of up to `3^p` bytes each (its end twice, the rest of `://`
-/// and its first byte), so 65; and under 4 inside the runs, which do not
-/// overlap. That is 82. The escape checks, the candidates found and the
-/// decoding of the text between them read each byte under 30 times more. The
-/// session-text passes ([`url_pass_line`]) read lines of up to 256 KiB, which
-/// can take more probes, and are not charged, as before.
+/// around it in a text with a percent escape. At each character: one binary
+/// search over the literal URLs, of which there is at most one per 4 bytes, so
+/// `ceil(log2(n / 4 + 1))` probes for a text of `n` bytes: 13 at 16 KiB, and
+/// under 29 for any text under 2 GiB, whatever the passes make of a charged
+/// text. Where a run of scheme characters is read again, at each of the 3
+/// decodings `p`, 5 decoded bytes of up to `3^p` bytes each (its end twice, the
+/// rest of `://` and its first byte), so 65; and under 4 inside the runs, which
+/// do not overlap. The escape checks, the candidates found and the decoding of
+/// the text between them read each byte under 30 times more. With 13 probes
+/// that is under 112, and with 29 under 128. The session-text passes
+/// ([`url_pass_line`]) are not charged, as before.
 const ENCODED_URL_READS_PER_BYTE: usize = 128;
 
 /// What the encoded-URL search reads of `text` at most. Without a percent
