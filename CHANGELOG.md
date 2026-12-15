@@ -111,7 +111,9 @@
   (`github_pat_`), Hugging Face (`hf_`) and npm (`npm_`) tokens, and Slack
   `xoxc-`, `xoxd-` and `xoxe-` tokens. The privacy sanitizer already masked
   these, so such a token was redacted from evidence but raised no finding.
-  Prefix case, the left boundary and the action view's example exclusions are
+  Where the entry above on tokens beside a letter of another script leaves one
+  readable (`令牌hf_…//example.com/x`), it now also shows in this rule's
+  evidence. Prefix case, the left boundary and the action view's example exclusions are
   unchanged, and names that only start like a token (`npm_config_registry`,
   `hf_hub_download`) still do not match. Sessions holding such tokens can
   produce new detections. **The native action profile is 20**, and the bundled
