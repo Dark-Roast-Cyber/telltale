@@ -569,13 +569,12 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
     use std::collections::BTreeMap;
 
     // Group events by `(session_id, client)` so client-local session ids do not collide.
+    // The reported form keys the session, so rows an older version stored raw
+    // join the same session's reported rows.
     let mut by_session: BTreeMap<(String, String), Vec<&serde_json::Value>> = BTreeMap::new();
     for event in events {
-        let session_id = event
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let session_id =
+            terminal_historical_session_id(json_str(event, "session_id").unwrap_or("unknown"));
         let client = event
             .get("client")
             .and_then(|v| v.as_str())
@@ -717,7 +716,7 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
 
         let timeline = serde_json::json!({
             "event_type": "timeline",
-            "session_id": terminal_historical_session_id(&session_id),
+            "session_id": session_id,
             "client": terminal_historical_identifier("client", &client),
             "agent": agent,
             "model": model,
@@ -997,7 +996,7 @@ fn event_from_json_value(
         agent: optional_string(event, "agent"),
         model: optional_string(event, "model"),
         provider: optional_string(event, "provider"),
-        session_id: session_id.to_string(),
+        session_id: terminal_historical_session_id(session_id),
         source_path_hash: optional_string(event, "source_path_hash"),
         tool_name: optional_string(event, "tool_name"),
         rule_ids: json_string_array(event, "rule_ids"),
