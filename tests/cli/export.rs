@@ -775,6 +775,47 @@ fn correlation_does_not_split_raw_and_reported_rows_of_one_session() {
 }
 
 #[test]
+fn correlation_still_rejects_a_blank_logged_session_id() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let detection = |event_id: &str, timestamp: &str, session_id: &str| {
+        native_test_event(
+            "detection",
+            event_id,
+            timestamp,
+            "critical",
+            "opencode",
+            session_id,
+            &["mcp.test"],
+        )
+    };
+    let row = detection(
+        "telltale-00000000-0000-4000-8000-000000000043",
+        "2026-05-01T00:00:00.000Z",
+        "session-a",
+    );
+    let mut blank_row = detection(
+        "telltale-00000000-0000-4000-8000-000000000044",
+        "2026-05-01T00:10:00.000Z",
+        "session-b",
+    );
+    blank_row["session_id"] = Value::String("   ".to_string());
+    fs::write(&log_path, format!("{row}\n{blank_row}\n")).expect("write log");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["export", "--log-path"])
+        .arg(&log_path)
+        .arg("--correlate")
+        .output()
+        .expect("run telltale export");
+    assert!(
+        !output.status.success(),
+        "a blank logged session id must still fail correlation: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
 fn export_time_filters_accept_canonical_millisecond_timestamps() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");

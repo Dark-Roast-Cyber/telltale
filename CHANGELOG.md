@@ -190,8 +190,9 @@
   every logged session id in its reported form, so a session's rows stored raw
   by older versions and its reported rows are one session: `--timeline` no
   longer fails with "resolved 2 sessions" for it, and `--correlate` no longer
-  correlates it with itself, so such journals give fewer correlation events.
-  JSONL, Elastic bulk and summary output are unchanged. A logged session id
+  correlates it with itself, which can change the correlation results for such
+  journals. Exports without `--session-id`, `--timeline` or `--correlate`
+  (JSONL, Elastic bulk and summary) are unchanged. A logged session id
   that is exact marker text is read as a reported id, since a log row cannot
   show whether it was a raw id.
 

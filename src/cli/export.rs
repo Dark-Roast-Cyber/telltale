@@ -996,7 +996,12 @@ fn event_from_json_value(
         agent: optional_string(event, "agent"),
         model: optional_string(event, "model"),
         provider: optional_string(event, "provider"),
-        session_id: terminal_historical_session_id(session_id),
+        // A blank id stays as logged so correlation validation still rejects it.
+        session_id: if session_id.trim().is_empty() {
+            session_id.to_string()
+        } else {
+            terminal_historical_session_id(session_id)
+        },
         source_path_hash: optional_string(event, "source_path_hash"),
         tool_name: optional_string(event, "tool_name"),
         rule_ids: json_string_array(event, "rule_ids"),
