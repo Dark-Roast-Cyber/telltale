@@ -660,6 +660,49 @@ fn export_filters_jsonl_by_event_fields() {
 }
 
 #[test]
+fn export_session_filter_accepts_raw_and_reported_ids_without_cross_matching() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let raw = "ses_MixedCaseFixture01";
+    let session = |event_id: &str, session_id: &str| {
+        native_test_event(
+            "detection",
+            event_id,
+            "2026-05-01T00:00:00.000Z",
+            "critical",
+            "opencode",
+            session_id,
+            &["mcp.test"],
+        )
+    };
+    let mixed = session("telltale-00000000-0000-4000-8000-000000000031", raw);
+    let reported = mixed["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    assert_ne!(reported, raw, "fixture must report a hash");
+    let impostor = session("telltale-00000000-0000-4000-8000-000000000032", &reported);
+    fs::write(&log_path, format!("{mixed}\n{impostor}\n")).expect("write log");
+
+    for filter in [raw, reported.as_str()] {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["export", "--log-path"])
+            .arg(&log_path)
+            .args(["--session-id", filter])
+            .output()
+            .expect("run telltale export");
+        assert!(output.status.success(), "filter {filter}");
+        let event_ids = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("exported json")["event_id"].clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(event_ids, [mixed["event_id"].clone()], "filter {filter}");
+    }
+}
+
+#[test]
 fn export_time_filters_accept_canonical_millisecond_timestamps() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");

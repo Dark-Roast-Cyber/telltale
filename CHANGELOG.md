@@ -179,6 +179,14 @@
   each path a distinct key that fits) keep their result, searchable text,
   `record_key` and Event 3.0 output unchanged; records now listed get new record
   keys and Event 3.0 output (#457).
+- An allowlist entry's `session_ids` now also accepts the `session_id` an event
+  reports. Events report a session id that is not all lowercase, which includes
+  ordinary OpenCode ids, as a `[session:<sha256>]` marker, and an entry holding
+  that marker used to suppress nothing. Such entries now suppress, so users who
+  have them see fewer detections at full severity. An exact marker matches only
+  the session reported under it: a session whose raw id is that marker text is
+  no longer suppressed by it. `telltale export --session-id` now also accepts
+  the raw id, where it used to match only the reported one.
 
 ## 0.8.5 — published stable (2026-12-13)
 

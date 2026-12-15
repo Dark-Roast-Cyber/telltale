@@ -3,6 +3,8 @@ description: Example Telltale suppressions. Entries are AND-matched across popul
 suppressions:
   - name: example-known-benign-session
     clients: []
+    # A session's raw id, or the id events report for it. An exact
+    # [session:<sha256>] marker matches only the session reported under it.
     session_ids: []
     tool_names: []
     rule_ids: []

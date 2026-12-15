@@ -616,6 +616,14 @@ root decides a field both set. `scan` and `watch` apply the
 same single-file rule for discovered `allowlists.d` files when `--allowlist` is
 not provided.
 
+An allowlist entry's `session_ids` accepts a session's raw id or the
+`session_id` its events report, so an id copied from an event works. Events
+report some ids, such as any that is not all lowercase, as a
+`[session:<sha256>]` marker.
+An exact marker matches only the session reported under it, never a session
+whose raw id is that text. `telltale export --session-id` accepts the same two
+forms.
+
 **Trust boundary:** Treat `organization-rules.d`, `rules.d`, and `ui-rules.d` as
 trusted operator configuration. Protect them from untrusted or unsigned writes:
 higher tiers can fully replace bundled rules, including disabling or changing

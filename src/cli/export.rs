@@ -86,7 +86,7 @@ fn stream_export(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let severity_filters = lowercase_set(config.severities);
     let client_filters = string_set(config.clients);
-    let session_filters = string_set(config.session_ids);
+    let session_filters = reported_session_set(config.session_ids);
     let rule_filters = string_set(config.rule_ids);
     let mut counts = export_summary_counts(&[]);
     let mut count = 0usize;
@@ -205,7 +205,7 @@ fn filtered_export_events<'a>(
 ) -> Vec<&'a serde_json::Value> {
     let severity_filters = lowercase_set(config.severities);
     let client_filters = string_set(config.clients);
-    let session_filters = string_set(config.session_ids);
+    let session_filters = reported_session_set(config.session_ids);
     let rule_filters = string_set(config.rule_ids);
 
     events
@@ -1058,6 +1058,15 @@ fn string_set(values: &[String]) -> BTreeSet<String> {
     values.iter().cloned().collect()
 }
 
+/// Session filters accept a raw id or its reported form; both sides compare in
+/// the reported form, where only exact canonical markers are kept as given.
+fn reported_session_set(values: &[String]) -> BTreeSet<String> {
+    values
+        .iter()
+        .map(|value| terminal_historical_session_id(value))
+        .collect()
+}
+
 fn event_matches_export_filters(
     event: &serde_json::Value,
     severity_filters: &BTreeSet<String>,
@@ -1089,7 +1098,7 @@ fn event_matches_export_filters(
         && !event
             .get("session_id")
             .and_then(|value| value.as_str())
-            .map(|value| session_filters.contains(value))
+            .map(|value| session_filters.contains(&terminal_historical_session_id(value)))
             .unwrap_or(false)
     {
         return false;

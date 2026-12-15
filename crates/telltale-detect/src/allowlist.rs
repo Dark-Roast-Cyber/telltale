@@ -9,7 +9,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use telltale_schema::event::{Event, Evidence};
+use telltale_schema::event::{
+    Event, Evidence, is_canonical_opaque_identifier_for_kind, terminal_session_id,
+};
 use telltale_schema::provenance::{
     ProducerSuppressionProvenance, ProducerSuppressionState, SUPPRESSION_V1_CANONICALIZATION,
 };
@@ -163,7 +165,7 @@ impl Suppression {
                 &self.clients,
                 &[source.client.as_str(), event.client.as_str()],
             )
-            && matches_optional(&self.session_ids, &[event.session_id.as_str()])
+            && matches_session(&self.session_ids, &event.session_id)
             && matches_optional(&self.tool_names, &tool_names)
             && matches_optional(&self.rule_ids, &rule_ids)
             && matches_optional(&self.categories, &categories)
@@ -213,6 +215,21 @@ fn matches_optional(allowed: &[String], values: &[&str]) -> bool {
         || allowed
             .iter()
             .any(|allowed| values.iter().any(|value| allowed == value))
+}
+
+/// An entry matches the raw session id, or, when it is an exact canonical
+/// session marker, only the id the event reports. Marker text never matches a
+/// raw id, so a session stored under another session's hash text is not
+/// suppressed by an entry for that other session.
+fn matches_session(allowed: &[String], session_id: &str) -> bool {
+    allowed.is_empty()
+        || allowed.iter().any(|entry| {
+            if is_canonical_opaque_identifier_for_kind("session", entry) {
+                *entry == terminal_session_id(session_id)
+            } else {
+                entry == session_id
+            }
+        })
 }
 
 fn string_slice(values: &[String]) -> Vec<&str> {

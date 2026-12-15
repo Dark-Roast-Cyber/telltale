@@ -133,6 +133,7 @@ enum Command {
         clients: Vec<String>,
 
         /// Include only events for this session id. Repeat for multiple sessions.
+        /// Accepts the session's raw id or the id events report (an exact `[session:<sha256>]` marker).
         #[arg(long = "session-id")]
         session_ids: Vec<String>,
 
