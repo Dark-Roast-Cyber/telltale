@@ -391,8 +391,8 @@ fn a_letter_of_another_script_beside_an_encoded_run_does_not_keep_it_readable() 
     );
 }
 
-/// Session text, excerpts, record text, error text and an emitted rationale mask
-/// such a run as evidence does.
+/// Session text, excerpts, record text and error text mask such a run as evidence
+/// does.
 #[test]
 fn every_path_masks_an_encoded_run_beside_a_letter_of_another_script() {
     use super::super::{redact_multiline_bounded, redact_multiline_full};
@@ -425,10 +425,6 @@ fn every_path_masks_an_encoded_run_beside_a_letter_of_another_script() {
         redact_error_message(&format!("连接失败密钥{BLOB}")),
         "连接失败密钥[encoded-blob]"
     );
-    // The rationale drops the other script, which would leave the run a word of
-    // its own.
-    let emitted = crate::scoring::RiskContribution::emitted_rationale(&format!("密钥{BLOB}令"));
-    assert_eq!(emitted, "encoded-blob");
 }
 
 /// The rule's own judgement still applies beside another script: a mixed-case
@@ -470,95 +466,93 @@ fn an_identifier_or_a_url_beside_a_letter_of_another_script_is_kept() {
     ] {
         assert_every_context(input, kept, kept);
     }
+    // A word with a digit after the run's padding cannot be told from a part of it.
+    let padded = concat!("aB3dE6gH9jK2", "mN5pQ8rS1w==");
+    let kept = "[encoded-blob]ConfigurationManagerFactory令";
+    let word = format!("{padded}ConfigurationManagerFactory令");
+    assert_every_context(&word, kept, kept);
+    let masked = "[encoded-blob]令";
+    assert_every_context(&format!("{padded}Int32Converter令"), masked, masked);
     // Where a token beside another script stays readable, so does such a run.
     let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
     let input = format!("令牌{token}//example.com/x 密钥{BLOB}");
     assert_every_context(&input, &input, &input);
 }
 
-/// A run or a part of one with a word that a pass reads what follows after is not
-/// masked beside a letter of another script: a rationale reads that letter, a `+`
-/// and a `/` as blanks, and the word then masks what follows it, as it does
-/// without this step. That holds for a key with a digit too (`oauth2Token`), and
-/// for such a word at the start of a run (`说明Bearer+aB3…`). A word with a digit
-/// after the padding of a masked run cannot be told from a part of the run, and is
-/// masked with it.
+/// Text that a risk rationale is made of keeps such a run as the rules above leave
+/// it, as each rule's text is redacted for one, as it is stored, and as an imported
+/// one is emitted: a rationale is normalized, which reads a letter of another script
+/// and most punctuation as blanks, and read again, and the text beside a marker could
+/// then be read as a secret's name, a scheme or an armor line that no longer hides
+/// the value after it. Emitting such a rationale again masks the run.
 #[test]
-fn a_word_that_a_value_is_read_after_is_not_masked_with_an_encoded_run() {
-    use crate::scoring::{RiskContribution, RiskContributionType};
-    let marked = |rest: &str| format!("[encoded-blob]{rest} SyntheticValue");
-    let glued = |rest: &str| format!("密钥{BLOB}{rest} SyntheticValue");
-    let bearer = [
+fn a_risk_rationale_keeps_an_encoded_run_beside_a_letter_of_another_script() {
+    use super::super::redact_rationale_text;
+    use crate::scoring::{RiskAccountingError, RiskContribution, RiskContributionType};
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let rationale = |text: &str| {
+        RiskContribution::new("rule.x", RiskContributionType::DeterministicRule, 1, text)
+            .map(|made| made.rationale().to_owned())
+    };
+    let scheme = [
         "redacted-secret : SyntheticValue",
         "redacted-secret : redacted-secret",
     ];
-    for (input, expected, emitted) in [
+    for (input, stored, emitted) in [
         (
-            format!("{BLOB}+Bearer令"),
-            marked("Bearer令"),
+            format!("密钥{BLOB}+Basic==令 SyntheticValue"),
+            format!("{BLOB} Basic SyntheticValue"),
             ["encoded-blob redacted-secret"; 2],
         ),
         (
-            format!("{BLOB}/basic令"),
-            marked("basic令"),
-            ["encoded-blob redacted-secret"; 2],
+            format!("密钥{BLOB}pass-word令: SyntheticValue"),
+            format!("{BLOB}pass-word : SyntheticValue"),
+            ["encoded-blob -word : redacted-secret"; 2],
         ),
         (
-            format!("{BLOB}+oauth2Token令:"),
-            marked("oauth2Token令:"),
-            ["encoded-blob oauth2Token : redacted-secret"; 2],
+            format!("Bearer 令{BLOB}-ExampleTail"),
+            format!("Bearer {BLOB}-ExampleTail"),
+            ["redacted-secret"; 2],
         ),
         (
-            format!("{BLOB}+private令 key"),
-            marked("private令 key"),
-            ["encoded-blob redacted-secret SyntheticValue"; 2],
+            format!("_glpat-abc123-{BLOB}令: SyntheticValue"),
+            format!("glpat-abc123-{BLOB} : SyntheticValue"),
+            scheme,
         ),
         (
-            format!("密钥{BLOB}+Bearer令"),
-            glued("+Bearer令"),
-            ["encoded-blob redacted-secret"; 2],
+            format!("note -----BEGIN 密钥{BLOB}令 PRIVATE令KEY ----- SyntheticValue"),
+            format!("note -----BEGIN {BLOB} PRIVATE KEY ----- SyntheticValue"),
+            ["note redacted-secret"; 2],
         ),
         (
-            format!("密钥{BLOB}Token令:"),
-            glued("Token令:"),
-            ["encoded-blob : redacted-secret"; 2],
-        ),
-        (
-            format!("说明Bearer+{BLOB}令:"),
             format!("说明Bearer+{BLOB}令: SyntheticValue"),
-            bearer,
+            format!("Bearer {BLOB} : SyntheticValue"),
+            scheme,
         ),
         (
-            format!("说明oauth2Token/{BLOB}:"),
-            "说明oauth2Token[encoded-blob]: SyntheticValue".to_owned(),
-            ["oauth2Token encoded-blob : SyntheticValue"; 2],
+            format!("密钥{BLOB}令"),
+            BLOB.to_owned(),
+            ["encoded-blob"; 2],
         ),
-    ]
-    .map(|(input, expected, emitted)| (format!("{input} SyntheticValue"), expected, emitted))
-    {
-        for context in EVERY_CONTEXT {
-            assert_eq!(
-                PrivacySanitizer::sanitize(context, &input),
-                expected,
-                "{context:?}"
-            );
+    ] {
+        let evidence = PrivacySanitizer::sanitize(SanitizationContext::Evidence, &input);
+        assert!(evidence.contains("[encoded-blob]"), "{evidence:?}");
+        let context = SanitizationContext::Evidence;
+        let record = PrivacySanitizer::try_sanitize_rationale(context, &input, true, charge);
+        let redacted = redact_rationale_text(context, &input);
+        for text in [&input, &redacted, &record.unwrap()] {
+            assert_eq!(rationale(text).unwrap(), stored, "{input:?}");
         }
-        let contribution =
-            RiskContribution::new("rule.x", RiskContributionType::DeterministicRule, 1, &input)
-                .unwrap();
-        let once = RiskContribution::emitted_rationale(contribution.rationale());
+        assert_eq!(RiskContribution::emitted_rationale(&input), stored);
+        let once = RiskContribution::emitted_rationale(&stored);
         let again = RiskContribution::emitted_rationale(&once);
         assert_eq!([once.as_str(), again.as_str()], emitted, "{input:?}");
     }
-    let padded = concat!("aB3dE6gH9jK2", "mN5pQ8rS1w==");
-    let kept = "[encoded-blob]ConfigurationManagerFactory令";
-    assert_every_context(
-        &format!("{padded}ConfigurationManagerFactory令"),
-        kept,
-        kept,
-    );
-    let masked = "[encoded-blob]令";
-    assert_every_context(&format!("{padded}Int32Converter令"), masked, masked);
+    let armor = format!("note -----BEGIN 密钥{BLOB}令 PRIVATE令KEY----- SyntheticValue");
+    assert!(matches!(
+        rationale(&armor),
+        Err(RiskAccountingError::UnsafeRationale(_))
+    ));
 }
 
 #[test]

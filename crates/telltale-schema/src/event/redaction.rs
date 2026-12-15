@@ -262,10 +262,7 @@ static BLOBS_BESIDE_SCRIPT_RES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
 /// script reads as a blank: beside one (`密钥aB3…`), and wherever it masks one
 /// already. Also a part of one that it leaves there beside its marker, with the
 /// marker (`密钥aB3dE6[encoded-blob]`, `[encoded-blob]v7令`). A URL reads as blanks,
-/// as the end of the text it masks in. Not one with a word, up to a `+`, `/`, such
-/// a letter or a marker, that a pass reads what follows after (`[encoded-blob]Bearer令`,
-/// `说明oauth2Token[encoded-blob]`, `说明Bearer+aB3…令`): a rationale reads those as
-/// blanks, and the word then masks what follows it.
+/// as the end of the text it masks in.
 fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
     let text = URL_RE.replace_all(text, |url: &regex::Captures<'_>| " ".repeat(url[0].len()));
     let [runs, parts @ ..] = &*BLOBS_BESIDE_SCRIPT_RES;
@@ -273,11 +270,7 @@ fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
     let runs = runs.filter(|run| looks_encoded(run.as_str()));
     let parts = parts.iter().flat_map(|part| part.captures_iter(&text));
     let parts = parts.filter_map(|part| part.get(1));
-    let found = runs.chain(parts).filter(|found| {
-        let words = found.as_str().replace(ENCODED_BLOB, " ");
-        !words.split(['+', '/', ' ']).any(may_end_secret_key)
-    });
-    found.map(|found| found.range()).collect()
+    runs.chain(parts).map(|found| found.range()).collect()
 }
 
 /// A JSON escape that ends in a letter or digit. JSON text holds a line break
@@ -454,6 +447,29 @@ impl PrivacySanitizer {
             .map(record_text::record_text)
     }
 
+    /// [`Self::try_sanitize`] for text that a risk rationale is made of, or with
+    /// `record` [`Self::try_sanitize_record_text`]: without the encoded-blob rule's
+    /// runs beside a letter of another script (see `cover`). A rationale is
+    /// normalized, which reads such a letter and most punctuation as blanks, and then
+    /// read again: what stood beside such a marker can then be read as a secret's name,
+    /// a scheme or an armor line, and no longer hide the value after it.
+    #[doc(hidden)]
+    pub fn try_sanitize_rationale<E>(
+        context: SanitizationContext,
+        text: &str,
+        record: bool,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
+        let cut =
+            |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
+        let text = Self::try_sanitize_cut(context, text, charge, false, cut)?;
+        Ok(if record {
+            record_text::record_text(text)
+        } else {
+            text
+        })
+    }
+
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
     /// [`MAX_RISK_RATIONALE_LENGTH`](crate::scoring::MAX_RISK_RATIONALE_LENGTH)
     /// bytes after this, its last redaction. A withheld rationale is the default,
@@ -482,7 +498,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, |text| {
+        Self::try_sanitize_cut(context, text, charge, true, |text| {
             truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
         })
     }
@@ -498,17 +514,18 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, |text| {
+        Self::try_sanitize_cut(context, text, charge, true, |text| {
             truncate_outside_markers(text, max_output_bytes(context))
         })
     }
 
     /// Sanitized text cut by `cut`, with every charge of
-    /// [`Self::try_sanitize`].
+    /// [`Self::try_sanitize`], and with `runs` the runs of [`cover()`].
     fn try_sanitize_cut<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
+        runs: bool,
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
@@ -520,7 +537,7 @@ impl PrivacySanitizer {
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, &source, read, |_| ()).text)
+        Ok(cover(end, spans, None, &source, runs, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -880,6 +897,14 @@ pub fn redact_sensitive_text(text: &str) -> String {
     PrivacySanitizer::sanitize(SanitizationContext::Evidence, text)
 }
 
+/// [`PrivacySanitizer::sanitize`] for text that a risk rationale is made of
+/// ([`PrivacySanitizer::try_sanitize_rationale`]).
+#[doc(hidden)]
+pub fn redact_rationale_text(context: SanitizationContext, text: &str) -> String {
+    let text = PrivacySanitizer::try_sanitize_rationale(context, text, false, &mut uncharged);
+    text.unwrap_or_else(|never| match never {})
+}
+
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
 /// the fail-closed rule and reported as truncated.
 const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
@@ -1021,7 +1046,7 @@ fn cover_multiline(
     let source = Source::new(source);
     let end = End::Final(end);
     let covered = if beside_script {
-        cover(end, Vec::new(), None, &source, read, |_| ())
+        cover(end, Vec::new(), None, &source, true, read, |_| ())
     } else {
         cover_values(end, Vec::new(), None, &source, read, |_| ()).unwrap_or_else(|end| end)
     };
@@ -2158,6 +2183,7 @@ impl PrivacySanitizer {
             spans,
             shown,
             &source,
+            true,
             read,
             EvidenceExcerpt::fit,
         );

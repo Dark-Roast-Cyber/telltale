@@ -799,9 +799,10 @@ pub fn project_event3(
                             rule_id,
                             RiskContributionType::DeterministicRule,
                             score,
-                            telltale_schema::event::PrivacySanitizer::try_sanitize(
+                            telltale_schema::event::PrivacySanitizer::try_sanitize_rationale(
                                 telltale_schema::event::SanitizationContext::Evidence,
                                 &projection.reason,
+                                false,
                                 &mut |bytes| budget.charge(bytes),
                             )?,
                         )

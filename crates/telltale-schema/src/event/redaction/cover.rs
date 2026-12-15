@@ -62,6 +62,12 @@
 //! too: a highlight whose first or last character goes behind one, or in a text
 //! that a reading then changes, is gone, and none moves.
 //!
+//! Text that a risk rationale is made of gets no such runs
+//! ([`PrivacySanitizer::try_sanitize_rationale`](super::PrivacySanitizer::try_sanitize_rationale)):
+//! a rationale's normalizing reads such a letter as a blank before it is redacted
+//! again, which can then read text beside the marker as a secret's name, a scheme
+//! or an armor line.
+//!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
@@ -100,12 +106,14 @@ pub(super) enum End {
 /// The text with a marker over each of `spans` and over every other declared value
 /// in it, and over each word that is not among `shown`. `source` is the text that
 /// the passes read. `read` is all the passes do to such a text, with its cut,
-/// and whether it was cut. `fit` brings a covered text back to its size.
+/// and whether it was cut. `fit` brings a covered text back to its size. `runs`
+/// is false for text a risk rationale is made of.
 pub(super) fn cover(
     end: End,
     spans: Vec<Range<usize>>,
     shown: Option<&ShownWords>,
     source: &Source,
+    runs: bool,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
@@ -115,7 +123,8 @@ pub(super) fn cover(
                 (credentials_beside_script, REDACTED_SECRET),
                 (blobs_beside_script, ENCODED_BLOB),
             ];
-            finds.into_iter().fold(found, |found, find| {
+            let finds = finds.into_iter().take(1 + usize::from(runs));
+            finds.fold(found, |found, find| {
                 beside_script(found, find, source, &read, &fit)
             })
         }

@@ -1041,3 +1041,17 @@ fn a_withheld_rule_explanation_is_the_default_rationale() {
         assert_rationale(&explanation, "risk contribution");
     }
 }
+
+/// A custom rule's explanation with an encoded run beside a letter of another
+/// script gives the rationale it gave before, and its records do not show the
+/// value after it. A rationale reads that letter and the `+` as blanks, so `Basic`
+/// is a word of its own there and hides the value; a marker over the run would
+/// cover it.
+#[test]
+fn a_rule_explanation_with_an_encoded_run_beside_another_script_hides_its_value() {
+    let run = concat!("aB3dE6gH9jK2", "mN5pQ8rS1tU4");
+    assert_rationale(
+        &format!("密钥{run}+Basic==令 {VALUE}"),
+        "[encoded-blob] [redacted-secret]",
+    );
+}

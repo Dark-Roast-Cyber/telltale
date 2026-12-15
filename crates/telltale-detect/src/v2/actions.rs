@@ -16,7 +16,8 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id, terminal_tool_label,
+    PrivacySanitizer, SanitizationContext, ShownWords, terminal_identifier, terminal_session_id,
+    terminal_tool_label,
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
@@ -3209,7 +3210,8 @@ fn credential_token(
 }
 
 pub(super) fn redact(text: &str, budget: &mut RetentionBudget) -> Result<String, ProcessingError> {
-    PrivacySanitizer::try_sanitize_record_text(text, &mut |bytes| budget.charge(bytes))
+    let charge = &mut |bytes| budget.charge(bytes);
+    PrivacySanitizer::try_sanitize_rationale(SanitizationContext::Evidence, text, true, charge)
 }
 
 fn safe_identifier(
