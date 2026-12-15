@@ -444,16 +444,20 @@ Codex adapter notes:
   content when there is no content), `isError` and the terminal status. It is
   the only record of an MCP call a code-mode script makes, and it is
   evaluated as a result, not as a tool request. For a direct call, Codex
-  returns the structured content to the model in place of the content
+  returns the structured content to the model in place of the content,
+  unless a content item is encrypted
   ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
-  so the call's own output carries it. When no text content repeats the
-  structured content as JSON (text with `\u` or `\/` escapes is no repeat),
-  the item maps to a second Tool result: the structured content, serialized,
+  so the call's own output carries it. When the content is not empty, the
+  item maps to a second Tool result: the structured content, serialized,
   with the same name, call id and status and no arguments, under its own
   result bound, so the first result keeps its content as before. There is no
-  second result when the model's own function call with the item's id
-  appears earlier in the rollout. As for a web search item, only the records
-  before the item decide.
+  second result when the content is an exact searchable repeat: the first
+  result stays one string and a text block repeats the structured content
+  as JSON (text with a `\u` or `\/` escape, outside escaped backslashes,
+  is no repeat). Nor is there one when the model's own function call with
+  the item's id appears earlier in the rollout; a script's nested call has
+  an id of its own (`exec-` and a fresh UUID). As for a web search item, only
+  the records before the item decide.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the

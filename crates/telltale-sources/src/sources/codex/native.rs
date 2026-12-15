@@ -1202,7 +1202,11 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 ///
 /// The same rule decides a completed MCP call's structured content: the
 /// output of a preceding call of the model carries it, so the item does not;
-/// a script's call has no other record, so its item does.
+/// a script's call has no other record, so its item does. Any earlier
+/// function call with the item's id counts, whatever its name or turn: Codex
+/// gives a script's nested call the id `exec-` and a fresh UUID v4
+/// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
+/// call of the model shares.
 fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
     // Each preceding call by (session, call id), and whether it is `web.run`.
     let mut calls = std::collections::BTreeMap::new();
