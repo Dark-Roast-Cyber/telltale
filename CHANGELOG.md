@@ -179,6 +179,24 @@
   each path a distinct key that fits) keep their result, searchable text,
   `record_key` and Event 3.0 output unchanged; records now listed get new record
   keys and Event 3.0 output (#457).
+- Codex: a completed `McpToolCall` item's `structuredContent` was not read
+  when the result also had `content`. For an MCP call a code-mode script makes,
+  the item is the only record of the result the script received, so a secret
+  or indicator only in the structured content was missed. When the content is
+  not empty, the item now maps to a second tool result holding the structured
+  content, serialized, under its own result bound; past that bound it is
+  replaced and reported like any result. There is no second result when the
+  content is an exact searchable repeat: the first result stays one string and
+  a text block is the serialized structured content or repeats it as JSON
+  with no `\u` or `\/` escape outside escaped backslashes. The item's first
+  result keeps its content
+  exactly as before. A direct call is unchanged: Codex returns the structured
+  content to the model in place of the content (unless a content item is
+  encrypted), so the call's own output, whose earlier function call marks the
+  item, already carries it and it is not read twice. Affected items gain one
+  tool result and session record and can add detections; the Event 3.0 schema,
+  the first result and its `record_key`, the call id and the record
+  coordinates are unchanged.
 
 ## 0.8.5 — published stable (2026-12-13)
 
