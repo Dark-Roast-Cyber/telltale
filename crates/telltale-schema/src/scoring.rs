@@ -228,10 +228,7 @@ impl RiskContribution {
     }
 
     pub(crate) fn emitted_rationale(rationale: &str) -> String {
-        let sanitized = crate::event::PrivacySanitizer::sanitize(
-            crate::event::SanitizationContext::Summary,
-            rationale,
-        );
+        let sanitized = crate::event::redact_rationale_text(rationale);
         // Rationale has a schema-constrained safe-text grammar. Preserve that
         // established representation after terminal sanitization.
         normalize_risk_rationale(&sanitized)
@@ -248,7 +245,7 @@ impl RiskContribution {
         if crate::event::contains_high_confidence_credential_marker(&raw_rationale) {
             return Err(RiskAccountingError::UnsafeRationale(id));
         }
-        let rationale = crate::event::redact_sensitive_text(&raw_rationale);
+        let rationale = crate::event::redact_rationale_text(&raw_rationale);
         let rationale = normalize_risk_rationale(&rationale);
         let contribution = Self {
             id,

@@ -236,8 +236,35 @@ fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// A run the encoded-blob rule reads.
-const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}\b";
+/// A run the encoded-blob rule reads, before the boundary it ends at.
+const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}";
+
+/// In the first group: a run [`ENCODED_BLOB_RE`] reads once each letter of another
+/// script reads as a blank, as it does in the ASCII sense (`密钥aB3…`, `…tU4==令`).
+static BLOBS_BESIDE_SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let (letter, ascii) = (r"[\w&&[^\x00-\x7F]]", r"(?-u:\b)");
+    Regex::new(&format!("{ascii}({BLOB_RUN})(?:{letter}|{ascii})")).expect("encoded blob regex")
+});
+
+/// The runs [`mask_encoded_blobs`] masks outside URLs once each letter of another
+/// script reads as a blank: beside one (`密钥aB3…`), and wherever it masks one
+/// already. A URL reads as blanks, as the end of the text it masks in. Not one with
+/// a word that a pass reads what follows after at the end of a part up to a `+`, `/`
+/// or `=` (`…xToken`, `…+Basic==`), or at the end of the name that the run starts,
+/// which those passes read on across a `-`, `.` or letter (`…pass-word`, `…Baſic`)
+/// and end where it ends: another reading can find that word where the first did
+/// not, as when lines are joined, and the run's marker would hide it there.
+fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
+    let text = URL_RE.replace_all(text, |url: &regex::Captures<'_>| " ".repeat(url[0].len()));
+    let runs = BLOBS_BESIDE_SCRIPT_RE.captures_iter(&text);
+    let runs = runs.filter_map(|run| run.get(1)).filter(|run| {
+        let after = text[run.end()..].trim_start_matches(is_name_character);
+        let name = &text[run.start()..text.len() - after.len()];
+        let mut parts = run.as_str().split(['+', '/', '=']).chain([name]);
+        looks_encoded(run.as_str()) && !parts.any(may_end_secret_key)
+    });
+    runs.map(|run| run.range()).collect()
+}
 
 /// A JSON escape that ends in a letter or digit. JSON text holds a line break
 /// as `\n` and may hold any character as `\uXXXX`. (`\"`, `\\` and `\/` end in
@@ -316,7 +343,7 @@ fn may_hold_escape(text: &str) -> bool {
 
 static ESCAPED_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?P<escape>{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<run>{BLOB_RUN})"
+        r"(?P<escape>{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<run>{BLOB_RUN}\b)"
     ))
     .expect("escaped blob regex")
 });
@@ -341,7 +368,7 @@ static CREDENTIAL_JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CREDENTIAL_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(BEARER_VALUE));
 
 static ENCODED_BLOB_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\b{BLOB_RUN}")).expect("encoded blob regex"));
+    LazyLock::new(|| Regex::new(&format!(r"\b{BLOB_RUN}\b")).expect("encoded blob regex"));
 
 static HIGH_CONFIDENCE_GH_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)ghp_[A-Za-z0-9]{8,}").expect("credential marker regex"));
@@ -413,6 +440,28 @@ impl PrivacySanitizer {
             .map(record_text::record_text)
     }
 
+    /// [`Self::try_sanitize`] for evidence that a risk rationale is made of, or with
+    /// `record` [`Self::try_sanitize_record_text`]: without the encoded-blob rule's
+    /// runs beside a letter of another script (see `cover`), also where record text
+    /// is corrected. A rationale is normalized, which reads such a letter and most
+    /// punctuation as blanks, and then read again: what stood beside such a marker
+    /// can then be read as a secret's name, a scheme or an armor line, and no longer
+    /// hide the value after it.
+    #[doc(hidden)]
+    pub fn try_sanitize_rationale<E>(
+        text: &str,
+        record: bool,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<String, E> {
+        let cut =
+            |text: &str| truncate_utf8_bytes(text, MAX_REDACTED_EVIDENCE_BYTES, TRUNCATED_SUFFIX);
+        let text = Self::try_sanitize_cut(SanitizationContext::Evidence, text, charge, false, cut)?;
+        if !record {
+            return Ok(text);
+        }
+        Ok(record_text::record_text(text))
+    }
+
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
     /// [`MAX_RISK_RATIONALE_LENGTH`](crate::scoring::MAX_RISK_RATIONALE_LENGTH)
     /// bytes after this, its last redaction. A withheld rationale is the default,
@@ -422,7 +471,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
+        Self::try_sanitize_rationale(text, false, charge).map(|text| {
             let text =
                 record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
             if text.is_empty() {
@@ -441,7 +490,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, |text| {
+        Self::try_sanitize_cut(context, text, charge, true, |text| {
             truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX)
         })
     }
@@ -457,17 +506,18 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize_cut(context, text, charge, |text| {
+        Self::try_sanitize_cut(context, text, charge, true, |text| {
             truncate_outside_markers(text, max_output_bytes(context))
         })
     }
 
     /// Sanitized text cut by `cut`, with every charge of
-    /// [`Self::try_sanitize`].
+    /// [`Self::try_sanitize`], and with `runs` the runs of [`cover()`].
     fn try_sanitize_cut<E>(
         context: SanitizationContext,
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
+        runs: bool,
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
@@ -479,7 +529,7 @@ impl PrivacySanitizer {
         let spans = carried(&normalized, &kept, spans);
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, &source, read, |_| ()).text)
+        Ok(cover(end, spans, None, &source, runs, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -839,6 +889,14 @@ pub fn redact_sensitive_text(text: &str) -> String {
     PrivacySanitizer::sanitize(SanitizationContext::Evidence, text)
 }
 
+/// [`redact_sensitive_text`] for text that a risk rationale is made of
+/// ([`PrivacySanitizer::try_sanitize_rationale`]). Summary text is redacted alike.
+#[doc(hidden)]
+pub fn redact_rationale_text(text: &str) -> String {
+    let Ok(text) = PrivacySanitizer::try_sanitize_rationale(text, false, &mut uncharged);
+    text
+}
+
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
 /// the fail-closed rule and reported as truncated.
 const MAX_MULTILINE_INPUT_BYTES: usize = 256 * 1024;
@@ -980,7 +1038,7 @@ fn cover_multiline(
     let source = Source::new(source);
     let end = End::Final(end);
     let covered = if beside_script {
-        cover(end, Vec::new(), None, &source, read, |_| ())
+        cover(end, Vec::new(), None, &source, true, read, |_| ())
     } else {
         cover_values(end, Vec::new(), None, &source, read, |_| ()).unwrap_or_else(|end| end)
     };
@@ -1914,11 +1972,16 @@ fn ends_with_guard_word(text: &str, words: &Regex) -> bool {
     let mut run = text
         .chars()
         .rev()
-        .take_while(|character| character.is_alphanumeric() || matches!(character, '_' | '.' | '-'))
+        .take_while(|character| is_name_character(*character))
         .filter(|character| character.is_alphanumeric())
         .collect::<Vec<_>>();
     run.reverse();
     words.is_match(&run.into_iter().collect::<String>())
+}
+
+/// A character of the run that [`ends_with_guard_word`] reads a name from.
+fn is_name_character(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '.' | '-')
 }
 
 /// Evidence bytes shown before and after a hit when a field does not fit.
@@ -2117,6 +2180,7 @@ impl PrivacySanitizer {
             spans,
             shown,
             &source,
+            true,
             read,
             EvidenceExcerpt::fit,
         );

@@ -64,6 +64,49 @@
   new `record_key`, so a read that resumes from its old key fails as
   `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
+- Security: a run that the encoded-blob rule masks stayed readable with a
+  letter of another script directly before or after it, as in text without
+  spaces (`密钥aB3…`, `…的`, or a combining mark after it), in Event 3.0
+  evidence, action records, hooks records, session-record text and error text.
+  The last redaction step now masks such a run after the tokens of the entry
+  above, in readings of its own and on the same terms. So it shows nothing
+  redaction hid before, except that text cut to a size can keep a little more
+  of its end. The rule judges such a run as it does after a blank, so beside
+  such a letter it now also masks what it masks there: a hex digest, and a run
+  of 20 or more letters in one case (`使用internationalization` becomes
+  `使用[encoded-blob]`). In a word with a letter outside ASCII, the ASCII
+  letters on each side of that letter count as a run of their own
+  (`überdatenschutzgrundverordnung` becomes `ü[encoded-blob]`). A mixed-case
+  identifier with fewer than two digits stays readable
+  (`使用ConfigurationManagerFactory类`), and so does a run joined to `_`, as
+  after a blank. What the rule leaves of a run beside its own marker stays as
+  before (`密钥aB3dE6[encoded-blob]`, `使用src[encoded-blob].rs`). A run stays
+  readable where its marker could hide a word that another reading, as after
+  an export joins lines, reads a value after: a secret's name or a word such
+  as `Basic` at the end of a part of the run up to a `+`, `/` or `=`
+  (`…xToken`, `…+Basic==`), or at the end of a name that the run starts and
+  that goes on across a `-`, `.` or letter (`…pass-word`). A risk rationale is
+  made and emitted exactly as before, without this masking: from a rule's
+  explanation or a process-chain reason as they are redacted for one, from a
+  rationale read back on export, and from one emitted from a record. A
+  rationale is normalized, which reads such a letter and most punctuation as
+  blanks, and then redacted again, which could read the text beside such a
+  marker as a secret's name, a scheme or an armor line and no longer mask the
+  value after it. Record text that redaction has to correct is corrected as
+  before, without this masking. Not covered, so such a run stays readable: in
+  a rationale's first redaction, as before (a risk contribution keeps
+  `密钥aB3…令` as `aB3…`, and export of an imported event shows its raw
+  rationale so), while writing an event redacts it again and masks it; in
+  corrected record text; every run in a text where a token of the entry above
+  stays readable; in text that redaction would still change or that the rest
+  of the last step does not settle, where the readings of its own do not
+  settle, directly before text that the rest of the step would then mask
+  behind its marker, in a URL, and where a field's size cut leaves it only in
+  part. Records already written are not rewritten and keep validating as
+  before: search stored output for such runs in text without spaces. A session
+  record whose bounded text this changes gets a new `record_key`, so a read
+  that resumes from its old key fails as `session_record_cursor_changed`. See
+  the [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema

@@ -220,11 +220,14 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// which is masked with it. In one a URL's query takes `Bearer` for a secret's
 /// value (`?token=Bearer x`), and the word after it is masked as the credential.
 /// In one a `Basic` value directly follows `é` (`éBasic x`), and is masked too.
+/// In ten a run that the encoded-blob rule masks after a blank stands directly
+/// beside `é`, `π`, `ſ` or the Kelvin sign, and is masked too. Six more stand
+/// there with a secret's name in them (`…TOKENapiKey`), and are left as before.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "a652c3988b253986d27487456cc6e3569af840f4ab9d55c1fe342a551ad0bb6a"
+        "be2d823ebcdfed7adc187edcf0634e5951848836006ec9ee40d6c333e0f86063"
     );
 }
 

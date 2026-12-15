@@ -5,10 +5,10 @@
 //! most of them once. A secret's value can stand there without its name, so
 //! redaction cannot find it. Its evidence therefore shows only the words that the
 //! redacted command shows, and [`super::cover()`] puts a marker over every other.
-//! The command is redacted without masking a token beside a letter of another
-//! script: that marker would split a word into parts the command does not show on
-//! their own (`café` of `caféBasic …`). The evidence can still show such a part
-//! beside the marker it gets over that token itself.
+//! The command is redacted without masking a token or encoded run beside a letter
+//! of another script: that marker would split a word into parts the command does
+//! not show on their own (`café` of `caféBasic …`). The evidence can still show
+//! such a part beside the marker it gets over that token itself.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -71,10 +71,10 @@ impl ShownWords {
     }
 }
 
-/// `text` as [`super::redact_multiline_full`] shows it before it masks a token
-/// beside a letter of another script, with the words of a package manager or a
-/// decoder command in place: their markers name a kind of command and hide nothing
-/// private.
+/// `text` as [`super::redact_multiline_full`] shows it before it masks a token or
+/// encoded run beside a letter of another script, with the words of a package
+/// manager or a decoder command in place: their markers name a kind of command and
+/// hide nothing private.
 fn redact_private_text(text: &str) -> String {
     // A control character ends the match and no value, quote or path.
     let apart = |found: &regex::Captures<'_>| found[0].replacen(char::is_whitespace, "\u{1} ", 1);
