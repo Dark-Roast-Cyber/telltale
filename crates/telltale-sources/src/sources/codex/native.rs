@@ -951,11 +951,14 @@ fn completed_mcp_tool_call(
             Some(structured) if content.is_empty() => structured.clone(),
             _ => Value::Array(content.clone()),
         });
-        // Text with `\u` or `\/` escapes reads otherwise than the value: no repeat.
+        // Text with `\u` or `\/` escapes, outside escaped backslashes, reads
+        // otherwise than the value: no repeat.
         let repeated = |structured: &Value| {
             content.iter().any(|block| {
-                let text = block.get("text").and_then(Value::as_str);
-                let text = text.filter(|text| !text.contains("\\u") && !text.contains("\\/"));
+                let text = block.get("text").and_then(Value::as_str).filter(|text| {
+                    let bare = text.replace("\\\\", "");
+                    !bare.contains("\\u") && !bare.contains("\\/")
+                });
                 text.and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .as_ref()
                     == Some(structured)
