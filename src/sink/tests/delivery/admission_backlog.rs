@@ -3,22 +3,49 @@ use super::*;
 const SLOW_BACKLOG_EVENTS: u32 = 100;
 const SLOW_RESPONSE_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
+type AttemptLog = Arc<Mutex<Vec<(std::time::Instant, std::time::Duration)>>>;
+
+/// Records when each transport attempt started and how long it took, so the
+/// test can bound the time admission waits on the remote apart from storage
+/// work, which a hosted runner can stall for many seconds.
+struct TimedTransport {
+    inner: super::super::super::SplunkHecHttpSink,
+    attempts: AttemptLog,
+}
+
+impl EventSink for TimedTransport {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn emit(&self, events: &[Event]) -> Result<(), Box<dyn std::error::Error>> {
+        self.inner.emit(events)
+    }
+
+    fn emit_canonical_once(&self, payload: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let started = std::time::Instant::now();
+        let result = self.inner.emit_canonical_once(payload);
+        self.attempts
+            .lock()
+            .unwrap()
+            .push((started, started.elapsed()));
+        result
+    }
+}
+
 struct BacklogAdmission {
     log_path: std::path::PathBuf,
     outbox_path: std::path::PathBuf,
     backlog: Vec<Event>,
     fresh: Event,
     latency: std::time::Duration,
+    /// Each transport attempt's start, relative to admission, and duration.
+    attempts: Vec<(std::time::Duration, std::time::Duration)>,
     admitted: Result<(), Box<dyn std::error::Error>>,
 }
 
-/// Admits one fresh event behind an unreconciled JSONL backlog. Without an
-/// endpoint no transport is registered, so admission does the same storage
-/// work and dispatches nothing.
-fn admit_fresh_event_behind_backlog(
-    directory: &Path,
-    endpoint: Option<String>,
-) -> BacklogAdmission {
+/// Admits one fresh event behind an unreconciled JSONL backlog.
+fn admit_fresh_event_behind_backlog(directory: &Path, endpoint: String) -> BacklogAdmission {
     let log_path = directory.join("events.jsonl");
     let outbox_path = directory.join("private-outbox/outbox.sqlite");
     let backlog = (0..SLOW_BACKLOG_EVENTS)
@@ -38,19 +65,19 @@ fn admit_fresh_event_behind_backlog(
         None,
         None,
     );
-    if let Some(endpoint) = endpoint {
-        sinks.add_best_effort(
-            "splunk_hec",
-            Box::new(
-                super::super::super::SplunkHecHttpSink::new(
-                    endpoint,
-                    "synthetic".into(),
-                    super::super::super::SplunkHecConfig::default(),
-                )
-                .with_name("remote"),
-            ),
-        );
-    }
+    let attempts = AttemptLog::default();
+    sinks.add_best_effort(
+        "splunk_hec",
+        Box::new(TimedTransport {
+            inner: super::super::super::SplunkHecHttpSink::new(
+                endpoint,
+                "synthetic".into(),
+                super::super::super::SplunkHecConfig::default(),
+            )
+            .with_name("remote"),
+            attempts: Arc::clone(&attempts),
+        }),
+    );
     sinks.enable_persistent_replay_with_capacity(
         outbox_path.clone(),
         vec!["remote".into()],
@@ -60,12 +87,19 @@ fn admit_fresh_event_behind_backlog(
     let started = std::time::Instant::now();
     let admitted = sinks.persist_for_durable_replay(std::slice::from_ref(&fresh));
     let latency = started.elapsed();
+    let attempts = attempts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(start, took)| (start.saturating_duration_since(started), *took))
+        .collect();
     BacklogAdmission {
         log_path,
         outbox_path,
         backlog,
         fresh,
         latency,
+        attempts,
         admitted,
     }
 }
@@ -75,11 +109,6 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
     use std::io::Write;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
-    let storage_directory = tempdir().unwrap();
-    let storage_only = admit_fresh_event_behind_backlog(storage_directory.path(), None);
-    storage_only.admitted.unwrap();
-    let storage_only = storage_only.latency;
-
     let directory = tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -110,20 +139,24 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
         backlog,
         fresh,
         latency,
+        attempts,
         admitted,
-    } = admit_fresh_event_behind_backlog(directory.path(), Some(endpoint));
+    } = admit_fresh_event_behind_backlog(directory.path(), endpoint);
     stop.store(true, Ordering::Relaxed);
     let requests = server.join().unwrap();
     admitted.unwrap();
-    assert!((1..=16).contains(&requests));
-    // Draining the backlog costs SLOW_BACKLOG_EVENTS * SLOW_RESPONSE_DELAY on
-    // top of the storage work, which the storage-only admission measures on
-    // this machine. Half of that drain time separates the two outcomes.
+    // Draining the backlog makes admission wait SLOW_BACKLOG_EVENTS *
+    // SLOW_RESPONSE_DELAY on the remote; half of that separates the outcomes.
+    // Exclude storage work: a hosted Windows run showed a suite-wide
+    // slowdown longer than the entire synthetic HTTP drain.
+    let transport = attempts.iter().map(|(_, took)| *took).sum::<Duration>();
     let drain_allowance = SLOW_RESPONSE_DELAY * SLOW_BACKLOG_EVENTS / 2;
-    assert!(
-        latency < storage_only + drain_allowance,
-        "first-write latency: {latency:?}, storage-only admission: {storage_only:?}"
+    let timings = format!(
+        "transport wait: {transport:?}, first-write latency: {latency:?}, requests: {requests}, \
+         attempts (start, duration): {attempts:?}"
     );
+    assert!(transport < drain_allowance, "{timings}");
+    assert!((1..=16).contains(&requests), "{timings}");
     assert!(
         fs::read_to_string(&log_path)
             .unwrap()
@@ -146,11 +179,7 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
             .state
             == DeliveryState::Pending
     }));
-    eprintln!(
-        "synthetic backlog={SLOW_BACKLOG_EVENTS} delay={SLOW_RESPONSE_DELAY:?} requests={requests} first_write_ms={} storage_only_ms={}",
-        latency.as_millis(),
-        storage_only.as_millis()
-    );
+    eprintln!("synthetic backlog={SLOW_BACKLOG_EVENTS} delay={SLOW_RESPONSE_DELAY:?} {timings}");
 }
 
 #[test]
