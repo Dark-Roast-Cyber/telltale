@@ -63,6 +63,31 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
     assert!(sanitized.len() <= 512);
 }
 
+/// What evaluation is charged to redact a text with one percent escape: in a
+/// word, in a URL's query value, and at the end of a text of the input bound.
+#[test]
+fn a_text_with_one_escape_is_charged_a_pinned_amount() {
+    let charged = |text: &str| {
+        let mut total = 0usize;
+        PrivacySanitizer::try_sanitize(SanitizationContext::Evidence, text, &mut |bytes| {
+            total += bytes;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        total
+    };
+    let long = format!("{}a%20b", "word ".repeat(818));
+    assert_eq!(long.len(), 4_095);
+    assert_eq!(
+        [
+            charged("see a%20b"),
+            charged("https://example.invalid/?q=a%20b"),
+            charged(&long),
+        ],
+        [1_154, 8_694, 67_490_040]
+    );
+}
+
 /// Four times the text takes about four times the reading, not sixteen times,
 /// whichever way each part of a long text could have the rest read again.
 #[test]
