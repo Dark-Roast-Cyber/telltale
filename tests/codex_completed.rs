@@ -1302,9 +1302,24 @@ fn a_script_mcp_calls_structured_content_is_read_from_its_item() {
     let pipeline = Pipeline::builder().build().unwrap();
     let script = json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.synthetic__list_items({});"}});
     let item = mcp_item("1 item", json!({"items": [TOKEN]}));
+    // Text written with escapes is no repeat: the plain value is still read.
+    let escaped = mcp_item(
+        &format!("{{\"items\":[\"\\u0073{}\"]}}", &TOKEN[1..]),
+        json!({"items": [TOKEN]}),
+    );
+    // Content one text block per row, as FastMCP writes a list, and the list
+    // wrapped as structured content: the content keeps its own budget.
+    let mut rows = mcp_item("", json!({"result": ["row".repeat(10_000)]}));
+    rows["payload"]["item"]["result"]["content"] = json!([
+        {"type": "text", "text": format!("{TOKEN} {}", "row".repeat(5_000))},
+        {"type": "text", "text": "row".repeat(5_000)},
+        {"type": "text", "text": "row".repeat(5_000)}
+    ]);
     for (case, values) in [
         ("item alone", vec![item.clone()]),
         ("item after its script", vec![script, item]),
+        ("escaped content", vec![escaped]),
+        ("content and structured content past one budget", vec![rows]),
     ] {
         let temp = tempfile::tempdir().unwrap();
         command_session(temp.path(), &values);

@@ -63,7 +63,8 @@ pub(crate) struct CodexToolFields {
     /// exactly `web` and `run`.
     pub(crate) web_run_call_id: Option<String>,
     /// A completed MCP call's serialized structured content that no text
-    /// content repeats, until [`resolve_completed_duplicates`] decides it.
+    /// content repeats: its second result, unless
+    /// [`resolve_completed_duplicates`] finds the call's own record.
     pub(crate) structured_text: Option<String>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
@@ -910,10 +911,10 @@ fn completed_record(
 /// to the call's reported result under the server-qualified name Codex gives
 /// MCP tools in hooks (`mcp__<server>__<tool>`), which is never read as a
 /// built-in tool. The result is the content; structured content stands in for
-/// empty content. Codex gives the model structured content in place of the
-/// content, so content that does not repeat it as JSON text is followed by it,
-/// serialized, unless the model's own call precedes the item (see
-/// [`resolve_completed_duplicates`]).
+/// empty content. A direct call's output carries the structured content in
+/// place of the content, so where content does not repeat it as JSON text it
+/// is kept, serialized, as the item's second result, unless the model's own
+/// call precedes the item (see [`resolve_completed_duplicates`]).
 fn completed_mcp_tool_call(
     item: &Value,
     item_id: &str,
@@ -948,9 +949,11 @@ fn completed_mcp_tool_call(
             Some(structured) if content.is_empty() => structured.clone(),
             _ => Value::Array(content.clone()),
         });
+        // Text with `\u` or `\/` escapes reads otherwise than the value: no repeat.
         let repeated = |structured: &Value| {
             content.iter().any(|block| {
                 let text = block.get("text").and_then(Value::as_str);
+                let text = text.filter(|text| !text.contains("\\u") && !text.contains("\\/"));
                 text.and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .as_ref()
                     == Some(structured)
@@ -1217,11 +1220,8 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
         } else if record.tool.completed_search && preceding == Some(&true) {
             record.auxiliary = true;
             record.tool = CodexToolFields::default();
-        } else if let Some(text) = record.tool.structured_text.take()
-            && preceding.is_none()
-            && let Some(Value::Array(content)) = &mut record.tool.result
-        {
-            content.push(serde_json::json!({"type": "text", "text": text}));
+        } else if preceding.is_some() {
+            record.tool.structured_text = None;
         }
     }
 }

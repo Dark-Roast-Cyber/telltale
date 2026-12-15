@@ -222,14 +222,28 @@ fn project_record(
             &mut child_ordinal,
             observations,
         ),
-        Some("tool_result" | "custom_tool_call_output" | "function_call_output") => emit_tool(
-            record,
-            options,
-            record.tool.clone(),
-            ObservationStage::ToolResultReturned,
-            &mut child_ordinal,
-            observations,
-        ),
+        Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
+            let tool = &record.tool;
+            // A completed MCP call's structured content is a result of its
+            // own, under its own budget, so the content is kept as it fits.
+            let structured = tool.structured_text.iter().map(|text| CodexToolFields {
+                arguments: None,
+                result: Some(Value::String(text.clone())),
+                ..tool.clone()
+            });
+            for fields in std::iter::once(tool.clone()).chain(structured) {
+                let stage = ObservationStage::ToolResultReturned;
+                emit_tool(
+                    record,
+                    options,
+                    fields,
+                    stage,
+                    &mut child_ordinal,
+                    observations,
+                )?;
+            }
+            Ok(())
+        }
         Some("tool") => {
             let is_result = record.tool.result_present
                 || record.tool.error_present

@@ -492,56 +492,91 @@ fn completed_mcp_call_failures_errors_and_structured_only_results() {
     });
 }
 
-/// Codex gives the model an MCP result's structured content in place of its
-/// content. A script's call has no record but its item, so the item's content
-/// is followed by the structured content, serialized. The output of a
-/// preceding call of the model carries it, so that call's item does not.
+/// A direct call's output carries an MCP result's structured content in place
+/// of its content. A script's call has no record but its item, so the item
+/// keeps the structured content, serialized, as a second result with its own
+/// budget. The output of a preceding call of the model carries it, so that
+/// call's item does not.
 #[test]
-fn completed_mcp_call_structured_content_follows_content_without_a_preceding_call() {
-    let with = |text: &str, structured: Value| {
+fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_call() {
+    let with = |content: Value, structured: Value| {
         let mut v = mcp_call("srv", "tool");
         v["payload"]["item"]["result"] =
-            json!({"content": [{"type": "text", "text": text}], "structuredContent": structured});
+            json!({"content": content, "structuredContent": structured});
         v
     };
+    let text = |text: &str| json!([{"type": "text", "text": text}]);
     let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{}"}});
-    let item = with("1 item", json!({"items": ["synthetic"]}));
-    let both = JsonValue::string("1 item\n{\"items\":[\"synthetic\"]}");
-    let content = JsonValue::string("1 item");
-    // Content that repeats it as JSON text, in any layout, is not followed by it.
+    let results = |batch: &crate::acquisition::AcquisitionBatch| {
+        let mcp = batch.observations.iter().filter_map(|o| match o.body() {
+            ObservationBody::Tool(t) if t.name() == Some("mcp__srv__tool") => Some(t),
+            _ => None,
+        });
+        mcp.map(|t| (t.result().cloned(), t.arguments().is_some()))
+            .collect::<Vec<_>>()
+    };
+    let item = with(text("1 item"), json!({"items": ["synthetic"]}));
+    let content = (Some(JsonValue::string("1 item")), true);
+    let structured = (
+        Some(JsonValue::string("{\"items\":[\"synthetic\"]}")),
+        false,
+    );
+    // Content that repeats it as JSON text, in any layout, is no second result;
+    // text with `\u` or `\/` escapes is no repeat.
     let pretty = "{\n  \"items\": [\"synthetic\"]\n}";
+    let escaped = "{\"items\":[\"\\u0073ynthetic\"]}";
     each(|source| {
         for (values, expected) in [
-            (vec![meta(), item.clone()], &both),
-            (vec![meta(), call("call-other"), item.clone()], &both),
-            (vec![meta(), item.clone(), call("call-mcp")], &both),
-            (vec![meta(), call("call-mcp"), item.clone()], &content),
             (
-                vec![meta(), with(pretty, json!({"items": ["synthetic"]}))],
-                &JsonValue::string(pretty),
+                vec![meta(), item.clone()],
+                vec![content.clone(), structured.clone()],
+            ),
+            (
+                vec![meta(), call("call-other"), item.clone()],
+                vec![content.clone(), structured.clone()],
+            ),
+            (
+                vec![meta(), item.clone(), call("call-mcp")],
+                vec![content.clone(), structured.clone()],
+            ),
+            (
+                vec![meta(), call("call-mcp"), item.clone()],
+                vec![content.clone()],
+            ),
+            (
+                vec![meta(), with(text(pretty), json!({"items": ["synthetic"]}))],
+                vec![(Some(JsonValue::string(pretty)), true)],
+            ),
+            (
+                vec![meta(), with(text(escaped), json!({"items": ["synthetic"]}))],
+                vec![(Some(JsonValue::string(escaped)), true), structured.clone()],
             ),
         ] {
             let batch = acquire(source, &values).unwrap();
             assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
-            let result = batch.observations.iter().find_map(|o| match o.body() {
-                ObservationBody::Tool(t) if t.name() == Some("mcp__srv__tool") => t.result(),
-                _ => None,
-            });
-            assert_eq!(result, Some(expected));
+            assert_eq!(results(&batch), expected);
         }
 
-        // The two share the result's budget and are replaced past it.
-        let large = with("1 item", json!({"items": ["x".repeat(65_536)]}));
-        let batch = acquire(source, &[meta(), large]).unwrap();
-        assert_eq!(
-            bounded_units(&batch),
-            [(
-                "call-mcp",
-                1,
-                BoundedTarget::Result,
-                BoundDimension::StringBytes
-            )]
-        );
+        // Content at its own edge is kept beside structured content past its
+        // budget, which alone is replaced and reported; so is mixed content.
+        let edge = text(&"x".repeat(57_939));
+        let mixed = json!([{"type": "image", "data": "AAAA", "mimeType": "image/png"}, {"type": "text", "text": "1 item"}]);
+        for content in [edge, mixed] {
+            let large = with(content.clone(), json!({"items": ["x".repeat(65_536)]}));
+            let batch = acquire(source, &[meta(), large]).unwrap();
+            assert_eq!(
+                bounded_units(&batch),
+                [(
+                    "call-mcp",
+                    1,
+                    BoundedTarget::Result,
+                    BoundDimension::StringBytes
+                )]
+            );
+            let kept = acquire(source, &[meta(), with(content, Value::Null)]).unwrap();
+            let replaced = (Some(JsonValue::Null), false);
+            assert_eq!(results(&batch), [results(&kept)[0].clone(), replaced]);
+        }
     });
 }
 
