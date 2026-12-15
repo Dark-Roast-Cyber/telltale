@@ -24,6 +24,14 @@ fn action_evidence_sanitizer_reservation_uses_shared_budget() {
             budget,
         )
     };
+    // The action view reads both texts at the same cost, so the difference
+    // between them lies in redaction.
+    let view = |unit| {
+        super::super::super::actions::view_work(&observation(unit), 0)
+            .expect("the call fits")
+            .0
+    };
+    assert_eq!(view(UNESCAPED), view("%25"));
     let mut measured = super::super::super::session::RetentionBudget::new();
     evaluate(&observation(UNESCAPED), &mut measured).unwrap();
     let used = measured
