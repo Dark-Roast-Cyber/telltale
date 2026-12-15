@@ -10,7 +10,7 @@
     "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449"
   ],
   "status": "supported",
-  "note": "Read at the pinned rust-v0.163.0; these definitions are unchanged in rust-v0.167.0, the installed CLI. The item maps to one ToolResultReturned whose call id is the item id, named mcp__<server>__<tool> as Codex names MCP tools for hooks (Derived), with the reported arguments, the text content as the direct result, isError and the terminal status. Codex gives the model structuredContent in place of content, so content that does not repeat it as JSON text is followed by it, serialized, unless the model's own function call with the item id precedes the item; this case's content repeats it. It is never declared as a built-in tool. Synthetic acquisition/conformance coverage only.",
+  "note": "Read at the pinned rust-v0.163.0; these definitions are unchanged in rust-v0.167.0, the installed CLI. The item maps to one ToolResultReturned whose call id is the item id, named mcp__<server>__<tool> as Codex names MCP tools for hooks (Derived), with the reported arguments, the text content as the direct result, isError and the terminal status. For a direct call Codex returns structuredContent to the model in place of content, so the call's output carries it; when no text content repeats it as JSON (text with \\u or \\/ escapes is no repeat) and the model's own function call with the item id does not precede the item, the item maps to a second ToolResultReturned holding it, serialized, with no arguments. This case's content repeats it. It is never declared as a built-in tool. Synthetic acquisition/conformance coverage only.",
   "acquire": {
     "source_id": "codex.sessions",
     "jsonl": [

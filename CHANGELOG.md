@@ -180,15 +180,19 @@
   `record_key` and Event 3.0 output unchanged; records now listed get new record
   keys and Event 3.0 output (#457).
 - Codex: a completed `McpToolCall` item's `structuredContent` was not read
-  when the result also had `content`. Codex gives the model the structured
-  content in place of the content, and for an MCP call a code-mode script makes
-  the item is the only record, so a secret or indicator only there was missed.
-  When no text content repeats it as JSON, the item's result is now followed by
-  the structured content, serialized, within the same result bound. A model's
-  direct call is unchanged: its earlier function call marks the item, and the
-  call's own output carries what the model saw, so the value is not read twice.
-  Affected items get a new result, `record_key` and Event 3.0 output; the
-  Event 3.0 schema, call id and record coordinates are unchanged.
+  when the result also had `content`. For an MCP call a code-mode script makes,
+  the item is the only record of the result the script received, so a secret
+  or indicator only in the structured content was missed. When no text content
+  repeats it as JSON (text with `\u` or `\/` escapes is no repeat), the item
+  now maps to a second tool result holding the structured content, serialized,
+  under its own result bound; past that bound it is replaced and reported like
+  any result. The item's first result keeps its content exactly as before. A
+  direct call is unchanged: Codex returns the structured content to the model
+  in place of the content, so the call's own output, whose earlier function
+  call marks the item, already carries it and it is not read twice. Affected
+  items gain one tool result and session record and can add detections; the
+  Event 3.0 schema, the first result and its `record_key`, the call id and the
+  record coordinates are unchanged.
 
 ## 0.8.5 — published stable (2026-12-13)
 

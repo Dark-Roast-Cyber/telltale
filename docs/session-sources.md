@@ -437,20 +437,23 @@ Codex adapter notes:
   past that the list is replaced and reported. A path or patch over the
   4096-byte string bound is still replaced and reported, and the searchable
   result is left out where it would exceed that bound.
-- Completed `McpToolCall` maps to one reported Tool result whose call id is
+- Completed `McpToolCall` maps to a reported Tool result whose call id is
   the item id. It is named `mcp__<server>__<tool>`, the name Codex gives MCP
   tools in hooks, and is never read as a built-in tool. It carries the
   reported arguments, the text content as the direct result (structured
-  content only when there is no content), `isError` and the terminal status.
-  It is the only record of an MCP call a code-mode script makes, and it is
-  evaluated as a result, not as a tool request. Codex gives the model an MCP
-  result's structured content in place of its content
-  ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)).
-  When no text content repeats the structured content as JSON, the result
-  is followed by it, serialized, within the same result bound, unless the
-  model's own function call with the item's id appears earlier in the
-  rollout: that call's output carries what the model saw. As for a web
-  search item, only the records before the item decide.
+  content when there is no content), `isError` and the terminal status. It is
+  the only record of an MCP call a code-mode script makes, and it is
+  evaluated as a result, not as a tool request. For a direct call, Codex
+  returns the structured content to the model in place of the content
+  ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
+  so the call's own output carries it. When no text content repeats the
+  structured content as JSON (text with `\u` or `\/` escapes is no repeat),
+  the item maps to a second Tool result: the structured content, serialized,
+  with the same name, call id and status and no arguments, under its own
+  result bound, so the first result keeps its content as before. There is no
+  second result when the model's own function call with the item's id
+  appears earlier in the rollout. As for a web search item, only the records
+  before the item decide.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
