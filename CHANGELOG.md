@@ -87,28 +87,25 @@
   after a blank. A part without a digit stays as the rule leaves it, such as a
   path's first segment (`使用src[encoded-blob].rs`) or a word after a run's
   padding (`[encoded-blob]abc令`); a word with a digit there is masked with the
-  run (`…==Int32Converter令` becomes `[encoded-blob]令`). Not covered, so such a
-  run stays readable: a run or part with a word that a pass reads a value
-  after, up to a `+`, `/`, such a letter or a marker (`Bearer`, `password`, a
-  key that ends in one such as `oauth2Token`, or a guard word such as `ec` or
-  `uv`), since a rationale reads that letter as a blank and the word then masks
-  its value; every run in a text where a token of the entry above stays
+  run (`…==Int32Converter令` becomes `[encoded-blob]令`). A risk rationale is
+  made and emitted exactly as before, without this masking: from a rule's
+  explanation or a process-chain reason as they are redacted for one, and from
+  a rationale read back on export. A rationale is normalized, which reads such
+  a letter and most punctuation as blanks, and then redacted again, which
+  could read the text beside such a marker as a secret's name, a scheme or an
+  armor line and no longer mask the value after it. Not covered, so such a run
+  stays readable: in a rationale's first redaction, as before (a risk
+  contribution keeps `密钥aB3…令` as `aB3…`, and export of an imported event
+  shows its raw rationale so), while writing an event redacts it again and
+  masks it; every run in a text where a token of the entry above stays
   readable; in text that redaction would still change or that the rest of the
   last step does not settle, where the readings of its own do not settle,
   directly before text that the rest of the step would then mask behind its
-  marker, in a URL, and where a field's size cut leaves it only in part. A risk
-  rationale with `Bearer` or `Basic` before such a run is now emitted as
-  `Bearer encoded-blob`, and emitted again, as on export, it becomes
-  `redacted-secret`. A rationale whose value the encoded-blob rule masked
-  before the Bearer rule could read it (`_Bearer …`) already behaved so. A
-  token joined to a word before it, which the token rule does not read
-  (`_glpat-…令`), now has its body masked as such a run, so a rationale keeps
-  its prefix (`glpat- encoded-blob`) where emitting it again made it
-  `redacted-secret`. Records already written are not rewritten and keep
-  validating as before: search stored output for such runs in text without
-  spaces. A session record whose bounded text this changes gets a new
-  `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. See the
+  marker, in a URL, and where a field's size cut leaves it only in part.
+  Records already written are not rewritten and keep validating as before:
+  search stored output for such runs in text without spaces. A session record
+  whose bounded text this changes gets a new `record_key`, so a read that
+  resumes from its old key fails as `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
