@@ -62,6 +62,9 @@ pub(crate) struct CodexToolFields {
     /// The record's own `call_id`, when its own `namespace` and `name` are
     /// exactly `web` and `run`.
     pub(crate) web_run_call_id: Option<String>,
+    /// A completed MCP call's serialized structured content that no text
+    /// content repeats, until [`resolve_completed_duplicates`] decides it.
+    pub(crate) structured_text: Option<String>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -426,7 +429,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
         source_id: source.source_id.clone(),
         detail,
     })?;
-    resolve_search_duplicates(&mut records);
+    resolve_completed_duplicates(&mut records);
     Ok((records, bytes))
 }
 
@@ -906,8 +909,11 @@ fn completed_record(
 /// it, and it is the only record of a call a code-mode script makes. It maps
 /// to the call's reported result under the server-qualified name Codex gives
 /// MCP tools in hooks (`mcp__<server>__<tool>`), which is never read as a
-/// built-in tool. MCP servers repeat structured content as text, so the
-/// result is the content; structured content stands in only for empty content.
+/// built-in tool. The result is the content; structured content stands in for
+/// empty content. Codex gives the model structured content in place of the
+/// content, so content that does not repeat it as JSON text is followed by it,
+/// serialized, unless the model's own call precedes the item (see
+/// [`resolve_completed_duplicates`]).
 fn completed_mcp_tool_call(
     item: &Value,
     item_id: &str,
@@ -937,10 +943,22 @@ fn completed_mcp_tool_call(
             }
             Some(_) => return Err(invalid),
         }
-        tool.result = Some(match result.get("structuredContent") {
-            Some(structured) if content.is_empty() && !structured.is_null() => structured.clone(),
+        let structured = result.get("structuredContent").filter(|v| !v.is_null());
+        tool.result = Some(match structured {
+            Some(structured) if content.is_empty() => structured.clone(),
             _ => Value::Array(content.clone()),
         });
+        let repeated = |structured: &Value| {
+            content.iter().any(|block| {
+                let text = block.get("text").and_then(Value::as_str);
+                text.and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .as_ref()
+                    == Some(structured)
+            })
+        };
+        tool.structured_text = structured
+            .filter(|structured| !content.is_empty() && !repeated(structured))
+            .map(Value::to_string);
         tool.result_present = true;
     }
     if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
@@ -965,7 +983,7 @@ fn completed_mcp_tool_call(
 /// Codex also completes it for a search that failed, so it maps to a returned
 /// result with no success claim. Only the action and the results are read;
 /// the display `query` repeats the action. An action of another kind
-/// quarantines the item by itself. See [`resolve_search_duplicates`] for an
+/// quarantines the item by itself. See [`resolve_completed_duplicates`] for an
 /// item whose call is also in the source.
 fn completed_web_search(
     item: &Value,
@@ -1172,8 +1190,13 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 /// search made from a code-mode script has no call record (its item id is the
 /// script's own nested call id), and its item stays the only record of the
 /// search.
-fn resolve_search_duplicates(records: &mut [CodexNativeRecord]) {
-    let mut calls = std::collections::BTreeSet::new();
+///
+/// The same rule decides a completed MCP call's structured content: the
+/// output of a preceding call of the model carries it, so the item does not;
+/// a script's call has no other record, so its item does.
+fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
+    // Each preceding call by (session, call id), and whether it is `web.run`.
+    let mut calls = std::collections::BTreeMap::new();
     for record in records {
         if record.quarantine.is_some() {
             continue;
@@ -1181,17 +1204,24 @@ fn resolve_search_duplicates(records: &mut [CodexNativeRecord]) {
         let Some(owner) = record.effective_session_id.clone() else {
             continue;
         };
+        let item = record
+            .completed
+            .as_ref()
+            .map(|c| (owner.clone(), c.item_id.clone()));
+        let preceding = item.as_ref().and_then(|item| calls.get(item));
         if record.envelope == CodexEnvelope::ResponseItem
             && record.discriminator.as_deref() == Some("function_call")
-            && let Some(call) = record.tool.web_run_call_id.clone()
+            && let Some(call) = record.tool.call_id.clone()
         {
-            calls.insert((owner, call));
-        } else if record.tool.completed_search
-            && let Some(item) = record.completed.as_ref().map(|c| c.item_id.clone())
-            && calls.contains(&(owner, item))
-        {
+            *calls.entry((owner, call)).or_default() |= record.tool.web_run_call_id.is_some();
+        } else if record.tool.completed_search && preceding == Some(&true) {
             record.auxiliary = true;
             record.tool = CodexToolFields::default();
+        } else if let Some(text) = record.tool.structured_text.take()
+            && preceding.is_none()
+            && let Some(Value::Array(content)) = &mut record.tool.result
+        {
+            content.push(serde_json::json!({"type": "text", "text": text}));
         }
     }
 }

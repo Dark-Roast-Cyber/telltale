@@ -6,10 +6,11 @@
     "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/items.rs#L447-L506",
     "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/mcp.rs#L349-L362",
     "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/mcp_tool_call.rs#L1002-L1007",
-    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/handlers/mcp.rs#L114-L123"
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/handlers/mcp.rs#L114-L123",
+    "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449"
   ],
   "status": "supported",
-  "note": "Read at the pinned rust-v0.163.0; these definitions are unchanged in rust-v0.167.0, the installed CLI. The item maps to one ToolResultReturned whose call id is the item id, named mcp__<server>__<tool> as Codex names MCP tools for hooks (Derived), with the reported arguments, the text content as the direct result, isError and the terminal status. It is never declared as a built-in tool. Synthetic acquisition/conformance coverage only.",
+  "note": "Read at the pinned rust-v0.163.0; these definitions are unchanged in rust-v0.167.0, the installed CLI. The item maps to one ToolResultReturned whose call id is the item id, named mcp__<server>__<tool> as Codex names MCP tools for hooks (Derived), with the reported arguments, the text content as the direct result, isError and the terminal status. Codex gives the model structuredContent in place of content, so content that does not repeat it as JSON text is followed by it, serialized, unless the model's own function call with the item id precedes the item; this case's content repeats it. It is never declared as a built-in tool. Synthetic acquisition/conformance coverage only.",
   "acquire": {
     "source_id": "codex.sessions",
     "jsonl": [

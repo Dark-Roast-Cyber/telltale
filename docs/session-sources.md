@@ -443,7 +443,14 @@ Codex adapter notes:
   reported arguments, the text content as the direct result (structured
   content only when there is no content), `isError` and the terminal status.
   It is the only record of an MCP call a code-mode script makes, and it is
-  evaluated as a result, not as a tool request.
+  evaluated as a result, not as a tool request. Codex gives the model an MCP
+  result's structured content in place of its content
+  ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)).
+  When no text content repeats the structured content as JSON, the result
+  is followed by it, serialized, within the same result bound, unless the
+  model's own function call with the item's id appears earlier in the
+  rollout: that call's output carries what the model saw. As for a web
+  search item, only the records before the item decide.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the

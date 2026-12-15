@@ -1293,3 +1293,22 @@ fn a_token_in_only_one_of_a_direct_calls_two_results_is_found() {
         assert_eq!(token_findings(&scans[0]), (0, vec![]), "{case}");
     }
 }
+
+/// A code-mode script's MCP call has no record but its item, under the nested
+/// call's own id. The item is read for its structured content too, which is
+/// what Codex gives in place of the content, so a token only there is found.
+#[test]
+fn a_script_mcp_calls_structured_content_is_read_from_its_item() {
+    let pipeline = Pipeline::builder().build().unwrap();
+    let script = json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.synthetic__list_items({});"}});
+    let item = mcp_item("1 item", json!({"items": [TOKEN]}));
+    for (case, values) in [
+        ("item alone", vec![item.clone()]),
+        ("item after its script", vec![script, item]),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        command_session(temp.path(), &values);
+        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        assert_eq!(token_findings(&scans[0]), (1, vec![30]), "{case}");
+    }
+}

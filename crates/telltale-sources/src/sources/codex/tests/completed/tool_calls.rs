@@ -492,13 +492,66 @@ fn completed_mcp_call_failures_errors_and_structured_only_results() {
     });
 }
 
+/// Codex gives the model an MCP result's structured content in place of its
+/// content. A script's call has no record but its item, so the item's content
+/// is followed by the structured content, serialized. The output of a
+/// preceding call of the model carries it, so that call's item does not.
+#[test]
+fn completed_mcp_call_structured_content_follows_content_without_a_preceding_call() {
+    let with = |text: &str, structured: Value| {
+        let mut v = mcp_call("srv", "tool");
+        v["payload"]["item"]["result"] =
+            json!({"content": [{"type": "text", "text": text}], "structuredContent": structured});
+        v
+    };
+    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{}"}});
+    let item = with("1 item", json!({"items": ["synthetic"]}));
+    let both = JsonValue::string("1 item\n{\"items\":[\"synthetic\"]}");
+    let content = JsonValue::string("1 item");
+    // Content that repeats it as JSON text, in any layout, is not followed by it.
+    let pretty = "{\n  \"items\": [\"synthetic\"]\n}";
+    each(|source| {
+        for (values, expected) in [
+            (vec![meta(), item.clone()], &both),
+            (vec![meta(), call("call-other"), item.clone()], &both),
+            (vec![meta(), item.clone(), call("call-mcp")], &both),
+            (vec![meta(), call("call-mcp"), item.clone()], &content),
+            (
+                vec![meta(), with(pretty, json!({"items": ["synthetic"]}))],
+                &JsonValue::string(pretty),
+            ),
+        ] {
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+            let result = batch.observations.iter().find_map(|o| match o.body() {
+                ObservationBody::Tool(t) if t.name() == Some("mcp__srv__tool") => t.result(),
+                _ => None,
+            });
+            assert_eq!(result, Some(expected));
+        }
+
+        // The two share the result's budget and are replaced past it.
+        let large = with("1 item", json!({"items": ["x".repeat(65_536)]}));
+        let batch = acquire(source, &[meta(), large]).unwrap();
+        assert_eq!(
+            bounded_units(&batch),
+            [(
+                "call-mcp",
+                1,
+                BoundedTarget::Result,
+                BoundDimension::StringBytes
+            )]
+        );
+    });
+}
+
 #[test]
 fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
     each(|source| {
         let with_text = |bytes: usize| {
             let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"]["result"]["content"] =
-                json!([{"type": "text", "text": "x".repeat(bytes)}]);
+            v["payload"]["item"]["result"] =
+                json!({"content": [{"type": "text", "text": "x".repeat(bytes)}]});
             v
         };
         let kept = acquire(source, &[meta(), with_text(57_939)]).unwrap();
