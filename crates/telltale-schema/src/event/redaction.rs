@@ -239,6 +239,38 @@ fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
 /// A run the encoded-blob rule reads.
 const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}\b";
 
+/// In the first group: a run [`ENCODED_BLOB_RE`] reads once each letter of another
+/// script reads as a blank, as it does in the ASCII sense (`密钥aB3…`, `…tU4==令`);
+/// a part of a run after such a letter and before the marker the rule puts over the
+/// rest of it from a `+` or `/` in it on, with the marker; and one after the marker
+/// the rule puts over the rest up to such a character and before such a letter.
+static BLOBS_BESIDE_SCRIPT_RES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    let (letter, ascii) = (r"[\w&&[^\x00-\x7F]]", r"(?-u:\b)");
+    let run = BLOB_RUN.trim_end_matches(r"\b");
+    let (part, marker) = (r"[A-Za-z0-9+/]+", regex::escape(ENCODED_BLOB));
+    [
+        format!("{ascii}({run})(?:{letter}|{ascii})"),
+        format!("{letter}({part}{marker})"),
+        format!("({marker}{part}){letter}"),
+    ]
+    .map(|part| Regex::new(&part).expect("encoded blob regex"))
+});
+
+/// The runs [`mask_encoded_blobs`] masks outside URLs once each letter of another
+/// script reads as a blank: beside one (`密钥aB3…`), and wherever it masks one
+/// already. Also a part of one that it leaves there beside its marker, with the
+/// marker (`密钥aB3dE6[encoded-blob]`, `[encoded-blob]v令`). A URL reads as blanks,
+/// as the end of the text it masks in.
+fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
+    let text = URL_RE.replace_all(text, |url: &regex::Captures<'_>| " ".repeat(url[0].len()));
+    let [runs, parts @ ..] = &*BLOBS_BESIDE_SCRIPT_RES;
+    let runs = runs.captures_iter(&text).filter_map(|run| run.get(1));
+    let runs = runs.filter(|run| looks_encoded(run.as_str()));
+    let parts = parts.iter().flat_map(|part| part.captures_iter(&text));
+    let parts = parts.filter_map(|part| part.get(1));
+    runs.chain(parts).map(|run| run.range()).collect()
+}
+
 /// A JSON escape that ends in a letter or digit. JSON text holds a line break
 /// as `\n` and may hold any character as `\uXXXX`. (`\"`, `\\` and `\/` end in
 /// a word boundary.)

@@ -46,25 +46,27 @@
 //! only into a text that the rest settled, or had nothing to cover in, and that
 //! its reading leaves as it is. Where they do not settle, or the rest would cover
 //! more in what they leave (a `//` behind a marker reads as a value), the text stays
-//! as the rest left it. So a text the rest leaves as the passes did, or that a
-//! reader refuses, stays exactly so, and redaction leaves what this step leaves as
-//! it is. A correction of record text that holds such a token is one redaction does
-//! not leave as it is, so the record withholds it. The words a command shows come
-//! from the rest alone ([`cover_values`]): a marker over a token would split a word
-//! into parts that evidence could then show on their own. In the evidence of a
-//! command's words, the marker over such a token there can still leave a part of a
-//! word that the command shows standing beside it, which a second reading with
-//! those words would mask: nothing reads that evidence so, only the readers of
-//! records, without them. These markers place a highlight by their own ranges, not
-//! by the words that are left, which can stand elsewhere in the text too: a
-//! highlight whose first or last character goes behind one, or in a text that a
-//! reading then changes, is gone, and none moves.
+//! as the rest left it. A run the encoded-blob rule would mask there (`密钥aB3…`)
+//! comes after the tokens settled, in readings of its own, in the same way, and
+//! only where no such token is then left. So a text the rest leaves as the passes
+//! did, or that a reader refuses, stays exactly so, and redaction leaves what this
+//! step leaves as it is. A correction of record text that holds such a token is
+//! one redaction does not leave as it is, so the record withholds it. The words a
+//! command shows come from the rest alone ([`cover_values`]): a marker over a token
+//! would split a word into parts that evidence could then show on their own. In the
+//! evidence of a command's words, the marker over such a token there can still
+//! leave a part of a word that the command shows standing beside it, which a second
+//! reading with those words would mask: nothing reads that evidence so, only the
+//! readers of records, without them. These markers place a highlight by their own
+//! ranges, not by the words that are left, which can stand elsewhere in the text
+//! too: a highlight whose first or last character goes behind one, or in a text
+//! that a reading then changes, is gone, and none moves.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times (at most 48 readings), and only where
+//! charged for, each a fixed number of times (at most 56 readings), and only where
 //! there is something to cover. Sharing the budget, it could fail an evaluation
 //! that passes without it.
 
@@ -75,16 +77,16 @@ use super::declared_values::{
 };
 use super::shown_words::ShownWords;
 use super::{
-    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
-    credentials_beside_script, ends_with_guard_word,
+    ENCODED_BLOB, EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
+    blobs_beside_script, credentials_beside_script, ends_with_guard_word,
 };
 
 /// The readings of a text before it is left as it was. [`cover`] reads a text for
 /// the values, then for the credentials after a scheme, and for those again from
 /// where the words settled where they do not. Where nothing settles with the ranges
 /// told, it starts again without them. The tokens beside a letter of another script
-/// get as many, with the reading that checks a text first. So it reads a text at
-/// most six times this often.
+/// get as many, with the reading that checks a text first, and then the encoded
+/// runs there as many again. So it reads a text at most seven times this often.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -108,7 +110,15 @@ pub(super) fn cover(
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
     match cover_values(end, spans, shown, source, &read, &fit) {
-        Ok(found) => beside_script(found, source, &read, &fit),
+        Ok(found) => {
+            let finds: [BesideScript; 2] = [
+                (credentials_beside_script, REDACTED_SECRET),
+                (blobs_beside_script, ENCODED_BLOB),
+            ];
+            finds.into_iter().fold(found, |found, find| {
+                beside_script(found, find, source, &read, &fit)
+            })
+        }
         Err(end) => end,
     }
 }
@@ -189,18 +199,21 @@ pub(super) fn cover_values(
     attempt(spans).or_else(alone).ok_or(end)
 }
 
-/// `found` with a marker over each token beside a letter of another script, read
-/// until it settles, where no value of `source` is then left to cover, or else as
-/// it is. Only a text that its reading leaves as it is gets these readings.
+/// What to find beside a letter of another script, and the marker to put over it.
+type BesideScript = (fn(&str) -> Vec<Range<usize>>, &'static str);
+
+/// `found` with `marker` over each token, or run, that `find` finds beside a
+/// letter of another script, read until it settles, where no value of `source`
+/// and no token is then left to cover, or else as it is. Only a text that its
+/// reading leaves as it is gets these readings.
 fn beside_script(
     found: EvidenceExcerpt,
+    (find, marker): BesideScript,
     source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
-    if credentials_beside_script(&found.text).is_empty()
-        || read(&found.text, found.elided_after).0 != found.text
-    {
+    if find(&found.text).is_empty() || read(&found.text, found.elided_after).0 != found.text {
         return found;
     }
     let mut next = found.clone();
@@ -217,13 +230,14 @@ fn beside_script(
             }
         }
         again = true;
-        let spans = merged(credentials_beside_script(&next.text));
+        let spans = merged(find(&next.text));
         if spans.is_empty() {
             // The rest reads on from a marker, as at a `//` behind it.
-            let left = uncovered_values(&next.text, source, true).is_empty();
+            let left = uncovered_values(&next.text, source, true).is_empty()
+                && credentials_beside_script(&next.text).is_empty();
             return if left { next } else { found };
         }
-        next.mask_in_place(spans, REDACTED_SECRET);
+        next.mask_in_place(spans, marker);
         fit(&mut next);
     }
     found

@@ -333,6 +333,132 @@ fn a_masked_token_in_a_quoted_key_settles() {
     }
 }
 
+/// A run the encoded-blob rule masks. Split so that secret scanners do not read
+/// it as one.
+const BLOB: &str = concat!("aB3dE6gH9jK2", "mN5pQ8rS1tU4");
+
+/// Text in a script without spaces can run straight into an encoded run, as it
+/// can into a token. A letter or combining mark beside it is no boundary in
+/// Unicode's sense, yet it ends the run all the same.
+#[test]
+fn a_letter_of_another_script_beside_an_encoded_run_does_not_keep_it_readable() {
+    let assert_masked = |input: &str, expected: &str| {
+        for context in EVERY_CONTEXT {
+            let once = PrivacySanitizer::sanitize(context, input);
+            assert_eq!(once, expected, "{context:?}: {input:?}");
+            assert_eq!(PrivacySanitizer::sanitize(context, &once), once);
+            assert!(PrivacySanitizer::passes_leave_unchanged(context, &once));
+        }
+    };
+    // The rule masks these from a `+` or `/` in them on, or up to one, beside a
+    // letter.
+    let head = concat!("aB3dE6+gH9jK2", "/mN5pQ8rS1tU4");
+    let tail = concat!("aB3dE6gH9jK2", "/mN5pQ8rS1tU4+v");
+    for run in [BLOB, head, tail] {
+        for (before, after) in [
+            ("密钥", ""),
+            ("é", ""),
+            ("e\u{301}", ""),
+            ("", "令"),
+            ("", "é"),
+            ("", "\u{301}"),
+            ("密钥", "令"),
+            ("说明：密钥", "。"),
+        ] {
+            let input = format!("{before}{run}{after}");
+            assert_masked(&input, &format!("{before}[encoded-blob]{after}"));
+        }
+    }
+    // Readers do without the last step: a record written before, which shows such
+    // a run, is judged as then.
+    assert!(PrivacySanitizer::passes_leave_unchanged(
+        SanitizationContext::Evidence,
+        &format!("密钥{BLOB}令")
+    ));
+    // Padding goes with the run where a boundary follows it, as after a space.
+    for (after, expected) in [
+        ("", "密钥[encoded-blob]=="),
+        ("令", "密钥[encoded-blob]令"),
+        ("。", "密钥[encoded-blob]==。"),
+    ] {
+        assert_masked(&format!("密钥{BLOB}=={after}"), expected);
+    }
+    // A token beside it is masked first, and the run after it.
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    assert_masked(
+        &format!("令牌{token}密钥{BLOB}令"),
+        "令牌[redacted-secret]密钥[encoded-blob]令",
+    );
+}
+
+/// Session text, excerpts, record text, error text and an emitted rationale mask
+/// such a run as evidence does.
+#[test]
+fn every_path_masks_an_encoded_run_beside_a_letter_of_another_script() {
+    use super::super::{redact_multiline_bounded, redact_multiline_full};
+    let input = format!("说明：密钥{BLOB}。\n第二行 export TOKEN=x\n{BLOB}令 结束");
+    let joined =
+        "说明：密钥[encoded-blob]。 第二行 export TOKEN=[redacted-secret] [encoded-blob]令 结束";
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    assert_eq!(
+        PrivacySanitizer::try_sanitize_record_text(&input, charge).unwrap(),
+        joined
+    );
+    let excerpt = PrivacySanitizer::try_sanitize_excerpt(&input, None, charge).unwrap();
+    assert_eq!(excerpt.text, joined);
+    assert_eq!(
+        redact_multiline_full(&input),
+        (
+            "说明：密钥[encoded-blob]。\n第二行 export TOKEN=[redacted-secret]\n[encoded-blob]令 结束"
+                .to_owned(),
+            false
+        )
+    );
+    assert_eq!(
+        redact_multiline_bounded(&input, 64),
+        (
+            "说明：密钥[encoded-blob]。\n第二行 [truncated]".to_owned(),
+            true
+        )
+    );
+    assert_eq!(
+        redact_error_message(&format!("连接失败密钥{BLOB}")),
+        "连接失败密钥[encoded-blob]"
+    );
+    // The rationale drops the other script, which would leave the run a word of
+    // its own.
+    let emitted = crate::scoring::RiskContribution::emitted_rationale(&format!("密钥{BLOB}令"));
+    assert_eq!(emitted, "encoded-blob");
+}
+
+/// The rule's own judgement still applies beside another script: a mixed-case
+/// identifier with fewer than two digits is kept, and so is a run in a URL.
+#[test]
+fn an_identifier_or_a_url_beside_a_letter_of_another_script_is_kept() {
+    for kept in [
+        "使用ConfigurationManagerFactory类".to_owned(),
+        "调用getUserAccountSettings2FA方法".to_owned(),
+        "caféScheduledTaskTriggerSettings".to_owned(),
+        "überRegisterScheduledTaskCommand".to_owned(),
+        format!("见https://h.example.invalid/x密钥{BLOB}"),
+    ] {
+        for context in EVERY_CONTEXT {
+            assert_eq!(
+                PrivacySanitizer::sanitize(context, &kept),
+                kept,
+                "{context:?}"
+            );
+        }
+    }
+    // A part the rule leaves beside its marker is masked only beside a letter.
+    let part = concat!("my_ab+cdEfgHijKlmn", "OpqRstUvwxyz01");
+    assert_every_context(part, "my_ab[encoded-blob]", "my_ab[encoded-blob]");
+    // Where a token beside another script stays readable, so does such a run.
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let input = format!("令牌{token}//example.com/x 密钥{BLOB}");
+    assert_every_context(&input, &input, &input);
+}
+
 #[test]
 fn names_that_only_start_like_a_vendor_token_are_kept() {
     for kept in [
