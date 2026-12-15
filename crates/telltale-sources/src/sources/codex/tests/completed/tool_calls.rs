@@ -550,8 +550,12 @@ fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
     each(|source| {
         let with_text = |bytes: usize| {
             let mut v = mcp_call("srv", "tool");
-            v["payload"]["item"]["result"] =
-                json!({"content": [{"type": "text", "text": "x".repeat(bytes)}]});
+            v["payload"]["item"]["result"]["content"] =
+                json!([{"type": "text", "text": "x".repeat(bytes)}]);
+            v["payload"]["item"]["result"]
+                .as_object_mut()
+                .unwrap()
+                .remove("structuredContent");
             v
         };
         let kept = acquire(source, &[meta(), with_text(57_939)]).unwrap();
