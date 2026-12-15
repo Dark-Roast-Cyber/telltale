@@ -186,7 +186,14 @@
   have them see fewer detections at full severity. An exact marker matches only
   the session reported under it: a session whose raw id is that marker text is
   no longer suppressed by it. `telltale export --session-id` now also accepts
-  the raw id, where it used to match only the reported one.
+  the raw id, where it used to match only the reported one. Export now reads
+  every logged session id in its reported form, so a session's rows stored raw
+  by older versions and its reported rows are one session: `--timeline` no
+  longer fails with "resolved 2 sessions" for it, and `--correlate` no longer
+  correlates it with itself, so such journals give fewer correlation events.
+  JSONL, Elastic bulk and summary output are unchanged. A logged session id
+  that is exact marker text is read as a reported id, since a log row cannot
+  show whether it was a raw id.
 
 ## 0.8.5 — published stable (2026-12-13)
 

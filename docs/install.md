@@ -622,7 +622,11 @@ report some ids, such as any that is not all lowercase, as a
 `[session:<sha256>]` marker.
 An exact marker matches only the session reported under it, never a session
 whose raw id is that text. `telltale export --session-id` accepts the same two
-forms.
+forms and reads a log in the reported form: an older row that stored a session's
+raw id belongs to the same session as its reported rows, in filters, timelines
+and correlation. A log row cannot show whether its stored `session_id` was a
+reported marker or a raw id that is literally marker text, so export reads an
+exact marker as a reported id.
 
 **Trust boundary:** Treat `organization-rules.d`, `rules.d`, and `ui-rules.d` as
 trusted operator configuration. Protect them from untrusted or unsigned writes:

@@ -134,6 +134,7 @@ enum Command {
 
         /// Include only events for this session id. Repeat for multiple sessions.
         /// Accepts the session's raw id or the id events report (an exact `[session:<sha256>]` marker).
+        /// A logged session id that is an exact marker is read as a reported id.
         #[arg(long = "session-id")]
         session_ids: Vec<String>,
 
