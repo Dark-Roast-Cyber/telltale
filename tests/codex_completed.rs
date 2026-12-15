@@ -1315,9 +1315,21 @@ fn a_script_mcp_calls_structured_content_is_read_from_its_item() {
         {"type": "text", "text": "row".repeat(5_000)},
         {"type": "text", "text": "row".repeat(5_000)}
     ]);
+    // Content that repeats the structured content but is no searchable
+    // string, beside an image or replaced past its bound, stands in for nothing.
+    let value = json!({"items": [TOKEN]});
+    let mut beside_image = mcp_item(&value.to_string(), value);
+    beside_image["payload"]["item"]["result"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "image", "data": "AAAA", "mimeType": "image/png"}));
+    let large = json!({"items": [TOKEN, "row".repeat(13_000)]});
+    let over_budget = mcp_item(&format!("{}{large}", " ".repeat(30_000)), large);
     for (case, values) in [
         ("item alone", vec![item.clone()]),
         ("item after its script", vec![script, item]),
+        ("repeat beside an image", vec![beside_image]),
+        ("repeat past the content's bound", vec![over_budget]),
         ("escaped content", vec![escaped]),
         ("content and structured content past one budget", vec![rows]),
     ] {

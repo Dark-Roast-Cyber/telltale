@@ -62,10 +62,12 @@ pub(crate) struct CodexToolFields {
     /// The record's own `call_id`, when its own `namespace` and `name` are
     /// exactly `web` and `run`.
     pub(crate) web_run_call_id: Option<String>,
-    /// A completed MCP call's serialized structured content that no text
-    /// content repeats: its second result, unless
-    /// [`resolve_completed_duplicates`] finds the call's own record.
+    /// A completed MCP call's serialized structured content beside content:
+    /// its second result, unless [`resolve_completed_duplicates`] finds the
+    /// call's own record or the content stays a string that repeats it.
     pub(crate) structured_text: Option<String>,
+    /// Whether a text content block repeats the structured content as JSON.
+    pub(crate) structured_repeated: bool,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -959,8 +961,9 @@ fn completed_mcp_tool_call(
                     == Some(structured)
             })
         };
+        tool.structured_repeated = structured.is_some_and(repeated);
         tool.structured_text = structured
-            .filter(|structured| !content.is_empty() && !repeated(structured))
+            .filter(|_| !content.is_empty())
             .map(Value::to_string);
         tool.result_present = true;
     }
