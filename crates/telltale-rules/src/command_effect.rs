@@ -688,7 +688,7 @@ pub struct FetchedCode<'a> {
 /// The fetch a Python one-liner's `-c` code runs as code (experimental): a
 /// `python`, `python3`, `python3.x` or `py` invocation, read through wrappers
 /// as other clients are, whose code passes a fetched response to `exec` or
-/// `eval`, as [`fetch_then_exec`] reads it from the code's names, calls and
+/// `eval`, as `fetch_then_exec` reads it from the code's names, calls and
 /// string literals.
 pub fn fetched_code(tokens: &[String]) -> Option<FetchedCode<'_>> {
     tokens
