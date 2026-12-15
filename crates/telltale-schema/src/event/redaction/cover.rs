@@ -119,14 +119,11 @@ pub(super) fn cover(
 ) -> EvidenceExcerpt {
     match cover_values(end, spans, shown, source, &read, &fit) {
         Ok(found) => {
-            let finds: [BesideScript; 2] = [
-                (credentials_beside_script, REDACTED_SECRET),
-                (blobs_beside_script, ENCODED_BLOB),
-            ];
-            let finds = finds.into_iter().take(1 + usize::from(runs));
-            finds.fold(found, |found, find| {
-                beside_script(found, find, source, &read, &fit)
-            })
+            let found = beside_script(found, TOKENS, source, &read, &fit);
+            match runs {
+                true => beside_script(found, RUNS, source, &read, &fit),
+                false => found,
+            }
         }
         Err(end) => end,
     }
@@ -210,6 +207,8 @@ pub(super) fn cover_values(
 
 /// What to find beside a letter of another script, and the marker to put over it.
 type BesideScript = (fn(&str) -> Vec<Range<usize>>, &'static str);
+const TOKENS: BesideScript = (credentials_beside_script, REDACTED_SECRET);
+const RUNS: BesideScript = (blobs_beside_script, ENCODED_BLOB);
 
 /// `found` with `marker` over each token, or run, that `find` finds beside a
 /// letter of another script, read until it settles, where no value of `source`

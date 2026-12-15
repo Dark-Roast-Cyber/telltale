@@ -34,9 +34,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use telltale_schema::event::{
-    Evidence, SanitizationContext, VALID_ANALYTIC_INTENTS, VALID_DETECTION_CLASSES,
-    VALID_DETECTION_SEVERITIES, VALID_SIGNAL_TYPES, evidence_hash, redact_rationale_text,
-    redact_sensitive_text,
+    Evidence, VALID_ANALYTIC_INTENTS, VALID_DETECTION_CLASSES, VALID_DETECTION_SEVERITIES,
+    VALID_SIGNAL_TYPES, evidence_hash, redact_rationale_text, redact_sensitive_text,
 };
 use telltale_schema::scoring::{
     RiskAccountingError, RiskContribution, RiskContributionType, canonicalize_contributions,
@@ -979,7 +978,7 @@ impl RuleV1CompatibilityExport {
                     &rule.id,
                     RiskContributionType::DeterministicRule,
                     rule.score,
-                    redact_rationale_text(SanitizationContext::Evidence, &rule.explanation),
+                    redact_rationale_text(&rule.explanation),
                 )?);
             }
         }
@@ -994,7 +993,7 @@ impl RuleV1CompatibilityExport {
                     &modifier.id,
                     RiskContributionType::ChainModifier,
                     modifier.score,
-                    redact_rationale_text(SanitizationContext::Evidence, &modifier.explanation),
+                    redact_rationale_text(&modifier.explanation),
                 )?);
             }
         }

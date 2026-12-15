@@ -15,10 +15,12 @@
 //! reader's own reading of it masks. The readers' check and the word check run on
 //! every corrected text: the readers accept it, and each word it shows outside
 //! markers shows as often in that reading. A corrected text is also one that
-//! redaction leaves as it is. Where no correction passes, the text is withheld:
-//! an excerpt is empty with both sides elided, any other record text is empty (a
-//! rule's withheld explanation then gives way to the default rationale). The
-//! record keeps its rules, score and hashes. The corrections, in order:
+//! redaction leaves as it is, but for a run beside a letter of another script,
+//! which a correction can show (see [`passes`]). Where no correction passes, the
+//! text is withheld: an excerpt is empty with both sides elided, any other record
+//! text is empty (a rule's withheld explanation then gives way to the default
+//! rationale). The record keeps its rules, score and hashes. The corrections, in
+//! order:
 //!
 //! - the reading itself, where it masks only the rest of a quoted value up to its
 //!   closing quote, with no `;`, `|`, `&` or line break in between, or no word;
@@ -42,7 +44,7 @@ use std::collections::HashMap;
 use super::declared_values::is_quote;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, readers_reading,
-    redact_sensitive_text, truncate_utf8_bytes,
+    redact_rationale_text, truncate_utf8_bytes,
 };
 
 /// The most a cut moves back.
@@ -139,11 +141,14 @@ fn settled(text: &str) -> Settled {
 }
 
 /// Whether the readers accept `corrected`, each word it shows outside markers
-/// shows as often in `reading`, and redaction leaves it as it is.
+/// shows as often in `reading`, and redaction leaves it as it is, without the runs
+/// beside a letter of another script (see [`redact_rationale_text`]): so a rationale
+/// is corrected exactly as before them. A correction still shows no byte that the
+/// text before it hid behind any marker.
 fn passes(corrected: &str, reading: &str) -> bool {
     readers_reading(corrected) == corrected
         && shows_only(corrected, reading)
-        && redact_sensitive_text(corrected) == corrected
+        && redact_rationale_text(corrected) == corrected
 }
 
 /// The quote before the marker before `before`, if it is still open there.

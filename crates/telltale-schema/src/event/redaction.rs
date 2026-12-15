@@ -240,37 +240,30 @@ fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
 const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}";
 
 /// In the first group: a run [`ENCODED_BLOB_RE`] reads once each letter of another
-/// script reads as a blank, as it does in the ASCII sense (`密钥aB3…`, `…tU4==令`);
-/// a part of a run with a digit, after such a letter and before the marker the rule
-/// puts over the rest of it from a `+` or `/` in it on, with the marker; and one after
-/// the marker the rule puts over the rest up to such a character and before such a
-/// letter. Without a digit such a part can be a word: a path's first segment
-/// (`查看src[encoded-blob]`), or one after the padding of the run (`[encoded-blob]abc令`).
-static BLOBS_BESIDE_SCRIPT_RES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+/// script reads as a blank, as it does in the ASCII sense (`密钥aB3…`, `…tU4==令`).
+static BLOBS_BESIDE_SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| {
     let (letter, ascii) = (r"[\w&&[^\x00-\x7F]]", r"(?-u:\b)");
-    let part = r"[A-Za-z0-9+/]*[0-9][A-Za-z0-9+/]*";
-    let marker = regex::escape(ENCODED_BLOB);
-    [
-        format!("{ascii}({BLOB_RUN})(?:{letter}|{ascii})"),
-        format!("{letter}({part}{marker})"),
-        format!("({marker}{part}){letter}"),
-    ]
-    .map(|part| Regex::new(&part).expect("encoded blob regex"))
+    Regex::new(&format!("{ascii}({BLOB_RUN})(?:{letter}|{ascii})")).expect("encoded blob regex")
 });
 
 /// The runs [`mask_encoded_blobs`] masks outside URLs once each letter of another
 /// script reads as a blank: beside one (`密钥aB3…`), and wherever it masks one
-/// already. Also a part of one that it leaves there beside its marker, with the
-/// marker (`密钥aB3dE6[encoded-blob]`, `[encoded-blob]v7令`). A URL reads as blanks,
-/// as the end of the text it masks in.
+/// already. A URL reads as blanks, as the end of the text it masks in. Not one with
+/// a word that a pass reads what follows after at the end of a part up to a `+`, `/`
+/// or `=` (`…xToken`, `…+Basic==`), or at the end of the name that the run starts,
+/// which those passes read on across a `-`, `.` or letter (`…pass-word`, `…Baſic`)
+/// and end where it ends: another reading can find that word where the first did
+/// not, as when lines are joined, and the run's marker would hide it there.
 fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
     let text = URL_RE.replace_all(text, |url: &regex::Captures<'_>| " ".repeat(url[0].len()));
-    let [runs, parts @ ..] = &*BLOBS_BESIDE_SCRIPT_RES;
-    let runs = runs.captures_iter(&text).filter_map(|run| run.get(1));
-    let runs = runs.filter(|run| looks_encoded(run.as_str()));
-    let parts = parts.iter().flat_map(|part| part.captures_iter(&text));
-    let parts = parts.filter_map(|part| part.get(1));
-    runs.chain(parts).map(|found| found.range()).collect()
+    let runs = BLOBS_BESIDE_SCRIPT_RE.captures_iter(&text);
+    let runs = runs.filter_map(|run| run.get(1)).filter(|run| {
+        let after = text[run.end()..].trim_start_matches(is_name_character);
+        let name = &text[run.start()..text.len() - after.len()];
+        let mut parts = run.as_str().split(['+', '/', '=']).chain([name]);
+        looks_encoded(run.as_str()) && !parts.any(may_end_secret_key)
+    });
+    runs.map(|run| run.range()).collect()
 }
 
 /// A JSON escape that ends in a letter or digit. JSON text holds a line break
@@ -447,27 +440,26 @@ impl PrivacySanitizer {
             .map(record_text::record_text)
     }
 
-    /// [`Self::try_sanitize`] for text that a risk rationale is made of, or with
+    /// [`Self::try_sanitize`] for evidence that a risk rationale is made of, or with
     /// `record` [`Self::try_sanitize_record_text`]: without the encoded-blob rule's
-    /// runs beside a letter of another script (see `cover`). A rationale is
-    /// normalized, which reads such a letter and most punctuation as blanks, and then
-    /// read again: what stood beside such a marker can then be read as a secret's name,
-    /// a scheme or an armor line, and no longer hide the value after it.
+    /// runs beside a letter of another script (see `cover`), also where record text
+    /// is corrected. A rationale is normalized, which reads such a letter and most
+    /// punctuation as blanks, and then read again: what stood beside such a marker
+    /// can then be read as a secret's name, a scheme or an armor line, and no longer
+    /// hide the value after it.
     #[doc(hidden)]
     pub fn try_sanitize_rationale<E>(
-        context: SanitizationContext,
         text: &str,
         record: bool,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
         let cut =
-            |text: &str| truncate_utf8_bytes(text, max_output_bytes(context), TRUNCATED_SUFFIX);
-        let text = Self::try_sanitize_cut(context, text, charge, false, cut)?;
-        Ok(if record {
-            record_text::record_text(text)
-        } else {
-            text
-        })
+            |text: &str| truncate_utf8_bytes(text, MAX_REDACTED_EVIDENCE_BYTES, TRUNCATED_SUFFIX);
+        let text = Self::try_sanitize_cut(SanitizationContext::Evidence, text, charge, false, cut)?;
+        if !record {
+            return Ok(text);
+        }
+        Ok(record_text::record_text(text))
     }
 
     /// [`Self::try_sanitize_record_text`] for a risk rationale, in at most
@@ -479,7 +471,7 @@ impl PrivacySanitizer {
         text: &str,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<String, E> {
-        Self::try_sanitize(SanitizationContext::Evidence, text, charge).map(|text| {
+        Self::try_sanitize_rationale(text, false, charge).map(|text| {
             let text =
                 record_text::record_text_within(text, crate::scoring::MAX_RISK_RATIONALE_LENGTH);
             if text.is_empty() {
@@ -897,12 +889,12 @@ pub fn redact_sensitive_text(text: &str) -> String {
     PrivacySanitizer::sanitize(SanitizationContext::Evidence, text)
 }
 
-/// [`PrivacySanitizer::sanitize`] for text that a risk rationale is made of
-/// ([`PrivacySanitizer::try_sanitize_rationale`]).
+/// [`redact_sensitive_text`] for text that a risk rationale is made of
+/// ([`PrivacySanitizer::try_sanitize_rationale`]). Summary text is redacted alike.
 #[doc(hidden)]
-pub fn redact_rationale_text(context: SanitizationContext, text: &str) -> String {
-    let text = PrivacySanitizer::try_sanitize_rationale(context, text, false, &mut uncharged);
-    text.unwrap_or_else(|never| match never {})
+pub fn redact_rationale_text(text: &str) -> String {
+    let Ok(text) = PrivacySanitizer::try_sanitize_rationale(text, false, &mut uncharged);
+    text
 }
 
 /// Input processed by [`redact_multiline_bounded`]; longer text is cut with
@@ -1980,11 +1972,16 @@ fn ends_with_guard_word(text: &str, words: &Regex) -> bool {
     let mut run = text
         .chars()
         .rev()
-        .take_while(|character| character.is_alphanumeric() || matches!(character, '_' | '.' | '-'))
+        .take_while(|character| is_name_character(*character))
         .filter(|character| character.is_alphanumeric())
         .collect::<Vec<_>>();
     run.reverse();
     words.is_match(&run.into_iter().collect::<String>())
+}
+
+/// A character of the run that [`ends_with_guard_word`] reads a name from.
+fn is_name_character(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '.' | '-')
 }
 
 /// Evidence bytes shown before and after a hit when a field does not fit.

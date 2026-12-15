@@ -16,8 +16,7 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    PrivacySanitizer, SanitizationContext, ShownWords, terminal_identifier, terminal_session_id,
-    terminal_tool_label,
+    PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id, terminal_tool_label,
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
@@ -2611,7 +2610,7 @@ pub(crate) fn evaluate(
                         &rule.id,
                         RiskContributionType::DeterministicRule,
                         rule.score,
-                        redact(&rule.explanation, budget)?,
+                        redact_explanation(&rule.explanation, budget)?,
                     )
                     .map_err(|_| ProcessingError::Evaluation)?,
                 );
@@ -2673,7 +2672,7 @@ pub(crate) fn evaluate(
                                 &modifier.id,
                                 RiskContributionType::ChainModifier,
                                 modifier.score,
-                                redact(&modifier.explanation, budget)?,
+                                redact_explanation(&modifier.explanation, budget)?,
                             )
                             .map_err(|_| ProcessingError::Evaluation)?,
                         );
@@ -2720,7 +2719,7 @@ pub(crate) fn evaluate(
                             &modifier.id,
                             RiskContributionType::ChainModifier,
                             modifier.score,
-                            redact(&modifier.explanation, budget)?,
+                            redact_explanation(&modifier.explanation, budget)?,
                         )
                         .map_err(|_| ProcessingError::Evaluation)?,
                     );
@@ -2802,7 +2801,7 @@ pub(crate) fn evaluate(
                                 &modifier.id,
                                 RiskContributionType::ChainModifier,
                                 score,
-                                redact(&modifier.explanation, budget)?,
+                                redact_explanation(&modifier.explanation, budget)?,
                             )
                             .map_err(|_| ProcessingError::Evaluation)?,
                         );
@@ -2834,7 +2833,7 @@ pub(crate) fn evaluate(
                         &modifier.id,
                         RiskContributionType::ChainModifier,
                         modifier.score,
-                        redact(&modifier.explanation, budget)?,
+                        redact_explanation(&modifier.explanation, budget)?,
                     )
                     .map_err(|_| ProcessingError::Evaluation)?,
                 );
@@ -3210,8 +3209,12 @@ fn credential_token(
 }
 
 pub(super) fn redact(text: &str, budget: &mut RetentionBudget) -> Result<String, ProcessingError> {
-    let charge = &mut |bytes| budget.charge(bytes);
-    PrivacySanitizer::try_sanitize_rationale(SanitizationContext::Evidence, text, true, charge)
+    PrivacySanitizer::try_sanitize_record_text(text, &mut |bytes| budget.charge(bytes))
+}
+
+/// [`redact`] for a rule's explanation, which a risk rationale is made of.
+fn redact_explanation(text: &str, budget: &mut RetentionBudget) -> Result<String, ProcessingError> {
+    PrivacySanitizer::try_sanitize_rationale(text, true, &mut |bytes| budget.charge(bytes))
 }
 
 fn safe_identifier(

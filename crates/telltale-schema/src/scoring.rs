@@ -7,8 +7,6 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{SanitizationContext, redact_rationale_text};
-
 pub const MAX_RISK_RATIONALE_LENGTH: usize = 256;
 pub const DEFAULT_RISK_RATIONALE: &str = "risk contribution";
 
@@ -230,7 +228,7 @@ impl RiskContribution {
     }
 
     pub(crate) fn emitted_rationale(rationale: &str) -> String {
-        let sanitized = redact_rationale_text(SanitizationContext::Summary, rationale);
+        let sanitized = crate::event::redact_rationale_text(rationale);
         // Rationale has a schema-constrained safe-text grammar. Preserve that
         // established representation after terminal sanitization.
         normalize_risk_rationale(&sanitized)
@@ -247,7 +245,7 @@ impl RiskContribution {
         if crate::event::contains_high_confidence_credential_marker(&raw_rationale) {
             return Err(RiskAccountingError::UnsafeRationale(id));
         }
-        let rationale = redact_rationale_text(SanitizationContext::Evidence, &raw_rationale);
+        let rationale = crate::event::redact_rationale_text(&raw_rationale);
         let rationale = normalize_risk_rationale(&rationale);
         let contribution = Self {
             id,
