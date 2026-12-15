@@ -147,8 +147,8 @@ fn slow_http_backlog_does_not_delay_fresh_first_write_by_backlog_length() {
     admitted.unwrap();
     // Draining the backlog makes admission wait SLOW_BACKLOG_EVENTS *
     // SLOW_RESPONSE_DELAY on the remote; half of that separates the outcomes.
-    // Storage work is excluded: a hosted runner has stalled every test
-    // thread, storage-only tests included, for longer than the whole drain.
+    // Exclude storage work: a hosted Windows run showed a suite-wide
+    // slowdown longer than the entire synthetic HTTP drain.
     let transport = attempts.iter().map(|(_, took)| *took).sum::<Duration>();
     let drain_allowance = SLOW_RESPONSE_DELAY * SLOW_BACKLOG_EVENTS / 2;
     let timings = format!(
