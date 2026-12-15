@@ -64,6 +64,42 @@
   new `record_key`, so a read that resumes from its old key fails as
   `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
+- Security: a run that the encoded-blob rule masks stayed readable with a
+  letter of another script directly before or after it, as in text without
+  spaces (`密钥aB3…`, `…的`, or a combining mark after it), in Event 3.0
+  evidence, action records, hooks records, session-record text and error text.
+  Where such a run held a `+` or `/`, the rule masked only from there on, and
+  up to 19 of its characters stayed readable beside the marker
+  (`密钥aB3dE6[encoded-blob]`). The last redaction step now masks such a run,
+  and such a part with its marker, after the tokens of the entry above, in
+  readings of its own and on the same terms. So it shows nothing redaction hid
+  before, with that entry's exceptions: a record rationale that the shorter
+  marker brings within its 256 bytes, or lets be cut back to them, is kept,
+  and text cut to a size can keep a little more of its end. The rule
+  judges such a run as it does after a blank, so beside such a letter it now
+  also masks what it masks there: a hex digest, a run of 20 or more letters in
+  one case (`使用internationalization` becomes `使用[encoded-blob]`), an
+  identifier with two or more digits, and most of a relative path
+  (`使用src/event/redaction/tests/cover.rs` becomes `使用[encoded-blob].rs`). In a word with a letter outside ASCII, the ASCII
+  letters on each side of that letter count as a run of their own
+  (`überdatenschutzgrundverordnung` becomes `ü[encoded-blob]`). A mixed-case
+  identifier with fewer than two digits stays readable
+  (`使用ConfigurationManagerFactory类`), and so does a run joined to `_`, as
+  after a blank. Not covered, so such a run stays readable: in text that
+  redaction would still change or that the rest of the last step does not
+  settle, where the readings of its own do not settle, directly before text
+  that the rest of the step would then mask behind its marker, in text where a
+  token of the entry above stays readable, in a URL, and where a field's size
+  cut leaves it only in part. A risk rationale with `Bearer` or `Basic` before
+  such a run is now emitted as `Bearer encoded-blob`, and emitted again, as on
+  export, it becomes `redacted-secret`. A rationale whose value the
+  encoded-blob rule masked before the Bearer rule could read it (`_Bearer …`)
+  already behaved so. Records already written are not rewritten and keep
+  validating as before: search stored output for such runs in text without
+  spaces. A session record whose bounded text this changes gets a new
+  `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. See the
+  [privacy model](docs/privacy-model.md).
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema
