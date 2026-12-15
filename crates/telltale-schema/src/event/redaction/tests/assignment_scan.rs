@@ -160,21 +160,23 @@ fn seeded_input(rng: &mut Xorshift, target: usize, long_runs: usize, case: u64) 
     text
 }
 
-/// Every observable result of the redaction entry points for one input.
-fn observe(text: &str, digest: &mut impl FnMut(&[u8])) {
-    let mut record = |label: &str, output: &str, truncated: bool| {
+/// Every observable result of the redaction entry points for one input into
+/// `output`, and the work they are charged into `charges`.
+fn observe(text: &str, output: &mut impl FnMut(&[u8]), charges: &mut impl FnMut(&[u8])) {
+    fn record(digest: &mut dyn FnMut(&[u8]), label: &str, output: &str, truncated: bool) {
         digest(label.as_bytes());
         digest(&(output.len() as u64).to_le_bytes());
         digest(output.as_bytes());
         digest(&[u8::from(truncated)]);
-    };
-    record("sensitive", &redact_sensitive_text(text), false);
+    }
+    record(output, "sensitive", &redact_sensitive_text(text), false);
     record(
+        output,
         "diagnostic",
         &PrivacySanitizer::sanitize(SanitizationContext::Diagnostic, text),
         false,
     );
-    record("credential", "", contains_credential_material(text));
+    record(output, "credential", "", contains_credential_material(text));
     let (mut visits, mut calls) = (0u64, 0u64);
     let charged =
         PrivacySanitizer::try_sanitize(SanitizationContext::Evidence, text, &mut |bytes| {
@@ -183,31 +185,33 @@ fn observe(text: &str, digest: &mut impl FnMut(&[u8])) {
             Ok::<_, ()>(())
         })
         .expect("unlimited budget");
-    record("charged", &charged, false);
-    record("visits", &visits.to_string(), false);
-    record("charged-at-least-one", &calls.to_string(), false);
+    record(output, "charged", &charged, false);
+    record(charges, "visits", &visits.to_string(), false);
+    record(charges, "charged-at-least-one", &calls.to_string(), false);
     for maximum in [64, 700, 4096] {
-        let (output, truncated) = redact_multiline_bounded(text, maximum);
-        record("bounded", &output, truncated);
+        let (text, truncated) = redact_multiline_bounded(text, maximum);
+        record(output, "bounded", &text, truncated);
     }
-    let (output, truncated) = redact_multiline_full(text);
-    record("full", &output, truncated);
-    let (output, truncated) =
-        redact_multiline_full_with_limits(text, 300, MAX_MULTILINE_INPUT_BYTES);
-    record("full-small-chunks", &output, truncated);
+    let (full, truncated) = redact_multiline_full(text);
+    record(output, "full", &full, truncated);
+    let (full, truncated) = redact_multiline_full_with_limits(text, 300, MAX_MULTILINE_INPUT_BYTES);
+    record(output, "full-small-chunks", &full, truncated);
 }
 
-fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usize) -> String {
+/// The digests of what [`observe`] writes to `output` and to `charges`.
+fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usize) -> [String; 2] {
     use sha2::{Digest, Sha256};
 
     let mut rng = Xorshift(seed);
-    let mut digest = Sha256::new();
+    let (mut output, mut charges) = (Sha256::new(), Sha256::new());
     for case in 0..cases {
         let size = 1 + rng.below(target);
         let input = seeded_input(&mut rng, size, long_runs, case);
-        observe(&input, &mut |bytes| digest.update(bytes));
+        observe(&input, &mut |bytes| output.update(bytes), &mut |bytes| {
+            charges.update(bytes)
+        });
     }
-    hex::encode(digest.finalize())
+    [output, charges].map(|digest| hex::encode(digest.finalize()))
 }
 
 /// Short and medium seeded inputs through every redaction entry point,
@@ -220,24 +224,31 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// which is masked with it. In one a URL's query takes `Bearer` for a secret's
 /// value (`?token=Bearer x`), and the word after it is masked as the credential.
 /// In one a `Basic` value directly follows `é` (`éBasic x`), and is masked too.
-/// Inputs with a percent escape are charged otherwise than then: the
-/// encoded-URL search is charged in proportion to a text, not to its square.
+/// The output digest is the one these inputs had before the encoded-URL search
+/// was charged in proportion to a text, not to its square; only the charges
+/// digest changed with that.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
-        characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "575d6ea7887407b79842f766a889475acaadc33befe6d460335e8c16b9fc536b"
+        characterization_digests(0xA551_6E00, 400, 1_200, 120),
+        [
+            "46582af628caae701434222e95432598c820330b1b4d543c3fd2cdadd55cd912",
+            "63cf13187c04488ab57fd5ca03a206de5ed311ac41864d801c88abd563c31415",
+        ]
     );
 }
 
 /// Longer inputs with key-character runs up to six kilobytes, past the
-/// single-call bound so the multiline modes cut them into chunks. Charges
-/// change as for the shorter inputs.
+/// single-call bound so the multiline modes cut them into chunks. As for the
+/// shorter inputs, only the charges digest changed with the encoded-URL search.
 #[test]
 fn seeded_long_run_inputs_redact_exactly_as_before() {
     assert_eq!(
-        characterization_digest(0x10C6_2A55, 24, 12_000, 6_000),
-        "b3942bbc96953196868ea5a2def7baa5ca6f20954a8191e89953db9abc89fa9e"
+        characterization_digests(0x10C6_2A55, 24, 12_000, 6_000),
+        [
+            "af9f1cdbe0bc5d2faa6052cafbace8e32f872b2fb16ba71c8fdd1b5a0250c175",
+            "0b0eae7fdc7a08bafe3a16f8a516a5094072adc2b8e40c58ccefa7b7969383b9",
+        ]
     );
 }
 
