@@ -353,7 +353,7 @@ fn a_letter_of_another_script_beside_an_encoded_run_does_not_keep_it_readable() 
     // The rule masks these from a `+` or `/` in them on, or up to one, beside a
     // letter.
     let head = concat!("aB3dE6+gH9jK2", "/mN5pQ8rS1tU4");
-    let tail = concat!("aB3dE6gH9jK2", "/mN5pQ8rS1tU4+v");
+    let tail = concat!("aB3dE6gH9jK2", "/mN5pQ8rS1tU4+v7");
     for run in [BLOB, head, tail] {
         for (before, after) in [
             ("密钥", ""),
@@ -450,13 +450,115 @@ fn an_identifier_or_a_url_beside_a_letter_of_another_script_is_kept() {
             );
         }
     }
-    // A part the rule leaves beside its marker is masked only beside a letter.
-    let part = concat!("my_ab+cdEfgHijKlmn", "OpqRstUvwxyz01");
-    assert_every_context(part, "my_ab[encoded-blob]", "my_ab[encoded-blob]");
+    // A part the rule leaves beside its marker is masked only beside a letter, and
+    // only with a digit: else it can be a word, as after the run's padding.
+    let part = concat!("my_ab1+cdEfgHijKlmn", "OpqRstUvwxyz01");
+    assert_every_context(part, "my_ab1[encoded-blob]", "my_ab1[encoded-blob]");
+    for (input, kept) in [
+        (
+            "请查看src/components/HeaderNavigation.tsx",
+            "请查看src[encoded-blob].tsx",
+        ),
+        (
+            concat!("aB3dE6gH9jK2", "mN5pQ8rS1w==abc令"),
+            "[encoded-blob]abc令",
+        ),
+        (
+            concat!("aB3dE6gH9jK2", "/mN5pQ8rS1tU4+v令"),
+            "[encoded-blob]v令",
+        ),
+    ] {
+        assert_every_context(input, kept, kept);
+    }
     // Where a token beside another script stays readable, so does such a run.
     let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
     let input = format!("令牌{token}//example.com/x 密钥{BLOB}");
     assert_every_context(&input, &input, &input);
+}
+
+/// A run or a part of one with a word that a pass reads what follows after is not
+/// masked beside a letter of another script: a rationale reads that letter, a `+`
+/// and a `/` as blanks, and the word then masks what follows it, as it does
+/// without this step. That holds for a key with a digit too (`oauth2Token`), and
+/// for such a word at the start of a run (`说明Bearer+aB3…`). A word with a digit
+/// after the padding of a masked run cannot be told from a part of the run, and is
+/// masked with it.
+#[test]
+fn a_word_that_a_value_is_read_after_is_not_masked_with_an_encoded_run() {
+    use crate::scoring::{RiskContribution, RiskContributionType};
+    let marked = |rest: &str| format!("[encoded-blob]{rest} SyntheticValue");
+    let glued = |rest: &str| format!("密钥{BLOB}{rest} SyntheticValue");
+    let bearer = [
+        "redacted-secret : SyntheticValue",
+        "redacted-secret : redacted-secret",
+    ];
+    for (input, expected, emitted) in [
+        (
+            format!("{BLOB}+Bearer令"),
+            marked("Bearer令"),
+            ["encoded-blob redacted-secret"; 2],
+        ),
+        (
+            format!("{BLOB}/basic令"),
+            marked("basic令"),
+            ["encoded-blob redacted-secret"; 2],
+        ),
+        (
+            format!("{BLOB}+oauth2Token令:"),
+            marked("oauth2Token令:"),
+            ["encoded-blob oauth2Token : redacted-secret"; 2],
+        ),
+        (
+            format!("{BLOB}+private令 key"),
+            marked("private令 key"),
+            ["encoded-blob redacted-secret SyntheticValue"; 2],
+        ),
+        (
+            format!("密钥{BLOB}+Bearer令"),
+            glued("+Bearer令"),
+            ["encoded-blob redacted-secret"; 2],
+        ),
+        (
+            format!("密钥{BLOB}Token令:"),
+            glued("Token令:"),
+            ["encoded-blob : redacted-secret"; 2],
+        ),
+        (
+            format!("说明Bearer+{BLOB}令:"),
+            format!("说明Bearer+{BLOB}令: SyntheticValue"),
+            bearer,
+        ),
+        (
+            format!("说明oauth2Token/{BLOB}:"),
+            "说明oauth2Token[encoded-blob]: SyntheticValue".to_owned(),
+            ["oauth2Token encoded-blob : SyntheticValue"; 2],
+        ),
+    ]
+    .map(|(input, expected, emitted)| (format!("{input} SyntheticValue"), expected, emitted))
+    {
+        for context in EVERY_CONTEXT {
+            assert_eq!(
+                PrivacySanitizer::sanitize(context, &input),
+                expected,
+                "{context:?}"
+            );
+        }
+        let contribution =
+            RiskContribution::new("rule.x", RiskContributionType::DeterministicRule, 1, &input)
+                .unwrap();
+        let once = RiskContribution::emitted_rationale(contribution.rationale());
+        let again = RiskContribution::emitted_rationale(&once);
+        assert_eq!([once.as_str(), again.as_str()], emitted, "{input:?}");
+    }
+    let padded = concat!("aB3dE6gH9jK2", "mN5pQ8rS1w==");
+    let kept = "[encoded-blob]ConfigurationManagerFactory令";
+    assert_every_context(
+        &format!("{padded}ConfigurationManagerFactory令"),
+        kept,
+        kept,
+    );
+    let masked = "[encoded-blob]令";
+    assert_every_context(&format!("{padded}Int32Converter令"), masked, masked);
 }
 
 #[test]

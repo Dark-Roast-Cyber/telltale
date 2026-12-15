@@ -236,20 +236,22 @@ fn credentials_beside_script(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// A run the encoded-blob rule reads.
-const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}\b";
+/// A run the encoded-blob rule reads, before the boundary it ends at.
+const BLOB_RUN: &str = r"[A-Za-z0-9+/]{20,}={0,2}";
 
 /// In the first group: a run [`ENCODED_BLOB_RE`] reads once each letter of another
 /// script reads as a blank, as it does in the ASCII sense (`密钥aB3…`, `…tU4==令`);
-/// a part of a run after such a letter and before the marker the rule puts over the
-/// rest of it from a `+` or `/` in it on, with the marker; and one after the marker
-/// the rule puts over the rest up to such a character and before such a letter.
+/// a part of a run with a digit, after such a letter and before the marker the rule
+/// puts over the rest of it from a `+` or `/` in it on, with the marker; and one after
+/// the marker the rule puts over the rest up to such a character and before such a
+/// letter. Without a digit such a part can be a word: a path's first segment
+/// (`查看src[encoded-blob]`), or one after the padding of the run (`[encoded-blob]abc令`).
 static BLOBS_BESIDE_SCRIPT_RES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     let (letter, ascii) = (r"[\w&&[^\x00-\x7F]]", r"(?-u:\b)");
-    let run = BLOB_RUN.trim_end_matches(r"\b");
-    let (part, marker) = (r"[A-Za-z0-9+/]+", regex::escape(ENCODED_BLOB));
+    let part = r"[A-Za-z0-9+/]*[0-9][A-Za-z0-9+/]*";
+    let marker = regex::escape(ENCODED_BLOB);
     [
-        format!("{ascii}({run})(?:{letter}|{ascii})"),
+        format!("{ascii}({BLOB_RUN})(?:{letter}|{ascii})"),
         format!("{letter}({part}{marker})"),
         format!("({marker}{part}){letter}"),
     ]
@@ -259,8 +261,11 @@ static BLOBS_BESIDE_SCRIPT_RES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
 /// The runs [`mask_encoded_blobs`] masks outside URLs once each letter of another
 /// script reads as a blank: beside one (`密钥aB3…`), and wherever it masks one
 /// already. Also a part of one that it leaves there beside its marker, with the
-/// marker (`密钥aB3dE6[encoded-blob]`, `[encoded-blob]v令`). A URL reads as blanks,
-/// as the end of the text it masks in.
+/// marker (`密钥aB3dE6[encoded-blob]`, `[encoded-blob]v7令`). A URL reads as blanks,
+/// as the end of the text it masks in. Not one with a word, up to a `+`, `/`, such
+/// a letter or a marker, that a pass reads what follows after (`[encoded-blob]Bearer令`,
+/// `说明oauth2Token[encoded-blob]`, `说明Bearer+aB3…令`): a rationale reads those as
+/// blanks, and the word then masks what follows it.
 fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
     let text = URL_RE.replace_all(text, |url: &regex::Captures<'_>| " ".repeat(url[0].len()));
     let [runs, parts @ ..] = &*BLOBS_BESIDE_SCRIPT_RES;
@@ -268,7 +273,11 @@ fn blobs_beside_script(text: &str) -> Vec<Range<usize>> {
     let runs = runs.filter(|run| looks_encoded(run.as_str()));
     let parts = parts.iter().flat_map(|part| part.captures_iter(&text));
     let parts = parts.filter_map(|part| part.get(1));
-    runs.chain(parts).map(|run| run.range()).collect()
+    let found = runs.chain(parts).filter(|found| {
+        let words = found.as_str().replace(ENCODED_BLOB, " ");
+        !words.split(['+', '/', ' ']).any(may_end_secret_key)
+    });
+    found.map(|found| found.range()).collect()
 }
 
 /// A JSON escape that ends in a letter or digit. JSON text holds a line break
@@ -348,7 +357,7 @@ fn may_hold_escape(text: &str) -> bool {
 
 static ESCAPED_BLOB_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?P<escape>{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<run>{BLOB_RUN})"
+        r"(?P<escape>{JSON_ESCAPE}|{OTHER_ESCAPE})(?P<run>{BLOB_RUN}\b)"
     ))
     .expect("escaped blob regex")
 });
@@ -373,7 +382,7 @@ static CREDENTIAL_JWT_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CREDENTIAL_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| credential_regex(BEARER_VALUE));
 
 static ENCODED_BLOB_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\b{BLOB_RUN}")).expect("encoded blob regex"));
+    LazyLock::new(|| Regex::new(&format!(r"\b{BLOB_RUN}\b")).expect("encoded blob regex"));
 
 static HIGH_CONFIDENCE_GH_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)ghp_[A-Za-z0-9]{8,}").expect("credential marker regex"));
