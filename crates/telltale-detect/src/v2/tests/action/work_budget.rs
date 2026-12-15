@@ -1,26 +1,45 @@
 use super::*;
 
+/// `%zz` holds no percent escape, so redaction needs no encoded-URL search for
+/// a text of it. A text of `%25` as long costs that search more.
+const UNESCAPED: &str = "%zz";
+
 #[test]
 fn action_evidence_sanitizer_reservation_uses_shared_budget() {
     let export = sanitizer_budget_rules();
     let compiled = super::super::super::actions::compile(&export).unwrap();
-    let observation = tool(
-        "encoded-evidence",
-        &format!("echo MATCH {}", "%25".repeat(1333)),
-        None,
-    );
-    let mut budget = super::super::super::session::RetentionBudget::new();
-    budget
-        .charge(super::super::super::session::MAX_EVALUATION_BYTE_VISITS - 1024 * 1024)
-        .unwrap();
-    assert!(matches!(
+    let observation = |unit: &str| {
+        tool(
+            "encoded-evidence",
+            &format!("echo MATCH {}", unit.repeat(1333)),
+            None,
+        )
+    };
+    let evaluate = |observation: &CanonicalObservationV2, budget: &mut _| {
         super::super::super::actions::evaluate(
             &export,
             &compiled,
-            &[&observation],
+            &[observation],
             &DetailedEvaluationOptions::default(),
-            &mut budget
-        ),
+            budget,
+        )
+    };
+    let mut measured = super::super::super::session::RetentionBudget::new();
+    evaluate(&observation(UNESCAPED), &mut measured).unwrap();
+    let used = measured
+        .work_bytes
+        .load(std::sync::atomic::Ordering::Relaxed);
+    // What is left after that much fits the text without an escape only.
+    let left = || {
+        let mut budget = super::super::super::session::RetentionBudget::new();
+        budget
+            .charge(super::super::super::session::MAX_EVALUATION_BYTE_VISITS - used)
+            .unwrap();
+        budget
+    };
+    assert!(evaluate(&observation(UNESCAPED), &mut left()).is_ok());
+    assert!(matches!(
+        evaluate(&observation("%25"), &mut left()),
         Err(ProcessingError::Bounds)
     ));
 }
@@ -29,34 +48,48 @@ fn action_evidence_sanitizer_reservation_uses_shared_budget() {
 fn action_context_sanitizer_reservation_fails_source_atomically() {
     let export = sanitizer_budget_rules();
     let plan = compile_rule_v1(&export).unwrap();
-    let observations = [
-        tool("encoded-context", &"%25".repeat(1333), None),
-        tool("match", "echo MATCH", None),
-    ];
+    let observations = |unit: &str| {
+        [
+            tool("encoded-context", &unit.repeat(1333), None),
+            tool("match", "echo MATCH", None),
+        ]
+    };
+    let (plain, encoded) = (observations(UNESCAPED), observations("%25"));
     let mut options = DetailedEvaluationOptions::default();
     options.context.before = 1;
     options.context.tool_arguments = true;
     let instance = CorrelationId::source_reported("synthetic-source").unwrap();
-    let input = || CanonicalSourceInput {
-        client: ClientId::Claude,
-        source_id: "claude.projects",
-        source_instance: Some(&instance),
-        observations: &observations,
+    let evaluate = |observations: &[CanonicalObservationV2],
+                    options: Option<&DetailedEvaluationOptions>,
+                    work: &EvaluationWorkBudget| {
+        let input = CanonicalSourceInput {
+            client: ClientId::Claude,
+            source_id: "claude.projects",
+            source_instance: Some(&instance),
+            observations,
+        };
+        match options {
+            Some(options) => {
+                super::super::super::session::evaluate_source_with_options_and_work_budget(
+                    input, &plan, None, options, work,
+                )
+            }
+            None => super::super::super::session::evaluate_source_with_work_budget(
+                input, &plan, None, work,
+            ),
+        }
     };
-    let used = super::super::super::session::MAX_EVALUATION_BYTE_VISITS - 1024 * 1024;
+    let measured = EvaluationWorkBudget::default();
+    evaluate(&plain, Some(&options), &measured).unwrap();
+    let used = super::super::super::session::MAX_EVALUATION_BYTE_VISITS - measured.used_bytes();
+    let fits = EvaluationWorkBudget::with_used_bytes(used);
+    evaluate(&plain, Some(&options), &fits).unwrap();
     let ordinary = EvaluationWorkBudget::with_used_bytes(used);
-    super::super::super::session::evaluate_source_with_work_budget(input(), &plan, None, &ordinary)
-        .unwrap();
+    evaluate(&encoded, None, &ordinary).unwrap();
     assert!(!ordinary.is_exhausted());
     let work = EvaluationWorkBudget::with_used_bytes(used);
     assert!(matches!(
-        super::super::super::session::evaluate_source_with_options_and_work_budget(
-            input(),
-            &plan,
-            None,
-            &options,
-            &work
-        ),
+        evaluate(&encoded, Some(&options), &work),
         Err(ProcessingError::Bounds)
     ));
     assert!(work.is_exhausted());

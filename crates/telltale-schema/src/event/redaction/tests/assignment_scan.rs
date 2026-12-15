@@ -220,21 +220,24 @@ fn characterization_digest(seed: u64, cases: u64, target: usize, long_runs: usiz
 /// which is masked with it. In one a URL's query takes `Bearer` for a secret's
 /// value (`?token=Bearer x`), and the word after it is masked as the credential.
 /// In one a `Basic` value directly follows `é` (`éBasic x`), and is masked too.
+/// Inputs with a percent escape are charged otherwise than then: the
+/// encoded-URL search is charged in proportion to a text, not to its square.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0xA551_6E00, 400, 1_200, 120),
-        "a652c3988b253986d27487456cc6e3569af840f4ab9d55c1fe342a551ad0bb6a"
+        "575d6ea7887407b79842f766a889475acaadc33befe6d460335e8c16b9fc536b"
     );
 }
 
 /// Longer inputs with key-character runs up to six kilobytes, past the
-/// single-call bound so the multiline modes cut them into chunks.
+/// single-call bound so the multiline modes cut them into chunks. Charges
+/// change as for the shorter inputs.
 #[test]
 fn seeded_long_run_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digest(0x10C6_2A55, 24, 12_000, 6_000),
-        "945b51e3c09004f5c9fe3d2c268b2b8a76c1267651c224e8d3eee4f69a7c15b5"
+        "b3942bbc96953196868ea5a2def7baa5ca6f20954a8191e89953db9abc89fa9e"
     );
 }
 

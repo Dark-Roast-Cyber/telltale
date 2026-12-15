@@ -229,7 +229,8 @@ reached key/value scans before execution. Previously one quote reserved the
 square of the entire 4,096-byte preview, rejecting ordinary structured output.
 No secret recognition, replacement or encoding rules change. Long pathological
 key attempts still incur quadratic charged work and can exhaust the same budget.
-The encoded-URL work reservations remain conservative. Oversize or excessive
+The encoded-URL search reserves 128 visits per byte of a text with a percent
+escape, a bound on what its linear search reads. Oversize or excessive
 workload still rejects the source; none of these budgets is increased.
 
 The shorter emitted preview is intentional and does not limit detector input.

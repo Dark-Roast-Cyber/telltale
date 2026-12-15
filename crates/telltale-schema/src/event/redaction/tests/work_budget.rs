@@ -48,7 +48,7 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
     let mut reserved = false;
     assert!(
         PrivacySanitizer::try_sanitize(SanitizationContext::Evidence, encoded, &mut |bytes| {
-            if bytes == encoded.len() * encoded.len() * 4 {
+            if bytes == encoded.len() * super::super::ENCODED_URL_READS_PER_BYTE {
                 reserved = true;
                 Err("encoded scan reservation")
             } else {
@@ -65,6 +65,8 @@ fn work_budget_non_escape_percent_avoids_encoded_candidate_scans() {
 
 /// What evaluation is charged to redact a text with one percent escape: in a
 /// word, in a URL's query value, and at the end of a text of the input bound.
+/// The encoded-URL search is charged in proportion to a text, not to its
+/// square, which made the last one cost 67,490,040.
 #[test]
 fn a_text_with_one_escape_is_charged_a_pinned_amount() {
     let charged = |text: &str| {
@@ -84,7 +86,7 @@ fn a_text_with_one_escape_is_charged_a_pinned_amount() {
             charged("https://example.invalid/?q=a%20b"),
             charged(&long),
         ],
-        [1_154, 8_694, 67_490_040]
+        [1_982, 9_234, 938_100]
     );
 }
 

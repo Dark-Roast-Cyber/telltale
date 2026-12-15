@@ -179,6 +179,20 @@
   each path a distinct key that fits) keep their result, searchable text,
   `record_key` and Event 3.0 output unchanged; records now listed get new record
   keys and Event 3.0 output (#457).
+- More sources and rows that hold percent escapes (`%20`, `%2F`) are now
+  evaluated. Redaction charged its search for encoded URLs four times the square
+  of each text with an escape, about 67 MB for 4 KB, so a few such texts in a
+  detection's evidence or in action records used up a source's 256 MiB work
+  budget. The source then failed (`canonical_processing_bounds`), or the rows of
+  an OpenCode window were quarantined (`evaluation_capacity_exceeded`), and their
+  detections were lost. Ordinary sessions with encoded query strings did this,
+  and so could text an attacker puts in a session. That search reads in linear
+  time since 0.8.5, and is now charged 128 per byte of such a text, a bound on
+  what it reads: 0.5 MiB for 4 KB. A source or row that failed only for this
+  charge is evaluated after the upgrade and can produce detections and action
+  records it did not before. Redacted text, excerpts and their highlights are
+  unchanged. A text or URL part under 32 bytes with an escape is charged a little
+  more than before, a few KB at most.
 
 ## 0.8.5 — published stable (2026-12-13)
 

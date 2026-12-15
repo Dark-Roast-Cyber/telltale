@@ -242,8 +242,8 @@ fn excerpt_highlight_is_null_when_a_value_before_the_hit_masks_it() {
 
 #[test]
 fn excerpt_work_stays_near_the_whole_field_redaction() {
-    // A percent escape makes redaction reserve work quadratic in its
-    // input, so the excerpt must not redact the region many times over.
+    // The excerpt redacts the region, and again the text before the hit and
+    // the text through it, but not the region once more for each token.
     let charged = |excerpt: bool, text: &str, hit: Range<usize>| {
         let mut total = 0usize;
         let mut charge = |bytes: usize| {
@@ -269,8 +269,8 @@ fn excerpt_work_stays_near_the_whole_field_redaction() {
         let legacy = charged(false, &text, hit.clone());
         let excerpt = charged(true, &text, hit);
         assert!(
-            excerpt * 2 <= legacy * 3,
-            "{before} {after}: {excerpt} > 1.5 x {legacy}"
+            excerpt <= legacy * 3,
+            "{before} {after}: {excerpt} > 3 x {legacy}"
         );
     }
 }
