@@ -187,8 +187,9 @@
   content, serialized, under its own result bound; past that bound it is
   replaced and reported like any result. There is no second result when the
   content is an exact searchable repeat: the first result stays one string and
-  a text block repeats the structured content as JSON, with no `\u` or `\/`
-  escape outside escaped backslashes. The item's first result keeps its content
+  a text block is the serialized structured content or repeats it as JSON
+  with no `\u` or `\/` escape outside escaped backslashes. The item's first
+  result keeps its content
   exactly as before. A direct call is unchanged: Codex returns the structured
   content to the model in place of the content (unless a content item is
   encrypted), so the call's own output, whose earlier function call marks the

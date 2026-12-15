@@ -529,6 +529,10 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
     let windows = r#"{"path":"C:\\users"}"#;
     let after_backslash = r#"{"path":"C:\\\u0073ynthetic"}"#;
     let path = |text: &str| (Some(JsonValue::string(text)), false);
+    // Text that is the serialized value, escapes and all, reads exactly as it.
+    let control = json!({"out": "\u{1b}[31msynthetic"});
+    let serialized = control.to_string();
+    assert!(serialized.contains("\\u001b"));
     each(|source| {
         for (values, expected) in [
             (
@@ -568,6 +572,10 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
                     (Some(JsonValue::string(after_backslash)), true),
                     path(r#"{"path":"C:\\synthetic"}"#),
                 ],
+            ),
+            (
+                vec![meta(), with(text(&serialized), control.clone())],
+                vec![(Some(JsonValue::string(&serialized)), true)],
             ),
         ] {
             let batch = acquire(source, &values).unwrap();

@@ -951,11 +951,17 @@ fn completed_mcp_tool_call(
             Some(structured) if content.is_empty() => structured.clone(),
             _ => Value::Array(content.clone()),
         });
-        // Text with `\u` or `\/` escapes, outside escaped backslashes, reads
-        // otherwise than the value: no repeat.
+        let serialized = structured.map(Value::to_string);
+        // Text that is the serialized value reads exactly as it. Other text with
+        // `\u` or `\/` escapes, outside escaped backslashes, reads otherwise
+        // than the value: no repeat.
         let repeated = |structured: &Value| {
             content.iter().any(|block| {
-                let text = block.get("text").and_then(Value::as_str).filter(|text| {
+                let text = block.get("text").and_then(Value::as_str);
+                if text.is_some() && text == serialized.as_deref() {
+                    return true;
+                }
+                let text = text.filter(|text| {
                     let bare = text.replace("\\\\", "");
                     !bare.contains("\\u") && !bare.contains("\\/")
                 });
@@ -965,9 +971,7 @@ fn completed_mcp_tool_call(
             })
         };
         tool.structured_repeated = structured.is_some_and(repeated);
-        tool.structured_text = structured
-            .filter(|_| !content.is_empty())
-            .map(Value::to_string);
+        tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;
     }
     if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
