@@ -98,11 +98,11 @@ fn session_allowlist(entry: &str) -> Allowlist {
 
 #[test]
 fn session_entry_copied_from_an_event_suppresses_that_session() {
-    let event = event_in_session("ses_MixedCaseFixture01");
+    let event = event_in_session("MixedCaseFixture01");
     let reported = reported_session_id(&event);
     assert_ne!(reported, event.session_id, "fixture must report a hash");
 
-    for entry in [reported.as_str(), "ses_MixedCaseFixture01"] {
+    for entry in [reported.as_str(), "MixedCaseFixture01"] {
         assert!(
             session_allowlist(entry)
                 .suppression_for(&source(), &event)
@@ -114,7 +114,7 @@ fn session_entry_copied_from_an_event_suppresses_that_session() {
 
 #[test]
 fn session_stored_under_another_sessions_reported_text_is_not_suppressed() {
-    let reported = reported_session_id(&event_in_session("ses_MixedCaseFixture01"));
+    let reported = reported_session_id(&event_in_session("MixedCaseFixture01"));
     let allowlist = session_allowlist(&reported);
     let impostor = event_in_session(&reported);
 

@@ -663,7 +663,7 @@ fn export_filters_jsonl_by_event_fields() {
 fn export_session_filter_accepts_raw_and_reported_ids_without_cross_matching() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
-    let raw = "ses_MixedCaseFixture01";
+    let raw = "MixedCaseFixture01";
     let session = |event_id: &str, session_id: &str| {
         native_test_event(
             "detection",
