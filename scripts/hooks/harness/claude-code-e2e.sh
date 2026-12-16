@@ -112,13 +112,14 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
     isolation=(HOME="$HOME" E2E_SETTINGS="$r/settings.json")
   fi
   [ -f "$r/mcp.json" ] && set -- "$@" --mcp-config "$r/mcp.json" --strict-mcp-config
-  timeout 300 env -i "${guard[@]}" "${isolation[@]}" TERM=dumb \
+  # Extras first: the guard and the run's own assignments have the last word.
+  timeout 300 env -i ${E2E_EXTRA_ENV:-} "${guard[@]}" "${isolation[@]}" TERM=dumb \
     TELLTALE_HOOKS_STATE_DIR="$r/tth-state" XDG_CONFIG_HOME="$r/xdg" \
     REC_LOG="$r/hooks.jsonl" E2E_WORK="$r/work" \
     ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" HTTP_PROXY="${HTTP_PROXY:-}" \
     NO_PROXY="${NO_PROXY:-}" NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-/root/.ccr/ca-bundle.crt}" \
     SSL_CERT_FILE="${SSL_CERT_FILE:-/root/.ccr/ca-bundle.crt}" \
-    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST="${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" ${E2E_EXTRA_ENV:-} \
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST="${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" \
     bash -c 'cd "$0" && if [ -n "${E2E_SETTINGS:-}" ]; then set -- "$@" --setting-sources project --settings "$E2E_SETTINGS"; fi && exec claude -p "$1" --output-format json --model "$2" --max-turns 6 "${@:3}"' \
     "$r/work" "$prompt" "$model" "$@" < /dev/null > "$r/result.json" 2> "$r/stderr.txt" || echo "$?" > "$r/launch-failed"
 }
