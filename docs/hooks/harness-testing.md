@@ -53,23 +53,29 @@ shells and the commands they run keep the user's file access.
   - In the Python e2e and capture scripts and the two shell scripts, an
     uncaught error or an interrupt exits nonzero, and may do so before a
     refusal is named; the run directory, which records it, is kept.
-- A run root you give (`E2E_ROOT`, `CAPTURE_ROOT`) is used as given, and
-  each script deletes a scenario's run directory under it before running
-  the scenario: give an empty or disposable directory.
+- A run root you give (`E2E_ROOT`, `CAPTURE_ROOT`) is trusted: each script
+  deletes a scenario's run directory under it before running the scenario,
+  so give an empty or disposable directory. The scripts resolve the root
+  physically, as the kernel does, so a root given through a symlink is
+  used at its real path, and a `..` after a symlink leads where the kernel
+  leads. The Python scripts also spell run directories by their real
+  path; the shell scripts keep the spelling given. The scripts' recorded
+  runs are on Linux. macOS, where the default temporary directory is
+  behind a symlink, is not verified.
 - The guard refuses a run directory whose path contains the `PATH`
   separator, which would split the stub's `PATH` entry, or a line break,
   which would split the lines the shell scripts read from
   `capture_common.py guard`. On Linux it also refuses one where the stub it
-  writes cannot be executed, such as on a `noexec` mount: a harness would
-  skip the stub for the next `ssh` on `PATH`. A scenario run also refuses
-  a name that leads outside its run root, or names the root itself, before
-  it removes anything. Each stops the script with an error that says why,
-  before it starts the scenario's harness session.
+  writes fails the executable-access check, such as on a `noexec` mount,
+  where a harness would skip the stub for the next `ssh` on `PATH`. A
+  scenario run also refuses a name that leads outside its run root, or
+  names the root itself, before it removes anything. Each stops the script
+  with an error that says why, before it starts the scenario's harness
+  session.
 - The stub catches only an `ssh` found through `PATH`: a process that runs
   ssh by absolute path, or replaces `PATH`, is not intercepted, and the
-  check that the stub can be executed does not change that. A client that
-  ignores proxy variables and opens its own connections is not blocked
-  either.
+  executable-access check does not change that. A client that ignores
+  proxy variables and opens its own connections is not blocked either.
 
 | Script | Model | Guard | Redirected | Also from the machine |
 | --- | --- | --- | --- | --- |
