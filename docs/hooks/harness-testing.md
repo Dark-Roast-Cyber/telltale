@@ -36,17 +36,17 @@ shells and the commands they run keep the user's file access.
 | `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
 | `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
 | `capture-codex.py real-*` | Live | SSH and Git | As above | `PATH`, proxies; the user's Codex login, linked from `CODEX_AUTH_HOME` |
-| `claude-code-e2e.sh`, host mode | Live | SSH and Git | `HOME` | `PATH`, proxies; the host-managed provider; the hook's Telltale state (below) |
-| `claude-code-e2e.sh`, local mode; `claude-code-interactive-ask.sh` | Live | SSH and Git | `--setting-sources project` | `PATH`, proxies; the user's `HOME` and its login; the hook's Telltale state (below) |
+| `claude-code-e2e.sh`, host mode | Live | SSH and Git | `HOME`; Telltale's config root and state directory | `PATH`, proxies; the host-managed provider |
+| `claude-code-e2e.sh`, local mode; `claude-code-interactive-ask.sh` | Live | SSH and Git | Telltale's config root and state directory; `--setting-sources project` | `PATH`, proxies; the user's `HOME` and its login |
 
-The hook's Telltale state: `telltale hooks … settings` writes the state
-directory, and the user config root when it exists, of the environment it
-runs in into the hook command, and the hook then ignores the ones the
-harness's environment names. The Python scripts run `settings` in the
-run's environment, after writing the run's configuration. Both shell
-scripts run it in their own environment, so their hooks read the user's
-Telltale configuration rather than the run's, write to the user's hooks
-state, and use the user's evaluator socket.
+`telltale hooks … settings` writes the state directory, and the user config
+root when it exists, of the environment it runs in into the hook command,
+and the hook then ignores the ones the harness's environment names. Every
+script that runs `settings` runs it in the run's environment after writing
+the run's configuration, so the hook reads the run's configuration, and
+its records and evaluator use the run's state directory. For the shell
+scripts this is checked only against a stand-in `claude` that runs the
+generated hook command, not against Claude Code with a live model.
 
 For every script, the machine also provides the installed harnesses,
 including the helper programs a standalone Codex CLI install runs from the

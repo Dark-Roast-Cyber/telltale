@@ -25,14 +25,17 @@ guard_py=$repo/scripts/hooks/harness/capture_common.py
 command -v tmux > /dev/null || { echo "tmux required" >&2; exit 2; }
 
 rm -rf -- "${r:?}"; mkdir -p "$r/work"
-"$bin" hooks claude-code settings "$bin hooks claude-code hook" \
-  | python3 -c 'import json,sys; f=json.load(sys.stdin); f["permissions"]={"allow":["Bash"]}; json.dump(f, sys.stdout)' \
-  > "$r/settings.json"
 # Telltale's user config root for this run, as XDG_CONFIG_HOME/telltale.
+# settings pins the config root and state directory it finds on the hook
+# command, so it runs after this, with the ones the harness gets below.
 mkdir -p "$r/xdg/telltale/settings.d" "$r/xdg/telltale/rules.d"
 cp "$repo/crates/telltale/tests/hooks/e2e-marker-rules.yaml" "$r/xdg/telltale/rules.d/"
 printf 'version: 1\nhooks:\n  mode: enforce\n  evaluator:\n    enabled: true\n    idle_timeout_secs: 300\n' \
   > "$r/xdg/telltale/settings.d/hooks.yaml"
+XDG_CONFIG_HOME="$r/xdg" TELLTALE_HOOKS_STATE_DIR="$r/tth-state" \
+  "$bin" hooks claude-code settings "$bin hooks claude-code hook" \
+  | python3 -c 'import json,sys; f=json.load(sys.stdin); f["permissions"]={"allow":["Bash"]}; json.dump(f, sys.stdout)' \
+  > "$r/settings.json"
 
 # The harness reaches the model, but not the user's SSH keys or Git remotes.
 guarded=$(python3 -I "$guard_py" guard "$r")
