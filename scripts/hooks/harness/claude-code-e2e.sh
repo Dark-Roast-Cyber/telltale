@@ -23,8 +23,9 @@
 #          stored login resolves, but `--setting-sources project` (the fresh working
 #          directory has no project settings) keeps the user's own settings, hooks
 #          and MCP servers out of the run, and the test settings are injected with
-#          `--settings`. Nothing under the user's ~/.claude is modified; Claude Code
-#          only writes its usual transcript for the disposable working directory.
+#          `--settings`. The user's settings are neither used nor changed, but Claude
+#          Code still writes its transcript and session entries for the disposable
+#          working directory under the real home.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
