@@ -92,10 +92,12 @@ format" ([VS Code hooks](https://code.visualstudio.com/docs/copilot/customizatio
 VS Code's Copilot session target reads user hooks from the same
 `~/.copilot/hooks/` folder, so a user install of `telltale-hooks.json` is
 expected to apply there too. VS Code runs repository hooks only in a trusted
-working folder, and agent-declared hooks only when every folder in the session
-is trusted. VS Code's older Local harness, which is being deprecated, finds
-hooks through `chat.hookFilesLocations` and `chat.useClaudeHooks` instead.
-VS Code's Claude and Codex session targets use those harnesses' own hooks.
+working folder, and hooks declared by custom agents only when every folder in
+the session is trusted. VS Code's Local harness is deprecated and due to be removed in
+February 2027; besides repository and user hook files it reads
+`chat.hookFilesLocations` and, with `chat.useClaudeHooks`, Claude settings
+files, and neither setting configures the Copilot harness. VS Code's Claude
+and Codex session targets use those harnesses' own hooks.
 
 Per-run injection: point `COPILOT_HOME` at a disposable directory holding
 `hooks/<name>.json` (`{"version":1,"hooks":{...}}`). Each entry is

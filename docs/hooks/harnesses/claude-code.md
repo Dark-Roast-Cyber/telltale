@@ -106,22 +106,28 @@ Docs, checked 2026-12-15; none of this has been run with Telltale:
 - Claude Code runs hooks "in the terminal, IDE extensions, the Desktop app,
   and cloud sessions" ([hooks reference](https://code.claude.com/docs/en/hooks)).
   The [VS Code extension](https://code.claude.com/docs/en/vs-code-settings)
-  reads hooks from the same user and project settings files as the CLI. The
-  Desktop app and the VS Code extension host Claude Code through the Agent
-  SDK's `canUseTool` callback. The
-  [JetBrains page](https://code.claude.com/docs/en/jetbrains) does not
-  mention hooks.
-- Workspace trust: an interactive session holds back the hooks of every
-  settings file, `~/.claude/settings.json` included, until the folder's
-  workspace trust dialog is accepted. A `-p` or SDK session never shows the
-  dialog and treats the folder as trusted. The reference does not say which
-  rule the Desktop app and the VS Code extension follow. The
+  shares hooks and the other settings with the CLI, and in local sessions the
+  [Desktop app](https://code.claude.com/docs/en/desktop#shared-configuration)
+  reads the same settings files. The Desktop app and the VS Code extension
+  host Claude Code through the Agent SDK's `canUseTool` callback
+  ([hooks reference](https://code.claude.com/docs/en/hooks#notification)).
+  The [JetBrains plugin](https://code.claude.com/docs/en/jetbrains) bundles no
+  copy of Claude Code: it runs the installed `claude` CLI in the IDE's
+  terminal.
+- [Workspace trust](https://code.claude.com/docs/en/hooks#workspace-trust):
+  an interactive session holds back the hooks of every settings file,
+  `~/.claude/settings.json` included, until the folder's workspace trust
+  dialog is accepted. A `-p` or SDK session never shows the dialog and treats
+  the folder as trusted. The reference does not say which rule the Desktop
+  app and the VS Code extension follow. The
   [local interactive checks](../harness-testing.md#local-interactive-checks)
   accept trust in advance, so an untrusted folder is untested.
-- On Windows the [Desktop app](https://code.claude.com/docs/en/desktop) does
-  not read PowerShell profiles. A hook command that relies on `PATH` needs it
-  in the user or system environment variables, then a Desktop restart. The
-  generated command takes an absolute path to `telltale`.
+- On Windows the Desktop app
+  [does not read PowerShell profiles](https://code.claude.com/docs/en/desktop#environment-variables-in-local-sessions):
+  `PATH` comes from the user or system environment variables and changes
+  need a Desktop restart. Hooks run with Claude Code's environment, so a hook
+  command that relies on `PATH` depends on that; the generated command takes
+  an absolute path to `telltale`.
 
 ## Verified behaviors (2.1.318)
 
