@@ -1,20 +1,18 @@
 """Qualification must reject missing, unrelated and unreceived marker denials."""
 
-import importlib.util
-import pathlib
 import os
+import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
 
-PATH = (
-    pathlib.Path(__file__).resolve().parents[1]
-    / "scripts/hooks/harness/qualification.py"
-)
-spec = importlib.util.spec_from_file_location("qualification", PATH)
-qualification = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(qualification)
+HARNESS = pathlib.Path(__file__).resolve().parents[1] / "scripts/hooks/harness"
+# Imported as the scripts there import their siblings. No bytecode is written
+# next to them: not by this process, and not by the scripts it runs with -B.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(HARNESS))
+import qualification  # noqa: E402
 
 
 class QualificationTests(unittest.TestCase):
@@ -23,7 +21,8 @@ class QualificationTests(unittest.TestCase):
             output = subprocess.run(
                 [
                     sys.executable,
-                    str(PATH.with_name("opencode-v2-e2e.py")),
+                    "-B",
+                    str(HARNESS / "opencode-v2-e2e.py"),
                     "../outside",
                 ],
                 env={
@@ -43,7 +42,8 @@ class QualificationTests(unittest.TestCase):
             output = subprocess.run(
                 [
                     sys.executable,
-                    str(PATH.with_name("claude-code-scripted-e2e.py")),
+                    "-B",
+                    str(HARNESS / "claude-code-scripted-e2e.py"),
                     "../outside",
                 ],
                 env={
@@ -65,7 +65,8 @@ class QualificationTests(unittest.TestCase):
             output = subprocess.run(
                 [
                     sys.executable,
-                    str(PATH.with_name("claude-code-grant-e2e.py")),
+                    "-B",
+                    str(HARNESS / "claude-code-grant-e2e.py"),
                     "../outside",
                 ],
                 env={
