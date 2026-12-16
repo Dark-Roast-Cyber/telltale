@@ -95,13 +95,14 @@ impl RiskHistory {
         now_second.max(self.last_second)
     }
 
-    /// Move the clock to `now_second` and drop seconds no time window
-    /// reaches any more, adding nothing: for a call that counts nowhere. A
-    /// call a grant covered was decided on the windows at that second, so a
-    /// clock that steps back later must not show points that had expired
-    /// for it.
+    /// Move the clock to `now_second` and drop the seconds and slots no
+    /// window reaches any more, adding nothing: for a call that counts
+    /// nowhere. A call a grant covered was decided on the windows at that
+    /// second, so a clock that steps back later must not show points that
+    /// had expired for it.
     pub(super) fn advance(&mut self, now_second: i64, thresholds: &Thresholds) {
         self.add_time(now_second, 0, thresholds);
+        self.trim_commands(thresholds);
     }
 
     /// Move the clock to `now_second`, drop seconds no time window reaches
@@ -145,6 +146,14 @@ impl RiskHistory {
         thresholds: &Thresholds,
     ) {
         self.add_time(now_second, points, thresholds);
+        self.commands.push_back((record_id.to_owned(), points));
+        self.trim_commands(thresholds);
+    }
+
+    /// Drop the slots no command window reaches any more, oldest first, as
+    /// [`Self::add_time`] drops seconds: every path that records anything
+    /// trims, so the slots never outlive the configuration that keeps them.
+    fn trim_commands(&mut self, thresholds: &Thresholds) {
         let longest = thresholds
             .command_windows
             .iter()
@@ -155,16 +164,15 @@ impl RiskHistory {
         // A decision counts its own call beside the history, so a window of
         // N commands needs only the N - 1 requests before it.
         let kept = (longest as usize).saturating_sub(1);
-        self.commands.push_back((record_id.to_owned(), points));
-        while self.commands.len() > kept {
-            self.commands.pop_front();
-        }
+        let expired = self.commands.len().saturating_sub(kept);
+        self.commands.drain(..expired);
     }
 
     /// Count a tool result: its `points` at `now_second`, and in its
     /// request's slot while that request (`record_id`, the request's
     /// decision record) is still in the command windows. A result takes no
-    /// slot of its own.
+    /// slot of its own, and a slot no configured window reaches any more is
+    /// dropped before the result looks for it.
     pub(super) fn result(
         &mut self,
         now_second: i64,
@@ -173,6 +181,7 @@ impl RiskHistory {
         thresholds: &Thresholds,
     ) {
         self.add_time(now_second, points, thresholds);
+        self.trim_commands(thresholds);
         let Some(record_id) = record_id else {
             return;
         };

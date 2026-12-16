@@ -187,6 +187,58 @@ fn command_risk_tracks_the_original_request_across_late_results_and_idle_time() 
     );
 }
 
+/// A five-command window, deny at 200, and no time windows.
+fn five_commands() -> Thresholds {
+    Thresholds {
+        time_windows: Vec::new(),
+        command_windows: vec![CommandWindow {
+            commands: 5,
+            ask: 100,
+            deny: 200,
+        }],
+        ..Thresholds::default()
+    }
+}
+
+/// No rolling windows at all.
+fn no_windows() -> Thresholds {
+    Thresholds {
+        time_windows: Vec::new(),
+        command_windows: Vec::new(),
+        ..Thresholds::default()
+    }
+}
+
+/// A result that arrives while the command windows are off finds no slot
+/// to add to: nothing was kept for them. Once they are back, a 55-point
+/// call is judged on its own score, not on 55 + 100 + 55 = 210.
+#[test]
+fn a_result_while_the_command_windows_are_off_finds_no_slot() {
+    let mut history = RiskHistory::default();
+    history.request(1000, "first", 55, &five_commands());
+    history.result(1001, Some("first"), 100, &no_windows());
+    let next = decide_with_history(call(55, 155), &five_commands(), &history, 1002);
+    assert_eq!(
+        (next.verdict, next.basis),
+        (Verdict::Ask, Basis::ActionScore)
+    );
+}
+
+/// A call that counts nowhere while the command windows are off drops the
+/// slots kept for them too, its request's result included.
+#[test]
+fn a_call_that_counts_nowhere_while_the_command_windows_are_off_drops_the_slots() {
+    let mut history = RiskHistory::default();
+    history.request(1000, "first", 55, &five_commands());
+    history.result(1001, Some("first"), 100, &five_commands());
+    history.advance(1002, &no_windows());
+    let next = decide_with_history(call(55, 155), &five_commands(), &history, 1003);
+    assert_eq!(
+        (next.verdict, next.basis),
+        (Verdict::Ask, Basis::ActionScore)
+    );
+}
+
 /// A window of N commands is the call and the N - 1 requests before it,
 /// whichever window keeps the history.
 #[test]
