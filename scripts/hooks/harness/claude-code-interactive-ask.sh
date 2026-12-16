@@ -13,19 +13,19 @@
 # Env: E2E_ROOT, TTH_BIN, E2E_MODEL as in claude-code-e2e.sh. Costs model tokens.
 set -euo pipefail
 
-repo=$(cd "$(dirname "$0")/../.." && pwd)
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
 bin=${TTH_BIN:-$repo/target/release/telltale}
 root=${E2E_ROOT:-$(mktemp -d)}
 model=${E2E_MODEL:-claude-sonnet-5-5}
 choice=${1:-approve}
 name=interactive-ask-$choice
 r=$root/$name
-guard_py=$(cd "$(dirname "$0")" && pwd)/capture_common.py
+guard_py=$repo/scripts/hooks/harness/capture_common.py
 [ -x "$bin" ] || { echo "build first: cargo build --release" >&2; exit 2; }
 command -v tmux > /dev/null || { echo "tmux required" >&2; exit 2; }
 
 rm -rf -- "${r:?}"; mkdir -p "$r/work"
-"$bin" claude-code settings "$bin claude-code hook" \
+"$bin" hooks claude-code settings "$bin hooks claude-code hook" \
   | python3 -c 'import json,sys; f=json.load(sys.stdin); f["permissions"]={"allow":["Bash"]}; json.dump(f, sys.stdout)' \
   > "$r/settings.json"
 # Telltale's user config root for this run, as XDG_CONFIG_HOME/telltale.
