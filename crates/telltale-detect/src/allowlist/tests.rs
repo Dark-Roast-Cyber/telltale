@@ -71,6 +71,62 @@ fn suppression_requires_all_specified_criteria_to_match() {
     );
 }
 
+fn event_in_session(session_id: &str) -> telltale_schema::event::Event {
+    let mut event = event();
+    event.session_id = session_id.to_string();
+    event
+}
+
+fn reported_session_id(event: &telltale_schema::event::Event) -> String {
+    let emitted = serde_json::to_value(event.emittable()).expect("terminal event JSON");
+    emitted["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string()
+}
+
+fn session_allowlist(entry: &str) -> Allowlist {
+    Allowlist {
+        suppressions: vec![Suppression {
+            name: Some("known-session".to_string()),
+            session_ids: vec![entry.to_string()],
+            ..Suppression::default()
+        }],
+        ..Allowlist::default()
+    }
+}
+
+#[test]
+fn session_entry_copied_from_an_event_suppresses_that_session() {
+    let event = event_in_session("MixedCaseFixture01");
+    let reported = reported_session_id(&event);
+    assert_ne!(reported, event.session_id, "fixture must report a hash");
+
+    for entry in [reported.as_str(), "MixedCaseFixture01"] {
+        assert!(
+            session_allowlist(entry)
+                .suppression_for(&source(), &event)
+                .is_some(),
+            "entry {entry} must suppress"
+        );
+    }
+}
+
+#[test]
+fn session_stored_under_another_sessions_reported_text_is_not_suppressed() {
+    let reported = reported_session_id(&event_in_session("MixedCaseFixture01"));
+    let allowlist = session_allowlist(&reported);
+    let impostor = event_in_session(&reported);
+
+    assert!(allowlist.suppression_for(&source(), &impostor).is_none());
+    assert!(
+        session_allowlist(&reported_session_id(&impostor))
+            .suppression_for(&source(), &impostor)
+            .is_some(),
+        "the impostor's own reported id still suppresses it"
+    );
+}
+
 #[test]
 fn suppressed_detection_remains_a_detection_but_drops_risk() {
     let mut event = event();

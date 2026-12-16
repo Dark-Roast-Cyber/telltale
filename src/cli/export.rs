@@ -86,7 +86,7 @@ fn stream_export(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let severity_filters = lowercase_set(config.severities);
     let client_filters = string_set(config.clients);
-    let session_filters = string_set(config.session_ids);
+    let session_filters = reported_session_set(config.session_ids);
     let rule_filters = string_set(config.rule_ids);
     let mut counts = export_summary_counts(&[]);
     let mut count = 0usize;
@@ -205,7 +205,7 @@ fn filtered_export_events<'a>(
 ) -> Vec<&'a serde_json::Value> {
     let severity_filters = lowercase_set(config.severities);
     let client_filters = string_set(config.clients);
-    let session_filters = string_set(config.session_ids);
+    let session_filters = reported_session_set(config.session_ids);
     let rule_filters = string_set(config.rule_ids);
 
     events
@@ -569,13 +569,12 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
     use std::collections::BTreeMap;
 
     // Group events by `(session_id, client)` so client-local session ids do not collide.
+    // The reported form keys the session, so rows an older version stored raw
+    // join the same session's reported rows.
     let mut by_session: BTreeMap<(String, String), Vec<&serde_json::Value>> = BTreeMap::new();
     for event in events {
-        let session_id = event
-            .get("session_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let session_id =
+            terminal_historical_session_id(json_str(event, "session_id").unwrap_or("unknown"));
         let client = event
             .get("client")
             .and_then(|v| v.as_str())
@@ -717,7 +716,7 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
 
         let timeline = serde_json::json!({
             "event_type": "timeline",
-            "session_id": terminal_historical_session_id(&session_id),
+            "session_id": session_id,
             "client": terminal_historical_identifier("client", &client),
             "agent": agent,
             "model": model,
@@ -997,7 +996,12 @@ fn event_from_json_value(
         agent: optional_string(event, "agent"),
         model: optional_string(event, "model"),
         provider: optional_string(event, "provider"),
-        session_id: session_id.to_string(),
+        // A blank id stays as logged so correlation validation still rejects it.
+        session_id: if session_id.trim().is_empty() {
+            session_id.to_string()
+        } else {
+            terminal_historical_session_id(session_id)
+        },
         source_path_hash: optional_string(event, "source_path_hash"),
         tool_name: optional_string(event, "tool_name"),
         rule_ids: json_string_array(event, "rule_ids"),
@@ -1058,6 +1062,15 @@ fn string_set(values: &[String]) -> BTreeSet<String> {
     values.iter().cloned().collect()
 }
 
+/// Session filters accept a raw id or its reported form; both sides compare in
+/// the reported form, where only exact canonical markers are kept as given.
+fn reported_session_set(values: &[String]) -> BTreeSet<String> {
+    values
+        .iter()
+        .map(|value| terminal_historical_session_id(value))
+        .collect()
+}
+
 fn event_matches_export_filters(
     event: &serde_json::Value,
     severity_filters: &BTreeSet<String>,
@@ -1089,7 +1102,7 @@ fn event_matches_export_filters(
         && !event
             .get("session_id")
             .and_then(|value| value.as_str())
-            .map(|value| session_filters.contains(value))
+            .map(|value| session_filters.contains(&terminal_historical_session_id(value)))
             .unwrap_or(false)
     {
         return false;

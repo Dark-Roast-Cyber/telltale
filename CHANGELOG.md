@@ -179,6 +179,40 @@
   each path a distinct key that fits) keep their result, searchable text,
   `record_key` and Event 3.0 output unchanged; records now listed get new record
   keys and Event 3.0 output (#457).
+- Codex: a completed `McpToolCall` item's `structuredContent` was not read
+  when the result also had `content`. For an MCP call a code-mode script makes,
+  the item is the only record of the result the script received, so a secret
+  or indicator only in the structured content was missed. When the content is
+  not empty, the item now maps to a second tool result holding the structured
+  content, serialized, under its own result bound; past that bound it is
+  replaced and reported like any result. There is no second result when the
+  content is an exact searchable repeat: the first result stays one string and
+  a text block is the serialized structured content or repeats it as JSON
+  with no `\u` or `\/` escape outside escaped backslashes. The item's first
+  result keeps its content
+  exactly as before. A direct call is unchanged: Codex returns the structured
+  content to the model in place of the content (unless a content item is
+  encrypted), so the call's own output, whose earlier function call marks the
+  item, already carries it and it is not read twice. Affected items gain one
+  tool result and session record and can add detections; the Event 3.0 schema,
+  the first result and its `record_key`, the call id and the record
+  coordinates are unchanged.
+- An allowlist entry's `session_ids` now also accepts the `session_id` an event
+  reports. Events report a session id that is not all lowercase, which includes
+  ordinary OpenCode ids, as a `[session:<sha256>]` marker, and an entry holding
+  that marker used to suppress nothing. Such entries now suppress, so users who
+  have them see fewer detections at full severity. An exact marker matches only
+  the session reported under it: a session whose raw id is that marker text is
+  no longer suppressed by it. `telltale export --session-id` now also accepts
+  the raw id, where it used to match only the reported one. Export now reads
+  every logged session id in its reported form, so a session's rows stored raw
+  by older versions and its reported rows are one session: its `--timeline`
+  now includes rows in both forms, and `--correlate` no longer correlates it
+  with itself. For a journal holding raw session ids, correlation results and
+  their evidence can change. Exports without `--session-id`, `--timeline` or
+  `--correlate` (JSONL, Elastic bulk and summary) are unchanged. A logged
+  session id that is exact marker text is read as a reported id, since a log
+  row cannot show whether it was a raw id.
 - More sources and rows that hold percent escapes (`%20`, `%2F`) can now be
   evaluated. Redaction charged its search for encoded URLs four times the square
   of each text with an escape, about 67 MB for 4 KB, so a few such texts in a

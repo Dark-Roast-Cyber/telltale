@@ -221,15 +221,26 @@ fn project_record(
             ObservationStage::ToolRequested,
             &mut child_ordinal,
             observations,
-        ),
-        Some("tool_result" | "custom_tool_call_output" | "function_call_output") => emit_tool(
-            record,
-            options,
-            record.tool.clone(),
-            ObservationStage::ToolResultReturned,
-            &mut child_ordinal,
-            observations,
-        ),
+        )
+        .map(drop),
+        Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
+            let (tool, stage) = (&record.tool, ObservationStage::ToolResultReturned);
+            let ordinal = &mut child_ordinal;
+            let text = emit_tool(record, options, tool.clone(), stage, ordinal, observations)?;
+            // A completed MCP call's structured content is a result of its
+            // own, under its own budget, unless the content stays one string
+            // that repeats it.
+            let repeated = text && tool.structured_repeated;
+            let Some(structured) = tool.structured_text.as_ref().filter(|_| !repeated) else {
+                return Ok(());
+            };
+            let fields = CodexToolFields {
+                arguments: None,
+                result: Some(Value::String(structured.clone())),
+                ..tool.clone()
+            };
+            emit_tool(record, options, fields, stage, ordinal, observations).map(drop)
+        }
         Some("tool") => {
             let is_result = record.tool.result_present
                 || record.tool.error_present
@@ -246,6 +257,7 @@ fn project_record(
                 &mut child_ordinal,
                 observations,
             )
+            .map(drop)
         }
         _ => Err(mapping(
             "unsupported_record",
@@ -528,15 +540,20 @@ fn emit_tool(
     stage: ObservationStage,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CanonicalError> {
+) -> Result<bool, CanonicalError> {
     let observation = build_fitted(
         ValueBounds::Replace,
         CanonicalError::is_value_bound,
         |bounds| tool_observation(record, options, &fields, stage, *child_ordinal, bounds),
     )?;
+    // Whether the result stays one string, which text rules read.
+    let text = match observation.body() {
+        ObservationBody::Tool(tool) => matches!(tool.result(), Some(JsonValue::String(_))),
+        _ => false,
+    };
     observations.push(observation)?;
     *child_ordinal += 1;
-    Ok(())
+    Ok(text)
 }
 
 fn tool_observation(

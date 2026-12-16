@@ -660,6 +660,162 @@ fn export_filters_jsonl_by_event_fields() {
 }
 
 #[test]
+fn export_session_filter_accepts_raw_and_reported_ids_without_cross_matching() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let raw = "MixedCaseFixture01";
+    let session = |event_id: &str, session_id: &str| {
+        native_test_event(
+            "detection",
+            event_id,
+            "2026-05-01T00:00:00.000Z",
+            "critical",
+            "opencode",
+            session_id,
+            &["mcp.test"],
+        )
+    };
+    let mixed = session("telltale-00000000-0000-4000-8000-000000000031", raw);
+    let reported = mixed["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+    assert_ne!(reported, raw, "fixture must report a hash");
+    let impostor = session("telltale-00000000-0000-4000-8000-000000000032", &reported);
+    fs::write(&log_path, format!("{mixed}\n{impostor}\n")).expect("write log");
+
+    for filter in [raw, reported.as_str()] {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["export", "--log-path"])
+            .arg(&log_path)
+            .args(["--session-id", filter])
+            .output()
+            .expect("run telltale export");
+        assert!(output.status.success(), "filter {filter}");
+        let event_ids = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("exported json")["event_id"].clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(event_ids, [mixed["event_id"].clone()], "filter {filter}");
+    }
+}
+
+const MIXED_FORM_SESSION: &str = "MixedCaseFixture01";
+
+/// One mixed-case session stored once raw, as older versions wrote it, and
+/// once in its reported marker form. Returns the journal and the marker.
+fn mixed_form_session_journal(dir: &std::path::Path) -> (std::path::PathBuf, Value) {
+    let log_path = dir.join("telltale-events.jsonl");
+    let detection = |event_id: &str, timestamp: &str| {
+        native_test_event(
+            "detection",
+            event_id,
+            timestamp,
+            "critical",
+            "opencode",
+            MIXED_FORM_SESSION,
+            &["mcp.test"],
+        )
+    };
+    let reported_row = detection(
+        "telltale-00000000-0000-4000-8000-000000000041",
+        "2026-05-01T00:10:00.000Z",
+    );
+    let mut raw_row = detection(
+        "telltale-00000000-0000-4000-8000-000000000042",
+        "2026-05-01T00:00:00.000Z",
+    );
+    raw_row["session_id"] = Value::String(MIXED_FORM_SESSION.to_string());
+    fs::write(&log_path, format!("{raw_row}\n{reported_row}\n")).expect("write log");
+    (log_path, reported_row["session_id"].clone())
+}
+
+fn export_log(log_path: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["export", "--log-path"])
+        .arg(log_path)
+        .args(args)
+        .output()
+        .expect("run telltale export");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn timeline_reads_raw_and_reported_rows_of_one_session_as_one_session() {
+    let temp = tempdir().expect("tempdir");
+    let (log_path, reported) = mixed_form_session_journal(temp.path());
+
+    let output = export_log(
+        &log_path,
+        &["--timeline", "--session-id", MIXED_FORM_SESSION],
+    );
+    let timeline: Value = serde_json::from_slice(&output.stdout).expect("timeline JSON");
+    assert_eq!(timeline["session_id"], reported);
+    assert_eq!(timeline["entries"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn correlation_does_not_split_raw_and_reported_rows_of_one_session() {
+    let temp = tempdir().expect("tempdir");
+    let (log_path, _) = mixed_form_session_journal(temp.path());
+
+    let output = export_log(&log_path, &["--correlate"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "",
+        "one session must not correlate with itself"
+    );
+}
+
+#[test]
+fn correlation_still_rejects_a_blank_logged_session_id() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let detection = |event_id: &str, timestamp: &str, session_id: &str| {
+        native_test_event(
+            "detection",
+            event_id,
+            timestamp,
+            "critical",
+            "opencode",
+            session_id,
+            &["mcp.test"],
+        )
+    };
+    let row = detection(
+        "telltale-00000000-0000-4000-8000-000000000043",
+        "2026-05-01T00:00:00.000Z",
+        "session-a",
+    );
+    let mut blank_row = detection(
+        "telltale-00000000-0000-4000-8000-000000000044",
+        "2026-05-01T00:10:00.000Z",
+        "session-b",
+    );
+    blank_row["session_id"] = Value::String("   ".to_string());
+    fs::write(&log_path, format!("{row}\n{blank_row}\n")).expect("write log");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args(["export", "--log-path"])
+        .arg(&log_path)
+        .arg("--correlate")
+        .output()
+        .expect("run telltale export");
+    assert!(
+        !output.status.success(),
+        "a blank logged session id must still fail correlation: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
 fn export_time_filters_accept_canonical_millisecond_timestamps() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
