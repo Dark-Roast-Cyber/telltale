@@ -197,6 +197,22 @@
   tool result and session record and can add detections; the Event 3.0 schema,
   the first result and its `record_key`, the call id and the record
   coordinates are unchanged.
+- An allowlist entry's `session_ids` now also accepts the `session_id` an event
+  reports. Events report a session id that is not all lowercase, which includes
+  ordinary OpenCode ids, as a `[session:<sha256>]` marker, and an entry holding
+  that marker used to suppress nothing. Such entries now suppress, so users who
+  have them see fewer detections at full severity. An exact marker matches only
+  the session reported under it: a session whose raw id is that marker text is
+  no longer suppressed by it. `telltale export --session-id` now also accepts
+  the raw id, where it used to match only the reported one. Export now reads
+  every logged session id in its reported form, so a session's rows stored raw
+  by older versions and its reported rows are one session: its `--timeline`
+  now includes rows in both forms, and `--correlate` no longer correlates it
+  with itself. For a journal holding raw session ids, correlation results and
+  their evidence can change. Exports without `--session-id`, `--timeline` or
+  `--correlate` (JSONL, Elastic bulk and summary) are unchanged. A logged
+  session id that is exact marker text is read as a reported id, since a log
+  row cannot show whether it was a raw id.
 
 ## 0.8.5 — published stable (2026-12-13)
 
