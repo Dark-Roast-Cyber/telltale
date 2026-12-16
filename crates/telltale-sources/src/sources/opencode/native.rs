@@ -9,7 +9,7 @@ use crate::acquisition::{
     AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
 };
 pub(crate) use crate::acquisition::{OpenCodeSqliteReadOptions, SQLITE_PART_LIMIT};
-use crate::source_read::{SourceReadError, collect_string_values};
+use crate::source_read::{SourceReadError, collect_string_values, limit_error};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use telltale_schema::record::RecordKind;
@@ -669,24 +669,20 @@ impl SqliteAdmission {
     }
 }
 
-fn admission_error() -> SourceReadError {
-    SourceReadError::Bounded(crate::source_read::BoundedReadError::LimitExceeded)
-}
-
 impl SqliteAdmission {
     fn check_names(&self, stmt: &rusqlite::Statement<'_>) -> Result<(), SourceReadError> {
         for index in 0..stmt.column_count() {
             if stmt.column_name(index)?.len() > self.cell_limit {
-                return Err(admission_error());
+                return Err(limit_error());
             }
         }
         Ok(())
     }
 
     fn admit(&mut self, row: &rusqlite::Row<'_>) -> Result<(), SourceReadError> {
-        let rows = self.rows.checked_add(1).ok_or_else(admission_error)?;
+        let rows = self.rows.checked_add(1).ok_or_else(limit_error)?;
         if rows > self.row_limit {
-            return Err(admission_error());
+            return Err(limit_error());
         }
         let mut bytes = self.bytes;
         for index in 0..row.as_ref().column_count() {
@@ -698,14 +694,14 @@ impl SqliteAdmission {
                 }
             };
             if cell_bytes > self.cell_limit {
-                return Err(admission_error());
+                return Err(limit_error());
             }
             bytes = bytes
                 .checked_add(row.as_ref().column_name(index)?.len())
                 .and_then(|bytes| bytes.checked_add(cell_bytes))
-                .ok_or_else(admission_error)?;
+                .ok_or_else(limit_error)?;
             if bytes > self.byte_limit {
-                return Err(admission_error());
+                return Err(limit_error());
             }
         }
         self.rows = rows;
@@ -726,9 +722,7 @@ pub(super) fn stream_sqlite_rows<P: rusqlite::Params>(
     let mut delivered = 0;
     while let Some(row) = rows.next()? {
         if remaining.is_some_and(|remaining| delivered as i64 >= remaining) {
-            return Err(SourceReadError::Bounded(
-                crate::source_read::BoundedReadError::LimitExceeded,
-            ));
+            return Err(limit_error());
         }
         admission.admit(row)?;
         #[cfg(test)]

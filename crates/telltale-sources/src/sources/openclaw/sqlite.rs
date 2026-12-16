@@ -36,9 +36,9 @@ use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
 use crate::compression::{ZstdError, decode_zstd_metered};
-use crate::source_read::{BoundedReadError, SourceReadError};
 use crate::source_read::{
-    PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
+    PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
+    limit_error,
 };
 use crate::sources::opencode::session_message::{
     commit_with, compares_bytes, is_reported_as_stored, unfound_by_hash,
@@ -282,10 +282,6 @@ fn admit(bytes: &mut usize, entry: usize) -> Result<(), SourceReadError> {
         .filter(|total| *total <= PRODUCTION_SOURCE_BYTES)
         .ok_or_else(limit_error)?;
     Ok(())
-}
-
-fn limit_error() -> SourceReadError {
-    SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
 /// One store row of a transcript window: its entry, or the quarantine code
