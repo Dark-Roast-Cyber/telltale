@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.parse
+from unittest import mock
 
 HARNESS = pathlib.Path(__file__).resolve().parents[1] / "scripts/hooks/harness"
 # Imported as the scripts there import their siblings. No bytecode is written
@@ -197,8 +198,9 @@ class QualificationTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    """capture_common.py's guard, without a harness. Before running ssh, each
-    test checks that the ssh it would run is the refusing stub."""
+    """capture_common.py's guard, without a harness. Each ssh started here is
+    first checked to be the guard's refusing stub: by the test, or in the
+    version probe's test by the probed program."""
 
     def test_a_run_name_must_lead_strictly_inside_the_run_root(self):
         with tempfile.TemporaryDirectory() as base:
@@ -329,23 +331,32 @@ class GuardTests(unittest.TestCase):
 
     def test_the_version_probe_fails_when_the_program_ran_ssh(self):
         with tempfile.TemporaryDirectory() as base:
+            # First on the PATH the probe takes from this process, so that a
+            # probe without the guard finds it rather than the machine's ssh.
+            decoy = pathlib.Path(base, "decoy", "ssh")
+            decoy.parent.mkdir()
+            decoy.write_text('#!/bin/sh\necho "$*" >> "$0.ran"\nexit 255\n')
+            decoy.chmod(0o755)
+            path = os.pathsep.join([str(decoy.parent), os.defpath])
             for status in (0, 1):
                 program = pathlib.Path(base, f"harness-{status}")
-                # It runs ssh only if the first one on PATH is in its home.
+                # It runs ssh only if that is the guard's stub in its own home.
                 program.write_text(
                     "#!/bin/sh\n"
-                    'case "$(command -v ssh)" in "$(cd -P "$HOME" && pwd)"/*) ;;'
-                    " *) exit 3 ;; esac\n"
+                    'home=$(cd -P "${HOME:?}" && pwd) || exit 3\n'
+                    '[ "$(command -v ssh)" = "$home/bin/ssh" ] || exit 3\n'
                     "ssh -T git@example.invalid\n"
                     f"exit {status}\n"
                 )
                 program.chmod(0o755)
                 with (
                     self.subTest(status=status),
+                    mock.patch.dict(os.environ, PATH=path),
                     contextlib.redirect_stderr(io.StringIO()),
                     self.assertRaisesRegex(RuntimeError, "ran ssh"),
                 ):
                     qualification.executable_identity(str(program))
+            self.assertFalse(decoy.with_suffix(".ran").exists())
 
 
 if __name__ == "__main__":
