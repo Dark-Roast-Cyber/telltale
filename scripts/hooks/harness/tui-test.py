@@ -4,12 +4,14 @@ Every case prints one `PASS <case>` or `FAIL <case>` row; a failure adds an
 `error:` line, the last screen lines and its kept directory. The run ends with
 one `RESULT: PASS|FAIL|ERROR` line. Exit status: 0 when every selected case
 passed, 1 when a case failed, 2 for a usage or setup problem (no case ran),
-130 when interrupted. `--json FILE` writes the same results for other tools.
+130 when interrupted; arguments the parser refuses also exit 2, without a
+RESULT line or JSON. `--json FILE` writes the same results for other tools.
 Color and the in-progress row appear only on a terminal; NO_COLOR disables
 color.
 """
 
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -161,16 +163,8 @@ def configure(run, binary, tt, client, mode, verdict, fixtures):
     config = write_telltale_config(
         run.home, f"  mode: {mode}\n  evaluator:\n    enabled: false\n", [RULES]
     )
-    env = run.base_env(
-        SHELL="/bin/bash",
-        USER="qc",
-        XDG_RUNTIME_DIR=directory / "tmp",
-        ALL_PROXY=NO_NETWORK_PROXY,
-        all_proxy=NO_NETWORK_PROXY,
-        # Git may read local repositories only: no ssh, https or git transport.
-        GIT_ALLOW_PROTOCOL="file",
-    )
-    refuse_ssh(directory, env)
+    env = run.base_env(SHELL="/bin/bash", USER="qc", XDG_RUNTIME_DIR=directory / "tmp")
+    guard_network(directory, env)
     adapter = "codex-cli" if codex else "claude-code"
     hook = shlex.join(
         [
@@ -220,15 +214,7 @@ trust_level = "trusted"
             "never",
         ]
     else:
-        env.update(
-            ANTHROPIC_BASE_URL=url,
-            ANTHROPIC_API_KEY="synthetic-not-a-key",
-            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-            # Not covered by the switch above: on a new home Claude Code clones
-            # the official plugin marketplace from GitHub, over SSH by default.
-            CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
-            DISABLE_AUTOUPDATER="1",
-        )
+        env.update(ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="synthetic-not-a-key")
         (home / ".claude.json").write_text(
             json.dumps(
                 {
@@ -260,6 +246,23 @@ trust_level = "trusted"
     return env, argv, command
 
 
+def guard_network(directory, env):
+    """Keep every harness started with `env`, version probes included, off the
+    network and away from the user's SSH keys; `directory` records ssh attempts."""
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
+        env[key] = env[key.lower()] = NO_NETWORK_PROXY
+    env.update(
+        # Git may read local repositories only: no ssh, https or git transport.
+        GIT_ALLOW_PROTOCOL="file",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        # Not covered by the switch above: on a new home Claude Code clones
+        # the official plugin marketplace from GitHub, over SSH by default.
+        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
+        DISABLE_AUTOUPDATER="1",
+    )
+    refuse_ssh(directory, env)
+
+
 def refuse_ssh(directory, env):
     """Put an ssh that refuses, and records the attempt, first on the case's PATH.
 
@@ -273,7 +276,15 @@ def refuse_ssh(directory, env):
     env["PATH"] = f"{stub.parent}{os.pathsep}{env['PATH']}"
 
 
-def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
+def ssh_attempt(directory):
+    """The first ssh command the stub refused in `directory`, if any."""
+    log = Path(directory) / SSH_ATTEMPTS
+    return (log.read_text().splitlines() or ["ssh"])[0] if log.exists() else None
+
+
+def tmux_runner(run, env, tmux_bin):
+    """Run tmux commands against the case's private server."""
+
     def tmux(*args, check=True):
         return subprocess.run(
             [tmux_bin, "-f", "/dev/null", "-S", run.dir + "/socket", *args],
@@ -284,6 +295,33 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
             timeout=5,
             check=check,
         )
+
+    return tmux
+
+
+def exited(tmux, timeout):
+    """Whether the case's tmux session ended within `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while tmux("has-session", check=False).returncode == 0:
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def close_tmux(tmux):
+    # Give an interrupted harness time to finish SessionEnd, then stop tmux.
+    if tmux("has-session", check=False).returncode == 0:
+        for key in ("Escape", "C-c", "C-c", "C-d"):
+            tmux("send-keys", key, check=False)
+            if exited(tmux, 0.4):
+                break
+        exited(tmux, 5)
+    tmux("kill-server", check=False)
+
+
+def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
+    tmux = tmux_runner(run, env, tmux_bin)
 
     def wait(*texts, stable_for=0, absent=(), timeout=WAIT_SECONDS):
         deadline = time.monotonic() + timeout
@@ -319,39 +357,11 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
             f"sent {key!r} {tries} times but the screen never showed {list(texts)}"
         )
 
-    def exited(timeout):
-        deadline = time.monotonic() + timeout
-        while tmux("has-session", check=False).returncode == 0:
-            if time.monotonic() > deadline:
-                return False
-            time.sleep(0.1)
-        return True
-
     def save_screen():
         # A failure report shows this; later telemetry checks can fail too.
         screen = tmux("capture-pane", "-p", "-S", "-200", check=False).stdout
         if screen.strip():
             (Path(run.dir) / "screen.txt").write_text(screen)
-
-    def close():
-        # Give an interrupted harness time to finish SessionEnd before HOME is removed.
-        if tmux("has-session", check=False).returncode == 0:
-            for key in ("Escape", "C-c", "C-c", "C-d"):
-                tmux("send-keys", key, check=False)
-                if exited(0.4):
-                    break
-            exited(5)
-        tmux("kill-server", check=False)
-        if client == "codex":
-            # Codex detaches an app-server daemon per CODEX_HOME; tmux cannot reach it.
-            subprocess.run(
-                [argv[0], "app-server", "daemon", "stop"],
-                env=env,
-                cwd=run.work,
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
 
     try:
         tmux("new-session", "-d", "-x", "140", "-y", "40", *argv)
@@ -378,13 +388,14 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
                 "❯ 1. Yes",
                 "2. No",
             )
-            if Path(run.canary("executed.txt")).exists():
-                raise CaseFailure("the command ran before the prompt was answered")
             # Claude can ignore early confirmation keys even after navigation works.
             if choice == "decline":
                 tmux("send-keys", "Down")
             selected = "❯ 2. No" if choice == "decline" else "❯ 1. Yes"
             wait(command, "tth.e2e.ask_marker", selected, stable_for=1)
+            # Last moment to tell a command that ran unasked from an approved one.
+            if Path(run.canary("executed.txt")).exists():
+                raise CaseFailure("the command ran before the prompt was answered")
             tmux("send-keys", "Enter")
         if choice == "decline":
             wait("Interrupted", "Did not run")
@@ -396,22 +407,51 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
         tmux("send-keys", "/exit")
         wait("/exit")
         tmux("send-keys", "Enter")
-        if not exited(10):
+        if not exited(tmux, 10):
             raise CaseFailure("the harness did not exit after /exit")
     except Exception:
-        save_screen()
+        # Keep the case's own error when tmux itself is what failed.
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            save_screen()
         raise
-    finally:
-        # A Ctrl-C here is held until the case's processes are stopped.
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+
+
+def teardown(run, env, argv, client, tmux_bin):
+    """Stop what the case started; return what could not be stopped and
+    whether a Ctrl-C arrived meanwhile.
+
+    Each step runs even when an earlier one failed. A Ctrl-C is held, not
+    raised, until every step has run."""
+    errors = []
+    held = []
+
+    def attempt(what, step, *args, **kwargs):
         try:
-            try:
-                close()
-            except (OSError, subprocess.SubprocessError):
-                pass  # A hung or missing tmux or codex: stop_strays still stops them.
-            stop_strays(run.home)
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+            step(*args, **kwargs)
+        except Exception as error:
+            errors.append(f"teardown, {what}: {describe(error)}")
+
+    previous = signal.signal(signal.SIGINT, lambda *_: held.append(True))
+    try:
+        if env is not None:
+            attempt("tmux", close_tmux, tmux_runner(run, env, tmux_bin))
+            if client == "codex":
+                # Codex detaches an app-server daemon per CODEX_HOME; tmux cannot reach it.
+                attempt(
+                    "codex app-server daemon stop",
+                    subprocess.run,
+                    [argv[0], "app-server", "daemon", "stop"],
+                    env=env,
+                    cwd=run.work,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+        attempt("case processes", stop_strays, run.home)
+        attempt("mock model", run.stop)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    return errors, bool(held)
 
 
 def stop_strays(home):
@@ -455,10 +495,11 @@ def stop_strays(home):
             finally:
                 os.close(pidfd)
         deadline = time.monotonic() + 3
-        while strays() and time.monotonic() < deadline:
+        while (left := strays()) and time.monotonic() < deadline:
             time.sleep(0.1)
-        if not strays():
+        if not left:
             return
+    raise CaseFailure(f"still running after SIGKILL: PIDs {', '.join(map(str, left))}")
 
 
 def only(records, key):
@@ -471,10 +512,6 @@ def only(records, key):
 
 
 def verify(run, mode, verdict, choice, blocked):
-    attempts = Path(run.dir) / SSH_ATTEMPTS
-    if attempts.exists():
-        first = attempts.read_text().splitlines()[0]
-        raise CaseFailure(f"a harness process ran ssh, which was refused: {first}")
     telemetry = Path(run.dir) / "state/telemetry.jsonl"
     if not telemetry.exists():
         raise CaseFailure("no hook telemetry: the harness never ran the hook")
@@ -486,12 +523,15 @@ def verify(run, mode, verdict, choice, blocked):
         "verdict": verdict,
         "returned": mode == "enforce" and verdict != "allow",
         "rule_ids": [] if verdict == "allow" else [f"tth.e2e.{verdict}_marker"],
+        # Only an enforced ask that the harness cannot put to a person (Codex)
+        # is returned as something else; telemetry names the substitute then only.
+        "returned_verdict": "deny" if blocked and verdict == "ask" else "absent",
     }
     got = decision["decision"]
     wrong = [
-        f"{key}={got.get(key)!r} (expected {value!r})"
+        f"{key}={got.get(key, 'absent')!r} (expected {value!r})"
         for key, value in expected.items()
-        if got.get(key) != value
+        if got.get(key, "absent") != value
     ]
     if wrong:
         raise CaseFailure("decision " + ", ".join(wrong))
@@ -627,7 +667,7 @@ class Report:
                 print(f"          {self.paint('|', '2')} {line}")
             print(f"        {self.paint('artifacts:', '2')} {kept}", flush=True)
 
-    def summary(self, seconds, interrupted, skipped):
+    def summary(self, seconds, interrupted, skipped, notes):
         passed = sum(1 for r in self.results if r["status"] == "pass")
         failed = [r["id"] for r in self.results if r["status"] == "fail"]
         ok = not failed and not interrupted and not skipped
@@ -638,9 +678,14 @@ class Report:
         print(f"\nRESULT: {word}  {counts}  ({duration(seconds)})")
         if interrupted:
             print("  interrupted")
+        for note in notes:
+            print(f"  {self.paint('error:', '31')} {note}")
         if failed:
             print(f"  failed: {', '.join(failed)}")
         return ok
+
+    def error(self, message):
+        print(f"\nRESULT: {self.paint('ERROR', '1;31')}  {message}", flush=True)
 
 
 def duration(seconds):
@@ -677,25 +722,59 @@ def version_of(name, binary):
 
 
 def ollama_fixtures(model):
-    installed = ollama_request("/api/tags").get("models", [])
-    local = [m for m in installed if m.get("name") == model]
-    if len(local) != 1 or local[0].get("remote_host") or local[0].get("remote_model"):
-        raise SetupError("use the exact name of a local model from ollama list")
-    info = ollama_request("/api/show", {"model": model})
-    if (
-        info.get("remote_host")
-        or info.get("remote_model")
-        or "tools" not in info.get("capabilities", [])
-    ):
-        raise SetupError("Ollama requires an installed local tool-capable model")
-    print(f"  {'ollama':<9} {model} (fixtures generated once, replayed in Claude)")
-    return {
-        verdict: ollama_call(model, fixture_command(verdict)) for verdict in MARKERS
-    }
+    try:
+        installed = ollama_request("/api/tags").get("models", [])
+        local = [m for m in installed if m.get("name") == model]
+        if (
+            len(local) != 1
+            or local[0].get("remote_host")
+            or local[0].get("remote_model")
+        ):
+            raise SetupError("use the exact name of a local model from ollama list")
+        info = ollama_request("/api/show", {"model": model})
+        if (
+            info.get("remote_host")
+            or info.get("remote_model")
+            or "tools" not in info.get("capabilities", [])
+        ):
+            raise SetupError("Ollama requires an installed local tool-capable model")
+        print(f"  {'ollama':<9} {model} (fixtures generated once, replayed in Claude)")
+        return {
+            verdict: ollama_call(model, fixture_command(verdict)) for verdict in MARKERS
+        }
+    # Valid JSON of another shape than the one read above.
+    except (AttributeError, KeyError, TypeError) as error:
+        raise SetupError(f"unexpected Ollama reply: {describe(error)}") from error
+
+
+def check_pidfd():
+    """Teardown signals through pidfds, so that a reused PID is never hit."""
+    try:
+        pidfd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(pidfd, 0)
+        finally:
+            os.close(pidfd)
+    except (AttributeError, OSError) as error:
+        raise SetupError(
+            "teardown needs pidfd_open and pidfd_send_signal "
+            f"(Python 3.9, Linux 5.3): {error}"
+        ) from error
+
+
+def remove(root):
+    """Delete the run's directories; if that fails, say where they are."""
+    try:
+        shutil.rmtree(root)
+    except OSError as error:
+        print(f"  could not remove all of {root}: {error}", flush=True)
+        return False
+    return True
 
 
 def setup(clients, ollama, report):
     """Find the tools, isolate the environment and report what will be tested."""
+    check_pidfd()
     binaries = {}
     for name in ["telltale", *dict.fromkeys(c.split("-")[0] for c in clients), "tmux"]:
         path = shutil.which(
@@ -704,31 +783,42 @@ def setup(clients, ollama, report):
         if not path:
             raise SetupError(f"missing executable: {name}")
         binaries[name] = os.path.abspath(path)
-    root = tempfile.mkdtemp(prefix="tui-", dir=TEMP_PARENT)
-    # The mock, version probes and tmux server must also start without host credentials.
+    try:
+        root = tempfile.mkdtemp(prefix="tui-", dir=TEMP_PARENT)
+    except OSError as error:
+        raise SetupError(f"cannot create the run directory: {error}") from error
+    # The mock, version probes and tmux server must also start without host
+    # credentials, and the version probes already run the harnesses.
     os.environ.clear()
     os.environ.update(PATH=os.defpath, HOME=root, TERM="xterm-256color", LANG="C.UTF-8")
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
-        os.environ[key] = os.environ[key.lower()] = NO_NETWORK_PROXY
     os.chdir(root)
     try:
+        guard_network(Path(root), os.environ)
         versions = {}
         for name, binary in binaries.items():
             version = version_of(name, binary)
             if version is None:
                 raise SetupError(f"{name} did not report a version: {binary}")
             versions[name] = (version, binary)
+        if attempt := ssh_attempt(root):
+            raise SetupError(f"a version probe ran ssh, which was refused: {attempt}")
         report.tools(versions)
         fixtures = ollama_fixtures(ollama) if ollama else {}
     except BaseException:
-        shutil.rmtree(root, ignore_errors=True)
+        remove(root)
         raise
     return root, binaries, versions, fixtures
 
 
 def run_case(case, root, binaries, fixtures):
-    """Run one case in its own directory; return the run and a one-line error."""
+    """Run one case in its own directory; return the run and a one-line error.
+
+    Any error fails this case only, so every selected case still gets a row.
+    A Ctrl-C is raised again once the case is torn down, with any teardown
+    failure as a note."""
     run = Run(root, case.id)
+    env = argv = interrupt = None
+    errors = []
     try:
         env, argv, command = configure(
             run,
@@ -749,18 +839,33 @@ def run_case(case, root, binaries, fixtures):
             case.blocked,
             binaries["tmux"],
         )
-        verify(run, case.mode, case.verdict, case.choice, case.blocked)
-    # Any error fails this case only, so every selected case still gets a row.
-    except Exception as failure:  # noqa: BLE001
-        return run, describe(failure)
+    except Exception as failure:
+        errors.append(describe(failure))
+    except KeyboardInterrupt as stop:
+        interrupt = stop
     finally:
-        run.stop()
-    return run, None
+        cleanup, held = teardown(run, env, argv, case.client, binaries["tmux"])
+    errors += cleanup
+    if attempt := ssh_attempt(run.dir):
+        errors.append(f"a harness process ran ssh, which was refused: {attempt}")
+    if held and not interrupt:
+        interrupt = KeyboardInterrupt()
+    if interrupt:
+        for error in errors:
+            interrupt.add_note(f"{case.id}: {error}")
+        raise interrupt
+    if not errors:
+        try:
+            verify(run, case.mode, case.verdict, case.choice, case.blocked)
+        except Exception as failure:
+            errors.append(describe(failure))
+    return run, "; ".join(errors) or None
 
 
-def write_json(path, **fields):
-    if path:
-        path.write_text(json.dumps(fields, indent=1) + "\n")
+def write_json(results, **fields):
+    if results:
+        with results:
+            results.write(json.dumps(fields, indent=1) + "\n")
 
 
 def main():
@@ -804,26 +909,32 @@ def main():
         plan = [case for case in plan if args.k in case.id]
     if not plan:
         parser.error(f"no case ID contains {args.k!r}")
-    json_path = Path(args.json).resolve() if args.json else None
     report = Report(
         color=sys.stdout.isatty() and "NO_COLOR" not in os.environ,
         live=sys.stdout.isatty(),
     )
     try:
+        # Opened now, so that a path it cannot write stops the run before any case.
+        results = open(args.json, "w", encoding="utf-8") if args.json else None
+    except OSError as error:
+        report.error(f"cannot write --json: {error}")
+        sys.exit(2)
+    try:
         root, binaries, versions, fixtures = setup(
             list(dict.fromkeys(case.client for case in plan)), args.ollama, report
         )
     except SetupError as error:
-        print(f"\nRESULT: {report.paint('ERROR', '1;31')}  {error}", flush=True)
-        write_json(json_path, result="error", error=str(error), cases=[])
+        report.error(str(error))
+        write_json(results, result="error", error=str(error), cases=[])
         sys.exit(2)
     except KeyboardInterrupt:
         print(f"\nRESULT: {report.paint('FAIL', '1;31')}  interrupted before any case")
-        write_json(json_path, result="fail", interrupted=True, cases=[])
+        write_json(results, result="fail", interrupted=True, cases=[])
         sys.exit(130)
 
     started = time.monotonic()
     interrupted = False
+    notes = []
     done = 0
     client = None
     try:
@@ -845,19 +956,20 @@ def main():
             )
             if error and args.fail_fast:
                 break
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as stop:
         interrupted = True
+        notes = getattr(stop, "__notes__", [])
         if report.live:
             print("\r\033[K", end="")
     seconds = time.monotonic() - started
-    ok = report.summary(seconds, interrupted, len(plan) - done)
+    ok = report.summary(seconds, interrupted, len(plan) - done, notes)
     kept = args.keep or not ok
     if kept:
         print(f"  artifacts kept: {root}")
-    else:
-        shutil.rmtree(root, ignore_errors=True)
+    elif not remove(root):
+        kept = True
     write_json(
-        json_path,
+        results,
         result="pass" if ok else "fail",
         interrupted=interrupted,
         seconds=round(seconds, 1),
