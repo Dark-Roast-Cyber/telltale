@@ -399,3 +399,263 @@ fn the_schema_refuses_local_only_facts_that_list_or_are_incomplete() {
         assert_eq!(validator.is_valid(&value), valid, "{value}");
     }
 }
+
+/// Read every record `h` wrote through the strict consumer.
+pub(super) fn assert_every_record(h: &Harness) -> Vec<Value> {
+    std::fs::read_to_string(h.telemetry_path())
+        .unwrap()
+        .lines()
+        .map(|line| assert_record_contract(line.as_bytes()))
+        .collect()
+}
+
+/// The one session directory under `h`'s state directory.
+fn session_dir(h: &Harness) -> std::path::PathBuf {
+    std::fs::read_dir(h.dir.path().join("state/sessions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .expect("session directory")
+}
+
+/// Rewrite the session's ledger the way `edit` says.
+fn edit_ledger(h: &Harness, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let path = session_dir(h).join("state.json");
+    let mut ledger: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    edit(ledger.as_object_mut().unwrap());
+    std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+}
+
+/// Every record of a session decided on command windows reads back through
+/// the strict consumer, and each window counts what it should: a benign
+/// call takes a slot, a denied attempt counts, a call a grant covered and a
+/// test signature do not, and a result adds to its own request's slot.
+/// 55 points per teardown. Calls leave the five-command window but not the
+/// lifetime score, so no count here is held at the lifetime score.
+#[test]
+fn every_record_of_a_session_decided_on_command_windows_reads_back() {
+    use telltale_core::hooks::config::CommandWindow;
+    let mut h = Harness::with(|c| {
+        c.grants.enabled = true;
+        c.rules.test_signatures = true;
+        c.thresholds.time_windows = Vec::new();
+        c.thresholds.command_windows = vec![
+            CommandWindow {
+                commands: 5,
+                ask: 100,
+                deny: 200,
+            },
+            // The call alone, denied at 60.
+            CommandWindow {
+                commands: 1,
+                ask: 60,
+                deny: 60,
+            },
+        ];
+    });
+    let teardown = "terraform destroy";
+    let window = |h: &Harness, id: &str| h.decision_for(id)["decision"]["risk_window"].clone();
+    let commands =
+        |score: u64| json!({"unit": "commands", "size": 5, "score": score, "threshold": 200});
+    assert_eq!(common::verdict(&h.pre_bash("one", teardown)), Some("ask"));
+    // Decided on its own score, as in a fresh session, and not counted.
+    assert_eq!(
+        common::verdict(&h.pre_bash("probe", "echo TELLTALE_TEST_ASK")),
+        Some("deny")
+    );
+    assert_eq!(
+        window(&h, "probe"),
+        json!({"unit": "commands", "size": 1, "score": 60, "threshold": 60})
+    );
+    assert_eq!(h.pre_bash("idle", "podman ps"), None);
+    for id in ["two", "three"] {
+        assert_eq!(common::verdict(&h.pre_bash(id, teardown)), Some("ask"));
+    }
+    // one, idle, two, three and four.
+    assert_eq!(common::verdict(&h.pre_bash("four", teardown)), Some("deny"));
+    assert_eq!(window(&h, "four"), commands(220));
+    let allow = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": h.session_id,
+        "cwd": "/tmp",
+        "prompt": "telltale allow",
+    });
+    h.send(&allow);
+    assert_eq!(h.pre_bash("covered", teardown), None);
+    let covered = h.decision_for("covered");
+    assert_eq!(covered["decision"]["grant"]["scope"], "once");
+    assert_eq!(covered["decision"]["risk_window"], commands(220));
+    // idle, two, three, the denied four, and five: the covered call took
+    // no slot.
+    assert_eq!(common::verdict(&h.pre_bash("five", teardown)), Some("deny"));
+    assert_eq!(window(&h, "five"), commands(220));
+    // A result that shows synthetic credentials scores after its request.
+    let leaked = concat!(
+        "aws_access_key_id = AKIA",
+        "IOSFODNN7EXAMPLE\n-----BEGIN RSA ",
+        "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA ",
+        "PRIVATE KEY-----"
+    );
+    h.pre_bash("fetch", "cat notes.txt");
+    h.post_bash("fetch", "cat notes.txt", leaked);
+    let finding = h.records("result_finding");
+    let result_score = finding[0]["decision"]["action_score"].as_u64().unwrap();
+    assert!(result_score > 0);
+    // three, four, five, fetch with its result, and six.
+    assert_eq!(common::verdict(&h.pre_bash("six", teardown)), Some("deny"));
+    assert_eq!(window(&h, "six"), commands(165 + result_score + 55));
+
+    let records = assert_every_record(&h);
+    let windows = records
+        .iter()
+        .filter(|record| record["decision"].get("risk_window").is_some())
+        .count();
+    assert_eq!(windows, 5, "probe, four, covered, five and six");
+}
+
+/// Records stay consistent with their windows when the ledger was written
+/// by a build without rolling risk, when a window grows mid-session, when
+/// the lifetime score saturates, and when the ledger is deleted. One time
+/// window, half an hour long and then an hour, so a slow host keeps every
+/// call in it.
+#[test]
+fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
+    let mut h = Harness::with(|c| {
+        c.thresholds.time_windows = vec![telltale_core::hooks::config::TimeWindow {
+            seconds: 1800,
+            ask: 100,
+            deny: 200,
+        }];
+    });
+    let teardown = "terraform destroy";
+    for id in ["one", "two"] {
+        h.pre_bash(id, teardown);
+    }
+    // A ledger from before rolling risk keeps its lifetime score and starts
+    // the windows empty.
+    edit_ledger(&h, |ledger| {
+        ledger.remove("risk").unwrap();
+    });
+    assert_eq!(common::verdict(&h.pre_bash("three", teardown)), Some("ask"));
+    let three = &h.decision_for("three")["decision"];
+    assert_eq!(three["session_score_before"], 110);
+    assert_eq!(three["basis"], "action_score");
+
+    // A longer, stricter window applies from the next call, to what was kept.
+    let mut config = h.runtime.config().clone();
+    config.thresholds.time_windows[0].seconds = 3600;
+    config.thresholds.time_windows[0].deny = 110;
+    h.runtime =
+        telltale_core::hooks::runtime::Runtime::new(config).with_limits(common::no_deadline());
+    assert_eq!(common::verdict(&h.pre_bash("four", teardown)), Some("deny"));
+    let hour =
+        |score: u64| json!({"unit": "seconds", "size": 3600, "score": score, "threshold": 110});
+    assert_eq!(h.decision_for("four")["decision"]["risk_window"], hour(110));
+
+    // Once the lifetime score saturates, the record reports what it gained
+    // and the window still counts each call's whole score: three, four,
+    // five and six.
+    edit_ledger(&h, |ledger| {
+        ledger.insert("cumulative_score".into(), json!(u64::MAX - 10));
+    });
+    assert_eq!(common::verdict(&h.pre_bash("five", teardown)), Some("deny"));
+    let five = &h.decision_for("five")["decision"];
+    assert_eq!(five["action_score"], 10);
+    assert_eq!(five["session_score_after"], u64::MAX);
+    assert_eq!(five["risk_window"], hour(165));
+    assert_eq!(common::verdict(&h.pre_bash("six", teardown)), Some("deny"));
+    let six = &h.decision_for("six")["decision"];
+    assert_eq!(six["action_score"], 0);
+    assert_eq!(six["session_score_before"], u64::MAX);
+    assert_eq!(six["risk_window"], hour(220));
+    // With the windows and repeated denials off, a call is decided on its
+    // own score, and its reason names that score, not the nothing the
+    // saturated lifetime score gained.
+    let windowed = h.runtime.config().clone();
+    let mut config = windowed.clone();
+    config.thresholds.time_windows = Vec::new();
+    config.thresholds.command_windows = Vec::new();
+    config.thresholds.repeated_denials = 0;
+    h.runtime =
+        telltale_core::hooks::runtime::Runtime::new(config).with_limits(common::no_deadline());
+    let seven = h.pre_bash("seven", teardown);
+    assert_eq!(common::verdict(&seven), Some("ask"));
+    let reason = seven.as_ref().unwrap()["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("Telltale action score 55 reached the ask threshold (50)"),
+        "{reason}"
+    );
+    assert_eq!(h.decision_for("seven")["decision"]["action_score"], 0);
+
+    // A deleted ledger starts the windows, on again, empty.
+    h.runtime =
+        telltale_core::hooks::runtime::Runtime::new(windowed).with_limits(common::no_deadline());
+    std::fs::remove_file(session_dir(&h).join("state.json")).unwrap();
+    assert_eq!(common::verdict(&h.pre_bash("eight", teardown)), Some("ask"));
+    let eight = &h.decision_for("eight")["decision"];
+    assert_eq!(eight["session_score_before"], 0);
+    assert!(eight.get("risk_window").is_none());
+
+    let records = assert_every_record(&h);
+    assert!(
+        records
+            .iter()
+            .any(|record| record["error_code"] == "state_missing_journal_present")
+    );
+}
+
+/// A window that validation refuses decides nothing even in a
+/// configuration handed to the runtime unvalidated: every record reads back
+/// through the strict consumer, and none names a window. Without that, a
+/// window of no size or with a zero threshold would be recorded as one the
+/// schema refuses, and one past the limits would be decided on the history
+/// the limits keep under a size it never saw. A teardown (55) is asked
+/// about on its own score; a low-scoring call stays below every threshold.
+#[test]
+fn a_window_validation_refuses_decides_nothing() {
+    use telltale_core::hooks::config::{CommandWindow, TimeWindow};
+    let time = |seconds, ask, deny| (vec![TimeWindow { seconds, ask, deny }], Vec::new());
+    let commands = |commands| {
+        let window = CommandWindow {
+            commands,
+            ask: 1,
+            deny: 1,
+        };
+        (Vec::new(), vec![window])
+    };
+    let shapes = [
+        ("no seconds", time(0, 1, 1)),
+        ("no commands", commands(0)),
+        ("deny at 0", time(60, 1, 0)),
+        ("ask at 0", time(60, 0, 1000)),
+        ("ask above deny", time(60, 2, 1)),
+        ("past the longest time window", time(3601, 1, 1)),
+        ("past the longest command window", commands(1025)),
+    ];
+    for (shape, (time_windows, command_windows)) in shapes {
+        let mut h = Harness::with(|c| {
+            c.thresholds.time_windows = time_windows;
+            c.thresholds.command_windows = command_windows;
+        });
+        assert!(h.runtime.config().validate().is_err(), "{shape}");
+        assert_eq!(
+            common::verdict(&h.pre_bash("teardown", "terraform destroy")),
+            Some("ask"),
+            "{shape}"
+        );
+        assert_eq!(h.pre_bash("low", "bash -c 'echo hi'"), None, "{shape}");
+        let low = h.decision_for("low");
+        assert!(
+            low["decision"]["action_score"].as_u64().unwrap() > 0,
+            "{shape}"
+        );
+        for record in assert_every_record(&h) {
+            assert!(
+                record["decision"].get("risk_window").is_none(),
+                "{shape}: {record}"
+            );
+        }
+    }
+}

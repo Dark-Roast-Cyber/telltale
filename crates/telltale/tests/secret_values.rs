@@ -19,6 +19,11 @@ use telltale_core::{
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext};
 
 const VALUE: &str = "FAKEhunter2value";
+/// The hooks record schema as published in v0.8.4. The tree's schema has
+/// since gained optional fields that 0.8.4's readers reject, so it can no
+/// longer stand in for theirs.
+const HOOKS_RECORD_V1_SCHEMA_0_8_4: &str =
+    include_str!("fixtures/telltale-hooks-record-v1-0.8.4.schema.json");
 const TOKEN: &str = "gho_FAKEsynthetic0FAKEsynthetic0abcdefgh";
 /// What a command does besides naming the secret. Every record of the command
 /// is about this part, so it has to stay readable.
@@ -861,8 +866,9 @@ fn every_reader_accepts_the_records_of_text_a_second_reading_changes() {
 /// action record version and the hooks record, the command's excerpt is empty with
 /// both sides elided and no highlight; in each action record version, the
 /// message's context text is empty. The record keeps its rules. This tree's readers
-/// accept every record (`scan_outputs`, `hooks_records`), and so do the published
-/// schemas, which are pinned to 0.8.4's. 0.8.4's readers also check that their
+/// accept every record (`scan_outputs`, `hooks_records`), and so do 0.8.4's
+/// published schemas: the tree's action record schemas, pinned to 0.8.4's, and
+/// a copy of 0.8.4's hooks record schema. 0.8.4's readers also check that their
 /// redaction leaves each text as it is; that check is not run here.
 #[test]
 fn a_record_text_no_correction_settles_is_withheld() {
@@ -878,7 +884,7 @@ fn a_record_text_no_correction_settles_is_withheld() {
             "f0ddc9d068fe0ba34e62169a324ff1d2ca115fdcf3637e7f4476e9f50c78480c",
         ),
         (
-            HOOKS_RECORD_V1_SCHEMA,
+            HOOKS_RECORD_V1_SCHEMA_0_8_4,
             "edf2d4c640b5b483e4ebd8e45d56055b54ff510cfd07b626ec8f22b8f20c809e",
         ),
     ] {
@@ -893,7 +899,7 @@ fn a_record_text_no_correction_settles_is_withheld() {
     let (v1, v2, hooks) = (
         schema(ACTION_RECORD_V1_SCHEMA).unwrap(),
         schema(ACTION_RECORD_V2_SCHEMA).unwrap(),
-        schema(HOOKS_RECORD_V1_SCHEMA).unwrap(),
+        schema(HOOKS_RECORD_V1_SCHEMA_0_8_4).unwrap(),
     );
     let before = message("u-a", text) + &call("call-b", "Bash", json!({"command": DOWNLOAD}));
     let mut excerpts = std::collections::HashMap::<&str, usize>::new();

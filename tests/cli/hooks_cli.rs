@@ -810,12 +810,14 @@ fn check_rules_lists_every_rule_as_it_takes_effect() {
     };
 
     let plain = check(&[]);
-    assert!(
-        plain.contains(
-            "thresholds: ask at action score 50 or session score 150, deny at action score 90 or session score 300, repeated denials: 3"
-        ),
-        "{plain}"
-    );
+    for line in [
+        "\nthresholds: ask at action score 50, deny at action score 90, repeated denials: 3\n",
+        "\nsession lifetime score: off\n",
+        "\ntime windows: last 60s: ask at 100, deny at 200; last 300s: ask at 150, deny at 300\n",
+        "\ncommand windows: last 5 commands: ask at 100, deny at 200; last 20 commands: ask at 200, deny at 400\n",
+    ] {
+        assert!(plain.contains(line), "{line:?}\n{plain}");
+    }
     for harness in ["claude-code", "copilot-cli", "codex-cli", "opencode", "pi"] {
         assert!(plain.contains(&format!("\n  {harness}: ")), "{plain}");
     }

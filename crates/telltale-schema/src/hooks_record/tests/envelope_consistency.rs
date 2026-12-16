@@ -1,5 +1,99 @@
 use super::*;
 
+/// `value`'s decision as detect-only records it: not returned.
+fn observed_of(value: &Value) -> Value {
+    let mut observed = value.clone();
+    observed["decision"]["mode"] = json!("observe");
+    observed["decision"]["returned"] = json!(false);
+    observed["decision"]
+        .as_object_mut()
+        .unwrap()
+        .remove("returned_verdict");
+    observed
+}
+
+/// A window that decided a verdict reached its threshold on a score that
+/// counts the call (10 points) and at most the 3 the session counted before.
+#[test]
+fn a_triggering_window_must_explain_a_session_verdict() {
+    let window = |value: &mut Value, unit: &str, size: u64, score: u64, threshold: u64| {
+        value["decision"]["basis"] = json!("session_score");
+        value["decision"]["risk_window"] =
+            json!({"unit": unit, "size": size, "score": score, "threshold": threshold});
+    };
+    let mut accepted = Vec::new();
+    for (unit, size, score, threshold) in [
+        ("seconds", 60, 13, 12),
+        ("commands", 5, 10, 10),
+        ("seconds", 1, 13, 13),
+    ] {
+        let mut value = record();
+        window(&mut value, unit, size, score, threshold);
+        accepted.push(value);
+    }
+    // Recorded but not returned (detect-only), a deny, and a covered call,
+    // whose session score stays where it was.
+    let observed = observed_of(&accepted[0]);
+    let mut denied = accepted[0].clone();
+    denied["decision"]["verdict"] = json!("deny");
+    denied["decision"]
+        .as_object_mut()
+        .unwrap()
+        .remove("returned_verdict");
+    let mut covered = granted("exfil.outbound_upload");
+    window(&mut covered, "commands", 5, 13, 12);
+    accepted.extend([observed, denied, covered]);
+    for value in &accepted {
+        HooksRecordV1::from_json(&bytes(value)).unwrap_or_else(|error| panic!("{error}: {value}"));
+    }
+
+    let base = &accepted[0];
+    let mut rejected = Vec::new();
+    for (field, invalid, code) in [
+        ("size", json!(0), "schema_mismatch"),
+        ("threshold", json!(0), "schema_mismatch"),
+        ("unit", json!("minutes"), "schema_mismatch"),
+        // Short of its threshold.
+        ("threshold", json!(14), "inconsistent_verdict"),
+        // More than the session's 3 points before the call and its own 10.
+        ("score", json!(14), "inconsistent_verdict"),
+    ] {
+        let mut value = base.clone();
+        value["decision"]["risk_window"][field] = invalid;
+        rejected.push((value, code));
+    }
+    // Fewer points than the call's own 10, though at its threshold.
+    let mut short = base.clone();
+    short["decision"]["risk_window"]["score"] = json!(9);
+    short["decision"]["risk_window"]["threshold"] = json!(9);
+    rejected.push((short, "inconsistent_verdict"));
+    // Another basis, or an allow, which is never returned.
+    let mut other = base.clone();
+    other["decision"]["basis"] = json!("action_score");
+    rejected.push((other, "inconsistent_verdict"));
+    let mut allowed = observed_of(base);
+    allowed["decision"]["verdict"] = json!("allow");
+    rejected.push((allowed, "inconsistent_verdict"));
+    let mut null = base.clone();
+    null["decision"]["risk_window"] = Value::Null;
+    rejected.push((null, "schema_mismatch"));
+    // A call no rule scored has nothing for a window to decide on, even
+    // when the session's score alone would explain the window's.
+    let mut unscored = base.clone();
+    unscored["telltale"] = json!([]);
+    unscored["decision"]["action_score"] = json!(0);
+    unscored["decision"]["session_score_before"] = json!(13);
+    unscored["decision"]["rule_ids"] = json!([]);
+    unscored["decision"]["categories"] = json!([]);
+    rejected.push((unscored, "inconsistent_verdict"));
+    for (value, code) in rejected {
+        let Err(error) = HooksRecordV1::from_json(&bytes(&value)) else {
+            panic!("accepted: {}", value["decision"]);
+        };
+        assert_eq!(error.code(), code, "{}", value["decision"]);
+    }
+}
+
 #[test]
 fn rejects_inconsistent_envelope_and_invalid_actions() {
     let base = record();

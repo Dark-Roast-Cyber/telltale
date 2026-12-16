@@ -54,17 +54,90 @@ pub enum OnError {
     Deny,
 }
 
-#[derive(Debug, Clone)]
+/// Most rolling windows of each kind ([`Thresholds::time_windows`],
+/// [`Thresholds::command_windows`]).
+pub(crate) const MAX_RISK_WINDOWS: usize = 32;
+/// The longest time window, in seconds: the session keeps at most one total
+/// per second for it.
+pub(crate) const MAX_WINDOW_SECONDS: u32 = 3600;
+/// The longest command window: the session keeps one slot per request for it.
+pub(crate) const MAX_WINDOW_COMMANDS: u32 = 1024;
+
+/// A rolling time window: the risk of the session's scored calls and
+/// results in the last `seconds` seconds, the current second included.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeWindow {
+    /// 1 to 3600.
+    pub seconds: u32,
+    /// Risk at or above which a scored call needs approval; positive.
+    pub ask: u64,
+    /// Risk at or above which a scored call is denied; at least `ask`.
+    pub deny: u64,
+}
+
+/// A rolling command window: the risk of the session's last `commands` tool
+/// requests, the current one included, with the results that came back for
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandWindow {
+    /// 1 to 1024.
+    pub commands: u32,
+    /// Risk at or above which a scored call needs approval; positive.
+    pub ask: u64,
+    /// Risk at or above which a scored call is denied; at least `ask`.
+    pub deny: u64,
+}
+
+impl TimeWindow {
+    /// Validation's check of this window. The runtime ignores a window it
+    /// refuses, which only a configuration handed over unvalidated has: such
+    /// a window keeps no history and decides nothing.
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if !(1..=MAX_WINDOW_SECONDS).contains(&self.seconds) {
+            return Err("hooks.thresholds.time_windows: seconds must be 1 to 3600");
+        }
+        if !window_thresholds_ordered(self.ask, self.deny) {
+            return Err("hooks.thresholds.time_windows: ask must be positive and at most deny");
+        }
+        Ok(())
+    }
+}
+
+impl CommandWindow {
+    /// Validation's check of this window; the runtime ignores a window it
+    /// refuses, as for [`TimeWindow::check`].
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if !(1..=MAX_WINDOW_COMMANDS).contains(&self.commands) {
+            return Err("hooks.thresholds.command_windows: commands must be 1 to 1024");
+        }
+        if !window_thresholds_ordered(self.ask, self.deny) {
+            return Err("hooks.thresholds.command_windows: ask must be positive and at most deny");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thresholds {
     /// Telltale action `promotion_score` at or above which the action needs approval.
     pub action_ask: u64,
     /// Action `promotion_score` at or above which the action is denied.
     pub action_deny: u64,
-    /// Cumulative session score (distinct scored actions, including denied
-    /// attempts) at or above which any further scored action needs approval.
-    pub session_ask: u64,
-    /// Cumulative session score at or above which any further scored action is denied.
-    pub session_deny: u64,
+    /// Rolling time windows, each checked on its own. Empty turns them off;
+    /// a window [`TimeWindow::check`] refuses is ignored.
+    pub time_windows: Vec<TimeWindow>,
+    /// Rolling command windows, each checked on its own. Empty turns them
+    /// off; a window [`CommandWindow::check`] refuses is ignored.
+    pub command_windows: Vec<CommandWindow>,
+    /// Session lifetime score (distinct scored actions, including denied
+    /// attempts) at or above which a scored call needs approval. `None` turns
+    /// it off; zero covers every scored call.
+    pub session_ask: Option<u64>,
+    /// Session lifetime score at or above which a scored call is denied.
+    /// `None` turns it off; zero covers every scored call.
+    pub session_deny: Option<u64>,
     /// After this many denied attempts in one session, any further scored action is denied.
     /// Zero disables the rule.
     pub repeated_denials: u32,
@@ -77,8 +150,32 @@ impl Default for Thresholds {
         Self {
             action_ask: 50,
             action_deny: 90,
-            session_ask: 150,
-            session_deny: 300,
+            time_windows: vec![
+                TimeWindow {
+                    seconds: 60,
+                    ask: 100,
+                    deny: 200,
+                },
+                TimeWindow {
+                    seconds: 300,
+                    ask: 150,
+                    deny: 300,
+                },
+            ],
+            command_windows: vec![
+                CommandWindow {
+                    commands: 5,
+                    ask: 100,
+                    deny: 200,
+                },
+                CommandWindow {
+                    commands: 20,
+                    ask: 200,
+                    deny: 400,
+                },
+            ],
+            session_ask: None,
+            session_deny: None,
             repeated_denials: 3,
         }
     }
@@ -375,6 +472,13 @@ impl Default for Config {
     }
 }
 
+/// A rolling window's thresholds: `0 < ask <= deny`. A zero threshold would
+/// stop every scored call whatever the window held; `session_ask: 0` is the
+/// setting that says that.
+fn window_thresholds_ordered(ask: u64, deny: u64) -> bool {
+    ask > 0 && ask <= deny
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     Invalid(&'static str),
@@ -437,6 +541,8 @@ impl Config {
 
     /// Values that constrain each other, and rule content that may not exist
     /// next to the host rules, checked before the configuration is used.
+    /// The window limits also bound the session's rolling risk history
+    /// ([`crate::hooks::policy::RiskHistory`]).
     pub fn validate(&self) -> Result<(), ConfigError> {
         let t = &self.thresholds;
         if t.action_ask == 0 || t.action_deny == 0 {
@@ -447,10 +553,28 @@ impl Config {
                 "hooks.thresholds.action_ask exceeds action_deny",
             ));
         }
-        if t.session_ask > t.session_deny {
+        if let (Some(ask), Some(deny)) = (t.session_ask, t.session_deny)
+            && ask > deny
+        {
             return Err(ConfigError::Invalid(
                 "hooks.thresholds.session_ask exceeds session_deny",
             ));
+        }
+        if t.time_windows.len() > MAX_RISK_WINDOWS {
+            return Err(ConfigError::Invalid(
+                "hooks.thresholds.time_windows has more than 32 windows",
+            ));
+        }
+        for window in &t.time_windows {
+            window.check().map_err(ConfigError::Invalid)?;
+        }
+        if t.command_windows.len() > MAX_RISK_WINDOWS {
+            return Err(ConfigError::Invalid(
+                "hooks.thresholds.command_windows has more than 32 windows",
+            ));
+        }
+        for window in &t.command_windows {
+            window.check().map_err(ConfigError::Invalid)?;
         }
         if self.window.max_records == 0 || self.window.max_bytes == 0 {
             return Err(ConfigError::Invalid("window bounds must be positive"));

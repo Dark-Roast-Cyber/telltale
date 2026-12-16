@@ -143,10 +143,10 @@ fn documented_settings_file_sets_every_key_to_its_default() {
         // A setting with no default value is documented as a commented line.
         if entry["default"].is_null() {
             let leaf = key.rsplit('.').next().unwrap();
-            let placeholder = if key == "scan.max_source_bytes" {
-                "bytes"
-            } else {
-                "path"
+            let placeholder = match key.as_str() {
+                "scan.max_source_bytes" => "bytes",
+                "hooks.thresholds.session_ask" | "hooks.thresholds.session_deny" => "score",
+                _ => "path",
             };
             assert!(
                 block.contains(&format!("# {leaf}: <{placeholder}>")),
@@ -348,12 +348,12 @@ fn config_show_explains_files_environment_and_defaults() {
     let vendor = settings_file(
         &vendor_root,
         "50-settings.yaml",
-        "version: 1\nlog_rotation: {keep: 2}\nrules: {community: false}\nhooks: {mode: enforce, tamper_prevention: {enabled: true}}\n",
+        "version: 1\nlog_rotation: {keep: 2}\nrules: {community: false}\nhooks: {mode: enforce, tamper_prevention: {enabled: true}, thresholds: {time_windows: [{seconds: 30, ask: 10, deny: 20}], command_windows: [{commands: 4, ask: 11, deny: 22}]}}\n",
     );
     let local = settings_file(
         &local_root,
         "50-settings.yaml",
-        "version: 1\nlog_rotation: {keep: 3}\nhooks: {tamper_prevention: {enabled: false}}\n",
+        "version: 1\nlog_rotation: {keep: 3}\nhooks: {tamper_prevention: {enabled: false}, thresholds: {command_windows: []}}\n",
     );
 
     let show = |args: &[&str]| -> Value {
@@ -404,6 +404,25 @@ fn config_show_explains_files_environment_and_defaults() {
         assert_eq!(lock["default"], false);
         assert_eq!(lock["origin"], "settings_file");
         assert_eq!(lock["source"], path_hash(&local));
+        // Window lists are shown whole; a later empty list turns its kind off.
+        let time = &settings["hooks.thresholds.time_windows"];
+        assert_eq!(
+            time["value"],
+            serde_json::json!([{"seconds": 30, "ask": 10, "deny": 20}])
+        );
+        assert_eq!(
+            time["default"],
+            serde_json::json!([
+                {"seconds": 60, "ask": 100, "deny": 200},
+                {"seconds": 300, "ask": 150, "deny": 300}
+            ])
+        );
+        assert_eq!(time["source"], path_hash(&vendor));
+        let commands = &settings["hooks.thresholds.command_windows"];
+        assert_eq!(commands["value"], serde_json::json!([]));
+        assert_eq!(commands["source"], path_hash(&local));
+        assert!(settings["hooks.thresholds.session_ask"]["default"].is_null());
+        assert!(settings["hooks.thresholds.session_deny"]["default"].is_null());
         let vendor_only = show(&["--config-dir", &vendor_root_arg]);
         let lock = &vendor_only["settings"]["hooks.tamper_prevention.enabled"];
         assert_eq!(lock["value"], true);

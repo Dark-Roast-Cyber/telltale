@@ -4342,9 +4342,11 @@ fn denials_by_addition_harden_the_rest_of_the_session() {
             decide(denials, format!("toolu_u{denials}"), UNSCORED),
         ));
     }
-    // The first restore also contributes 55 destructive-Git points. The second
-    // denied call crosses the session threshold: 175 + 120 + 60 = 355. The third
-    // is `repeated_denials`. A call with no finding is never touched.
+    // The first restore also contributes 55 destructive-Git points. A denied
+    // call counts in the rolling windows, so after even one the next scored
+    // call reaches the default 60-second window's deny threshold:
+    // 175 + 60 = 235 >= 200. The third is `repeated_denials`. A call with no
+    // finding is never touched.
     let table: Vec<(usize, &str, &str)> = table
         .iter()
         .map(|(denials, asks, unscored)| (*denials, asks.as_str(), unscored.as_str()))
@@ -4353,7 +4355,7 @@ fn denials_by_addition_harden_the_rest_of_the_session() {
         table,
         [
             (0, "ask action_score 60", "silent no_finding 0"),
-            (1, "ask action_score 60", "silent no_finding 0"),
+            (1, "deny session_score 60", "silent no_finding 0"),
             (2, "deny session_score 60", "silent no_finding 0"),
             (3, "deny repeated_denials 60", "silent no_finding 0"),
         ]

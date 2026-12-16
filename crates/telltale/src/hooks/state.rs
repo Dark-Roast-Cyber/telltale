@@ -1,7 +1,7 @@
-//! Per-session host state: the journal, the cumulative risk ledger and the
-//! decisions awaiting an outcome. One directory per session, serialized by an
-//! advisory file lock so concurrent hook processes (parallel tool calls,
-//! subagents) append and score in a single order.
+//! Per-session host state: the journal, the risk ledger (lifetime and
+//! rolling) and the decisions awaiting an outcome. One directory per session,
+//! serialized by an advisory file lock so concurrent hook processes (parallel
+//! tool calls, subagents) append and score in a single order.
 //!
 //! Trust note: these files are writable by the same OS user as the agent.
 //! They are integrity-relevant but not tamper-proof; see docs/threat-model.md.
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::hooks::journal::Journal;
+use crate::hooks::policy::RiskHistory;
 
 pub const STATE_VERSION: u32 = 1;
 /// Decisions kept for outcome correlation; older ones are dropped.
@@ -152,6 +153,10 @@ pub struct SessionState {
     /// Last source time written to the journal, in Unix milliseconds.
     pub last_time_ms: i64,
     pub cumulative_score: u64,
+    /// The rolling risk the time and command windows read. A ledger written
+    /// before it existed starts it empty.
+    #[serde(default)]
+    pub risk: RiskHistory,
     pub scored_actions: u64,
     pub denied_attempts: u32,
     pub asked_attempts: u32,

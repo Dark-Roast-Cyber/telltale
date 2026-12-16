@@ -42,11 +42,89 @@ fn rejects_inverted_thresholds() {
     config.thresholds.action_ask = 95;
     assert!(config.validate().is_err());
     let mut config = Config::default();
-    config.thresholds.session_ask = config.thresholds.session_deny + 1;
+    config.thresholds.session_deny = Some(300);
+    config.thresholds.session_ask = Some(301);
     assert!(config.validate().is_err());
     let mut config = Config::default();
     config.window.max_records = 0;
     assert!(config.validate().is_err());
+}
+
+/// Each window list takes at most 32 windows, each 1 to 3600 seconds or
+/// 1 to 1024 commands long with `0 < ask <= deny`; an empty list is valid.
+#[test]
+fn windows_are_checked_against_their_limits() {
+    let time = |seconds, ask, deny| TimeWindow { seconds, ask, deny };
+    let commands = |commands, ask, deny| CommandWindow {
+        commands,
+        ask,
+        deny,
+    };
+    let validate = |time_windows: Vec<TimeWindow>, command_windows: Vec<CommandWindow>| {
+        let mut config = Config::default();
+        config.thresholds.time_windows = time_windows;
+        config.thresholds.command_windows = command_windows;
+        config.validate().map_err(|error| error.to_string())
+    };
+    for (time_windows, command_windows) in [
+        (Vec::new(), Vec::new()),
+        (vec![time(1, 1, 1), time(3600, 5, 9)], Vec::new()),
+        (Vec::new(), vec![commands(1, 1, 1), commands(1024, 5, 9)]),
+        (vec![time(60, 1, 2); 32], vec![commands(5, 1, 2); 32]),
+    ] {
+        validate(time_windows, command_windows).unwrap();
+    }
+    for (time_windows, command_windows, error) in [
+        (
+            vec![time(60, 1, 2); 33],
+            Vec::new(),
+            "time_windows has more than 32",
+        ),
+        (vec![time(0, 1, 2)], Vec::new(), "seconds must be 1 to 3600"),
+        (
+            vec![time(3601, 1, 2)],
+            Vec::new(),
+            "seconds must be 1 to 3600",
+        ),
+        (
+            vec![time(60, 0, 2)],
+            Vec::new(),
+            "time_windows: ask must be positive",
+        ),
+        (
+            vec![time(60, 3, 2)],
+            Vec::new(),
+            "time_windows: ask must be positive",
+        ),
+        (
+            Vec::new(),
+            vec![commands(5, 1, 2); 33],
+            "command_windows has more than 32",
+        ),
+        (
+            Vec::new(),
+            vec![commands(0, 1, 2)],
+            "commands must be 1 to 1024",
+        ),
+        (
+            Vec::new(),
+            vec![commands(1025, 1, 2)],
+            "commands must be 1 to 1024",
+        ),
+        (
+            Vec::new(),
+            vec![commands(5, 0, 2)],
+            "command_windows: ask must be positive",
+        ),
+        (
+            Vec::new(),
+            vec![commands(5, 3, 2)],
+            "command_windows: ask must be positive",
+        ),
+    ] {
+        let found = validate(time_windows, command_windows).unwrap_err();
+        assert!(found.contains(error), "{found}");
+    }
 }
 
 #[test]

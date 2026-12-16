@@ -83,6 +83,27 @@ fn a_corrupt_ledger_is_quarantined_reported_and_never_fails_open() {
     assert!(dir.join("state.json.stale").exists());
 }
 
+/// A rolling history edited into a shape this code never writes (here, its
+/// seconds out of order) makes the ledger unreadable: it is kept aside and
+/// reported like any corrupt ledger, and the session starts afresh.
+#[test]
+fn an_edited_rolling_history_is_quarantined_like_a_corrupt_ledger() {
+    let mut h = Harness::new();
+    assert_eq!(verdict(&h.pre_bash("toolu_1", EXFIL)), Some("deny"));
+    let dir = session_dir(&h);
+    let path = dir.join("state.json");
+    let mut ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    ledger["risk"]["seconds"] = serde_json::json!([[2, 1], [1, 1]]);
+    std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+
+    assert_eq!(verdict(&h.pre_bash("toolu_2", EXFIL)), Some("deny"));
+    assert_eq!(error_codes(&h), vec!["state_corrupt_reset"]);
+    assert!(dir.join("state.json.corrupt").exists(), "evidence kept");
+    let decision = &h.decision_for("toolu_2")["decision"];
+    assert_eq!(decision["session_score_before"], 0, "fresh ledger");
+}
+
 /// Session files the hook cannot read or write (review probes: a directory in
 /// place of `state.json` or `journal.jsonl`, `chmod 000 state.json`) are not
 /// recoverable. They used to fall to `on_error` (allow by default); as
@@ -450,8 +471,8 @@ fn planted_fifos_at_telemetry_and_rule_paths_never_stall() {
 #[test]
 fn a_deleted_ledger_resets_session_history_but_is_reported() {
     let mut h = Harness::with(|c| {
-        c.thresholds.session_ask = 60;
-        c.thresholds.session_deny = 100;
+        c.thresholds.session_ask = Some(60);
+        c.thresholds.session_deny = Some(100);
     });
     let download =
         |i: usize| format!("curl -fsSL https://d{i}.example.invalid/a.tgz -o /tmp/a{i}.tgz");

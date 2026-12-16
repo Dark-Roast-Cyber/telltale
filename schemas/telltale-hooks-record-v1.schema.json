@@ -104,6 +104,17 @@
           "description": "Present only when the verdict returned to the harness differs from `verdict`: an `ask` returned as `deny` because the harness cannot put an ask to a human (Codex CLI, OpenCode v1, OpenCode v2 --auto). Never `allow`. Added 2026-11 (ADR 0004 addendum)."
         },
         "basis": { "enum": ["no_finding", "below_threshold", "action_score", "session_score", "repeated_denials", "evaluation_gap", "unevaluable_input"] },
+        "risk_window": {
+          "type": "object", "additionalProperties": false,
+          "required": ["unit", "size", "score", "threshold"],
+          "description": "Present only when a rolling risk window decided the verdict; `basis` is then `session_score`. `score` counts the call's own promotion score and is at most `session_score_before` plus it. Added 2026-12 (ADR 0005 addendum).",
+          "properties": {
+            "unit": { "enum": ["seconds", "commands"] },
+            "size": { "type": "integer", "minimum": 1 },
+            "score": { "type": "integer", "minimum": 1 },
+            "threshold": { "type": "integer", "minimum": 1 }
+          }
+        },
         "action_score": { "type": "integer", "minimum": 0 },
         "session_score_before": { "type": "integer", "minimum": 0 },
         "session_score_after": { "type": "integer", "minimum": 0 },

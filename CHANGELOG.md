@@ -64,6 +64,39 @@
   new `record_key`, so a read that resumes from its old key fails as
   `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
+- **NOTE: breaking change in a patch release.** Hooks now escalate on
+  rolling risk instead of the session's lifetime score
+  ([#479](https://github.com/Dark-Roast-Cyber/telltale/issues/479)). A scored
+  call is asked about or denied when the points of the session's calls and
+  results in a time window (`hooks.thresholds.time_windows`, by default 60
+  seconds at ask 100 and deny 200, and 300 seconds at 150 and 300) or in its
+  last tool requests (`hooks.thresholds.command_windows`, by default 5
+  commands at 100 and 200, and 20 at 200 and 400) reach a threshold; the
+  strictest verdict wins. Denied attempts count, a call with no finding is
+  never stopped on history, and `[]` turns a kind of window off. Lifetime
+  escalation (`session_ask`, `session_deny`) is now off unless set: to keep
+  the previous behaviour, set `session_ask: 150`, `session_deny: 300` and both
+  window lists to `[]`. A settings file that already sets them, as the
+  documented settings file of earlier releases did, keeps lifetime escalation
+  on beside the windows until the keys are removed from it: a later file can
+  change them but not turn them off. Under the new defaults an enforcing hook can deny a
+  burst of calls it would have asked about, and no longer escalates on a
+  session's lifetime total. A running session keeps its lifetime score and
+  starts its windows empty, and an earlier build rejects the new settings
+  keys. A decision record whose verdict a window decided carries the new
+  optional `decision.risk_window` (`unit`, `size`, `score`, `threshold`)
+  beside `basis: session_score`; a strict reader built before it, such as
+  `HooksRecordV1` of an earlier release, rejects that record as an unknown
+  field, and `HooksDecision` gains the public `risk_window` field.
+  `telltale hooks check` now prints the thresholds on four lines: the action
+  thresholds and repeated denials, the lifetime score, the time windows and
+  the command windows, each `off` when unset. Embedders that build
+  `hooks::config::Thresholds` set `session_ask` and `session_deny` as
+  `Option<u64>` and the two window lists; the runtime ignores a window that
+  `Config::validate` would refuse. See
+  [Rolling risk](docs/hooks/README.md#rolling-risk). Changes like this
+  normally wait for a minor release; 0.8.0 is recent enough that this one
+  ships in 0.8.x.
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema

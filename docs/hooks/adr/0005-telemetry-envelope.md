@@ -203,3 +203,21 @@ Hooks scored and recorded only v1 records. A harness whose client v1 cannot
 name then got no records, and its calls were never scored. Records of the
 v1 clients are unchanged. A consumer that accepted only `telltale.action.v1`
 now rejects a Pi envelope; it reads the others as before.
+
+## Addendum (2026-12-16): triggering risk window
+
+Status: Accepted. The record version stays `telltale_hooks.record.v1`
+because the field is optional and additive.
+
+A `decision` whose verdict a [rolling risk](../README.md#rolling-risk) window
+decided carries `decision.risk_window`: `unit` (`seconds` or `commands`),
+`size`, `score` and `threshold`. Its `basis` stays `session_score`, so a
+consumer that groups by basis is unchanged. The strict reader accepts the
+field only with that basis, a verdict other than `allow`, a scored action,
+and a score that reaches the threshold, counts the action's promotion score
+and is at most `session_score_before` plus it (saturating). That bound holds
+for a granted call too, whose `session_score_after` stays at
+`session_score_before`. The writer caps a window's score at that bound, so
+a record stays readable even after the ledger was edited by hand, the only
+way a window can exceed it. A strict reader built before this field rejects
+such a record as an unknown field.

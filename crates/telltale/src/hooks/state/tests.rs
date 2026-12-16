@@ -121,6 +121,77 @@ fn state_round_trips_under_lock() {
     assert!(handle.state.take("toolu_1").is_none());
 }
 
+/// The rolling windows survive a save and a load: time and command windows
+/// both still hold a request recorded before.
+#[test]
+fn rolling_risk_round_trips_under_lock() {
+    use crate::hooks::config::Thresholds;
+    use crate::hooks::policy::{Basis, Inputs, decide_with_history};
+    use telltale_schema::hooks_record::{HooksRiskWindow, HooksWindowUnit};
+
+    let recorded = Thresholds::default();
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut handle = SessionHandle::open(dir.path(), "claude-code", "s1").unwrap();
+        handle.state.cumulative_score = 180;
+        handle.state.risk.request(1000, "r1", 180, &recorded);
+        handle.save().unwrap();
+    }
+    let handle = SessionHandle::open(dir.path(), "claude-code", "s1").unwrap();
+    let inputs = Inputs {
+        action_score: 20,
+        session_score: handle.state.cumulative_score,
+        denied_attempts: 0,
+    };
+    let time = Thresholds {
+        command_windows: Vec::new(),
+        ..Thresholds::default()
+    };
+    let commands = Thresholds {
+        time_windows: Vec::new(),
+        ..Thresholds::default()
+    };
+    for (thresholds, unit, size) in [
+        (&time, HooksWindowUnit::Seconds, 60),
+        (&commands, HooksWindowUnit::Commands, 5),
+    ] {
+        let basis = decide_with_history(inputs, thresholds, &handle.state.risk, 1001).basis;
+        assert_eq!(
+            basis,
+            Basis::Window(HooksRiskWindow {
+                unit,
+                size,
+                score: 200,
+                threshold: 200,
+            })
+        );
+    }
+}
+
+/// A ledger written before rolling risk loads with its lifetime score and
+/// empty windows. One with a field this build does not know loads too, so
+/// a build that reads a newer ledger keeps it rather than resetting it.
+#[test]
+fn ledgers_without_rolling_risk_or_with_unknown_fields_load() {
+    let mut state = SessionState {
+        cumulative_score: 7,
+        ..SessionState::default()
+    };
+    state
+        .risk
+        .request(1000, "r1", 7, &crate::hooks::config::Thresholds::default());
+    let mut value = serde_json::to_value(&state).unwrap();
+    let ledger = value.as_object_mut().unwrap();
+    ledger.remove("risk").unwrap();
+    ledger.insert("added_later".into(), serde_json::json!({"any": [1]}));
+    let loaded: SessionState = serde_json::from_value(value).unwrap();
+    assert_eq!(loaded.cumulative_score, 7);
+    assert_eq!(
+        serde_json::to_value(&loaded.risk).unwrap(),
+        serde_json::to_value(crate::hooks::policy::RiskHistory::default()).unwrap()
+    );
+}
+
 /// Older state files keyed entries by the harness call ID and had no
 /// `call_id` field: they still correlate.
 #[test]

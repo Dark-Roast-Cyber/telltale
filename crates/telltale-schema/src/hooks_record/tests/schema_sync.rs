@@ -71,6 +71,10 @@ fn schema_vocabularies_match_the_rust_types() {
             json!(HooksDecisionBasis::ALL),
         ),
         (
+            "/properties/decision/properties/risk_window/properties/unit/enum",
+            json!(HooksWindowUnit::ALL),
+        ),
+        (
             "/properties/decision/properties/grant/properties/scope/enum",
             json!(HooksGrantScope::ALL),
         ),

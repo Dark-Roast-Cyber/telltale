@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     STATE_DIR, USER_CONFIG_DIR, command_roots, config_dirs, declares_enforce, hook_flags,
-    load_config, pin_command, split_pin,
+    load_config, pin_command, split_pin, threshold_lines,
 };
 
 #[test]
@@ -255,6 +255,18 @@ fn load_config_refuses_unknown_hooks_keys_and_invalid_thresholds() {
             "hooks:\n  thresholds:\n    action_ask: 90\n    action_deny: 80\n",
             "hooks.thresholds",
         ),
+        (
+            "hooks:\n  thresholds:\n    time_windows: [{seconds: 60, ask: 300, deny: 200}]\n",
+            "hooks.thresholds",
+        ),
+        (
+            "hooks:\n  thresholds:\n    command_windows: [{commands: 0, ask: 100, deny: 200}]\n",
+            "hooks.thresholds",
+        ),
+        (
+            "hooks:\n  thresholds:\n    time_windows: [{seconds: 60, ask: 100}]\n",
+            "deny",
+        ),
     ] {
         let root = dir.path().join(expected);
         write(
@@ -336,4 +348,51 @@ fn every_folder_hooks_reads_is_protected_through_a_link() {
     let mut expected = vec![root];
     expected.extend(targets);
     assert_eq!(config.sources, expected);
+}
+
+#[test]
+fn threshold_lines_distinguish_absent_lifetime_thresholds_from_zero() {
+    use telltale_core::hooks::config::{CommandWindow, Thresholds, TimeWindow};
+    let off = Thresholds {
+        session_ask: None,
+        session_deny: None,
+        time_windows: Vec::new(),
+        command_windows: Vec::new(),
+        ..Thresholds::default()
+    };
+    let lines = threshold_lines(&off);
+    assert_eq!(lines[1], "session lifetime score: off");
+    assert_eq!(lines[2], "time windows: off");
+    assert_eq!(lines[3], "command windows: off");
+
+    let on = Thresholds {
+        session_ask: Some(0),
+        session_deny: Some(300),
+        time_windows: vec![TimeWindow {
+            seconds: 60,
+            ask: 100,
+            deny: 200,
+        }],
+        command_windows: vec![CommandWindow {
+            commands: 5,
+            ask: 100,
+            deny: 200,
+        }],
+        ..off
+    };
+    let lines = threshold_lines(&on);
+    assert_eq!(lines[1], "session lifetime score: ask at 0, deny at 300");
+    assert_eq!(lines[2], "time windows: last 60s: ask at 100, deny at 200");
+    assert_eq!(
+        lines[3],
+        "command windows: last 5 commands: ask at 100, deny at 200"
+    );
+    let deny_only = Thresholds {
+        session_ask: None,
+        ..on
+    };
+    assert_eq!(
+        threshold_lines(&deny_only)[1],
+        "session lifetime score: ask off, deny at 300"
+    );
 }

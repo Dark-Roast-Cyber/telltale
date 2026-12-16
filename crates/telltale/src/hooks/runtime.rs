@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use crate::ObservationStage;
 use serde_json::{Value, json};
 use telltale_schema::event::SanitizationContext::{Metadata, Summary};
-use telltale_schema::hooks_record::{HOOKS_RECORD_MAX_ARRAY_ITEMS, TELEMETRY_RECORD_TOO_LARGE};
+use telltale_schema::hooks_record::{
+    HOOKS_RECORD_MAX_ARRAY_ITEMS, HooksWindowUnit, TELEMETRY_RECORD_TOO_LARGE,
+};
 use telltale_schema::observation::LOCAL_MAX_VALUE_BYTES;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -18,11 +20,13 @@ use time::macros::format_description;
 use crate::hooks::config::{Config, GrantCover, HOST_RULE_ID_PREFIX, Mode, OnError, ReasonDetail};
 use crate::hooks::engine::{
     Engine, EvalStatus, Evaluation, Focus, Limits, PendingScan, RecoveryBudget, Request, ScanTrace,
+    highest_promotion_score,
 };
 use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
 use crate::hooks::state::{
-    Grant, GrantOffer, GrantScope, PendingDecision, SessionHandle, Settled, StateError, Verdict,
+    Grant, GrantOffer, GrantScope, PendingDecision, SessionHandle, SessionState, Settled,
+    StateError, Verdict,
 };
 use crate::hooks::telemetry::{
     Action, DecisionInfo, EvaluationInfo, GrantInfo, Harness, Kind, OutcomeInfo, Producer, Record,
@@ -447,12 +451,20 @@ struct RequestEvaluation {
 /// against.
 struct RequestDecision {
     outcome: policy::Outcome,
+    /// The second the rolling windows decided at ([`now_second`]), which
+    /// the call is recorded at too.
+    risk_second: i64,
     rule_ids: Vec<String>,
     categories: Vec<String>,
     telltale: Vec<TelltaleAction>,
     session_before: u64,
     denied_before: u32,
+    /// What the session's lifetime score gained, as the record reports it:
+    /// less than the call's promotion score once that score saturates.
     action_score: u64,
+    /// The promotion score the call was decided on, which the rolling
+    /// windows count whatever the lifetime score has reached.
+    promotion_score: u64,
     returned: bool,
     substituted: Option<Verdict>,
     /// What the matched rules are about, for the reason: their categories,
@@ -485,7 +497,10 @@ impl RequestDecision {
         config.grants.enabled
             && matches!(
                 self.outcome.basis,
-                Basis::ActionScore | Basis::SessionScore | Basis::RepeatedDenials
+                Basis::ActionScore
+                    | Basis::SessionScore
+                    | Basis::Window(_)
+                    | Basis::RepeatedDenials
             )
             && !self.rule_ids.is_empty()
             && !self
@@ -506,15 +521,32 @@ impl RequestDecision {
     }
 }
 
-/// Count the decision in the session's scores and attempts. A call that only
-/// an enforcement test signature matched counts nowhere: a test must not make
+/// Count the decision in the session's scores, rolling windows and attempts.
+/// The windows take the call's promotion score, a denied attempt's too, and
+/// a request with none still takes a command slot. A call that only an
+/// enforcement test signature matched counts nowhere: a test must not make
 /// the session's later calls stricter. Nor does a call a grant covered: the
-/// user allowed it.
-fn apply_decision(session: &mut SessionHandle, decision: &RequestDecision) {
+/// user allowed it. Either still moves the windows' clock to its second.
+fn apply_decision(
+    session: &mut SessionHandle,
+    decision: &RequestDecision,
+    record_id: &str,
+    config: &Config,
+) {
     if decision.test_signature || decision.grant.is_some() {
+        session
+            .state
+            .risk
+            .advance(decision.risk_second, &config.thresholds);
         return;
     }
     session.state.cumulative_score = decision.outcome.session_score_after;
+    session.state.risk.request(
+        decision.risk_second,
+        record_id,
+        decision.promotion_score,
+        &config.thresholds,
+    );
     if decision.action_score > 0 {
         session.state.scored_actions += 1;
     }
@@ -660,6 +692,12 @@ fn minimal_reason(verdict: Verdict, record_id: &str) -> String {
 
 pub fn now_ms() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// The wall clock in whole Unix seconds, as the rolling risk windows read it
+/// (`policy::RiskHistory`, which holds it against steps back).
+fn now_second() -> i64 {
+    now_ms().div_euclid(1000)
 }
 
 fn now_rfc3339() -> String {
@@ -1655,7 +1693,7 @@ impl Runtime {
                 }
             });
         }
-        apply_decision(&mut session, &decision);
+        apply_decision(&mut session, &decision, &id.record_id, &self.config);
         // Journal the request as history for later scans.
         session
             .journal()
@@ -1690,11 +1728,13 @@ impl Runtime {
             decision.substituted.unwrap_or(decision.outcome.verdict),
             decision.outcome.basis,
             decision.denied_before,
-            decision.action_score,
+            // The score the call was decided on; the record reports what the
+            // lifetime score gained, which stops at saturation.
+            decision.promotion_score,
             // A test signature was decided as in a fresh session, where the
             // session's risk is the call's own score.
             if decision.test_signature {
-                decision.action_score
+                decision.promotion_score
             } else {
                 decision.outcome.session_score_after
             },
@@ -1942,6 +1982,7 @@ impl Runtime {
         stateless: bool,
     ) -> RequestDecision {
         let session_before = session.state.cumulative_score;
+        let risk_second = now_second();
         let denied_before = session.state.denied_attempts;
         let mut test_signature = false;
         let (mut outcome, rule_ids, categories, telltale) = match result {
@@ -1959,13 +2000,18 @@ impl Runtime {
                     .map_or(&[][..], Engine::test_signatures);
                 test_signature =
                     !rule_ids.is_empty() && rule_ids.iter().all(|id| signatures.contains(id));
-                let (score, denied) = if test_signature {
-                    (0, 0)
+                let decided_against = if test_signature {
+                    None
                 } else {
-                    (session_before, denied_before)
+                    Some(&session.state)
                 };
-                let outcome =
-                    self.scored_outcome(&evaluation, score, denied, separated, name_malformed);
+                let outcome = self.scored_outcome(
+                    &evaluation,
+                    decided_against,
+                    risk_second,
+                    separated,
+                    name_malformed,
+                );
                 (
                     outcome,
                     rule_ids,
@@ -2011,6 +2057,7 @@ impl Runtime {
         } else {
             outcome.session_score_after - session_before
         };
+        let promotion_score = highest_promotion_score(&telltale);
         let returned = self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow;
         // What the harness is given when the policy verdict cannot be put to
         // it as is (ask on a harness that cannot ask). The ledger keeps the
@@ -2018,6 +2065,7 @@ impl Runtime {
         let substituted = Some(returned_verdict(self.prompts_human(ctx), outcome.verdict))
             .filter(|v| returned && *v != outcome.verdict);
         RequestDecision {
+            risk_second,
             concerns: concerns(&telltale),
             outcome,
             rule_ids,
@@ -2026,6 +2074,7 @@ impl Runtime {
             session_before,
             denied_before,
             action_score,
+            promotion_score,
             returned,
             substituted,
             test_signature,
@@ -2035,23 +2084,38 @@ impl Runtime {
 
     /// The outcome for an evaluation that covered the call: the policy's
     /// decision on its scores, raised to `on_unevaluable` where the
-    /// evaluation could not see all of the call.
+    /// evaluation could not see all of the call. `session` is the state the
+    /// call is decided against at `risk_second`, or `None` for a call decided
+    /// on its own score, as in a fresh session.
     fn scored_outcome(
         &self,
         evaluation: &Evaluation,
-        session_before: u64,
-        denied_before: u32,
+        session: Option<&SessionState>,
+        risk_second: i64,
         separated: bool,
         name_malformed: bool,
     ) -> policy::Outcome {
-        let mut outcome = policy::decide(
-            Inputs {
-                action_score: evaluation.action_score(),
-                session_score: session_before,
-                denied_attempts: denied_before,
-            },
-            &self.config.thresholds,
-        );
+        let action_score = evaluation.action_score();
+        let mut outcome = match session {
+            Some(state) => policy::decide_with_history(
+                Inputs {
+                    action_score,
+                    session_score: state.cumulative_score,
+                    denied_attempts: state.denied_attempts,
+                },
+                &self.config.thresholds,
+                &state.risk,
+                risk_second,
+            ),
+            None => policy::decide(
+                Inputs {
+                    action_score,
+                    session_score: 0,
+                    denied_attempts: 0,
+                },
+                &self.config.thresholds,
+            ),
+        };
         // Part of the input was still excluded, the projection had to
         // separate values or parts of a command that a rule may need
         // together, or the tool name had to be encoded for the journal
@@ -2130,6 +2194,10 @@ impl Runtime {
             returned: decision.returned,
             returned_verdict: decision.substituted.map(Verdict::as_str),
             basis: decision.outcome.basis.as_str(),
+            risk_window: match decision.outcome.basis {
+                Basis::Window(window) => Some(window),
+                _ => None,
+            },
             action_score: decision.action_score,
             session_score_before: decision.session_before,
             session_score_after: decision.outcome.session_score_after,
@@ -2180,15 +2248,35 @@ impl Runtime {
                     t.action_ask
                 }
             ),
-            Basis::SessionScore => format!(
-                "cumulative session risk {session_score} reached the {} threshold ({})",
-                verdict.as_str(),
-                if verdict == Verdict::Deny {
+            Basis::Window(window) => {
+                let unit = match window.unit {
+                    HooksWindowUnit::Seconds => "seconds",
+                    HooksWindowUnit::Commands => "commands",
+                };
+                format!(
+                    "risk {} in the last {} {unit} reached the {} threshold ({})",
+                    window.score,
+                    window.size,
+                    verdict.as_str(),
+                    window.threshold
+                )
+            }
+            Basis::SessionScore => {
+                let threshold = if verdict == Verdict::Deny {
                     t.session_deny
                 } else {
                     t.session_ask
-                }
-            ),
+                };
+                // Only a configured lifetime threshold decides on this
+                // basis. Were it missing, the reason would go without the
+                // number rather than fail the call.
+                let threshold =
+                    threshold.map_or_else(String::new, |threshold| format!(" ({threshold})"));
+                format!(
+                    "cumulative session risk {session_score} reached the {} threshold{threshold}",
+                    verdict.as_str()
+                )
+            }
             Basis::RepeatedDenials => format!(
                 "{denied_before} earlier tool calls in this session were denied (the limit is {})",
                 t.repeated_denials
@@ -2255,15 +2343,30 @@ impl Runtime {
         let owner = take_result_owner(&mut session, ctx, &call_id, t);
         let (result, window_records, window_truncated) =
             self.evaluate_result(ctx, &session, &owner.journal_id, t, result_text, completion)?;
-        let (response, finding_record) = match self.result_finding(
-            ctx,
-            call,
-            &mut session,
-            &result,
-            window_records,
-            window_truncated,
-        ) {
-            Some((record, response)) => (response, Some(record)),
+        // Whether the result has a finding, and its score, decided once for
+        // the rolling windows and the lifetime score alike. Every result
+        // moves the windows' clock on, a clean one too.
+        let finding = result
+            .as_ref()
+            .ok()
+            .filter(|evaluation| !evaluation.focus_records.is_empty());
+        let score = finding.map_or(0, Evaluation::action_score);
+        session.state.risk.result(
+            now_second(),
+            owner
+                .decision
+                .as_ref()
+                .map(|decision| decision.record_id.as_str()),
+            score,
+            &self.config.thresholds,
+        );
+        let (response, finding_record) = match finding {
+            Some(evaluation) => {
+                let info = self.evaluation_info(&result, window_records, window_truncated);
+                let (record, response) =
+                    self.result_finding(ctx, call, &mut session, evaluation, score, info);
+                (response, Some(record))
+            }
             None => (Response::None, None),
         };
         session.save().map_err(|error| error.code())?;
@@ -2335,34 +2438,24 @@ impl Runtime {
         Ok(evaluated)
     }
 
-    /// Score a result that Telltale found something in, and build its record
-    /// and the advisory answer for the model. `None` when there is no finding.
+    /// Add the `score` of a result that Telltale found something in
+    /// (`evaluation`, described by `info`) to the session's lifetime score,
+    /// and build its record and the advisory answer for the model.
     fn result_finding(
         &self,
         ctx: &Context,
         call: &ToolCall,
         session: &mut SessionHandle,
-        result: &Result<Evaluation, &'static str>,
-        window_records: usize,
-        window_truncated: bool,
-    ) -> Option<(Record, Response)> {
-        let Ok(evaluation) = result else {
-            return None;
-        };
-        if evaluation.focus_records.is_empty() {
-            return None;
-        }
-        let score = evaluation.action_score();
+        evaluation: &Evaluation,
+        score: u64,
+        info: EvaluationInfo,
+    ) -> (Record, Response) {
         let before = session.state.cumulative_score;
         session.state.cumulative_score = before.saturating_add(score);
         session.state.scored_actions += 1;
         let mut record = self.record(ctx, Kind::ResultFinding);
         record.action = Some(action_of(call));
-        record.evaluation = Some(bounded_limits(self.evaluation_info(
-            result,
-            window_records,
-            window_truncated,
-        )));
+        record.evaluation = Some(bounded_limits(info));
         record.decision = Some(DecisionInfo {
             mode: if self.config.mode == Mode::Enforce {
                 "enforce"
@@ -2373,6 +2466,7 @@ impl Runtime {
             returned: false,
             returned_verdict: None,
             basis: Basis::BelowThreshold.as_str(),
+            risk_window: None,
             action_score: score,
             session_score_before: before,
             session_score_after: session.state.cumulative_score,
@@ -2383,7 +2477,7 @@ impl Runtime {
         });
         record.telltale = evaluation.focus_records.clone();
         let response = self.flagged_result_context(call, evaluation, score, &record.record_id);
-        Some((record, response))
+        (record, response)
     }
 
     /// The advisory context for the model when a result scores at or above

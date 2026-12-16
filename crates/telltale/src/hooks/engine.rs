@@ -247,6 +247,16 @@ pub struct Evaluation {
     pub history_kept: usize,
 }
 
+/// The highest promotion score among `actions`, 0 for none: the score a
+/// call or result is decided and counted on.
+pub fn highest_promotion_score(actions: &[TelltaleAction]) -> u64 {
+    actions
+        .iter()
+        .map(|action| action.record.promotion_score())
+        .max()
+        .unwrap_or(0)
+}
+
 impl Evaluation {
     /// Nothing about the focus was evaluated (yet).
     fn not_evaluated(focus_count: usize, scan_ms: u64) -> Self {
@@ -268,11 +278,7 @@ impl Evaluation {
 
     /// Highest promotion score among actions anchored at the focus.
     pub fn action_score(&self) -> u64 {
-        self.focus_records
-            .iter()
-            .map(|action| action.record.promotion_score())
-            .max()
-            .unwrap_or(0)
+        highest_promotion_score(&self.focus_records)
     }
 
     pub fn rule_ids(&self) -> Vec<String> {

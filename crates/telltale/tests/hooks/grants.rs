@@ -512,7 +512,14 @@ fn a_later_ungrantable_stop_withdraws_the_offer() {
     assert_eq!(verdict(&h.pre_bash("toolu_t", TAMPER)), Some("deny"));
     prompt(&mut h, "telltale allow").unwrap();
     assert_eq!(lifecycle(&h, "grant_refused")[0]["cause"], "no_offer");
-    assert_eq!(verdict(&h.pre_bash("toolu_b", ASKED)), Some("ask"));
+    // Both earlier stops count toward rolling risk, and neither was granted:
+    // with them the second credential read reaches the default 60-second
+    // window's deny threshold.
+    assert_eq!(verdict(&h.pre_bash("toolu_b", ASKED)), Some("deny"));
+    assert_eq!(
+        h.decision_for("toolu_b")["decision"]["risk_window"]["threshold"],
+        200
+    );
 }
 
 /// Detect-only: nothing is returned or offered, and a grant line is an

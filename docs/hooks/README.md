@@ -388,8 +388,14 @@ hooks:
   thresholds:            # Telltale promotion scores (host policy)
     action_ask: 50
     action_deny: 90
-    session_ask: 150     # cumulative session score
-    session_deny: 300
+    time_windows:        # rolling risk, see below; [] turns them off
+      - {seconds: 60, ask: 100, deny: 200}
+      - {seconds: 300, ask: 150, deny: 300}
+    command_windows:     # [] turns them off
+      - {commands: 5, ask: 100, deny: 200}
+      - {commands: 20, ask: 200, deny: 400}
+    # session_ask: <score>   # lifetime session score; off when unset; a later file cannot unset it
+    # session_deny: <score>
     repeated_denials: 3  # after this many returned denials, any scored call is denied
   window:                # journal records evaluated with the pending action
     max_records: 256
@@ -512,10 +518,11 @@ How tuning behaves:
   turns the chain off (`enabled: false`) or rescores it (`score`); a chain
   turned off, by an override or by `disabled_rules` in the policy, leaves its
   rules their own points.
-- **The session score keeps what it counted.** A changed configuration
-  applies from the next tool call. Points an earlier call added stay in that
-  session's score, so calls that still score can be asked about or denied on
-  it until the session ends; calls with no finding are never restricted.
+- **Points already counted stay.** A changed configuration applies from the
+  next tool call. Points an earlier call added stay in the
+  [rolling windows](#rolling-risk) until they expire, and in the session's
+  lifetime score, so calls that still score can be asked about or denied on
+  them; calls with no finding are never restricted.
 - **One policy file.** Policies do not merge: a second file in `policies.d`,
   in any of the hook's config roots, is a configuration error that `check`
   reports. Local tuning beside a managed policy belongs in `overrides.d`,
@@ -542,6 +549,63 @@ What is in effect:
 differs, the score hooks decide on (`action`). When the rules do not build,
 `check` prints the cause on stderr: the file, the rule ID and the parser's
 message, which can quote the line it could not read.
+
+### Rolling risk
+
+A scored call is also judged on what the session did recently: the points of
+its scored calls and results in the last `seconds` seconds (`time_windows`)
+and in its last `commands` tool requests (`command_windows`). Each window
+counts the current call and has its own `ask` and `deny` threshold. The
+strictest verdict wins, deny before ask, whatever reached it. A call with no
+finding is never stopped on history; it takes a slot in the command windows,
+so benign work moves them on. Detect-only records the same verdicts without
+returning them.
+
+For example, four 55-point teardown requests in a minute reach 220 and cross
+the 60-second deny threshold on the fourth. The same four calls an hour apart,
+with nothing between them, cross the five-command deny threshold.
+
+- A command is one tool request, of any tool, not each part of a shell
+  pipeline. A denied attempt counts. A call that only enforcement test
+  signatures matched, or that a grant covered, counts nowhere.
+- A time window holds the current Unix second and the `seconds - 1` before
+  it. A result finding counts when it arrives; in the command windows it adds
+  to its request while that request is still in them, without taking a slot.
+- The windows read the wall clock and never run it back. Every tool request
+  and result moves them on, one that counts nowhere too. A clock set back
+  holds them until it catches up; one set forward expires what that much time
+  would. One reading far in the future holds the time windows, which then keep
+  every point, until the clock gets there; a new session starts afresh.
+- The session's ledger keeps one total per second and one slot per request,
+  no further back than the longest window reaches. A ledger edited to hold
+  more, or seconds out of order or ahead of its clock, does not load: it is
+  kept aside as `state.json.corrupt`, reported as `state_corrupt_reset`, and
+  the session starts afresh, as for any unreadable ledger.
+- A later settings file replaces a list it sets whole; `[]` turns that kind
+  off. Each list takes up to 32 windows, each 1 to 3600 seconds or 1 to 1024
+  commands, with `0 < ask <= deny`. `hooks.window` is separate: it bounds the
+  detection journal.
+- The record of a verdict a window decided has `basis: session_score` and
+  `decision.risk_window` with `unit`, `size`, `score` and `threshold`
+  ([ADR 0005](adr/0005-telemetry-envelope.md#addendum-2026-12-16-triggering-risk-window)).
+  Within one verdict, the basis named is the first that reaches it of the
+  action's own score, repeated denials, the lifetime score, the time windows
+  and the command windows, each list in order. A strict record reader built
+  before this field rejects such a record.
+- **Upgrading:** lifetime escalation (`session_ask`, `session_deny`) is off
+  unless set; it was on at 150 and 300. To keep the former behaviour, set
+  `session_ask: 150`, `session_deny: 300` and both window lists to `[]`. A
+  lifetime threshold that is set applies beside the windows, and 0 covers
+  every scored call. Once a settings file sets one, a later file can change
+  the number but not turn it off. The documented settings file of earlier
+  releases set both, at 150 and 300: a copy of it keeps lifetime escalation
+  on until the keys are removed from it. A running session keeps its lifetime score and starts
+  its windows empty; a window made longer later starts from what the shorter
+  one kept. `repeated_denials` is unchanged; 0 turns it off.
+- **Downgrading:** an earlier build keeps a session's lifetime score and
+  drops its windows the next time it saves. It rejects `time_windows` and
+  `command_windows` as unknown keys, and a hook whose settings say `enforce`
+  then denies every tool call: remove them before downgrading.
 
 ### Hooks status
 
