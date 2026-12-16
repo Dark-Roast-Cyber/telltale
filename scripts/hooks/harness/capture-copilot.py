@@ -250,5 +250,6 @@ def subagent_scenario(name, mode, fmt, expect=None):
 if __name__ == "__main__":
     names = sys.argv[1:] or list(SCENARIOS)
     print(f"# root: {ROOT}", file=sys.stderr)
-    for n in names:
-        SCENARIOS[n]()
+    results = [SCENARIOS[n]() for n in names]
+    # A verdict describes the harness; a refused ssh means the capture was not isolated.
+    sys.exit(1 if any(s["ssh_refused"] for s in results) else 0)

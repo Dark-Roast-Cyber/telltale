@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import uuid
-from capture_common import HERE, Run, write_telltale_config
+from capture_common import HERE, Run, report_ssh_attempt, write_telltale_config
 from qualification import executable_identity
 
 REPO = pathlib.Path(HERE).parents[2]
@@ -92,7 +92,10 @@ def converse(run, argv, env, prompts, timeout=120):
         watchdog.start()
         try:
             for prompt in prompts:
-                message = {"type": "user", "message": {"role": "user", "content": prompt}}
+                message = {
+                    "type": "user",
+                    "message": {"role": "user", "content": prompt},
+                }
                 process.stdin.write(json.dumps(message) + "\n")
                 process.stdin.flush()
                 for line in process.stdout:
@@ -177,20 +180,9 @@ def scenario(name):
     env = run.base_env(
         ANTHROPIC_BASE_URL=f"http://127.0.0.1:{run.port}",
         ANTHROPIC_API_KEY="synthetic-not-a-key",
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-        DISABLE_AUTOUPDATER="1",
         TELLTALE_HOOKS_STATE_DIR=run.dir + "/state",
         TELLTALE_HOOKS_EVALUATOR="0",
     )
-    for key in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        env[key] = "http://127.0.0.1:9"
     # The settings pin the state directory of the environment they are made in.
     settings = json.loads(
         subprocess.check_output(
@@ -303,6 +295,7 @@ def scenario(name):
     offered = bool(denial_reasons) and all(
         "telltale allow" in reason for reason in denial_reasons
     )
+    ssh = report_ssh_attempt(run.dir)
     summary = {
         "identity": {
             "harness": executable_identity(BIN),
@@ -313,7 +306,8 @@ def scenario(name):
         and offered
         and len(session_ids) == 1
         and all(code == 0 for code in exits)
-        and all(context_reached_model),
+        and all(context_reached_model)
+        and not ssh,
         "exits": exits,
         "session_ids": len(session_ids),
         "session_ends": events.count("SessionEnd"),
@@ -324,6 +318,7 @@ def scenario(name):
         "prompt_hooks": prompt_hooks,
         "prompt_context_reached_model": context_reached_model,
         "harness_denials": [len(r.get("permission_denials", [])) for r in results],
+        "ssh_refused": ssh,
         "mode": "scripted Messages provider; isolated HOME; not a live model",
     }
     (pathlib.Path(run.dir) / "summary.json").write_text(json.dumps(summary) + "\n")

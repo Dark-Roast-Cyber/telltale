@@ -28,6 +28,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -86,12 +87,17 @@ from capture_common import (
     Run,
     hook_verdict_ok,
     recheck,
+    report_ssh_attempt,
     tool_results_seen_by_model,  # noqa: E402
     write_telltale_config,
 )
 
 MCP = os.path.join(HERE, "mock-mcp.py")
-BIN = os.environ.get("COPILOT_BIN", "copilot")
+# Resolved once: the interactive scenarios start it with os.execve, which does
+# not search PATH.
+BIN = shutil.which(os.environ.get("COPILOT_BIN", "copilot")) or os.environ.get(
+    "COPILOT_BIN", "copilot"
+)
 TTH = os.environ.get("TTH_BIN", os.path.join(REPO, "target", "release", "telltale"))
 ROOT = os.environ.get("E2E_ROOT") or tempfile.mkdtemp(prefix="copilot-e2e-")
 EVALUATOR = os.environ.get("E2E_EVALUATOR", "true")
@@ -134,6 +140,9 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
         rules=[MARKERS],
         text=config,
     )
+    # settings pins the config root and state directory of the environment it
+    # runs in on the hook command, so it runs in the run's.
+    env = run.base_env(TELLTALE_HOOKS_STATE_DIR=os.path.join(run.dir, "tth-state"))
     if claude_settings:
         fragment = json.loads(
             subprocess.check_output(
@@ -143,7 +152,8 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
                     "claude-code",
                     "settings",
                     hook_command(run, "claude-code"),
-                ]
+                ],
+                env=env,
             )
         )
         os.makedirs(os.path.join(run.work, ".claude"))
@@ -152,7 +162,7 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
         return
     hooks = json.loads(
         subprocess.check_output(
-            [TTH, "hooks", "copilot-cli", "settings", hook_command(run)]
+            [TTH, "hooks", "copilot-cli", "settings", hook_command(run)], env=env
         )
     )
     if command:
@@ -456,6 +466,8 @@ def scenario(
         summary["pass"] = (
             summary["pass"] and run.exit == 0 and summary["qualification"]["matched"]
         )
+    summary["ssh_refused"] = report_ssh_attempt(run.dir)
+    summary["pass"] = summary["pass"] and not summary["ssh_refused"]
     line = json.dumps(summary)
     print(line, flush=True)
     with open(os.path.join(run.dir, "summary.json"), "w") as f:

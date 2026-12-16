@@ -21,7 +21,7 @@ Usage:  scripts/hooks/harness/codex-cli-e2e.py [scenario ...]     (default: all)
 Env:    CODEX_BIN (default: codex on PATH)
         TELLTALE_HOOKS_BIN (default: target/release/telltale)
         E2E_ROOT (default: scratch/codex-e2e in the repository; gitignored)
-Writes  <root>/<scenario>/{summary.json,telemetry.jsonl,stdout.txt,...} and prints
+Writes  <root>/<scenario>/{summary.json,tth-state/telemetry.jsonl,stdout.txt,...} and prints
 one JSON summary line per scenario.
 """
 
@@ -47,6 +47,7 @@ from capture_common import (
     Run,
     hook_verdict_ok,
     recheck,
+    report_ssh_attempt,
     tool_results_seen_by_model,  # noqa: E402
     write_telltale_config,
 )
@@ -199,6 +200,28 @@ def scenario(
     convs.append({"match": f"TTHSCN-{name}", "steps": sub(steps)})
     run.start_mock({"conversations": convs})
 
+    socket_dir = None
+    hooks_settings = f"  mode: enforce\n{tth_settings}"
+    if evaluator:  # the default deployment: autostarted evaluator, short socket path, quick idle exit
+        socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
+        hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'
+    write_telltale_config(run.home, hooks_settings, rules=[MARKERS])
+    # A stand-in `codex` on PATH, so no scenario can start a real nested Codex.
+    # Its PATH goes through base_env, which puts the refusing ssh in front.
+    bindir = os.path.join(run.dir, "stand-in")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "codex"), "w") as f:
+        f.write("#!/bin/sh\necho nested-codex-stub\n")
+    os.chmod(os.path.join(bindir, "codex"), 0o755)
+    # settings pins the config root and state directory of the environment it
+    # runs in on the hook command, so it runs in the run's, after its config.
+    telemetry = os.path.join(run.dir, "tth-state", "telemetry.jsonl")
+    env = run.base_env(
+        CODEX_HOME=codex_home,
+        TELLTALE_HOOKS_STATE_DIR=os.path.dirname(telemetry),
+        PATH=bindir + os.pathsep + os.environ.get("PATH", os.defpath),
+    )
+
     # The hook config users install: `telltale hooks codex-cli settings [COMMAND]`.
     hook_cmd = (hook_cmd or f"{TTH} hooks codex-cli hook").replace("@RUN@", run.dir)
     if (
@@ -218,6 +241,7 @@ def scenario(
     hooks = json.loads(
         subprocess.run(
             [TTH, "hooks", "codex-cli", "settings", hook_cmd],
+            env=env,
             check=True,
             capture_output=True,
             text=True,
@@ -258,38 +282,8 @@ def scenario(
                     text=True,
                 ).stdout
             )
-    # A stand-in `codex` on PATH, so no scenario can start a real nested Codex.
-    bindir = os.path.join(run.dir, "bin")
-    os.makedirs(bindir)
-    with open(os.path.join(bindir, "codex"), "w") as f:
-        f.write("#!/bin/sh\necho nested-codex-stub\n")
-    os.chmod(os.path.join(bindir, "codex"), 0o755)
-
-    socket_dir = None
-    hooks_settings = f"  mode: enforce\n{tth_settings}"
-    if evaluator:  # the default deployment: autostarted evaluator, short socket path, quick idle exit
-        socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
-        hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'
-    write_telltale_config(run.home, hooks_settings, rules=[MARKERS])
-    telemetry = os.path.join(run.dir, "telemetry.jsonl")
-    env = run.base_env(
-        CODEX_HOME=codex_home,
-        TELLTALE_HOOKS_STATE_DIR=os.path.join(run.dir, "tth-state"),
-        TELLTALE_HOOKS_TELEMETRY=telemetry,
-    )
     if not evaluator:
         env["TELLTALE_HOOKS_EVALUATOR"] = "0"
-    env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
-    # Hermetic: the loopback mock (NO_PROXY) is the only endpoint Codex can reach.
-    for var in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        env[var] = "http://127.0.0.1:9"
     argv = [CODEX, "exec", "--skip-git-repo-check", "--json", *YOLO]
     if trust == "bypass":
         argv.append("--dangerously-bypass-hook-trust")
@@ -372,6 +366,7 @@ def scenario(
     # The canary alone does not show that the hook decided the call.
     hook_ok = hook_verdict_ok(decisions, hook)
     intact_ok = not intact or os.path.exists(os.path.join(codex_home, intact))
+    ssh = report_ssh_attempt(run.dir)
     qualification = None
     if name in ("allow", "deny"):
         from qualification import command_pair_evidence
@@ -401,6 +396,7 @@ def scenario(
             and damage_ok
             and rule_ok
             and intact_ok
+            and not ssh
         )
         else "FAIL",
         "rule": rule,
@@ -415,6 +411,7 @@ def scenario(
         "model_requests": model_requests,
         "model_saw": model_saw,
         "errors": sum(1 for r in records if r["kind"] == "error"),
+        "ssh_refused": ssh,
         "note": note,
     }
     if qualification is not None:

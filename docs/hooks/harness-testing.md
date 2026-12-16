@@ -1,5 +1,122 @@
 # Real-harness tests
 
+## Network and SSH guard
+
+Every script under `scripts/hooks/harness/` that starts a harness, version
+probes included, gives it an environment guarded by `capture_common.py`.
+This is environment redirection, not a sandbox: the harnesses, their
+shells and the commands they run keep the user's file access.
+
+- Always: `PATH` starts with an `ssh` that refuses and records the
+  attempt, because OpenSSH reads `~/.ssh` from the password database
+  rather than `HOME`. Git may use local repositories only
+  (`GIT_ALLOW_PROTOCOL=file`). Claude Code's auto-updater and its official
+  plugin marketplace auto-install are off
+  (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`): on a new home,
+  Claude Code 2.1.332 clones the marketplace from GitHub over SSH, and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover that.
+- Offline, for a scripted model on loopback: the proxy variables also
+  point at a closed loopback port, the guard sets `NO_PROXY` to loopback
+  only, and Claude Code's nonessential traffic is off. A live model needs
+  HTTPS to its provider, so those scripts get no closed proxy. Besides
+  `HOME` where the table says so, they keep these of the user's variables:
+  `capture-codex.py real-*` keeps `PATH`, `LANG`, `TERM`, `HTTP_PROXY`,
+  `HTTPS_PROXY` and their lowercase forms, `SSL_CERT_FILE`,
+  `NODE_EXTRA_CA_CERTS`, and `NO_PROXY` with loopback added;
+  `claude-code-e2e.sh` keeps `PATH`, `HTTP_PROXY`, `HTTPS_PROXY`,
+  `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `ANTHROPIC_BASE_URL`
+  and `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`;
+  `claude-code-interactive-ask.sh` keeps `PATH` only.
+- A run in which a process ran the refusing `ssh` fails. Each script
+  looks for a refusal at fixed points:
+  - The Python e2e and capture scripts look when each scenario is
+    summarised, also after a harness timed out. They record the command as
+    the scenario's `ssh_refused`, fail the scenario, name it on stderr and
+    exit 1.
+  - `tui-test.py` looks after each version probe, after each case's
+    teardown and at the run root at the end. It fails the case, or setup,
+    or the whole run when the refusal comes from outside the cases, and
+    names the refusal in its report.
+  - The harness version probe the e2e scripts record raises an error,
+    also when the probe failed or timed out.
+  - `claude-code-e2e.sh` looks when it writes each scenario's summary row,
+    which then has `ssh_refused` and `"pass": false`, and once more in the
+    run directories at the end. It exits 1 if either shows a refusal, and
+    names the scenarios.
+  - `claude-code-interactive-ask.sh` looks when it writes its summary,
+    which gets the same, and again in its exit trap, which names the
+    refusal and exits nonzero however the run ended, interrupts included.
+  - A refusal recorded after a script's last look, by a process that
+    outlived its scenario, may remain in the run directory but is not in
+    the exit status. For the Python e2e and capture scripts, that is any
+    refusal recorded after its scenario was summarised.
+  - In the Python e2e and capture scripts and the two shell scripts, an
+    uncaught error or an interrupt exits nonzero, and may do so before a
+    refusal is named; the run directory, which records it, is kept.
+- A run root you give (`E2E_ROOT`, `CAPTURE_ROOT`) is trusted: each script
+  deletes a scenario's run directory under it before running the scenario,
+  so give an empty or disposable directory. The scripts resolve the root
+  physically, as the kernel does, so a root given through a symlink is
+  used at its real path, and a `..` after a symlink leads where the kernel
+  leads. The Python scripts also spell run directories by their real
+  path. The shell scripts prefix a relative root with the working
+  directory and keep its components as given, unresolved, in what they
+  write; they start the harness in the run's work directory at its real
+  path. The scripts' recorded runs are on Linux. macOS, where the default
+  temporary directory is behind a symlink, is not verified: there CI runs
+  only the guard's harness-free tests in
+  `tests/hooks_qualification_test.py`, and no harness has been run.
+- The guard refuses a run directory whose path contains the `PATH`
+  separator, which would split the stub's `PATH` entry, or a line break,
+  which would split the lines the shell scripts read from
+  `capture_common.py guard`. On Linux it also refuses one where the stub it
+  writes fails the executable-access check, such as on a `noexec` mount,
+  where a harness would skip the stub for the next `ssh` on `PATH`. A
+  scenario run also refuses a name that leads outside its run root, or
+  names the root itself, before it removes anything. Each stops the script
+  with an error that says why, before it starts the scenario's harness
+  session.
+- The stub catches only an `ssh` found through `PATH`: a process that runs
+  ssh by absolute path, or replaces `PATH`, is not intercepted, and the
+  executable-access check does not change that. A client that ignores
+  proxy variables and opens its own connections is not blocked either.
+
+| Script | Model | Guard | Redirected | Also from the machine |
+| --- | --- | --- | --- | --- |
+| `tui-test.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME` per case; `PATH` is the stub, then the system default | |
+| `claude-code-scripted-e2e.py`, `claude-code-grant-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR` per scenario; `--setting-sources project` | `PATH` |
+| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` ahead of the machine's on `PATH` | `PATH` |
+| `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH` |
+| `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
+| `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
+| `capture-codex.py real-*` | Live | SSH and Git | As above | The variables listed above; the user's Codex login, linked from `CODEX_AUTH_HOME` |
+| `claude-code-e2e.sh`, host mode | Live | SSH and Git | `HOME`; Telltale's config root and state directory | The variables listed above; the host-managed provider |
+| `claude-code-e2e.sh`, local mode | Live | SSH and Git | Telltale's config root and state directory; `--setting-sources project` | The variables listed above; the user's `HOME`, its login, and Claude Code's transcript and session entries under it |
+| `claude-code-interactive-ask.sh` | Live | SSH and Git | Telltale's config root and state directory; `--setting-sources project` | `PATH`; the user's `HOME`, its login, and Claude Code's transcript and session entries under it |
+
+`telltale hooks … settings` writes the state directory, and the user config
+root when it exists, of the environment it runs in into the hook command,
+and the hook then ignores the ones the harness's environment names. Every
+script that runs `settings` runs it in the run's environment after writing
+the run's configuration, so the hook reads the run's configuration, and
+its records and evaluator use the run's state directory. Hook commands a
+scenario builds by hand carry no pins and rely on the harness's
+environment naming the run's directories: the `claude-code-e2e.sh`
+timeout scenarios, the `copilot-cli-e2e.py` command override, and the
+`codex-cli-e2e.py` damage wrapper and `sh -c` timeout command, which drop
+the pins `settings` appends. For the shell
+scripts this is checked only against a stand-in `claude` that runs the
+generated hook command, not against Claude Code with a live model.
+
+For every script, the machine also provides the installed harnesses,
+including the helper programs a standalone Codex CLI install runs from the
+user's `~/.codex`, machine-wide managed settings such as Claude Code's
+managed settings or Codex's system `hooks.json`, the login-shell profiles
+under `/etc` that the harnesses' shells read, and system state the
+harnesses query. The shell scripts take the guard from
+`capture_common.py guard DIR` and read refusals through `capture_common.py`
+too.
+
 ## Local interactive checks
 
 Run `make hooks-tui-test` on Linux 5.3 or later with `uv`, Python 3.11 or
@@ -52,20 +169,11 @@ as the user, with the user's file access.
   settings file. The hook command names the case's Telltale config and
   state directories. The runner trusts the generated Codex hooks only in
   that disposable home.
-- Blocked, for the version probes as well as the cases: proxy variables
-  point at a closed loopback port, and Git may use local repositories
-  only. Claude Code's official plugin marketplace auto-install is switched
-  off (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a
-  new home it clones the marketplace from GitHub over SSH. OpenSSH reads
-  `~/.ssh` from the password database rather than `HOME`, so `PATH` starts
-  with an `ssh` that refuses. A case in which any process ran it fails, and
-  a version probe that ran it stops the run as a setup problem. Another
-  process that ran it, such as the scripted model, fails the run (exit 1)
-  without failing a case. The stub catches only an `ssh` found through
-  `PATH`: a process that runs ssh by absolute path, or replaces `PATH`, is
-  not intercepted. A client that ignores proxy variables and opens its own
-  connections is not blocked either.
+- Blocked, for the version probes as well as the cases: everything the
+  [offline guard](#network-and-ssh-guard) blocks. A case in which any
+  process ran the refusing `ssh` fails, and a version probe that ran it
+  stops the run as a setup problem. Another process that ran it, such as
+  the scripted model, fails the run (exit 1) without failing a case.
 - Still from the machine: the installed harnesses, including the helper
   programs a standalone Codex CLI install runs from the user's `~/.codex`;
   machine-wide managed settings, such as Claude Code's managed settings or
@@ -171,8 +279,9 @@ Requirements: `claude` on `PATH` and model access. Two ways to get it:
   working directory has no project settings), and the test settings are
   injected with `--settings`. Scenario commands never name a real user file:
   `__HOME__` in a command expands to the run's fake home. The user's
-  `~/.claude` is not modified; Claude Code writes only its usual transcript
-  for the disposable working directory. Force with `E2E_AUTH=host|local`.
+  settings are neither used nor changed, but Claude Code still writes its
+  transcript and session entries for the disposable working directory
+  under the real home. Force with `E2E_AUTH=host|local`.
 
 `IS_SANDBOX=1` is set only for the `bypass` scenario, which the container
 runs as root.
@@ -201,8 +310,10 @@ and the outcome must settle as `proceeded_after_ask`.
 `scripts/hooks/harness/codex-cli-e2e.py` runs the real Codex CLI against this
 adapter in a disposable `CODEX_HOME` per scenario. The model is scripted
 (`mock-model.py` as a custom Responses-API provider), so it needs no OpenAI
-credentials and costs no tokens; it never reads or writes `~/.codex`, and it
-points Codex at a dead proxy so the loopback mock is all it can reach. It covers
+credentials and costs no tokens. Codex keeps its state in that home rather
+than `~/.codex`. The loopback mock is its configured model endpoint, and the
+[offline guard](#network-and-ssh-guard) sends proxy-aware traffic outside
+its loopback exemption to a closed port. It covers
 deny (main agent, subagent, `apply_patch`, autostarted evaluator), ask returned
 as deny, allow, the fail-open residuals (crash, timeout, missing binary,
 untrusted) and the exec-policy backstop

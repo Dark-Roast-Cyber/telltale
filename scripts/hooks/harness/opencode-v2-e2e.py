@@ -11,7 +11,13 @@ import pathlib
 import sys
 import tempfile
 
-from capture_common import HERE, Run, tool_results_seen_by_model, write_telltale_config
+from capture_common import (
+    HERE,
+    Run,
+    report_ssh_attempt,
+    tool_results_seen_by_model,
+    write_telltale_config,
+)
 from qualification import executable_identity
 
 REPO = pathlib.Path(HERE).parents[2]
@@ -157,16 +163,6 @@ export default {{id:plugin.id, setup: async ctx => {{
         OPENCODE_DISABLE_MODELS_FETCH="1",
         TELLTALE_HOOKS_STATE_DIR=os.path.join(run.dir, "state"),
     )
-    # Do not inherit an external provider or proxy. Loopback is the only model.
-    for var in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        env[var] = "http://127.0.0.1:9"
     try:
         run.run(
             [
@@ -242,6 +238,8 @@ export default {{id:plugin.id, setup: async ctx => {{
     if name == "nested-repeat-deny":
         ids = [r["action"]["tool_use_id"] for r in delivered]
         ok = ok and len(ids) == 3 and len(set(ids)) == 3
+    ssh = report_ssh_attempt(run.dir)
+    ok = ok and not ssh
     summary = {
         "identity": identity,
         "scenario": name,
@@ -253,6 +251,7 @@ export default {{id:plugin.id, setup: async ctx => {{
         "outcomes": sum(r["kind"] == "outcome" for r in records),
         "settlement": "not forwarded; unknown",
         "secs": run.elapsed,
+        "ssh_refused": ssh,
     }
     (pathlib.Path(run.dir) / "summary.json").write_text(
         json.dumps(summary, indent=2) + "\n"
