@@ -3181,8 +3181,10 @@ fn credential_token(
         Regex::new(concat!(
             // OpenAI-style secret key.
             r"sk-[A-Za-z0-9_-]{16,}",
-            // GitHub classic and fine-grained personal access tokens.
+            // GitHub personal access, OAuth, app user-to-server and
+            // server-to-server, and refresh tokens.
             r"|gh[pousr]_[A-Za-z0-9_]{20,}",
+            // GitHub fine-grained personal access tokens.
             r"|github_pat_[A-Za-z0-9]{20,}[A-Za-z0-9_]*",
             // Every documented GitLab token prefix.
             r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_-]{20,}",
@@ -3194,6 +3196,7 @@ fn credential_token(
             r"|xox[abcdeprs]-[A-Za-z0-9-]{20,}",
             // JSON Web Token: three base64url segments.
             r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+            // An HTTP Bearer credential, whatever its format.
             r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}",
         ))
         .unwrap()
