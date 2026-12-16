@@ -1,5 +1,61 @@
 # Real-harness tests
 
+## Network and SSH guard
+
+Every script under `scripts/hooks/harness/` that starts a harness, version
+probes included, gives it an environment guarded by `capture_common.py`.
+This is environment redirection, not a sandbox: the harnesses, their
+shells and the commands they run keep the user's file access.
+
+- Always: `PATH` starts with an `ssh` that refuses and records the
+  attempt, because OpenSSH reads `~/.ssh` from the password database
+  rather than `HOME`. Git may use local repositories only
+  (`GIT_ALLOW_PROTOCOL=file`). Claude Code's auto-updater and its official
+  plugin marketplace auto-install are off
+  (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`): on a new home,
+  Claude Code 2.1.332 clones the marketplace from GitHub over SSH, and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover that.
+- Offline, for a scripted model on loopback: the proxy variables also
+  point at a closed loopback port, `NO_PROXY` exempts loopback only, and
+  Claude Code's nonessential traffic is off. A live model needs HTTPS to
+  its provider, so those scripts keep the user's proxy settings.
+- A run in which any process ran the refusing `ssh` fails. The scenario's
+  summary records the command in `ssh_refused`, stderr names it, and the
+  script exits nonzero, capture scripts included.
+- The stub catches only an `ssh` found through `PATH`: a process that runs
+  ssh by absolute path, or replaces `PATH`, is not intercepted. A client
+  that ignores proxy variables and opens its own connections is not
+  blocked either.
+
+| Script | Model | Guard | Redirected | Also from the machine |
+| --- | --- | --- | --- | --- |
+| `tui-test.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME` per case; `PATH` is the stub, then the system default | |
+| `claude-code-scripted-e2e.py`, `claude-code-grant-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR` per scenario; `--setting-sources project` | `PATH` |
+| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` first on `PATH` | `PATH`; the hook's Telltale state (below) |
+| `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH`; the hook's Telltale state (below) |
+| `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
+| `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
+| `capture-codex.py real-*` | Live | SSH and Git | As above | `PATH`, proxies; the user's Codex login, linked from `CODEX_AUTH_HOME` |
+| `claude-code-e2e.sh`, host mode | Live | SSH and Git | `HOME` | `PATH`, proxies; the host-managed provider; the hook's Telltale state (below) |
+| `claude-code-e2e.sh`, local mode; `claude-code-interactive-ask.sh` | Live | SSH and Git | `--setting-sources project` | `PATH`, proxies; the user's `HOME` and its login; the hook's Telltale state (below) |
+
+The hook's Telltale state: `telltale hooks … settings` writes the state
+directory, and the user config root when it exists, of the environment it
+runs in into the hook command, and the hook then ignores the ones the
+harness's environment names. `codex-cli-e2e.py`, `copilot-cli-e2e.py` and
+both shell scripts run `settings` in their own environment, so their hooks
+read the user's Telltale configuration rather than the run's, write to the
+user's hooks state, and use the user's evaluator socket.
+
+For every script, the machine also provides the installed harnesses,
+including the helper programs a standalone Codex CLI install runs from the
+user's `~/.codex`, machine-wide managed settings such as Claude Code's
+managed settings or Codex's system `hooks.json`, the login-shell profiles
+under `/etc` that the harnesses' shells read, and system state the
+harnesses query. The shell scripts take the guard from
+`capture_common.py guard DIR` and check for refusals with
+`capture_common.py refused DIR...`.
+
 ## Local interactive checks
 
 Run `make hooks-tui-test` on Linux 5.3 or later with `uv`, Python 3.11 or
@@ -52,20 +108,11 @@ as the user, with the user's file access.
   settings file. The hook command names the case's Telltale config and
   state directories. The runner trusts the generated Codex hooks only in
   that disposable home.
-- Blocked, for the version probes as well as the cases: proxy variables
-  point at a closed loopback port, and Git may use local repositories
-  only. Claude Code's official plugin marketplace auto-install is switched
-  off (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a
-  new home it clones the marketplace from GitHub over SSH. OpenSSH reads
-  `~/.ssh` from the password database rather than `HOME`, so `PATH` starts
-  with an `ssh` that refuses. A case in which any process ran it fails, and
-  a version probe that ran it stops the run as a setup problem. Another
-  process that ran it, such as the scripted model, fails the run (exit 1)
-  without failing a case. The stub catches only an `ssh` found through
-  `PATH`: a process that runs ssh by absolute path, or replaces `PATH`, is
-  not intercepted. A client that ignores proxy variables and opens its own
-  connections is not blocked either.
+- Blocked, for the version probes as well as the cases: everything the
+  [offline guard](#network-and-ssh-guard) blocks. A case in which any
+  process ran the refusing `ssh` fails, and a version probe that ran it
+  stops the run as a setup problem. Another process that ran it, such as
+  the scripted model, fails the run (exit 1) without failing a case.
 - Still from the machine: the installed harnesses, including the helper
   programs a standalone Codex CLI install runs from the user's `~/.codex`;
   machine-wide managed settings, such as Claude Code's managed settings or
@@ -201,8 +248,9 @@ and the outcome must settle as `proceeded_after_ask`.
 `scripts/hooks/harness/codex-cli-e2e.py` runs the real Codex CLI against this
 adapter in a disposable `CODEX_HOME` per scenario. The model is scripted
 (`mock-model.py` as a custom Responses-API provider), so it needs no OpenAI
-credentials and costs no tokens; it never reads or writes `~/.codex`, and it
-points Codex at a dead proxy so the loopback mock is all it can reach. It covers
+credentials and costs no tokens. Codex keeps its state in that home rather
+than `~/.codex`, and the [offline guard](#network-and-ssh-guard) points it at
+a dead proxy, leaving the loopback mock as its only endpoint. It covers
 deny (main agent, subagent, `apply_patch`, autostarted evaluator), ask returned
 as deny, allow, the fail-open residuals (crash, timeout, missing binary,
 untrusted) and the exec-policy backstop

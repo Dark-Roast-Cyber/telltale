@@ -8,17 +8,32 @@ decision; the same ID in the model's tool receipt confirms delivery.
 import json
 import hashlib
 import functools
+import os
 import shutil
 import subprocess
+import tempfile
+
+from capture_common import guard_network, report_ssh_attempt
 
 
 @functools.lru_cache
 def executable_identity(executable):
-    """Capture actual versions/digests, rather than infer them from a PATH name."""
+    """Capture actual versions/digests, rather than infer them from a PATH name.
+    The probe starts the harness, so it gets a disposable HOME and the guard."""
     path = shutil.which(executable) or executable
-    version = subprocess.run(
-        [path, "--version"], capture_output=True, text=True, timeout=10, check=True
-    )
+    with tempfile.TemporaryDirectory(prefix="identity-") as home:
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home}
+        guard_network(home, env)
+        version = subprocess.run(
+            [path, "--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        )
+        if report_ssh_attempt(home):
+            raise RuntimeError(f"{path} --version ran ssh, which was refused")
     with open(path, "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     return {"version": version.stdout.strip(), "sha256": digest}

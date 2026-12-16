@@ -86,6 +86,7 @@ from capture_common import (
     Run,
     hook_verdict_ok,
     recheck,
+    report_ssh_attempt,
     tool_results_seen_by_model,  # noqa: E402
     write_telltale_config,
 )
@@ -456,6 +457,8 @@ def scenario(
         summary["pass"] = (
             summary["pass"] and run.exit == 0 and summary["qualification"]["matched"]
         )
+    summary["ssh_refused"] = report_ssh_attempt(run.dir)
+    summary["pass"] = summary["pass"] and not summary["ssh_refused"]
     line = json.dumps(summary)
     print(line, flush=True)
     with open(os.path.join(run.dir, "summary.json"), "w") as f:

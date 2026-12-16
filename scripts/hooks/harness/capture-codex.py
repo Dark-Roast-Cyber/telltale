@@ -64,7 +64,7 @@ def scenario(name, steps, pre_mode="noop", flags=YOLO, expect=None, timeout=30, 
     if not real:
         run.start_mock({"conversations": convs})
     write_config(run, codex_home, pre_mode, timeout, pre_command, model, real)
-    env = run.base_env(CODEX_HOME=codex_home, **(env_extra or {}))
+    env = run.base_env(offline=not real, CODEX_HOME=codex_home, **(env_extra or {}))
     argv = [BIN, "exec", "--skip-git-repo-check", "--json", *flags]
     if trust:
         argv.append("--dangerously-bypass-hook-trust")
@@ -189,8 +189,12 @@ SCENARIOS = {
 if __name__ == "__main__":
     names = sys.argv[1:] or [n for n in SCENARIOS if not n.startswith("real-")]
     print(f"# root: {ROOT}", file=sys.stderr)
+    results = []
     for n in names:
         if n.startswith("explore:"):  # explore:<model> lists the tools Codex offers that model id
-            scenario("explore-" + n.split(":", 1)[1], [{"text": "nothing to do"}], model=n.split(":", 1)[1])
+            results.append(scenario("explore-" + n.split(":", 1)[1], [{"text": "nothing to do"}],
+                                    model=n.split(":", 1)[1]))
         else:
-            SCENARIOS[n]()
+            results.append(SCENARIOS[n]())
+    # A verdict describes the harness; a refused ssh means the capture was not isolated.
+    sys.exit(1 if any(s["ssh_refused"] for s in results) else 0)

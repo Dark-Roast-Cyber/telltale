@@ -20,6 +20,7 @@ model=${E2E_MODEL:-claude-sonnet-5-5}
 choice=${1:-approve}
 name=interactive-ask-$choice
 r=$root/$name
+guard_py=$(cd "$(dirname "$0")" && pwd)/capture_common.py
 [ -x "$bin" ] || { echo "build first: cargo build --release" >&2; exit 2; }
 command -v tmux > /dev/null || { echo "tmux required" >&2; exit 2; }
 
@@ -33,13 +34,19 @@ cp "$repo/crates/telltale/tests/hooks/e2e-marker-rules.yaml" "$r/xdg/telltale/ru
 printf 'version: 1\nhooks:\n  mode: enforce\n  evaluator:\n    enabled: true\n    idle_timeout_secs: 300\n' \
   > "$r/xdg/telltale/settings.d/hooks.yaml"
 
+# The harness reaches the model, but not the user's SSH keys or Git remotes.
+guarded=$(python3 -I "$guard_py" guard "$r")
+mapfile -t guard <<< "$guarded"
+
 session=tth-$$
 tmux new-session -d -s "$session" -x 160 -y 50 -c "$r/work" \
-  env -i PATH="$PATH" HOME="$HOME" TERM=xterm-256color \
+  env -i "${guard[@]}" HOME="$HOME" TERM=xterm-256color \
   TELLTALE_HOOKS_STATE_DIR="$r/tth-state" XDG_CONFIG_HOME="$r/xdg" \
   claude --model "$model" --setting-sources project --settings "$r/settings.json"
 cleanup() { tmux kill-session -t "$session" 2> /dev/null || true
-  local pidfile=$r/tth-state/evaluator.pid; [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2> /dev/null || true; }
+  local pidfile=$r/tth-state/evaluator.pid; [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2> /dev/null || true
+  # A run in which a process ran ssh fails, however it ended.
+  python3 -I "$guard_py" refused "$r" || exit 1; }
 trap cleanup EXIT
 
 pane() { tmux capture-pane -p -t "$session" -S -60; }

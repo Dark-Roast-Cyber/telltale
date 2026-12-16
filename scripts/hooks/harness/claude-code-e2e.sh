@@ -32,6 +32,7 @@ bin=${TTH_BIN:-$repo/target/release/telltale}
 root=${E2E_ROOT:-$(mktemp -d)}
 model=${E2E_MODEL:-claude-sonnet-5-5}
 auth=${E2E_AUTH:-$([ -n "${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" ] && echo host || echo local)}
+guard_py=$repo/scripts/hooks/harness/capture_common.py
 [ -x "$bin" ] || { echo "build first: cargo build --release" >&2; exit 2; }
 mkdir -p "$root"
 
@@ -94,14 +95,18 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
   cp "$repo/crates/telltale/tests/hooks/e2e-marker-rules.yaml" "$r/xdg/telltale/rules.d/"
   printf 'version: 1\nhooks:\n  mode: %s\n  evaluator:\n    enabled: %s\n    idle_timeout_secs: 300\n' \
     "${E2E_MODE:-enforce}" "${E2E_EVALUATOR:-true}" > "$r/xdg/telltale/settings.d/hooks.yaml"
-  local -a isolation
+  local -a isolation guard
+  local guarded
+  # The harness reaches the model, but not the user's SSH keys or Git remotes.
+  guarded=$(python3 -I "$guard_py" guard "$r")
+  mapfile -t guard <<< "$guarded"
   if [ "$auth" = host ]; then
     isolation=(HOME="$r/home")
   else
     isolation=(HOME="$HOME" E2E_SETTINGS="$r/settings.json")
   fi
   [ -f "$r/mcp.json" ] && set -- "$@" --mcp-config "$r/mcp.json" --strict-mcp-config
-  timeout 300 env -i PATH="$PATH" "${isolation[@]}" TERM=dumb \
+  timeout 300 env -i "${guard[@]}" "${isolation[@]}" TERM=dumb \
     TELLTALE_HOOKS_STATE_DIR="$r/tth-state" XDG_CONFIG_HOME="$r/xdg" \
     REC_LOG="$r/hooks.jsonl" E2E_WORK="$r/work" \
     ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" HTTP_PROXY="${HTTP_PROXY:-}" \
@@ -333,6 +338,8 @@ for s in "${selected[@]}"; do
   esac
 done
 echo "results: $root/summary.jsonl" >&2
+# A run in which a process ran ssh fails, whatever its scenarios showed.
+python3 -I "$guard_py" refused "${selected[@]/#/$root/}"
 # The qualification pair fails closed on missing or inconclusive evidence.
 python3 - "$root/summary.jsonl" <<'EOF'
 import json, sys

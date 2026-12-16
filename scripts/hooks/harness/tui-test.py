@@ -29,7 +29,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
-from capture_common import HERE, Run, write_telltale_config
+from capture_common import HERE, Run, guard_network, ssh_attempt, write_telltale_config
 
 RULES = Path(HERE).parents[2] / "crates/telltale/tests/hooks/e2e-marker-rules.yaml"
 MARKERS = {
@@ -48,10 +48,6 @@ WAIT_SECONDS = 25
 TEMP_PARENT = "/tmp"
 # The only HOME a case sets: <setup's mkdtemp root>/<case id>/home.
 CASE_HOME = re.compile(re.escape(TEMP_PARENT) + r"/tui-[a-z0-9_]+/[a-z0-9-]+/home")
-# A closed loopback port: a client that honors proxy variables cannot get out.
-NO_NETWORK_PROXY = "http://127.0.0.1:9"
-# Written by the refusing ssh stub; its presence fails the case.
-SSH_ATTEMPTS = "ssh-refused.txt"
 SCREEN_TAIL_LINES = 12
 SCREEN_WIDTH = 110
 
@@ -173,8 +169,14 @@ def configure(run, binary, tt, client, mode, verdict, fixtures):
     config = write_telltale_config(
         run.home, f"  mode: {mode}\n  evaluator:\n    enabled: false\n", [RULES]
     )
-    env = run.base_env(SHELL="/bin/bash", USER="qc", XDG_RUNTIME_DIR=directory / "tmp")
-    guard_network(directory, env)
+    # The case's own stub, then the default path: the run root's stub records
+    # only the processes outside the cases.
+    env = run.base_env(
+        PATH=os.defpath,
+        SHELL="/bin/bash",
+        USER="qc",
+        XDG_RUNTIME_DIR=directory / "tmp",
+    )
     adapter = "codex-cli" if codex else "claude-code"
     hook = shlex.join(
         [
@@ -254,50 +256,6 @@ trust_level = "trusted"
             '{"mcpServers":{}}',
         ]
     return env, argv, command
-
-
-def guard_network(directory, env):
-    """Keep every harness started with `env`, version probes included, off the
-    network and away from the user's SSH keys; `directory` records ssh attempts."""
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
-        env[key] = env[key.lower()] = NO_NETWORK_PROXY
-    env.update(
-        # Git may read local repositories only: no ssh, https or git transport.
-        GIT_ALLOW_PROTOCOL="file",
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-        # Not covered by the switch above: on a new home Claude Code clones
-        # the official plugin marketplace from GitHub, over SSH by default.
-        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
-        DISABLE_AUTOUPDATER="1",
-    )
-    refuse_ssh(directory, env)
-
-
-def refuse_ssh(directory, env):
-    """Set PATH to an ssh that refuses and records the attempt in `directory`,
-    then only the system default path, so each attempt lands in this log.
-
-    OpenSSH takes ~/.ssh from the password database, not HOME, so a real ssh
-    started by a harness would read the user's own configuration and keys."""
-    stub = directory / "bin" / "ssh"
-    stub.parent.mkdir()
-    log = shlex.quote(str(directory / SSH_ATTEMPTS))
-    stub.write_text(f'#!/bin/sh\necho "ssh $*" >> {log}\nexit 255\n')
-    stub.chmod(0o755)
-    env["PATH"] = f"{stub.parent}{os.pathsep}{os.defpath}"
-
-
-def ssh_attempt(directory):
-    """The first ssh command the stub refused in `directory`, if any. A log
-    that exists but cannot be read still counts as an attempt."""
-    log = Path(directory) / SSH_ATTEMPTS
-    try:
-        lines = log.read_text(errors="replace").splitlines()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        return f"(the refusal log could not be read: {error.strerror})"
-    return (lines or ["ssh"])[0]
 
 
 def saved_screen(directory):

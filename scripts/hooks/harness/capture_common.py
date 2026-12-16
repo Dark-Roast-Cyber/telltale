@@ -4,18 +4,30 @@ Each scenario gets a disposable run directory with its own HOME, harness config
 home and working directory, a scripted mock model (mock-model.py) on a loopback
 port, and a stub hook that records every payload. The canary file is ground
 truth: it exists only if the harness executed the canary command.
+
+Every harness gets its environment through `guard_network`. The shell scripts,
+which do not use `Run`, take it from the command line:
+
+    capture_common.py guard DIR       print NAME=VALUE lines to add to the environment
+    capture_common.py refused DIR...  exit 1, naming each DIR in which ssh was refused
 """
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STUB = os.path.join(HERE, "stubs", "stub-hook.py")
 MOCK = os.path.join(HERE, "mock-model.py")
+# A closed loopback port: a client that honors proxy variables cannot get out.
+NO_NETWORK_PROXY = "http://127.0.0.1:9"
+# Written by the refusing ssh stub; its presence fails the run.
+SSH_ATTEMPTS = "ssh-refused.txt"
 PASS_ENV = (
     "PATH",
     "LANG",
@@ -43,6 +55,68 @@ def write_telltale_config(home, hooks, rules=(), text=None):
         for path in rules:
             shutil.copy2(path, os.path.join(root, "rules.d", os.path.basename(path)))
     return root
+
+
+def guard_network(directory, env, offline=True):
+    """Keep every harness started with `env`, version probes included, away
+    from the user's SSH keys and Git remotes, and with `offline` off the
+    network; `directory` records ssh attempts. A harness that talks to a real
+    provider needs `offline=False`."""
+    if offline:
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
+            env[key] = env[key.lower()] = NO_NETWORK_PROXY
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    env.update(
+        # Git may read local repositories only: no ssh, https or git transport.
+        GIT_ALLOW_PROTOCOL="file",
+        # Not covered by CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: on a new home
+        # Claude Code clones the official plugin marketplace from GitHub, over
+        # SSH by default.
+        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
+        DISABLE_AUTOUPDATER="1",
+    )
+    refuse_ssh(directory, env)
+
+
+def refuse_ssh(directory, env):
+    """Put an ssh that refuses and records the attempt in `directory` first
+    on PATH, so each attempt found through PATH lands in this log.
+
+    OpenSSH takes ~/.ssh from the password database, not HOME, so a real ssh
+    started by a harness would read the user's own configuration and keys."""
+    stub = Path(directory) / "bin" / "ssh"
+    stub.parent.mkdir(exist_ok=True)
+    log = shlex.quote(str(Path(directory) / SSH_ATTEMPTS))
+    stub.write_text(f'#!/bin/sh\necho "ssh $*" >> {log}\nexit 255\n')
+    stub.chmod(0o755)
+    env["PATH"] = f"{stub.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
+
+
+def ssh_attempt(directory):
+    """The first ssh command the stub refused in `directory`, if any. A log
+    that exists but cannot be read still counts as an attempt."""
+    log = Path(directory) / SSH_ATTEMPTS
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"(the refusal log could not be read: {error.strerror})"
+    return (lines or ["ssh"])[0]
+
+
+def report_ssh_attempt(directory):
+    """`ssh_attempt`, also reported on stderr. The stub refused it, but a run
+    in which a process tried ssh must still fail: the guard is not proof that
+    nothing else got out."""
+    attempt = ssh_attempt(directory)
+    if attempt:
+        print(
+            f"{directory}: a harness process ran ssh, which was refused: {attempt}",
+            file=sys.stderr,
+            flush=True,
+        )
+    return attempt
 
 
 class Run:
@@ -89,11 +163,14 @@ class Run:
                 self.mock.kill()
                 self.mock.wait()
 
-    def base_env(self, **extra):
+    def base_env(self, offline=True, **extra):
+        """The harness's environment, guarded by `guard_network` after `extra`
+        is applied. `offline=False` is for a harness that talks to a real
+        provider; with a scripted model on loopback, keep the default."""
         env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
-        no_proxy = ",".join(
-            filter(None, [os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost"])
-        )
+        # Offline, a host the user exempts from proxies would bypass the closed one.
+        inherited = "" if offline else os.environ.get("NO_PROXY", "")
+        no_proxy = ",".join(filter(None, [inherited, "127.0.0.1", "localhost"]))
         env.update(
             HOME=self.home,
             TMPDIR=os.path.join(self.dir, "tmp"),
@@ -107,6 +184,7 @@ class Run:
         )
         os.makedirs(env["TMPDIR"], exist_ok=True)
         env.update({k: str(v) for k, v in extra.items()})
+        guard_network(self.dir, env, offline)
         return env
 
     def run(self, argv, env, timeout=180, stdin=subprocess.DEVNULL):
@@ -147,6 +225,9 @@ class Run:
         verdict = ""
         if expect:
             verdict = "PASS" if (present == (expect == "present")) else "FAIL"
+        ssh = report_ssh_attempt(self.dir)
+        if ssh:
+            verdict = "FAIL"
         line = {
             "scenario": self.name,
             "canary": "present" if present else "absent",
@@ -156,6 +237,7 @@ class Run:
             "secs": self.elapsed,
             "events": events,
             "note": note,
+            "ssh_refused": ssh,
         }
         with open(os.path.join(self.dir, "summary.json"), "w") as f:
             json.dump(line, f, indent=1)
@@ -223,3 +305,17 @@ def tool_results_seen_by_model(run):
             ):
                 seen[item.get("call_id")] = item.get("output")
     return seen
+
+
+if __name__ == "__main__":
+    command, directories = sys.argv[1:2], sys.argv[2:]
+    if command == ["guard"] and len(directories) == 1:
+        # The shell scripts use a live model, so the harness keeps the network.
+        env = {"PATH": os.environ.get("PATH", os.defpath)}
+        guard_network(directories[0], env, offline=False)
+        print("\n".join(f"{key}={value}" for key, value in env.items()))
+    elif command == ["refused"] and directories:
+        refused = [report_ssh_attempt(directory) for directory in directories]
+        sys.exit(1 if any(refused) else 0)
+    else:
+        sys.exit(__doc__)

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from capture_common import HERE, Run, write_telltale_config
+from capture_common import HERE, Run, report_ssh_attempt, write_telltale_config
 from qualification import command_pair_evidence, executable_identity
 
 REPO = pathlib.Path(HERE).parents[2]
@@ -79,20 +79,9 @@ def scenario(name):
     env = run.base_env(
         ANTHROPIC_BASE_URL=f"http://127.0.0.1:{run.port}",
         ANTHROPIC_API_KEY="synthetic-not-a-key",
-        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-        DISABLE_AUTOUPDATER="1",
         TELLTALE_HOOKS_STATE_DIR=run.dir + "/state",
         TELLTALE_HOOKS_EVALUATOR="0",
     )
-    for key in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        env[key] = "http://127.0.0.1:9"
     # The settings pin the state directory of the environment they are made in.
     settings = json.loads(
         subprocess.check_output(
@@ -151,13 +140,15 @@ def scenario(name):
         records, invocations, receipts, run.canary(), denied=denied
     )
     present = os.path.exists(run.canary())
+    ssh = report_ssh_attempt(run.dir)
     summary = {
         "identity": identity,
         "scenario": name,
-        "pass": run.exit == 0 and present != denied and evidence["matched"],
+        "pass": run.exit == 0 and present != denied and evidence["matched"] and not ssh,
         "exit": run.exit,
         "canary": "present" if present else "absent",
         "qualification": evidence,
+        "ssh_refused": ssh,
         "mode": "scripted Messages provider; isolated HOME; not a live model",
     }
     (pathlib.Path(run.dir) / "summary.json").write_text(json.dumps(summary) + "\n")
