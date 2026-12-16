@@ -1,5 +1,146 @@
 # Real-harness tests
 
+## Local interactive checks
+
+Run `make hooks-tui-test` on Linux 5.3 or later with `uv`, Python 3.11 or
+later, `tmux`, `telltale`, `claude` and `codex` on `PATH`. Teardown
+signals through process file descriptors, which need that kernel; setup
+fails if they are missing or Python is older. The target is opt-in and
+refuses GitHub Actions. It prints the installed versions, then runs every
+selected case.
+To select one client, some cases or a different Telltale binary:
+
+```sh
+make hooks-tui-test ARGS=claude
+make hooks-tui-test ARGS=claude-auto
+make hooks-tui-test ARGS=codex
+make hooks-tui-test ARGS="-k enforce-ask --fail-fast"
+TTH_BIN=target/release/telltale make hooks-tui-test
+```
+
+Each completed case prints one `PASS <case>` or `FAIL <case>` row with its
+expected behavior and duration; an interrupted case is listed as not run.
+A failure adds an `error:` line, the last screen lines and the case
+directory, which is kept with its screen, telemetry and model requests.
+The run ends with one `RESULT: PASS`, `FAIL` or `ERROR` line.
+`ARGS="--json results.json"` also writes the per-case results. Color and
+the in-progress row appear only on a terminal; `NO_COLOR` turns color off.
+`--keep` keeps the case directories after a passing run.
+
+The script exits 0 when every case passed, 1 when a case failed, 2 for a
+setup problem with no case run, and 130 when interrupted. A `--json` file
+that cannot be opened is found before any case runs and exits 2. A later
+failure to write it is reported; after the cases it also prints
+`RESULT: ERROR`, keeps the case directories and exits 2, or 130 when
+interrupted. In the JSON, `artifacts: null` means that a passing run
+meant to remove the case directories; a removal that then fails is
+reported on the terminal only. Arguments the parser refuses, including the
+GitHub Actions refusal, also exit 2 but print only a usage message: no
+`RESULT` line and no JSON. `make` reports any of these failures as its own
+status 2, so automation should read the `--json` file or run
+`uv run --offline --no-project python -B scripts/hooks/harness/tui-test.py`
+directly.
+
+Each case starts a private tmux server, temporary home, working directory
+and loopback scripted model. No login or model tokens are needed. The
+isolation comes from environment variables and options, not a sandbox: the
+harnesses, their shells and the commands the scripted model requests run
+as the user, with the user's file access.
+
+- Redirected into the case: `HOME`, the XDG directories, `TMPDIR` and
+  `CODEX_HOME`. Claude Code loads no user settings, only the case's
+  settings file. The hook command names the case's Telltale config and
+  state directories. The runner trusts the generated Codex hooks only in
+  that disposable home.
+- Blocked, for the version probes as well as the cases: proxy variables
+  point at a closed loopback port, and Git may use local repositories
+  only. Claude Code's official plugin marketplace auto-install is switched
+  off (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a
+  new home it clones the marketplace from GitHub over SSH. OpenSSH reads
+  `~/.ssh` from the password database rather than `HOME`, so `PATH` starts
+  with an `ssh` that refuses. A case in which any process ran it fails, and
+  a version probe that ran it stops the run as a setup problem. Another
+  process that ran it, such as the scripted model, fails the run (exit 1)
+  without failing a case. The stub catches only an `ssh` found through
+  `PATH`: a process that runs ssh by absolute path, or replaces `PATH`, is
+  not intercepted. A client that ignores proxy variables and opens its own
+  connections is not blocked either.
+- Still from the machine: the installed harnesses, including the helper
+  programs a standalone Codex CLI install runs from the user's `~/.codex`;
+  machine-wide managed settings, such as Claude Code's managed settings or
+  Codex's system `hooks.json`; the login-shell profiles under `/etc` that
+  the harnesses' shells read; and system state the harnesses query, such
+  as Claude Code listing running processes and asking the package manager
+  about its own binary.
+
+Teardown runs four steps, each even when an earlier one failed:
+
+1. Close the case's tmux server. It fails the case if the server still
+   answers after `kill-server`.
+2. For Codex, run `codex app-server daemon stop`. Codex CLI 0.167.0
+   detaches an app-server daemon for each `CODEX_HOME`, with a lock and
+   socket in the system temporary directory. With no daemon running the
+   command exits 0. It fails the case if it exits nonzero.
+3. Send SIGTERM, and after 3 s SIGKILL, to the user's processes whose
+   `HOME` is exactly the case home. It fails the case if one is still
+   running 3 s after SIGKILL.
+4. Stop the scripted model, killing it if it is still running after 5 s.
+
+A tmux or Codex command that cannot start or does not finish in time
+also fails the case, as does any other error a step raises. The error
+names the step, and the case directory is kept.
+
+A first Ctrl-C stops the running case. Teardown still runs every step,
+and a further Ctrl-C is held until it finishes. A Ctrl-C while the
+scripted model starts is held until the runner has recorded it, so that
+teardown can stop it. A Ctrl-C from the terminal also reaches the command
+a step is running, which can make that step fail. The run then ends as
+interrupted, and any teardown error is listed under the `RESULT` line and
+in the `--json` file. This covers case execution and teardown; a Ctrl-C
+after the last case, while the report is written or the directories are
+removed, gets Python's default handling.
+
+Each case checks the terminal response, hook decision and outcome, and
+whether the command wrote exactly one marker or none. Codex cannot put an
+ask to a person, so an enforced ask is returned as `deny`, and its
+decision record must say so in `returned_verdict`; no other case's record
+may carry that field. Claude's ask cases also check that the command has
+not run when the answer is sent. The evaluator is disabled.
+
+| Case | Observe | Enforce |
+| --- | --- | --- |
+| Benign | Runs | Runs |
+| Deny marker | Runs | Blocked |
+| Ask marker, Claude manual and auto | Runs | Prompt; separate decline and approve cases |
+| Ask marker, Codex | Runs | Blocked without a dialog |
+
+Claude reports an interruption on decline. The test checks that no marker
+was written and that telemetry settles as `unknown` at session end.
+These checks depend on English TUI text (Claude Code 2.1.332 and Codex CLI
+0.167.0). A changed dialog can cause a timeout. Scripted calls test hook
+handling, not how a live model reacts or retries.
+
+### Optional Ollama fixtures for Claude
+
+```sh
+make hooks-tui-test ARGS="--ollama gemma4:e2b"
+make hooks-tui-test ARGS="claude-auto --ollama gemma4:e2b"
+```
+
+Use an exact installed tool-capable model name from `ollama list`. The
+runner contacts `127.0.0.1:11434` directly. It checks the local inventory
+and rejects cloud tags and remote entries. It never pulls models.
+
+Ollama gets three synthetic prompts, one per marker. Each must produce
+one Bash call with exactly the expected command and no other arguments.
+A mismatch stops the run before Claude starts. The scripted Messages
+provider replays the accepted calls in manual and auto modes (or the
+selected Claude mode). Ollama never receives the session or tool results.
+Generation can vary between runs; omit `--ollama` for fixed fixtures.
+
+## Claude Code headless checks
+
 `scripts/hooks/harness/claude-code-e2e.sh` runs real, isolated, headless Claude Code
 sessions with `telltale hooks` registered and checks that the harness actually
 honored each decision (canary method). It costs model tokens: one short

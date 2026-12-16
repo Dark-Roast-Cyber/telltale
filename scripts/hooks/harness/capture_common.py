@@ -69,7 +69,7 @@ class Run:
             json.dump(script, f, indent=1)
         port_file = os.path.join(self.dir, "mock.port")
         self.mock = subprocess.Popen(
-            [sys.executable, "-I", server, path, self.model_log, port_file]
+            [sys.executable, "-I", "-B", server, path, self.model_log, port_file]
         )
         for _ in range(100):
             if os.path.exists(port_file) and open(port_file).read().strip():
@@ -79,9 +79,15 @@ class Run:
         raise RuntimeError("mock model did not start")
 
     def stop(self):
+        """Stop the mock model: SIGTERM, then SIGKILL if it is still running
+        after 5 seconds. Either way it is reaped before this returns."""
         if self.mock:
             self.mock.terminate()
-            self.mock.wait()
+            try:
+                self.mock.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.mock.kill()
+                self.mock.wait()
 
     def base_env(self, **extra):
         env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
