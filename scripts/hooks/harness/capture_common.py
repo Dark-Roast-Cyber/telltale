@@ -65,6 +65,8 @@ def guard_network(directory, env, offline=True):
     if offline:
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
             env[key] = env[key.lower()] = NO_NETWORK_PROXY
+        # Loopback only: a host exempted from proxies would bypass the closed one.
+        env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
         env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env.update(
         # Git may read local repositories only: no ssh, https or git transport.
@@ -171,9 +173,9 @@ class Run:
         is applied. `offline=False` is for a harness that talks to a real
         provider; with a scripted model on loopback, keep the default."""
         env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
-        # Offline, a host the user exempts from proxies would bypass the closed one.
-        inherited = "" if offline else os.environ.get("NO_PROXY", "")
-        no_proxy = ",".join(filter(None, [inherited, "127.0.0.1", "localhost"]))
+        no_proxy = ",".join(
+            filter(None, [os.environ.get("NO_PROXY", ""), "127.0.0.1", "localhost"])
+        )
         env.update(
             HOME=self.home,
             TMPDIR=os.path.join(self.dir, "tmp"),
