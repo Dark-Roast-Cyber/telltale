@@ -27,7 +27,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: version-consistency-check
 .PHONY: session-investigation-check
 .PHONY: hooks-plugin-check
-.PHONY: hooks-progress-update hooks-load-bench
+.PHONY: hooks-progress-update hooks-load-bench hooks-tui-test
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
 
 ## Check read-only session investigation using only synthetic source fixtures
@@ -210,6 +210,10 @@ catalog-update:
 ## Regenerate docs/hooks/progress.html from docs/hooks/harness-tracker.md
 hooks-progress-update:
 	TELLTALE_UPDATE_HOOKS_PROGRESS=1 cargo test $(CARGO_LOCKED) --quiet --test hooks_progress
+
+## Local only: scripted interactive hook checks (tmux; ARGS="codex -k enforce --json FILE")
+hooks-tui-test:
+	uv run --offline --no-project python -B scripts/hooks/harness/tui-test.py $(ARGS)
 
 ## Time hooks under parallel load in a temporary hooks home (docs/hooks/architecture.md "Load benchmark")
 hooks-load-bench:

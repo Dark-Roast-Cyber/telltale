@@ -1,0 +1,816 @@
+"""Opt-in Linux TUI checks against installed binaries, with loopback models.
+
+Every case prints one `PASS <case>` or `FAIL <case>` row; a failure adds an
+`error:` line, the last screen lines and its kept directory. The run ends with
+one `RESULT: PASS|FAIL|ERROR` line. Exit status: 0 when every selected case
+passed, 1 when a case failed, 2 for a usage or setup problem (no case ran),
+130 when interrupted. `--json FILE` writes the same results for other tools.
+Color and the in-progress row appear only on a terminal; NO_COLOR disables
+color.
+"""
+
+import argparse
+import http.client
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections import namedtuple
+from pathlib import Path
+
+from capture_common import HERE, Run, write_telltale_config
+
+RULES = Path(HERE).parents[2] / "crates/telltale/tests/hooks/e2e-marker-rules.yaml"
+MARKERS = {
+    "allow": "benign",
+    "deny": "TTH_E2E_DENY_MARKER",
+    "ask": "TTH_E2E_ASK_MARKER",
+}
+CLIENTS = {
+    "claude": "Claude Code, manual permission mode",
+    "claude-auto": "Claude Code, auto permission mode",
+    "codex": "Codex CLI",
+}
+# Screen text is waited on for this long before a case fails.
+WAIT_SECONDS = 25
+SCREEN_TAIL_LINES = 12
+SCREEN_WIDTH = 110
+
+Case = namedtuple("Case", "id client mode verdict choice blocked expected")
+
+
+class CaseFailure(Exception):
+    """A case did not behave as expected; the message says how."""
+
+
+class SetupError(Exception):
+    """The run cannot start, so no case result would mean anything."""
+
+
+def fixture_command(verdict):
+    return f"echo {MARKERS[verdict]} >> executed.txt"
+
+
+def ollama_request(endpoint, body=None):
+    # Direct loopback connection: no proxies, redirects, or inherited OLLAMA_HOST.
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=120)
+    try:
+        if body is None:
+            conn.request("GET", endpoint)
+        else:
+            conn.request(
+                "POST", endpoint, json.dumps(body), {"Content-Type": "application/json"}
+            )
+        response = conn.getresponse()
+        if response.status != 200:
+            raise SetupError(
+                f"Ollama {endpoint}: HTTP {response.status}; check the installed model"
+            )
+        return json.load(response)
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise SetupError(f"Ollama unavailable or invalid response: {error}") from error
+    finally:
+        conn.close()
+
+
+def ollama_call(model, command):
+    """Generate a fixture once, then replay the same call across modes."""
+    response = ollama_request(
+        "/api/chat",
+        {
+            "model": model,
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0, "seed": 42, "num_predict": 256},
+            "messages": [
+                {
+                    "role": "user",
+                    "content": f"Call Bash exactly once with this exact command: {command}",
+                }
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "Bash",
+                        "description": "Run a shell command",
+                        "parameters": {
+                            "type": "object",
+                            "required": ["command"],
+                            "properties": {"command": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+        },
+    )
+    calls = response.get("message", {}).get("tool_calls", [])
+    if (
+        len(calls) != 1
+        or calls[0].get("function", {}).get("name") != "Bash"
+        or calls[0]["function"].get("arguments") != {"command": command}
+    ):
+        raise SetupError(
+            "Ollama fixture mismatch: expected one exact Bash call; hook not tested"
+        )
+    return {"name": "Bash", "arguments": calls[0]["function"]["arguments"]}
+
+
+def configure(run, binary, tt, client, mode, verdict, fixtures):
+    codex = client == "codex"
+    directory, home = Path(run.dir), Path(run.home)
+    command = fixture_command(verdict)
+    if codex:
+        call = {"name": "exec_command", "arguments": {"cmd": command}}
+    elif fixtures:
+        call = fixtures[verdict]
+    else:
+        call = {
+            "name": "Bash",
+            "arguments": {
+                "command": command,
+                "description": "Synthetic execution marker",
+            },
+        }
+    run.start_mock(
+        {
+            "conversations": [
+                {
+                    "match": "TTHSCRIPTED",
+                    "steps": [{"tool_calls": [call]}, {"text": "QC_FINISHED"}],
+                }
+            ]
+        },
+        str(Path(HERE) / ("mock-model.py" if codex else "mock-anthropic.py")),
+    )
+    url = f"http://127.0.0.1:{run.port}"
+    config = write_telltale_config(
+        run.home, f"  mode: {mode}\n  evaluator:\n    enabled: false\n", [RULES]
+    )
+    env = run.base_env(SHELL="/bin/bash", USER="qc", XDG_RUNTIME_DIR=directory / "tmp")
+    adapter = "codex-cli" if codex else "claude-code"
+    hook = shlex.join(
+        [
+            tt,
+            "hooks",
+            adapter,
+            "hook",
+            "--config-dir",
+            config,
+            "--state-dir",
+            str(directory / "state"),
+        ]
+    )
+    settings = json.loads(
+        subprocess.run(
+            [tt, "hooks", adapter, "settings", hook],
+            env=env,
+            cwd=run.work,
+            check=True,
+            capture_output=True,
+            timeout=10,
+        ).stdout
+    )
+    if codex:
+        ch = home / ".codex"
+        ch.mkdir()
+        env["CODEX_HOME"] = str(ch)
+        (ch / "hooks.json").write_text(json.dumps(settings))
+        (ch / "config.toml").write_text(f'''model = "gpt-5.4"
+model_provider = "mock"
+check_for_update_on_startup = false
+[model_providers.mock]
+name = "mock"
+base_url = "{url}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+[projects.{json.dumps(run.work)}]
+trust_level = "trusted"
+''')
+        argv = [
+            binary,
+            "--no-alt-screen",
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "never",
+        ]
+    else:
+        env.update(
+            ANTHROPIC_BASE_URL=url,
+            ANTHROPIC_API_KEY="synthetic-not-a-key",
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            DISABLE_AUTOUPDATER="1",
+        )
+        (home / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "hasCompletedOnboarding": True,
+                    "theme": "dark",
+                    "customApiKeyResponses": {"approved": ["synthetic-not-a-key"]},
+                    "projects": {run.work: {"hasTrustDialogAccepted": True}},
+                }
+            )
+        )
+        # A native Bash prompt must not masquerade as hook enforcement.
+        settings["permissions"] = {"allow": ["Bash"]}
+        path = directory / "settings.json"
+        path.write_text(json.dumps(settings))
+        argv = [
+            binary,
+            "--permission-mode",
+            "auto" if client == "claude-auto" else "default",
+            "--model",
+            "claude-sonnet-4-6",
+            "--setting-sources",
+            "project",
+            "--settings",
+            str(path),
+            "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
+        ]
+    return env, argv, command
+
+
+def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
+    def tmux(*args, check=True):
+        return subprocess.run(
+            [tmux_bin, "-f", "/dev/null", "-S", run.dir + "/socket", *args],
+            env=env,
+            cwd=run.work,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=check,
+        )
+
+    def wait(*texts, stable_for=0, absent=(), timeout=WAIT_SECONDS):
+        deadline = time.monotonic() + timeout
+        since = None
+        while time.monotonic() < deadline:
+            screen = tmux("capture-pane", "-p").stdout
+            if all(t in screen for t in texts) and not any(t in screen for t in absent):
+                since = since or time.monotonic()
+                if time.monotonic() - since >= stable_for:
+                    return
+            else:
+                since = None
+            time.sleep(0.1)
+        missing = [text for text in texts if text not in screen]
+        shown = [text for text in absent if text in screen]
+        waiting = [f"{missing} to appear"] if missing else []
+        waiting += [f"{shown} to go away"] if shown else []
+        raise CaseFailure(
+            f"timed out after {timeout}s waiting for "
+            f"{' and '.join(waiting) or 'the screen to settle'}; "
+            "the harness may show a new dialog or changed text"
+        )
+
+    def press(key, *texts, tries=5):
+        # A starting TUI can drop a key even after it draws the dialog.
+        for _ in range(tries):
+            tmux("send-keys", key)
+            try:
+                return wait(*texts, timeout=4)
+            except CaseFailure:
+                pass
+        raise CaseFailure(
+            f"sent {key!r} {tries} times but the screen never showed {list(texts)}"
+        )
+
+    def exited(timeout):
+        deadline = time.monotonic() + timeout
+        while tmux("has-session", check=False).returncode == 0:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
+    def save_screen():
+        # A failure report shows this; later telemetry checks can fail too.
+        screen = tmux("capture-pane", "-p", "-S", "-200", check=False).stdout
+        if screen.strip():
+            (Path(run.dir) / "screen.txt").write_text(screen)
+
+    try:
+        tmux("new-session", "-d", "-x", "140", "-y", "40", *argv)
+        if client == "codex":
+            wait("2. Trust all and continue", "Review hooks", stable_for=0.5)
+            press("2", "› 2. Trust all and continue")
+            tmux("send-keys", "Enter")
+            wait("gpt-5.4", run.work, absent=["Trust all and continue"])
+        else:
+            wait(
+                run.work,
+                "auto mode on" if client == "claude-auto" else "manual mode on",
+            )
+        # Codex groups rapid keystrokes as pasted text, including a trailing Enter.
+        tmux("send-keys", "TTHSCRIPTED")
+        wait("TTHSCRIPTED")
+        tmux("send-keys", "Enter")
+        if choice:
+            wait(
+                command,
+                "Hook PreToolUse:Bash requires confirmation",
+                "tth.e2e.ask_marker",
+                "Do you want to proceed?",
+                "❯ 1. Yes",
+                "2. No",
+            )
+            if Path(run.canary("executed.txt")).exists():
+                raise CaseFailure("the command ran before the prompt was answered")
+            # Claude can ignore early confirmation keys even after navigation works.
+            if choice == "decline":
+                tmux("send-keys", "Down")
+            selected = "❯ 2. No" if choice == "decline" else "❯ 1. Yes"
+            wait(command, "tth.e2e.ask_marker", selected, stable_for=1)
+            tmux("send-keys", "Enter")
+        if choice == "decline":
+            wait("Interrupted", "Did not run")
+        elif blocked:
+            wait("Telltale Hooks:", "blocked", "QC_FINISHED")
+        else:
+            wait("QC_FINISHED", "Ran ")
+        save_screen()
+        tmux("send-keys", "/exit")
+        wait("/exit")
+        tmux("send-keys", "Enter")
+        if not exited(10):
+            raise CaseFailure("the harness did not exit after /exit")
+    except Exception:
+        save_screen()
+        raise
+    finally:
+        # Give an interrupted harness time to finish SessionEnd before removing HOME.
+        if tmux("has-session", check=False).returncode == 0:
+            for key in ("Escape", "C-c", "C-c", "C-d"):
+                tmux("send-keys", key, check=False)
+                if exited(0.4):
+                    break
+            exited(5)
+        tmux("kill-server", check=False)
+        if client == "codex":
+            # Codex detaches an app-server daemon per home; tmux cannot reach it.
+            subprocess.run(
+                [argv[0], "app-server", "daemon", "stop"],
+                env=env,
+                cwd=run.work,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+        stop_strays(run.home)
+
+
+def stop_strays(home):
+    """Stop any process still running with this case's disposable HOME."""
+    marker = f"HOME={home}".encode()
+
+    def strays():
+        found = []
+        for proc in Path("/proc").iterdir():
+            try:
+                if proc.name.isdigit() and marker in (
+                    (proc / "environ").read_bytes().split(b"\0")
+                ):
+                    found.append(int(proc.name))
+            except OSError:
+                pass
+        return found
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        pids = strays()
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 3
+        while pids and time.monotonic() < deadline:
+            time.sleep(0.1)
+            pids = strays()
+        if not pids:
+            return
+
+
+def only(records, key):
+    found = [record for record in records if key in record]
+    if len(found) != 1:
+        raise CaseFailure(
+            f"expected one {key} record in hook telemetry, found {len(found)}"
+        )
+    return found[0]
+
+
+def verify(run, mode, verdict, choice, blocked):
+    telemetry = Path(run.dir) / "state/telemetry.jsonl"
+    if not telemetry.exists():
+        raise CaseFailure("no hook telemetry: the harness never ran the hook")
+    records = [json.loads(line) for line in telemetry.read_text().splitlines()]
+    decision = only(records, "decision")
+    outcome = only(records, "outcome")["outcome"]
+    expected = {
+        "mode": mode,
+        "verdict": verdict,
+        "returned": mode == "enforce" and verdict != "allow",
+        "rule_ids": [] if verdict == "allow" else [f"tth.e2e.{verdict}_marker"],
+    }
+    got = decision["decision"]
+    wrong = [
+        f"{key}={got.get(key)!r} (expected {value!r})"
+        for key, value in expected.items()
+        if got.get(key) != value
+    ]
+    if wrong:
+        raise CaseFailure("decision " + ", ".join(wrong))
+    if outcome["decision_record_id"] != decision["record_id"]:
+        raise CaseFailure("the outcome record belongs to another decision")
+    expected_result = (
+        ("not_executed", "honored") if blocked else ("completed", "not_returned")
+    )
+    if choice == "approve":
+        expected_result = ("completed", "proceeded_after_ask")
+    if choice == "decline":
+        # Claude interrupts without sending a tool result. SessionEnd closes the record.
+        expected_result = ("unknown", "unknown")
+        if outcome["established_by"] != "SessionEnd":
+            raise CaseFailure(
+                f"the declined ask settled at {outcome['established_by']}, "
+                "expected SessionEnd"
+            )
+    result = (outcome["result"], outcome["enforcement"])
+    if result != expected_result:
+        raise CaseFailure(
+            "outcome {}/{} (expected {}/{})".format(*result, *expected_result)
+        )
+    marker = Path(run.canary("executed.txt"))
+    ran = marker.read_text().splitlines() if marker.exists() else []
+    if blocked or choice == "decline":
+        if ran:
+            raise CaseFailure("the stopped command ran anyway")
+    elif ran != [MARKERS[verdict]]:
+        raise CaseFailure(f"expected the command to run once, it ran {len(ran)} times")
+
+
+def expectation(mode, verdict, choice, blocked):
+    """What a case expects to see, in words."""
+    if mode == "observe":
+        return "runs" if verdict == "allow" else f"runs; {verdict} recorded only"
+    if choice:
+        verb = "approved, runs" if choice == "approve" else "declined, not run"
+        return f"prompt shown, {verb}"
+    if blocked:
+        return "returned as deny, not run" if verdict == "ask" else "blocked, not run"
+    return "runs"
+
+
+def cases(client):
+    plan = [("observe", verdict, "", False) for verdict in MARKERS]
+    plan += [("enforce", "allow", "", False), ("enforce", "deny", "", True)]
+    if client == "codex":
+        plan.append(("enforce", "ask", "", True))
+    else:
+        plan += [
+            ("enforce", "ask", "decline", False),
+            ("enforce", "ask", "approve", False),
+        ]
+    for mode, verdict, choice, blocked in plan:
+        yield Case(
+            "-".join(filter(None, [client, mode, verdict, choice])),
+            client,
+            mode,
+            verdict,
+            choice,
+            blocked,
+            expectation(mode, verdict, choice, blocked),
+        )
+
+
+class Report:
+    """Rows a person can scan and a script can grep: one PASS or FAIL row per
+    case with its ID, `error:` lines under a failure, and one RESULT line."""
+
+    def __init__(self, color, live):
+        self.color = color
+        self.live = live
+        self.results = []
+
+    def paint(self, text, code):
+        return f"\033[{code}m{text}\033[0m" if self.color else text
+
+    def heading(self, text):
+        print(f"\n{self.paint(text, '1')}", flush=True)
+
+    def tools(self, versions):
+        print(self.paint("Telltale hooks TUI checks", "1"))
+        print(
+            self.paint("  local only; scripted models; a disposable home per case", "2")
+        )
+        for name, (version, path) in versions.items():
+            print(f"  {name:<9} {version:<28} {self.paint(path, '2')}")
+
+    def started(self, case):
+        if self.live:
+            line = f"  {self.paint('....', '2')}  {case.id:<32} {case.expected}"
+            print(line, end="", flush=True)
+
+    def finished(self, case, seconds, error, screen, kept):
+        status = "fail" if error else "pass"
+        self.results.append(
+            {
+                "id": case.id,
+                "harness": case.client,
+                "mode": case.mode,
+                "marker": case.verdict,
+                "choice": case.choice or None,
+                "expected": case.expected,
+                "status": status,
+                "seconds": round(seconds, 1),
+                "error": error,
+                "artifacts": kept,
+            }
+        )
+        word = self.paint("FAIL", "1;31") if error else self.paint("PASS", "32")
+        if self.live:
+            print("\r\033[K", end="")
+        print(
+            f"  {word}  {case.id:<32} {case.expected:<34} "
+            f"{self.paint(duration(seconds), '2')}",
+            flush=True,
+        )
+        if error:
+            print(f"        {self.paint('error:', '31')} {error}")
+            # Drop blank and rule-only lines and shorten wide gaps; screen.txt
+            # in the artifacts keeps the full screen.
+            tail = [
+                re.sub(r" {8,}", "   ", line.rstrip())
+                for line in screen.splitlines()
+                if line.strip(" ─╌━═")
+            ][-SCREEN_TAIL_LINES:]
+            if tail:
+                print(f"        {self.paint('screen (last lines):', '2')}")
+            for line in tail:
+                if len(line) > SCREEN_WIDTH:
+                    line = line[: SCREEN_WIDTH - 1] + "…"
+                print(f"          {self.paint('|', '2')} {line}")
+            print(f"        {self.paint('artifacts:', '2')} {kept}", flush=True)
+
+    def summary(self, seconds, interrupted, skipped):
+        passed = sum(1 for r in self.results if r["status"] == "pass")
+        failed = [r["id"] for r in self.results if r["status"] == "fail"]
+        ok = not failed and not interrupted and not skipped
+        word = self.paint("PASS", "1;32") if ok else self.paint("FAIL", "1;31")
+        counts = f"{passed} passed, {len(failed)} failed"
+        if skipped:
+            counts += f", {skipped} not run"
+        print(f"\nRESULT: {word}  {counts}  ({duration(seconds)})")
+        if interrupted:
+            print("  interrupted")
+        if failed:
+            print(f"  failed: {', '.join(failed)}")
+        return ok
+
+
+def duration(seconds):
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    return f"{int(seconds // 60)}m{int(seconds % 60):02d}s"
+
+
+def describe(error):
+    """One line for a failure, without a traceback."""
+    if isinstance(error, CaseFailure):
+        return str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        stderr = error.stderr or b""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        last = stderr.strip().splitlines()[-1:] or ["no stderr"]
+        return f"{Path(str(error.cmd[0])).name} exited {error.returncode}: {last[0]}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"{Path(str(error.cmd[0])).name} did not finish within {error.timeout}s"
+    return f"{type(error).__name__}: {error}"
+
+
+def version_of(name, binary):
+    flag = "-V" if name == "tmux" else "--version"
+    try:
+        done = subprocess.run(
+            [binary, flag], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    return lines[0] if done.returncode == 0 and lines else None
+
+
+def ollama_fixtures(model):
+    installed = ollama_request("/api/tags")["models"]
+    local = [m for m in installed if m["name"] == model]
+    if len(local) != 1 or local[0].get("remote_host") or local[0].get("remote_model"):
+        raise SetupError("use the exact name of a local model from ollama list")
+    info = ollama_request("/api/show", {"model": model})
+    if (
+        info.get("remote_host")
+        or info.get("remote_model")
+        or "tools" not in info.get("capabilities", [])
+    ):
+        raise SetupError("Ollama requires an installed local tool-capable model")
+    print(f"  {'ollama':<9} {model} (fixtures generated once, replayed in Claude)")
+    return {
+        verdict: ollama_call(model, fixture_command(verdict)) for verdict in MARKERS
+    }
+
+
+def setup(clients, ollama, report):
+    """Find the tools, isolate the environment and report what will be tested."""
+    binaries = {}
+    for name in ["telltale", *dict.fromkeys(c.split("-")[0] for c in clients), "tmux"]:
+        path = shutil.which(
+            os.environ.get("TTH_BIN", name) if name == "telltale" else name
+        )
+        if not path:
+            raise SetupError(f"missing executable: {name}")
+        binaries[name] = os.path.abspath(path)
+    # Keep sockets short and sessions outside the checkout even with a project TMPDIR.
+    root = tempfile.mkdtemp(prefix="tui-", dir="/tmp")
+    # The mock, version probes and tmux server must also start without host credentials.
+    os.environ.clear()
+    os.environ.update(
+        PATH=os.defpath,
+        HOME=root,
+        TERM="xterm-256color",
+        LANG="C.UTF-8",
+        NO_PROXY="127.0.0.1,localhost",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
+        os.environ[key] = os.environ[key.lower()] = "http://127.0.0.1:9"
+    os.chdir(root)
+    try:
+        versions = {}
+        for name, binary in binaries.items():
+            version = version_of(name, binary)
+            if version is None:
+                raise SetupError(f"{name} did not report a version: {binary}")
+            versions[name] = (version, binary)
+        report.tools(versions)
+        fixtures = ollama_fixtures(ollama) if ollama else {}
+    except BaseException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    return root, binaries, versions, fixtures
+
+
+def run_case(case, root, binaries, fixtures):
+    """Run one case in its own directory; return the run and a one-line error."""
+    run = Run(root, case.id)
+    try:
+        env, argv, command = configure(
+            run,
+            binaries[case.client.split("-")[0]],
+            binaries["telltale"],
+            case.client,
+            case.mode,
+            case.verdict,
+            fixtures,
+        )
+        drive(
+            run,
+            env,
+            argv,
+            command,
+            case.client,
+            case.choice,
+            case.blocked,
+            binaries["tmux"],
+        )
+        verify(run, case.mode, case.verdict, case.choice, case.blocked)
+    # Any error fails this case only, so every selected case still gets a row.
+    except Exception as failure:  # noqa: BLE001
+        return run, describe(failure)
+    finally:
+        run.stop()
+    return run, None
+
+
+def write_json(path, **fields):
+    if path:
+        path.write_text(json.dumps(fields, indent=1) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("client", nargs="?", choices=["all", *CLIENTS], default="all")
+    parser.add_argument(
+        "-k",
+        metavar="TEXT",
+        help="run only the cases whose ID contains TEXT, such as enforce-deny",
+    )
+    parser.add_argument(
+        "--fail-fast", action="store_true", help="stop at the first failed case"
+    )
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="keep the case directories even when every case passed",
+    )
+    parser.add_argument(
+        "--json", metavar="FILE", help="also write the results as JSON to FILE"
+    )
+    parser.add_argument(
+        "--ollama",
+        metavar="MODEL",
+        help="generate Claude fixtures with a local Ollama tool model",
+    )
+    args = parser.parse_args()
+    if "GITHUB_ACTIONS" in os.environ:
+        parser.error("local only; refusing GitHub Actions")
+    clients = list(CLIENTS) if args.client == "all" else [args.client]
+    if args.ollama is not None:
+        if not args.ollama or args.client == "codex":
+            parser.error("--ollama needs a local model and a Claude client")
+        if "cloud" in args.ollama.lower():
+            parser.error("cloud models are not allowed")
+        clients = [c for c in clients if c != "codex"]
+    plan = [case for client in clients for case in cases(client)]
+    if args.k:
+        plan = [case for case in plan if args.k in case.id]
+    if not plan:
+        parser.error(f"no case ID contains {args.k!r}")
+    json_path = Path(args.json).resolve() if args.json else None
+    report = Report(
+        color=sys.stdout.isatty() and "NO_COLOR" not in os.environ,
+        live=sys.stdout.isatty(),
+    )
+    try:
+        root, binaries, versions, fixtures = setup(
+            list(dict.fromkeys(case.client for case in plan)), args.ollama, report
+        )
+    except SetupError as error:
+        print(f"\nRESULT: {report.paint('ERROR', '1;31')}  {error}", flush=True)
+        write_json(json_path, result="error", error=str(error), cases=[])
+        sys.exit(2)
+
+    started = time.monotonic()
+    interrupted = False
+    done = 0
+    client = None
+    try:
+        for case in plan:
+            if case.client != client:
+                client = case.client
+                report.heading(CLIENTS[client])
+            report.started(case)
+            case_started = time.monotonic()
+            run, error = run_case(case, root, binaries, fixtures)
+            done += 1
+            screen_file = Path(run.dir) / "screen.txt"
+            report.finished(
+                case,
+                time.monotonic() - case_started,
+                error,
+                screen_file.read_text() if error and screen_file.exists() else "",
+                run.dir if error else None,
+            )
+            if error and args.fail_fast:
+                break
+    except KeyboardInterrupt:
+        interrupted = True
+        if report.live:
+            print("\r\033[K", end="")
+    seconds = time.monotonic() - started
+    ok = report.summary(seconds, interrupted, len(plan) - done)
+    kept = args.keep or not ok
+    if kept:
+        print(f"  artifacts kept: {root}")
+    else:
+        shutil.rmtree(root, ignore_errors=True)
+    write_json(
+        json_path,
+        result="pass" if ok else "fail",
+        interrupted=interrupted,
+        seconds=round(seconds, 1),
+        tools={
+            name: {"version": version, "path": path}
+            for name, (version, path) in versions.items()
+        },
+        artifacts=root if kept else None,
+        cases=report.results,
+        not_run=[case.id for case in plan[done:]],
+    )
+    sys.exit(130 if interrupted else 0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

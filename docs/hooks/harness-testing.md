@@ -1,5 +1,73 @@
 # Real-harness tests
 
+## Local interactive checks
+
+Run `make hooks-tui-test` on Linux with `uv`, Python 3, `tmux`, `telltale`,
+`claude` and `codex` on `PATH`. The target is opt-in and refuses GitHub
+Actions. It prints the installed versions, then runs every selected case.
+To select one client, some cases or a different Telltale binary:
+
+```sh
+make hooks-tui-test ARGS=claude
+make hooks-tui-test ARGS=claude-auto
+make hooks-tui-test ARGS=codex
+make hooks-tui-test ARGS="-k enforce-ask --fail-fast"
+TTH_BIN=target/release/telltale make hooks-tui-test
+```
+
+Each case prints one `PASS <case>` or `FAIL <case>` row with its expected
+behavior and duration. A failure adds an `error:` line, the last screen
+lines and the case directory, which is kept with its screen, telemetry
+and model requests. The run ends with one `RESULT: PASS`, `FAIL` or
+`ERROR` line. The exit status is 0 when every case passed, 1 when one
+failed, 2 for a usage or setup problem with no case run, and 130 when
+interrupted. `ARGS="--json results.json"` also writes the per-case
+results. Color and the in-progress row appear only on a terminal;
+`NO_COLOR` turns color off. `--keep` keeps the case directories after a
+passing run.
+
+Each case starts a private tmux server, temporary home, working directory
+and loopback scripted model. No login or model tokens are needed. The
+runner trusts the generated Codex hooks only in that disposable home.
+Codex CLI 0.167.0 detaches an app-server daemon for each home, so teardown
+runs `codex app-server daemon stop` and then stops any process still using
+the case home.
+It checks the terminal response, hook decision and outcome, and whether
+the command wrote exactly one marker or none. The evaluator is disabled.
+
+| Case | Observe | Enforce |
+| --- | --- | --- |
+| Benign | Runs | Runs |
+| Deny marker | Runs | Blocked |
+| Ask marker, Claude manual and auto | Runs | Prompt; separate decline and approve cases |
+| Ask marker, Codex | Runs | Blocked without a dialog |
+
+Claude reports an interruption on decline. The test checks that no marker
+was written and that telemetry settles as `unknown` at session end.
+These checks depend on English TUI text (Claude Code 2.1.332 and Codex CLI
+0.167.0). A changed dialog can cause a timeout. Scripted calls test hook
+handling, not how a live model reacts or retries.
+
+### Optional Ollama fixtures for Claude
+
+```sh
+make hooks-tui-test ARGS="--ollama gemma4:e2b"
+make hooks-tui-test ARGS="claude-auto --ollama gemma4:e2b"
+```
+
+Use an exact installed tool-capable model name from `ollama list`. The
+runner contacts `127.0.0.1:11434` directly. It checks the local inventory
+and rejects cloud tags and remote entries. It never pulls models.
+
+Ollama gets three synthetic prompts, one per marker. Each must produce
+one Bash call with exactly the expected command and no other arguments.
+A mismatch stops the run before Claude starts. The scripted Messages
+provider replays the accepted calls in manual and auto modes (or the
+selected Claude mode). Ollama never receives the session or tool results.
+Generation can vary between runs; omit `--ollama` for fixed fixtures.
+
+## Claude Code headless checks
+
 `scripts/hooks/harness/claude-code-e2e.sh` runs real, isolated, headless Claude Code
 sessions with `telltale hooks` registered and checks that the harness actually
 honored each decision (canary method). It costs model tokens: one short
