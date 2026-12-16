@@ -135,6 +135,9 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
         rules=[MARKERS],
         text=config,
     )
+    # settings pins the config root and state directory of the environment it
+    # runs in on the hook command, so it runs in the run's.
+    env = run.base_env(TELLTALE_HOOKS_STATE_DIR=os.path.join(run.dir, "tth-state"))
     if claude_settings:
         fragment = json.loads(
             subprocess.check_output(
@@ -144,7 +147,8 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
                     "claude-code",
                     "settings",
                     hook_command(run, "claude-code"),
-                ]
+                ],
+                env=env,
             )
         )
         os.makedirs(os.path.join(run.work, ".claude"))
@@ -153,7 +157,7 @@ def prepare(run, fmt, command, timeout, claude_settings, config, top_config=""):
         return
     hooks = json.loads(
         subprocess.check_output(
-            [TTH, "hooks", "copilot-cli", "settings", hook_command(run)]
+            [TTH, "hooks", "copilot-cli", "settings", hook_command(run)], env=env
         )
     )
     if command:

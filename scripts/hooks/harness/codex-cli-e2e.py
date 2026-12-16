@@ -21,7 +21,7 @@ Usage:  scripts/hooks/harness/codex-cli-e2e.py [scenario ...]     (default: all)
 Env:    CODEX_BIN (default: codex on PATH)
         TELLTALE_HOOKS_BIN (default: target/release/telltale)
         E2E_ROOT (default: scratch/codex-e2e in the repository; gitignored)
-Writes  <root>/<scenario>/{summary.json,telemetry.jsonl,stdout.txt,...} and prints
+Writes  <root>/<scenario>/{summary.json,tth-state/telemetry.jsonl,stdout.txt,...} and prints
 one JSON summary line per scenario.
 """
 
@@ -200,6 +200,19 @@ def scenario(
     convs.append({"match": f"TTHSCN-{name}", "steps": sub(steps)})
     run.start_mock({"conversations": convs})
 
+    socket_dir = None
+    hooks_settings = f"  mode: enforce\n{tth_settings}"
+    if evaluator:  # the default deployment: autostarted evaluator, short socket path, quick idle exit
+        socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
+        hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'
+    write_telltale_config(run.home, hooks_settings, rules=[MARKERS])
+    # settings pins the config root and state directory of the environment it
+    # runs in on the hook command, so it runs in the run's, after its config.
+    telemetry = os.path.join(run.dir, "tth-state", "telemetry.jsonl")
+    env = run.base_env(
+        CODEX_HOME=codex_home, TELLTALE_HOOKS_STATE_DIR=os.path.dirname(telemetry)
+    )
+
     # The hook config users install: `telltale hooks codex-cli settings [COMMAND]`.
     hook_cmd = (hook_cmd or f"{TTH} hooks codex-cli hook").replace("@RUN@", run.dir)
     if (
@@ -219,6 +232,7 @@ def scenario(
     hooks = json.loads(
         subprocess.run(
             [TTH, "hooks", "codex-cli", "settings", hook_cmd],
+            env=env,
             check=True,
             capture_output=True,
             text=True,
@@ -267,18 +281,6 @@ def scenario(
         f.write("#!/bin/sh\necho nested-codex-stub\n")
     os.chmod(os.path.join(bindir, "codex"), 0o755)
 
-    socket_dir = None
-    hooks_settings = f"  mode: enforce\n{tth_settings}"
-    if evaluator:  # the default deployment: autostarted evaluator, short socket path, quick idle exit
-        socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
-        hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'
-    write_telltale_config(run.home, hooks_settings, rules=[MARKERS])
-    telemetry = os.path.join(run.dir, "telemetry.jsonl")
-    env = run.base_env(
-        CODEX_HOME=codex_home,
-        TELLTALE_HOOKS_STATE_DIR=os.path.join(run.dir, "tth-state"),
-        TELLTALE_HOOKS_TELEMETRY=telemetry,
-    )
     if not evaluator:
         env["TELLTALE_HOOKS_EVALUATOR"] = "0"
     env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

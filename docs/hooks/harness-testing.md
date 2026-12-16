@@ -31,8 +31,8 @@ shells and the commands they run keep the user's file access.
 | --- | --- | --- | --- | --- |
 | `tui-test.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME` per case; `PATH` is the stub, then the system default | |
 | `claude-code-scripted-e2e.py`, `claude-code-grant-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR` per scenario; `--setting-sources project` | `PATH` |
-| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` first on `PATH` | `PATH`; the hook's Telltale state (below) |
-| `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH`; the hook's Telltale state (below) |
+| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` first on `PATH` | `PATH` |
+| `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH` |
 | `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
 | `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
 | `capture-codex.py real-*` | Live | SSH and Git | As above | `PATH`, proxies; the user's Codex login, linked from `CODEX_AUTH_HOME` |
@@ -42,10 +42,11 @@ shells and the commands they run keep the user's file access.
 The hook's Telltale state: `telltale hooks … settings` writes the state
 directory, and the user config root when it exists, of the environment it
 runs in into the hook command, and the hook then ignores the ones the
-harness's environment names. `codex-cli-e2e.py`, `copilot-cli-e2e.py` and
-both shell scripts run `settings` in their own environment, so their hooks
-read the user's Telltale configuration rather than the run's, write to the
-user's hooks state, and use the user's evaluator socket.
+harness's environment names. The Python scripts run `settings` in the
+run's environment, after writing the run's configuration. Both shell
+scripts run it in their own environment, so their hooks read the user's
+Telltale configuration rather than the run's, write to the user's hooks
+state, and use the user's evaluator socket.
 
 For every script, the machine also provides the installed harnesses,
 including the helper programs a standalone Codex CLI install runs from the
