@@ -15,7 +15,7 @@ mod cover;
 mod declared_values;
 mod record_text;
 mod shown_words;
-use cover::{End, carried, cover, cover_values, joined, opened_values};
+use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};
 use declared_values::{Source, quoted_value_end, uncovered_values};
 pub use shown_words::ShownWords;
 
@@ -951,32 +951,20 @@ pub fn redact_multiline_bounded(text: &str, max_output_bytes: usize) -> (String,
     )
 }
 
-/// [`cover()`] for session text that the passes made of `source`, or with
-/// `beside_script` false [`cover_values`]. `read` gets it without the suffix of a
-/// cut.
-fn cover_multiline(
-    source: &str,
-    text: String,
-    truncated: bool,
-    beside_script: bool,
-    read: impl Fn(&str, bool) -> (String, bool),
-) -> (String, bool) {
-    let end = EvidenceExcerpt {
+/// Session text at the end of its passes, shown as it is, which `truncated` says
+/// was cut.
+fn session_end(text: String, truncated: bool) -> End {
+    End::Final(EvidenceExcerpt {
         elided_after: truncated,
         ..EvidenceExcerpt::whole(text)
-    };
-    let read = |text: &str, truncated: bool| {
-        let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
-        read(kept.map_or(text, str::trim_end), truncated)
-    };
-    let source = Source::new(source);
-    let end = End::Final(end);
-    let covered = if beside_script {
-        cover(end, Vec::new(), None, &source, read, |_| ())
-    } else {
-        cover_values(end, Vec::new(), None, &source, read, |_| ()).unwrap_or_else(|end| end)
-    };
-    (covered.text, covered.elided_after)
+    })
+}
+
+/// Covered session text as its passes read it again: without the suffix of a cut,
+/// which they add back.
+fn without_cut(text: &str, truncated: bool) -> &str {
+    let kept = text.strip_suffix(TRUNCATED_SUFFIX).filter(|_| truncated);
+    kept.map_or(text, str::trim_end)
 }
 
 /// [`redact_multiline_bounded`] without an output bound: the whole text, up
@@ -1033,30 +1021,66 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
-    redact_session_text_full(text, chunk_limit, input_limit, true)
+    let full = FullSessionText::new(text, chunk_limit, input_limit);
+    let source = Source::new(&full.input);
+    let values = full.cover_values(&source);
+    let read = |text: &str, truncated| full.read(text, truncated);
+    let covered = beside_script(values, &source, read, |_| ());
+    (covered.text, covered.elided_after)
 }
 
-/// [`redact_multiline_full_with_limits`], and with `beside_script` false without
-/// masking a token beside a letter of another script.
-fn redact_session_text_full(
-    text: &str,
+/// [`redact_multiline_full`]'s text without the marker over a token beside a
+/// letter of another script (see [`cover()`]): such a marker splits a word into
+/// parts a command does not show on their own.
+pub(super) fn redact_multiline_full_values(text: &str) -> String {
+    let full = FullSessionText::new(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES);
+    let values = full.cover_values(&Source::new(&full.input));
+    values.unwrap_or_else(|end| end).text
+}
+
+/// Session text that [`redact_multiline_full`] redacts, in chunks of at most
+/// `chunk_limit` bytes.
+struct FullSessionText {
+    /// The text the passes read ([`multiline_input`]), and whether that left text
+    /// out.
+    input: String,
+    over: bool,
     chunk_limit: usize,
     input_limit: usize,
-    beside_script: bool,
-) -> (String, bool) {
-    let passes = |text: &str| {
+}
+
+impl FullSessionText {
+    fn new(text: &str, chunk_limit: usize, input_limit: usize) -> Self {
         let (input, over) = multiline_input(text, input_limit);
-        redact_multiline_full_uncovered(&input, over, chunk_limit)
-    };
-    let (input, over) = multiline_input(text, input_limit);
-    let (body, truncated) = redact_multiline_full_uncovered(&input, over, chunk_limit);
-    cover_multiline(&input, body, truncated, beside_script, |text, truncated| {
-        let (mut body, cut) = passes(text);
+        Self {
+            input,
+            over,
+            chunk_limit,
+            input_limit,
+        }
+    }
+
+    /// What the passes leave of the text, with a marker over what they leave
+    /// readable of a value ([`cover_values`]): `Err` with the text as they left it
+    /// where that does not settle. `source` reads `input`.
+    fn cover_values(&self, source: &Source) -> Result<EvidenceExcerpt, EvidenceExcerpt> {
+        let (body, truncated) =
+            redact_multiline_full_uncovered(&self.input, self.over, self.chunk_limit);
+        let read = |text: &str, truncated| self.read(text, truncated);
+        let end = session_end(body, truncated);
+        cover_values(end, Vec::new(), None, source, read, |_| ())
+    }
+
+    /// What the passes make of `text`, a covered text that `truncated` says was
+    /// cut, and whether it is cut now.
+    fn read(&self, text: &str, truncated: bool) -> (String, bool) {
+        let (input, over) = multiline_input(without_cut(text, truncated), self.input_limit);
+        let (mut body, cut) = redact_multiline_full_uncovered(&input, over, self.chunk_limit);
         if truncated && !cut {
             mark_truncated(&mut body);
         }
         (body, truncated || cut)
-    })
+    }
 }
 
 /// What the passes leave of `bounded`, a text's [`multiline_input`], and whether
@@ -1208,9 +1232,12 @@ fn redact_multiline_with_limits(
     let maximum = max_output_bytes.min(MAX_INPUT_BYTES);
     let (input, over) = multiline_input(text, input_limit);
     let (text, truncated) = redact_multiline_uncovered(&input, over, max_output_bytes, chunk_limit);
-    cover_multiline(&input, text, truncated, true, |text, truncated| {
-        redact_then_fit(text.to_owned(), truncated, maximum)
-    })
+    let read = |text: &str, truncated| {
+        redact_then_fit(without_cut(text, truncated).to_owned(), truncated, maximum)
+    };
+    let end = session_end(text, truncated);
+    let covered = cover(end, Vec::new(), None, &Source::new(&input), read, |_| ());
+    (covered.text, covered.elided_after)
 }
 
 /// What the passes leave of `bounded`, a text's [`multiline_input`], cut to fit.

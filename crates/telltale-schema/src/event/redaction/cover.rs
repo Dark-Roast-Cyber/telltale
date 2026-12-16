@@ -107,10 +107,8 @@ pub(super) fn cover(
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
-    match cover_values(end, spans, shown, source, &read, &fit) {
-        Ok(found) => beside_script(found, source, &read, &fit),
-        Err(end) => end,
-    }
+    let values = cover_values(end, spans, shown, source, &read, &fit);
+    beside_script(values, source, read, fit)
 }
 
 /// [`cover`] without the tokens beside a letter of another script: `Err` with the
@@ -258,15 +256,20 @@ where
     }
 }
 
-/// `found` with a marker over each token beside a letter of another script, read
-/// until it settles, where no value of `source` is then left to cover, or else as
-/// it is. Only a text that its reading leaves as it is gets these readings.
-fn beside_script(
-    found: EvidenceExcerpt,
+/// The text [`cover_values`] settled, with a marker over each token beside a letter
+/// of another script, read until it settles, where no value of `source` is then
+/// left to cover, or else as it is. Only a text that its reading leaves as it is
+/// gets these readings. A text that did not settle stays as the passes left it.
+pub(super) fn beside_script(
+    values: Result<EvidenceExcerpt, EvidenceExcerpt>,
     source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
+    let found = match values {
+        Ok(found) => found,
+        Err(end) => return end,
+    };
     if credentials_beside_script(&found.text).is_empty()
         || read(&found.text, found.elided_after).0 != found.text
     {

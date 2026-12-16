@@ -16,9 +16,8 @@ use std::ops::Range;
 use super::cover::secret_breaks;
 use super::declared_values::word_end;
 use super::{
-    ENCODED_BLOB, ENCODED_DECODER_RE, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES,
-    PACKAGE_MANAGER_RE, REDACTED_SECRET, REPLACEMENT_MARKERS, SENSITIVE_PATH,
-    redact_session_text_full, token_spans,
+    ENCODED_BLOB, ENCODED_DECODER_RE, PACKAGE_MANAGER_RE, REDACTED_SECRET, REPLACEMENT_MARKERS,
+    SENSITIVE_PATH, redact_multiline_full_values, token_spans,
 };
 
 /// The words a redacted command shows.
@@ -71,18 +70,15 @@ impl ShownWords {
     }
 }
 
-/// `text` as [`super::redact_multiline_full`] shows it before it masks a token
-/// beside a letter of another script, with the words of a package manager or a
-/// decoder command in place: their markers name a kind of command and hide nothing
-/// private.
+/// `text` as [`redact_multiline_full_values`] shows it, with the words of a package
+/// manager or a decoder command in place: their markers name a kind of command and
+/// hide nothing private.
 fn redact_private_text(text: &str) -> String {
     // A control character ends the match and no value, quote or path.
     let apart = |found: &regex::Captures<'_>| found[0].replacen(char::is_whitespace, "\u{1} ", 1);
     let text = PACKAGE_MANAGER_RE.replace_all(text, apart);
     let text = ENCODED_DECODER_RE.replace_all(&text, apart);
-    let (redacted, _) =
-        redact_session_text_full(&text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, false);
-    redacted.replace('\u{1}', "")
+    redact_multiline_full_values(&text).replace('\u{1}', "")
 }
 
 /// The words of `text` as a shell may read them: without quotes, escapes and
