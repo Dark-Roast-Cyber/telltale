@@ -1032,7 +1032,7 @@ fn redact_multiline_full_with_limits(
 /// [`redact_multiline_full`]'s text without the marker over a token beside a
 /// letter of another script (see [`cover()`]): such a marker splits a word into
 /// parts a command does not show on their own.
-pub(super) fn redact_multiline_full_values(text: &str) -> String {
+fn redact_multiline_full_values(text: &str) -> String {
     let full = FullSessionText::new(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES);
     let values = full.cover_values(&Source::new(&full.input));
     values.unwrap_or_else(|end| end).text
