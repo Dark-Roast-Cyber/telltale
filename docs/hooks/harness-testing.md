@@ -32,21 +32,33 @@ read the `--json` file or run
 directly.
 
 Each case starts a private tmux server, temporary home, working directory
-and loopback scripted model. No login or model tokens are needed. `HOME`,
-the XDG directories, `TMPDIR` and `CODEX_HOME` point into the case;
-Claude Code loads no user settings, only the case's settings file, and the
-hook command names the case's Telltale config and state directories.
-Machine-wide managed settings, such as Claude Code's managed settings or
-Codex's system `hooks.json`, would still apply. The runner trusts the
-generated Codex hooks only in that disposable home.
+and loopback scripted model. No login or model tokens are needed. The
+isolation comes from environment variables and options, not a sandbox: the
+harnesses, their shells and the commands the scripted model requests run
+as the user, with the user's file access.
 
-Proxy variables point at a closed loopback port, and Git may read local
-repositories only. Claude Code's official plugin marketplace auto-install
-is switched off (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
-`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a new
-home it clones the marketplace from GitHub over SSH. OpenSSH reads `~/.ssh`
-from the password database rather than `HOME`, so the case's `PATH` starts
-with an `ssh` that refuses, and a case in which any process ran it fails.
+- Redirected into the case: `HOME`, the XDG directories, `TMPDIR` and
+  `CODEX_HOME`. Claude Code loads no user settings, only the case's
+  settings file. The hook command names the case's Telltale config and
+  state directories. The runner trusts the generated Codex hooks only in
+  that disposable home.
+- Blocked: proxy variables point at a closed loopback port, and Git may
+  use local repositories only. Claude Code's official plugin marketplace
+  auto-install is switched off
+  (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a
+  new home it clones the marketplace from GitHub over SSH. OpenSSH reads
+  `~/.ssh` from the password database rather than `HOME`, so the case's
+  `PATH` starts with an `ssh` that refuses, and a case in which any
+  process ran it fails. A client that ignores proxy variables and opens
+  its own connections is not blocked.
+- Still from the machine: the installed harnesses, including the helper
+  programs a standalone Codex CLI install runs from the user's `~/.codex`;
+  machine-wide managed settings, such as Claude Code's managed settings or
+  Codex's system `hooks.json`; the login-shell profiles under `/etc` that
+  the harnesses' shells read; and system state the harnesses query, such
+  as Claude Code listing running processes and asking the package manager
+  about its own binary.
 
 Codex CLI 0.167.0 detaches an app-server daemon for each `CODEX_HOME`, with
 a lock and socket in the system temporary directory, so teardown runs
