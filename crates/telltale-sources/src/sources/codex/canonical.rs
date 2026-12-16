@@ -221,25 +221,42 @@ fn project_record(
             ObservationStage::ToolRequested,
             &mut child_ordinal,
             observations,
-        )
-        .map(drop),
+        ),
         Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
-            let (tool, stage) = (&record.tool, ObservationStage::ToolResultReturned);
-            let ordinal = &mut child_ordinal;
-            let text = emit_tool(record, options, tool.clone(), stage, ordinal, observations)?;
+            let tool = &record.tool;
+            let result = fitted_tool_observation(
+                record,
+                options,
+                tool,
+                ObservationStage::ToolResultReturned,
+                child_ordinal,
+            )?;
+            let result_is_string = has_string_result(&result);
+            observations.push(result)?;
+            child_ordinal += 1;
+
             // A completed MCP call's structured content is a result of its
             // own, under its own budget, unless the content stays one string
             // that repeats it.
-            let repeated = text && tool.structured_repeated;
-            let Some(structured) = tool.structured_text.as_ref().filter(|_| !repeated) else {
+            let Some(structured) = &tool.structured_text else {
                 return Ok(());
             };
+            if result_is_string && tool.structured_repeated {
+                return Ok(());
+            }
             let fields = CodexToolFields {
                 arguments: None,
                 result: Some(Value::String(structured.clone())),
                 ..tool.clone()
             };
-            emit_tool(record, options, fields, stage, ordinal, observations).map(drop)
+            emit_tool(
+                record,
+                options,
+                fields,
+                ObservationStage::ToolResultReturned,
+                &mut child_ordinal,
+                observations,
+            )
         }
         Some("tool") => {
             let is_result = record.tool.result_present
@@ -257,7 +274,6 @@ fn project_record(
                 &mut child_ordinal,
                 observations,
             )
-            .map(drop)
         }
         _ => Err(mapping(
             "unsupported_record",
@@ -540,20 +556,35 @@ fn emit_tool(
     stage: ObservationStage,
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<bool, CanonicalError> {
-    let observation = build_fitted(
-        ValueBounds::Replace,
-        CanonicalError::is_value_bound,
-        |bounds| tool_observation(record, options, &fields, stage, *child_ordinal, bounds),
-    )?;
-    // Whether the result stays one string, which text rules read.
-    let text = match observation.body() {
-        ObservationBody::Tool(tool) => matches!(tool.result(), Some(JsonValue::String(_))),
-        _ => false,
-    };
+) -> Result<(), CanonicalError> {
+    let observation = fitted_tool_observation(record, options, &fields, stage, *child_ordinal)?;
     observations.push(observation)?;
     *child_ordinal += 1;
-    Ok(text)
+    Ok(())
+}
+
+fn fitted_tool_observation(
+    record: &CodexNativeRecord,
+    options: &CodexCanonicalOptions,
+    fields: &CodexToolFields,
+    stage: ObservationStage,
+    child_ordinal: usize,
+) -> Result<CanonicalObservationV2, CanonicalError> {
+    build_fitted(
+        ValueBounds::Replace,
+        CanonicalError::is_value_bound,
+        |bounds| tool_observation(record, options, fields, stage, child_ordinal, bounds),
+    )
+}
+
+/// Whether the observation's tool result is one string, the form text rules
+/// read. Bounds can replace an oversized result, so callers pass the
+/// observation as built rather than the native value.
+fn has_string_result(observation: &CanonicalObservationV2) -> bool {
+    match observation.body() {
+        ObservationBody::Tool(tool) => matches!(tool.result(), Some(JsonValue::String(_))),
+        _ => false,
+    }
 }
 
 fn tool_observation(

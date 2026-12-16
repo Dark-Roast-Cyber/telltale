@@ -59,9 +59,10 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
     pub(crate) completed_search: bool,
-    /// The record's own `call_id`, when its own `namespace` and `name` are
-    /// exactly `web` and `run`.
-    pub(crate) web_run_call_id: Option<String>,
+    /// Whether the record is a `web.run` call: its own `namespace` and `name`
+    /// are exactly `web` and `run`, and it has its own `call_id`, not only a
+    /// `tool_use_id`.
+    pub(crate) web_run_call: bool,
     /// A completed MCP call's serialized structured content beside content:
     /// its second result, unless [`resolve_completed_duplicates`] finds the
     /// call's own record or the content stays a string that repeats it.
@@ -952,25 +953,13 @@ fn completed_mcp_tool_call(
             _ => Value::Array(content.clone()),
         });
         let serialized = structured.map(Value::to_string);
-        // Text that is the serialized value reads exactly as it. Other text with
-        // `\u` or `\/` escapes, outside escaped backslashes, reads otherwise
-        // than the value: no repeat.
-        let repeated = |structured: &Value| {
-            content.iter().any(|block| {
-                let text = block.get("text").and_then(Value::as_str);
-                if text.is_some() && text == serialized.as_deref() {
-                    return true;
-                }
-                let text = text.filter(|text| {
-                    let bare = text.replace("\\\\", "");
-                    !bare.contains("\\u") && !bare.contains("\\/")
-                });
-                text.and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    .as_ref()
-                    == Some(structured)
-            })
+        tool.structured_repeated = match (structured, serialized.as_deref()) {
+            (Some(structured), Some(serialized)) => content
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .any(|text| repeats_structured(text, structured, serialized)),
+            _ => false,
         };
-        tool.structured_repeated = structured.is_some_and(repeated);
         tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;
     }
@@ -985,6 +974,23 @@ fn completed_mcp_tool_call(
     tool.call_id = Some(item_id.to_owned());
     tool.completed_mcp = true;
     Ok(())
+}
+
+/// Whether a content block's text repeats the structured content as JSON.
+///
+/// Text that is exactly the serialized value reads as the value, whatever
+/// escapes it holds, so that match comes first. Other text with a `\u` or
+/// `\/` escape outside escaped backslashes reads differently from the value
+/// it parses to, so it is no repeat even when it parses equal.
+fn repeats_structured(text: &str, structured: &Value, serialized: &str) -> bool {
+    if text == serialized {
+        return true;
+    }
+    let without_escaped_backslashes = text.replace("\\\\", "");
+    if without_escaped_backslashes.contains("\\u") || without_escaped_backslashes.contains("\\/") {
+        return false;
+    }
+    serde_json::from_str::<Value>(text).is_ok_and(|parsed| parsed == *structured)
 }
 
 /// A completed standalone web search (`Extension` item of kind `web.search`),
@@ -1212,8 +1218,7 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 /// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
 /// call of the model shares.
 fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
-    // Each preceding call by (session, call id), and whether it is `web.run`.
-    let mut calls = std::collections::BTreeMap::new();
+    let mut calls = std::collections::BTreeMap::<(String, String), PrecedingCall>::new();
     for record in records {
         if record.quarantine.is_some() {
             continue;
@@ -1230,14 +1235,24 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
             && record.discriminator.as_deref() == Some("function_call")
             && let Some(call) = record.tool.call_id.clone()
         {
-            *calls.entry((owner, call)).or_default() |= record.tool.web_run_call_id.is_some();
-        } else if record.tool.completed_search && preceding == Some(&true) {
+            let call = calls.entry((owner, call)).or_default();
+            if record.tool.web_run_call {
+                call.web_run = true;
+            }
+        } else if record.tool.completed_search && preceding.is_some_and(|call| call.web_run) {
             record.auxiliary = true;
             record.tool = CodexToolFields::default();
         } else if preceding.is_some() {
             record.tool.structured_text = None;
         }
     }
+}
+
+/// A `function_call` seen earlier in the session under one call id.
+#[derive(Debug, Default)]
+struct PrecedingCall {
+    /// Whether any call with this id was `web.run`.
+    web_run: bool,
 }
 
 /// Legacy events have no shared IDs. Pair only an adjacent, ordered per-text
@@ -1740,11 +1755,9 @@ fn codex_tool_fields(value: &Value) -> CodexToolFields {
             .get("namespace")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
-        web_run_call_id: (value.get("namespace").and_then(Value::as_str) == Some("web")
-            && value.get("name").and_then(Value::as_str) == Some("run"))
-        .then(|| value.get("call_id").and_then(Value::as_str))
-        .flatten()
-        .map(ToOwned::to_owned),
+        web_run_call: value.get("namespace").and_then(Value::as_str) == Some("web")
+            && value.get("name").and_then(Value::as_str) == Some("run")
+            && value.get("call_id").is_some_and(Value::is_string),
         arguments: arguments.cloned(),
         call_id: value
             .get("call_id")
