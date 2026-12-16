@@ -114,8 +114,17 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
     isolation=(HOME="$HOME" E2E_SETTINGS="$r/settings.json")
   fi
   [ -f "$r/mcp.json" ] && set -- "$@" --mcp-config "$r/mcp.json" --strict-mcp-config
+  # Only NAME=VALUE words: env would start a bare word as the program,
+  # ahead of the guard. Split on whitespace, line breaks included, without
+  # pathname expansion; read returns 1 at the end of its input.
+  local -a extra
+  read -r -d '' -a extra <<< "${E2E_EXTRA_ENV:-}" || true
+  local word
+  for word in "${extra[@]}"; do
+    [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "E2E_EXTRA_ENV: not NAME=VALUE: $word" >&2; exit 2; }
+  done
   # Extras first: the guard and the run's own assignments have the last word.
-  timeout 300 env -i ${E2E_EXTRA_ENV:-} "${guard[@]}" "${isolation[@]}" TERM=dumb \
+  timeout 300 env -i "${extra[@]}" "${guard[@]}" "${isolation[@]}" TERM=dumb \
     TELLTALE_HOOKS_STATE_DIR="$r/tth-state" XDG_CONFIG_HOME="$r/xdg" \
     REC_LOG="$r/hooks.jsonl" E2E_WORK="$r/work" \
     ANTHROPIC_BASE_URL="${ANTHROPIC_BASE_URL:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" HTTP_PROXY="${HTTP_PROXY:-}" \

@@ -21,6 +21,8 @@ root=${E2E_ROOT:-$(mktemp -d)}
 [[ $root == /* ]] || root=$PWD/$root
 model=${E2E_MODEL:-claude-sonnet-5-5}
 choice=${1:-approve}
+# Checked first: the choice names the run directory removed below.
+case $choice in approve | decline) ;; *) echo "choice must be approve or decline" >&2; exit 2 ;; esac
 name=interactive-ask-$choice
 r=$root/$name
 guard_py=$repo/scripts/hooks/harness/capture_common.py
@@ -79,7 +81,6 @@ sleep 1
 case $choice in
   approve) tmux send-keys -t "$session" Enter ;;            # first option: Yes
   decline) tmux send-keys -t "$session" Escape ;;           # dismiss = No
-  *) echo "choice must be approve or decline" >&2; exit 2 ;;
 esac
 # Wait for the harness to report the call's outcome (PostToolUse or a batch settlement).
 for ((i = 0; i < 240; i++)); do
