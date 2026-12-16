@@ -390,6 +390,32 @@ fn full_redaction_masks_a_token_beside_another_script_where_redaction_outgrows_a
     assert!(truncated);
 }
 
+/// The reading at the bound backs off to the first `/` unless a `;` ends the
+/// path. Only where the `//` stays would the rest read a value behind the marker.
+#[test]
+fn full_redaction_leaves_a_token_readable_only_where_the_cut_keeps_the_slashes_behind_it() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let words = "word ".repeat(8);
+    let whole = format!(
+        "export TOKEN=[redacted-secret]\n令牌{token}//example.com/x; {}",
+        words.trim_end()
+    );
+    for (stop, expected, cut) in [
+        (
+            "",
+            "export TOKEN=[redacted-secret]\n令牌[redacted-secret] [truncated]",
+            true,
+        ),
+        (";", whole.as_str(), false),
+    ] {
+        let input = format!("export TOKEN=x\n令牌{token}//example.com/x{stop} {words}");
+        let (out, truncated) =
+            redact_multiline_full_with_limits(&input, MAX_INPUT_BYTES, input.len());
+        assert!(out == expected, "path stop {stop:?}");
+        assert_eq!(truncated, cut, "path stop {stop:?}");
+    }
+}
+
 /// A cut text is read again before a token beside a letter of another script is
 /// masked in it. The redacted text passes the input bound by a byte, and its
 /// reading leaves out the marker the bound falls in, then covers that value again.
@@ -445,6 +471,49 @@ fn full_redaction_returns_text_redaction_outgrows_whole_without_such_a_token() {
         assert_eq!(out, expected, "{chunk}");
         assert!(!truncated, "{chunk}");
     }
+}
+
+/// The markers over the short values take the line past 4 KiB without a safe
+/// cut. The reading for the token withholds that line and everything after it,
+/// even where that leaves nothing of the record.
+#[test]
+fn full_redaction_withholds_from_the_line_with_the_token_where_it_outgrows_a_chunk() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let line = format!("令牌{token}。{}", "key=x;".repeat(187));
+    let middle = format!("first line\nsecond line\n{line}\nthird line\nfourth line");
+    for (input, expected) in [
+        (&line, "[truncated]"),
+        (&middle, "first line\nsecond line [truncated]"),
+    ] {
+        let (out, truncated) = redact_multiline_full(input);
+        assert!(out == expected, "expected {expected}");
+        assert!(truncated, "expected {expected}");
+    }
+}
+
+/// Covering a typed value takes the same cut, without a token beside another
+/// script anywhere in the record.
+#[test]
+fn full_redaction_withholds_from_a_line_that_outgrows_a_chunk_where_a_value_is_covered() {
+    let input = format!(
+        "password: str = \"FAKEvalue\"\n{}\nthird line\nfourth line",
+        "key=x;".repeat(190)
+    );
+    let (out, truncated) = redact_multiline_full(&input);
+    assert_eq!(
+        out,
+        "password: [redacted-secret] = \"[redacted-secret]\" [truncated]"
+    );
+    assert!(truncated);
+}
+
+/// With nothing left to cover, no reading cuts the line the markers made
+/// longer than a chunk.
+#[test]
+fn full_redaction_keeps_a_line_that_outgrows_a_chunk_with_nothing_left_to_cover() {
+    let (out, truncated) = redact_multiline_full(&"key=x;".repeat(187));
+    assert_eq!(out, "key=[redacted-secret];".repeat(187));
+    assert!(!truncated);
 }
 
 /// The same at the production input bound, with eight short values: the input

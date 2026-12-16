@@ -570,8 +570,8 @@ fn a_marker_a_cut_leaves_in_half_is_no_value() {
 /// Where a reading of a text changes nothing but its end, which it cuts, a token
 /// beside a letter of another script is masked in the cut text. A reading that
 /// also masks a word before its cut, or cuts without saying so, leaves the text as
-/// it was, and so does a token before `//`, behind whose marker the rest would read
-/// a value.
+/// it was. So does a `//` still directly behind the token in the cut text: the
+/// rest would read a value behind its marker.
 #[test]
 fn a_token_beside_another_script_is_masked_in_a_reading_that_only_cuts() {
     let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
