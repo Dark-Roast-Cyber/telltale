@@ -160,6 +160,7 @@ Work that serves several harnesses.
 | Bounded Hooks telemetry lines | done | [Strict readback](adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback); writer and reader share the 16 MiB limit |
 | Hooks record rotation and feed | done | [Incremental readback](adr/0005-telemetry-envelope.md#addendum-2026-11-26-size-rotation-and-incremental-readback); synthetic Linux coverage includes torn-tail recovery, Recent checkpoints, FIFO and hard-link refusal |
 | Hooks operator status | done | [Status commands and schema](README.md#hooks-status); read-only inventory, explicit `not_inspected` for TOML, and bounded telemetry summary |
+| Rolling risk thresholds | done | [Time and command windows](README.md#rolling-risk); synthetic hook requests and strict record readback |
 | Operator check, switch back and removal | done | [README](README.md#check-switch-back-and-remove); user and project installs, docs only, no harness run |
 | Managed deployment | todo | Managed Claude Code settings, Copilot CLI policy files and Codex CLI `requirements.toml` are not qualified; install, update and removal belong to a deployment tool (#281) |
 | Windows evaluator transport | wip | [Named-pipe transport](adr/0003-process-model.md#addendum-2026-11-29-windows-named-pipe-transport); Windows CI with real pipes and the real binary; no Windows latency figures or harness runs |
@@ -177,6 +178,8 @@ check joins the harness receipt by tool-use ID and the outcome by decision
 record ID. Preserve both scenario summaries and the tested revisions.
 
 ## Reference
+
+- **Docs/Src, 2026-12-16:** [Rolling risk](README.md#rolling-risk) applies to every adapter's calls alike. Synthetic Linux tests exercise the hook decision, its persistence across hook processes and strict record readback, not a live harness.
 
 - **Docs/Src, 2026-11-27:** [Hooks journal recovery and admission](adr/0005-telemetry-envelope.md#addendum-2026-11-26-size-rotation-and-incremental-readback) cover torn tails, Recent startup snapshots, nonblocking Unix opens and hard-link refusal. Synthetic Linux filesystem tests only; no new native Windows or macOS evidence.
 
@@ -653,3 +656,4 @@ harness's entry.
 - 2026-11-29: the long-lived evaluator runs on Windows over a named pipe with the Unix socket's protocol, limits and fallback; user-only pipe ACL with a mandatory label, first-instance creation, client and server token (user, integrity level, AppContainer, restricted) per connection, so a sandboxed same-user squatter is refused. Windows CI unit and binary tests only; no Windows latency figures, no harness run on Windows and no harness stages changed.
 - 2026-11-29: Pi gained a Hooks adapter (`pi`) and a forwarding extension, request-only, built from source tag v1.7.0 (Docs/Src) with synthetic payloads; Contract and Adapter stages done, Capture and E2E still to do. Hooks records now carry v2 action records for clients that v1 cannot name, so Pi's calls are scored. Synthetic and process tests on Linux only.
 - 2026-12-05: README "Where to install" separates user and project installs from the managed forms of Claude Code, Copilot CLI and Codex CLI, which are not qualified; the Codex quick start and contract page no longer redirect over an existing `hooks.json`. Codex setup reviews the intended handlers before trusting them, and removal notes that shifted handlers need trust again. "Check, switch back and remove": a new decision record, not the `status` inventory, shows the harness ran the hook, and its absence alone does not show the hook did not run; `--expect-enforce` and harness-side blocking outlast `hooks.mode: observe`; a harness is switched off by removing Telltale's entries, while the shared binary, config roots and grants stay until nothing else uses them. Docs only; no harness run; no harness stages changed.
+- 2026-12-16: shared hook policy decides on rolling time and command windows (`hooks.thresholds.time_windows`, `command_windows`), and lifetime escalation is off unless set; a verdict a window decided records `decision.risk_window`. Synthetic hook and strict reader checks on Linux only; no harness stage changed.

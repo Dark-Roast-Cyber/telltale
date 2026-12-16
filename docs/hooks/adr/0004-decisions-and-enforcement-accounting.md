@@ -6,7 +6,9 @@ Status: Accepted (2026-11-04)
 
 1. **Policy is host-owned** (Telltale's contract: promotion thresholds belong
    to the host). Defaults follow Telltale's bands: `ask` at action score 50,
-   `deny` at 90; cumulative session score `ask` at 150, `deny` at 300; after
+   `deny` at 90; cumulative session score `ask` at 150, `deny` at 300 (off
+   unless set since the
+   [rolling risk addendum](#addendum-2026-12-16-rolling-risk-windows)); after
    3 denied attempts any scored call is denied. Unscored calls are always
    allowed: history raises scrutiny of risky calls, it never blocks benign
    ones. The session ledger counts denied attempts too, because intent
@@ -197,3 +199,34 @@ substitutes on every harness. Decisions:
 Rejected: returning an `allow` once the model reports that the user agreed
 (the model's report is the thing not trusted); a per-harness route map (no
 harness needs a different answer than its capability gives).
+
+## Addendum (2026-12-16): rolling risk windows
+
+Status: Accepted. Amends point 1
+([#479](https://github.com/Dark-Roast-Cyber/telltale/issues/479)): its
+session thresholds become rolling windows
+([README](../README.md#rolling-risk)).
+
+1. `hooks.thresholds.time_windows` (`seconds`, `ask`, `deny`) and
+   `command_windows` (`commands`, `ask`, `deny`), each window checked on its
+   own and counting the current call. Defaults: 60 seconds at 100/200 and 300
+   at 150/300; 5 commands at 100/200 and 20 at 200/400. An empty list turns
+   that kind off.
+2. The lifetime thresholds stay, off unless set; an explicit 0 covers every
+   scored call. The action and repeated-denial thresholds are unchanged. The
+   strictest verdict wins.
+3. A window counts denied attempts, and result findings when they arrive (in
+   a command window, in their request's slot). A call with no finding takes a
+   command slot and is never stopped on history. Test signatures and calls a
+   grant covered count nowhere, as in the lifetime score.
+4. A session keeps one total per Unix second and one slot per request, keyed
+   by its decision record ID, each only as far back as the longest configured
+   window reaches (at most 3600 totals and 1023 slots). Every point in them is
+   in the lifetime score too. The clock is the wall clock, held at the latest
+   second recorded.
+5. A verdict a window decided records the window beside `basis:
+   session_score` ([ADR 0005 addendum](0005-telemetry-envelope.md#addendum-2026-12-16-triggering-risk-window)).
+
+Rejected: lifetime-only defaults, which escalate on points from any time in
+a session; recomputing the windows by replaying the session's events, whose
+cost grows with the session.
