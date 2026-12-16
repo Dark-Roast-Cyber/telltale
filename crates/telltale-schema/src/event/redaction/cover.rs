@@ -107,10 +107,8 @@ pub(super) fn cover(
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
-    match cover_values(end, spans, shown, source, &read, &fit) {
-        Ok(found) => beside_script(found, source, &read, &fit),
-        Err(end) => end,
-    }
+    let values = cover_values(end, spans, shown, source, &read, &fit);
+    beside_script(values, source, read, fit)
 }
 
 /// [`cover`] without the tokens beside a letter of another script: `Err` with the
@@ -127,20 +125,98 @@ pub(super) fn cover_values(
         End::Final(end) => (end, false),
         End::ReadAgain(end) => (end, true),
     };
-    let hidden = |text: &str| shown.map_or_else(Vec::new, |shown| shown.hidden(text));
-    let uncovered = |text: &str| uncovered_values(text, source, true);
-    if spans.is_empty() && uncovered(&end.text).is_empty() && hidden(&end.text).is_empty() {
+    let nothing_to_cover = spans.is_empty()
+        && uncovered_values(&end.text, source, true).is_empty()
+        && shown.is_none_or(|shown| shown.hidden(&end.text).is_empty());
+    if nothing_to_cover {
         return Ok(end);
     }
-    // `clear` gets the text where no value is left before a word is masked.
-    let settle = |mut found: EvidenceExcerpt,
-                  mut spans: Vec<Range<usize>>,
-                  mut again,
-                  schemes,
-                  clear: &mut Option<EvidenceExcerpt>| {
+    let readings = Readings {
+        shown,
+        source,
+        read,
+        fit,
+    };
+    let told = !spans.is_empty();
+    if let Some(covered) = readings.values_then_credentials(end.clone(), spans, again) {
+        return Ok(covered);
+    }
+    // Where nothing settles with the ranges told, it is read again without them: a
+    // reader of `end` has only its text to go by, so that has to fail too.
+    if told && let Some(covered) = readings.values_then_credentials(end.clone(), Vec::new(), again)
+    {
+        return Ok(covered);
+    }
+    Err(end)
+}
+
+/// What [`cover_values`] reads a text with, and covers what it finds.
+struct Readings<'a, R, F> {
+    shown: Option<&'a ShownWords>,
+    source: &'a Source<'a>,
+    read: R,
+    fit: F,
+}
+
+/// What one run of [`Readings::settle`] made of a text.
+struct Settled {
+    /// The text once a reading leaves it as it is and nothing is left to cover,
+    /// or `None` where that takes more than [`MAX_ROUNDS`] readings.
+    text: Option<EvidenceExcerpt>,
+    /// The text where no value was left, as it was before the first word that
+    /// the command does not show was masked, if one was.
+    before_words: Option<EvidenceExcerpt>,
+}
+
+impl<R, F> Readings<'_, R, F>
+where
+    R: Fn(&str, bool) -> (String, bool),
+    F: Fn(&mut EvidenceExcerpt),
+{
+    /// `end` with its values covered, then the credentials after a scheme.
+    ///
+    /// Credentials after a scheme come in readings of their own, so that they
+    /// never leave the other values fewer: after the values, and before words the
+    /// command does not show, of which one can be the credential's name. Masking
+    /// those again can take the readings the credentials need: then they start
+    /// where it settled. Each run reads for its own credentials from where no value
+    /// is left, as one run for both would, so they cover all that it would.
+    fn values_then_credentials(
+        &self,
+        end: EvidenceExcerpt,
+        spans: Vec<Range<usize>>,
+        again: bool,
+    ) -> Option<EvidenceExcerpt> {
+        let values = self.settle(end, spans, again, false);
+        if let Some(before_words) = values.before_words
+            && let Some(covered) = self.credentials(before_words)
+        {
+            return Some(covered);
+        }
+        let settled = values.text?;
+        Some(self.credentials(settled.clone()).unwrap_or(settled))
+    }
+
+    /// `from` with the credentials after a scheme covered, once that settles.
+    fn credentials(&self, from: EvidenceExcerpt) -> Option<EvidenceExcerpt> {
+        self.settle(from, Vec::new(), false, true).text
+    }
+
+    /// `found` read, and covered where it holds `spans`, a value of `source`
+    /// (with `schemes`, also a credential after a scheme) or a word the command
+    /// does not show, until neither changes anything. With `again`, the first
+    /// round reads it before it covers anything.
+    fn settle(
+        &self,
+        mut found: EvidenceExcerpt,
+        mut spans: Vec<Range<usize>>,
+        mut again: bool,
+        schemes: bool,
+    ) -> Settled {
+        let mut before_words = None;
         for _ in 0..MAX_ROUNDS {
             if again {
-                let (text, cut) = read(&found.text, found.elided_after);
+                let (text, cut) = (self.read)(&found.text, found.elided_after);
                 if text != found.text {
                     spans = carried(&found.text, &text, spans);
                     found.change(text);
@@ -152,52 +228,48 @@ pub(super) fn cover_values(
             // Once joined, lines no longer tell where a value ends. So what they
             // told is covered first.
             if spans.is_empty() {
-                spans = uncovered_values(&found.text, source, schemes);
+                spans = uncovered_values(&found.text, self.source, schemes);
             }
             let mut marker = REDACTED_SECRET;
-            if let Some(shown) = shown.filter(|_| spans.is_empty()) {
+            if spans.is_empty()
+                && let Some(shown) = self.shown
+            {
                 spans = shown.hidden(&found.text);
                 marker = shown.marker;
                 if !spans.is_empty() {
-                    clear.get_or_insert_with(|| found.clone());
+                    before_words.get_or_insert_with(|| found.clone());
                 }
             }
             if spans.is_empty() {
-                return Some(found);
+                return Settled {
+                    text: Some(found),
+                    before_words,
+                };
             }
             found.mask(std::mem::take(&mut spans), marker);
-            fit(&mut found);
+            (self.fit)(&mut found);
         }
-        None
-    };
-    // Credentials after a scheme come in readings of their own, so that they never
-    // leave the other values fewer: after the values, and before words the command
-    // does not show, of which one can be the credential's name. Masking those again
-    // can take the readings the credentials need: then they start where it settled.
-    // Each run reads for its own credentials from where no value is left, as one
-    // run for both would, so they cover all that it would.
-    let credentials = |from| settle(from, Vec::new(), false, true, &mut None);
-    let attempt = |spans| {
-        let mut clear = None;
-        let found = settle(end.clone(), spans, again, false, &mut clear);
-        let settled = |found: EvidenceExcerpt| credentials(found.clone()).unwrap_or(found);
-        clear.and_then(credentials).or_else(|| found.map(settled))
-    };
-    // A reader of `end` has only its text to go by, so that has to fail too.
-    let told = !spans.is_empty();
-    let alone = || told.then(|| attempt(Vec::new())).flatten();
-    attempt(spans).or_else(alone).ok_or(end)
+        Settled {
+            text: None,
+            before_words,
+        }
+    }
 }
 
-/// `found` with a marker over each token beside a letter of another script, read
-/// until it settles, where no value of `source` is then left to cover, or else as
-/// it is. Only a text that its reading leaves as it is gets these readings.
-fn beside_script(
-    found: EvidenceExcerpt,
+/// The text [`cover_values`] settled, with a marker over each token beside a letter
+/// of another script, read until it settles, where no value of `source` is then
+/// left to cover, or else as it is. Only a text that its reading leaves as it is
+/// gets these readings. A text that did not settle stays as the passes left it.
+pub(super) fn beside_script(
+    values: Result<EvidenceExcerpt, EvidenceExcerpt>,
     source: &Source,
     read: impl Fn(&str, bool) -> (String, bool),
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
+    let found = match values {
+        Ok(found) => found,
+        Err(end) => return end,
+    };
     if credentials_beside_script(&found.text).is_empty()
         || read(&found.text, found.elided_after).0 != found.text
     {

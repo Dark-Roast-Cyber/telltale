@@ -299,6 +299,40 @@ fn full_redaction_fails_closed_and_marks_what_it_withholds() {
     assert!(truncated && out.ends_with("[truncated]") && out.len() < 300);
 }
 
+/// A token beside a letter of another script is masked in session text that was
+/// cut, in chunks or whole, and the cut stays marked. The value is longer than its
+/// marker, so the covered text still fits the input bound.
+#[test]
+fn full_redaction_masks_a_token_beside_another_script_in_cut_text() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let value = "v".repeat(40);
+    let input = format!(
+        "说明：令牌{token}。\nexport TOKEN={value}\n{}",
+        "word ".repeat(30)
+    );
+    let whole = format!(
+        "说明：令牌[redacted-secret]。\nexport TOKEN=[redacted-secret]\n{}",
+        "word ".repeat(30).trim_end()
+    );
+    let cut =
+        "说明：令牌[redacted-secret]。\nexport TOKEN=[redacted-secret]\nword word [truncated]";
+    for (chunk, input_limit, expected, truncated) in [
+        (
+            MAX_INPUT_BYTES,
+            MAX_MULTILINE_INPUT_BYTES,
+            whole.as_str(),
+            false,
+        ),
+        (64, MAX_MULTILINE_INPUT_BYTES, whole.as_str(), false),
+        (MAX_INPUT_BYTES, 120, cut, true),
+        (64, 120, cut, true),
+    ] {
+        let (out, was_cut) = redact_multiline_full_with_limits(&input, chunk, input_limit);
+        assert_eq!(out, expected, "{chunk} {input_limit}");
+        assert_eq!(was_cut, truncated, "{chunk} {input_limit}");
+    }
+}
+
 #[test]
 fn intraline_cut_guards_refuse_what_their_passes_read_across() {
     use super::super::MultilineSource;

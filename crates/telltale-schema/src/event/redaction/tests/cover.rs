@@ -314,6 +314,46 @@ fn a_credential_is_covered_where_masking_hidden_words_takes_its_readings() {
     assert_eq!(covered.text, expected);
 }
 
+/// Where both settle, the credentials' readings from before the words were masked
+/// come first, not those from where the words settled.
+#[test]
+fn a_credential_is_read_for_first_from_before_the_words_were_masked() {
+    let shown = ShownWords::of("password=zzz", &[], "X-Token: FAKEone").unwrap();
+    // With the credential masked before `zzz`, a reading adds ` +` once, which is
+    // no word the command could hide.
+    let read = |text: &str, _| {
+        let more = text.contains("zzz") && !text.contains("FAKEone") && !text.contains('+');
+        (format!("{text}{}", if more { " +" } else { "" }), false)
+    };
+    let text = "X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("X-Token: Bearer FAKEone zzz");
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
+    let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret] +";
+    assert_eq!(covered.text, expected);
+}
+
+/// Where readings bring more words the command does not show, the credentials are
+/// read for from before the first of them was masked.
+#[test]
+fn a_credential_is_read_for_from_before_the_first_word_was_masked() {
+    let shown = ShownWords::of("password=zzz", &[], "X-Token: FAKEone").unwrap();
+    // With two markers and neither `zzz` nor `yyy`, a reading adds `yyy`, which the
+    // command does not show either. From before `yyy` the text ends in three
+    // markers, from after it in four.
+    let read = |text: &str, _| {
+        let more = !text.contains("zzz") && !text.contains("yyy");
+        let more = more && text.matches(SECRET).count() == 2;
+        (format!("{text}{}", if more { " yyy" } else { "" }), false)
+    };
+    let text = "X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("X-Token: Bearer FAKEone zzz");
+    let covered = cover(end, Vec::new(), Some(&shown), &source, read, |_| ());
+    let expected = "X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
+    assert_eq!(covered.text, expected);
+}
+
 /// Where the values and words do not settle, the credentials' readings from before
 /// the words still can: here masking the credential first stops the changes.
 #[test]
@@ -350,6 +390,25 @@ fn a_range_told_stays_covered_where_the_words_do_not_settle_with_it() {
     let covered = cover(end, told, Some(&shown), &source, read, |_| ());
     let expected =
         "[redacted-secret] X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
+    assert_eq!(covered.text, expected);
+}
+
+/// Where nothing settles with the ranges told, neither from where the words were
+/// masked nor from where they settled, the text is read again without those ranges.
+#[test]
+fn a_text_that_does_not_settle_with_the_ranges_told_is_read_again_without_them() {
+    let shown = ShownWords::of("password=zzz", &[], "ttt X-Token: FAKEone").unwrap();
+    // The text changes once both the range told and `zzz` are masked.
+    let read = |text: &str, _| {
+        let more = !text.contains("ttt") && !text.contains("zzz");
+        (format!("{text}{}", if more { "+" } else { "" }), false)
+    };
+    let text = "ttt X-Token: [redacted-secret] FAKEone zzz";
+    let end = End::Final(EvidenceExcerpt::whole(text.to_owned()));
+    let source = Source::new("ttt X-Token: Bearer FAKEone zzz");
+    let told = std::iter::once(0..3).collect();
+    let covered = cover(end, told, Some(&shown), &source, read, |_| ());
+    let expected = "ttt X-Token: [redacted-secret] [redacted-secret] [redacted-secret]";
     assert_eq!(covered.text, expected);
 }
 
@@ -411,6 +470,33 @@ fn a_credential_gets_as_many_readings_after_its_marker_as_a_value() {
             );
         }
     }
+}
+
+/// The words a command shows are taken before a token beside a letter of another
+/// script is masked. A command that has nothing else to mask masks nothing then,
+/// so its evidence shows every word, and with another secret it shows the word
+/// that holds the token whole.
+#[test]
+fn the_words_a_command_shows_come_before_a_token_beside_another_script() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let alone = format!("echo 令牌{token}");
+    assert_eq!(
+        super::super::redact_multiline_full(&alone).0,
+        "echo 令牌[redacted-secret]"
+    );
+    assert!(ShownWords::of(&alone, &[], "").is_none());
+    let command = format!("cat a/b; echo 令牌{token}; password=FAKEone");
+    let shown = ShownWords::of(&command, &[], "").unwrap();
+    let words = format!("a/b\n令牌{token}\nFAKEone");
+    let excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+        &words,
+        &[],
+        Some(&shown),
+        None,
+        &mut |_| Ok::<_, std::convert::Infallible>(()),
+    );
+    let expected = "a/b 令牌[redacted-secret] [redacted-secret]";
+    assert_eq!(excerpt.unwrap().text, expected);
 }
 
 /// A token beside a letter of another script gets readings of its own after a
