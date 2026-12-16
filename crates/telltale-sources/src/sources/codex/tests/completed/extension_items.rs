@@ -490,6 +490,15 @@ fn a_search_item_whose_web_run_call_is_in_the_source_is_counted_and_not_projecte
         );
         assert!(!shown(&batch).contains("ITEM-ONLY"));
 
+        // A later call reusing the id does not undo the earlier `web.run`.
+        let [other, _] = web_run("call-search", None, "other");
+        let batch = acquire(source, &[meta(), call.clone(), other, item_only()]).unwrap();
+        assert!(batch.quarantined.is_empty());
+        assert_eq!(batch.observations.len(), 2);
+        assert_eq!(tool(&batch, 0).name(), Some("run"));
+        assert_eq!(tool(&batch, 1).name(), Some("other"));
+        assert!(!shown(&batch).contains("ITEM-ONLY"));
+
         // Every item under the call's id repeats it.
         let batch = acquire(
             source,
