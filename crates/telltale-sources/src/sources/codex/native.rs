@@ -953,25 +953,13 @@ fn completed_mcp_tool_call(
             _ => Value::Array(content.clone()),
         });
         let serialized = structured.map(Value::to_string);
-        // Text that is the serialized value reads exactly as it. Other text with
-        // `\u` or `\/` escapes, outside escaped backslashes, reads otherwise
-        // than the value: no repeat.
-        let repeated = |structured: &Value| {
-            content.iter().any(|block| {
-                let text = block.get("text").and_then(Value::as_str);
-                if text.is_some() && text == serialized.as_deref() {
-                    return true;
-                }
-                let text = text.filter(|text| {
-                    let bare = text.replace("\\\\", "");
-                    !bare.contains("\\u") && !bare.contains("\\/")
-                });
-                text.and_then(|text| serde_json::from_str::<Value>(text).ok())
-                    .as_ref()
-                    == Some(structured)
-            })
+        tool.structured_repeated = match (structured, serialized.as_deref()) {
+            (Some(structured), Some(serialized)) => content
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .any(|text| repeats_structured(text, structured, serialized)),
+            _ => false,
         };
-        tool.structured_repeated = structured.is_some_and(repeated);
         tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;
     }
@@ -986,6 +974,23 @@ fn completed_mcp_tool_call(
     tool.call_id = Some(item_id.to_owned());
     tool.completed_mcp = true;
     Ok(())
+}
+
+/// Whether a content block's text repeats the structured content as JSON.
+///
+/// Text that is exactly the serialized value reads as the value, whatever
+/// escapes it holds, so that match comes first. Other text with a `\u` or
+/// `\/` escape outside escaped backslashes reads differently from the value
+/// it parses to, so it is no repeat even when it parses equal.
+fn repeats_structured(text: &str, structured: &Value, serialized: &str) -> bool {
+    if text == serialized {
+        return true;
+    }
+    let without_escaped_backslashes = text.replace("\\\\", "");
+    if without_escaped_backslashes.contains("\\u") || without_escaped_backslashes.contains("\\/") {
+        return false;
+    }
+    serde_json::from_str::<Value>(text).is_ok_and(|parsed| parsed == *structured)
 }
 
 /// A completed standalone web search (`Extension` item of kind `web.search`),
