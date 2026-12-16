@@ -144,6 +144,7 @@ vocabulary!(HooksDecisionBasis {
     EvaluationGap,
     UnevaluableInput,
 });
+vocabulary!(HooksWindowUnit { Seconds, Commands });
 vocabulary!(HooksGrantScope {
     Once,
     Session,
@@ -289,6 +290,19 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
+/// The rolling risk window whose threshold decided a verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksRiskWindow {
+    pub unit: HooksWindowUnit,
+    /// The window's length in `unit`s.
+    pub size: u32,
+    /// The risk the window held, the call's own score included.
+    pub score: u64,
+    /// The ask or deny threshold the score reached, by the verdict.
+    pub threshold: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksDecision {
@@ -298,6 +312,14 @@ pub struct HooksDecision {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returned_verdict: Option<HooksReturnedVerdict>,
     pub basis: HooksDecisionBasis,
+    /// Present only when a rolling risk window decided the verdict; `basis`
+    /// is then `session_score`. Absent on records written before it existed.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub risk_window: Option<HooksRiskWindow>,
     pub action_score: u64,
     pub session_score_before: u64,
     pub session_score_after: u64,
@@ -893,6 +915,20 @@ impl HooksDecision {
                 .iter()
                 .all(|id| HOOK_TEST_SIGNATURE_RULE_IDS.contains(&id.as_str()));
         let expected_after = before.saturating_add(score);
+        // A window decides only a scored call that it counts, and holds at
+        // most what the session counted before the call plus the call's own
+        // score: the window keeps a share of the same points. The schema
+        // keeps its size and threshold positive.
+        if let Some(window) = self.risk_window
+            && (self.basis != SessionScore
+                || self.verdict == Allow
+                || score == 0
+                || window.score < window.threshold
+                || window.score < score
+                || window.score > expected_after)
+        {
+            return Err(INCONSISTENT_VERDICT);
+        }
         let increase = expected_after - before;
         let test_score = test_signature && self.action_score == score;
         let consistent_score = if result_finding {
