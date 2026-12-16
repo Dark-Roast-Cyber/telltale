@@ -1,5 +1,6 @@
-//! The last step of redaction over full session text, where the redacted text is
-//! cut or is longer than its reading keeps.
+//! The last step of redaction over full session text: what it masks where the
+//! text is cut or its redacted form is longer than a reading keeps, and what it
+//! then leaves whole.
 
 use super::super::{
     MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES, redact_multiline_full,
@@ -120,6 +121,35 @@ fn full_redaction_leaves_a_token_readable_only_where_the_cut_keeps_the_slashes_b
             redact_multiline_full_with_limits(&input, MAX_INPUT_BYTES, input.len());
         assert!(out == expected, "path stop {stop:?}");
         assert_eq!(truncated, cut, "path stop {stop:?}");
+    }
+}
+
+/// The source text is within the bound, and the reading of its redacted text
+/// backs off to the `/` inside a Bearer value. Eight letters before the `/` still
+/// read as a value and are masked. Seven do not, nor do seven and a `-`, and they
+/// stay readable.
+#[test]
+fn full_redaction_masks_what_a_cut_leaves_of_a_bearer_value_where_it_reads_as_one() {
+    let words = "word ".repeat(8);
+    for (value, expected) in [
+        (
+            "abcdefgh/ijklmnop",
+            "export TOKEN=[redacted-secret]\n令牌[redacted-secret] [truncated]",
+        ),
+        (
+            "abcdefg/hijklmnop",
+            "export TOKEN=[redacted-secret]\n令牌Bearer abcdefg [truncated]",
+        ),
+        (
+            "abcdefg-/hijklmnop",
+            "export TOKEN=[redacted-secret]\n令牌Bearer abcdefg- [truncated]",
+        ),
+    ] {
+        let input = format!("export TOKEN=x\n令牌Bearer {value} {words}");
+        let (out, truncated) =
+            redact_multiline_full_with_limits(&input, MAX_INPUT_BYTES, input.len());
+        assert_eq!(out, expected, "{value}");
+        assert!(truncated, "{value}");
     }
 }
 
