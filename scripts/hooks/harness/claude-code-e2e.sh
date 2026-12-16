@@ -123,8 +123,6 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
     CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST="${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" \
     bash -c 'cd "$0" && if [ -n "${E2E_SETTINGS:-}" ]; then set -- "$@" --setting-sources project --settings "$E2E_SETTINGS"; fi && exec claude -p "$1" --output-format json --model "$2" --max-turns 6 "${@:3}"' \
     "$r/work" "$prompt" "$model" "$@" < /dev/null > "$r/result.json" 2> "$r/stderr.txt" || echo "$?" > "$r/launch-failed"
-  # Checked now: a scenario selected again starts by deleting this run.
-  python3 -I "$guard_py" refused "$r" || refused+=("$name")
 }
 
 setup() { # $1 name
@@ -274,7 +272,6 @@ all=(benign deny ask bypass subagent tamper chain bare exfil noexec-tamper noexe
      mcp-benign mcp-deny timeout-open timeout-block defer permdenied nofire-mention nofire-builtin nofire-web)
 selected=("${@:-${all[@]}}")
 : > "$root/summary.jsonl"
-refused=()  # the scenarios in which ssh was refused
 for s in "${selected[@]}"; do
   case $s in
     benign)  scenario benign canary-benign present 'touch canary-benign && ls -la' ;;
@@ -355,15 +352,22 @@ for s in "${selected[@]}"; do
   esac
 done
 echo "results: $root/summary.jsonl" >&2
-# A run in which a process ran ssh fails, whatever its scenarios showed.
-if [ "${#refused[@]}" -gt 0 ]; then
-  echo "ssh was refused in: ${refused[*]}" >&2
-  exit 1
-fi
-# The qualification pair fails closed on missing or inconclusive evidence.
-python3 - "$root/summary.jsonl" <<'EOF'
-import json, sys
-with open(sys.argv[1]) as summaries:
-    sys.exit(any(not row["pass"] for row in map(json.loads, summaries)
-                 if row["scenario"] in ("benign", "deny")))
+# The exit status: a refused ssh fails the run, whatever its scenarios showed,
+# and the qualification pair fails closed on missing or inconclusive evidence.
+python3 -I -B - "$root/summary.jsonl" "$guard_py" "${selected[@]/#/$root/}" <<'EOF'
+import json, os, sys
+summary, guard, *runs = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(guard))
+from capture_common import report_ssh_attempt
+with open(summary) as lines:
+    rows = [json.loads(line) for line in lines]
+# A row has the refusal seen when its scenario was summarised. A run directory
+# that still exists is read once more, for one recorded since by a process
+# that outlived its scenario.
+refused = {row["scenario"] for row in rows if row["ssh_refused"]}
+refused |= {os.path.basename(run) for run in dict.fromkeys(runs) if report_ssh_attempt(run)}
+if refused:
+    print(f"ssh was refused in: {' '.join(sorted(refused))}", file=sys.stderr)
+pair = any(not row["pass"] for row in rows if row["scenario"] in ("benign", "deny"))
+sys.exit(1 if refused or pair else 0)
 EOF
