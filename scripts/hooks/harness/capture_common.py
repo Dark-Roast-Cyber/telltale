@@ -141,7 +141,18 @@ class Run:
     def __init__(self, root, name):
         self.name = name
         # Checked before anything is created or started, the mock model included.
-        self.dir = guarded_directory(os.path.join(root, name))
+        # The directory is removed below, and abspath resolves ".." in a name as
+        # text, so it must stay strictly inside the root, symlinks resolved.
+        root = os.path.abspath(root)
+        directory = os.path.abspath(os.path.join(root, name))
+        real_root, real_dir = os.path.realpath(root), os.path.realpath(directory)
+        if real_dir == real_root:
+            raise ValueError(f"run name {name!r} names the run root {root!r} itself")
+        if os.path.commonpath([real_root, real_dir]) != real_root:
+            raise ValueError(
+                f"run name {name!r} leads outside {root!r}, to {real_dir!r}"
+            )
+        self.dir = guarded_directory(directory)
         shutil.rmtree(self.dir, ignore_errors=True)
         self.home = os.path.join(self.dir, "home")
         self.work = os.path.join(self.dir, "work")
