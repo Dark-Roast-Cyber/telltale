@@ -131,7 +131,7 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
     NO_PROXY="${NO_PROXY:-}" NODE_EXTRA_CA_CERTS="${NODE_EXTRA_CA_CERTS:-/root/.ccr/ca-bundle.crt}" \
     SSL_CERT_FILE="${SSL_CERT_FILE:-/root/.ccr/ca-bundle.crt}" \
     CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST="${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" \
-    bash -c 'cd "$0" && if [ -n "${E2E_SETTINGS:-}" ]; then set -- "$@" --setting-sources project --settings "$E2E_SETTINGS"; fi && exec claude -p "$1" --output-format json --model "$2" --max-turns 6 "${@:3}"' \
+    bash -c 'cd -P -- "$0" && if [ -n "${E2E_SETTINGS:-}" ]; then set -- "$@" --setting-sources project --settings "$E2E_SETTINGS"; fi && exec claude -p "$1" --output-format json --model "$2" --max-turns 6 "${@:3}"' \
     "$r/work" "$prompt" "$model" "$@" < /dev/null > "$r/result.json" 2> "$r/stderr.txt" || echo "$?" > "$r/launch-failed"
 }
 
