@@ -73,13 +73,16 @@ found, whatever the source.
 
 | Harness | Catalog | Milestone | Mechanism | Survey | Contract | Capture | Adapter | E2E | Documented | Pin | Next |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | M1 | Command hook | done | done | done | done | done | done | 2.1.327 E2E; 2.1.318 capture | Broader mode qualification |
+| Claude Code | `claude` | M1 | Command hook | done | done | done | done | done | done | 2.1.332 TUI; 2.1.327 E2E; 2.1.318 capture | Broader mode qualification |
 | GitHub Copilot CLI | `copilot` | M1 | Command hook | done | done | done | done | done | done | 1.0.105 | Real-model run separately authorized |
-| OpenAI Codex CLI | `codex` | M1 | Command hook | done | done | done | done | done | done | 0.166.0 | Real-model run separately authorized |
+| OpenAI Codex CLI | `codex` | M1 | Command hook | done | done | done | done | done | done | 0.167.0 TUI; 0.166.0 E2E | Real-model run separately authorized |
 | OpenCode v2 | `opencode` | M2 | In-process plugin | done | done | done | done | done | done | 2.2.5; queue plugin rerun on 2.3.2 | Request-only pilot; service and hardened install remain unqualified |
 | OpenCode v2 managed install | — | M5 | In-process plugin | done | todo | todo | n/a | todo | todo | — | Service mode, packaged install and a startup check from outside the plugin |
 | Kilo | `kilo` | M5 | In-process plugin (OpenCode API) | done | todo | todo | todo | todo | todo | — | Capture before considering reuse |
 | VS Code Copilot agent mode | — | M3 | Command hook (Copilot harness) | done | todo | todo | todo | todo | todo | — | Capture; compare with Copilot CLI |
+| GitHub Copilot app | — | — | Command hook (Copilot harness) | wip | todo | todo | todo | todo | todo | — | Whether it reads the user hook folder; compare with Copilot CLI |
+| Claude Code desktop app and IDE extensions | — | — | Command hook (Claude Code harness) | done | todo | todo | todo | todo | todo | — | Observe-mode run in the Desktop app and VS Code; workspace trust |
+| Codex desktop app and IDE extension | — | — | Command hook (Codex harness) | wip | todo | todo | todo | todo | todo | — | Whether they load the hooks under `CODEX_HOME` and how the app trusts them; then an observe-mode run |
 | Cursor | `cursor` | M4 | Command hook | done | todo | todo | todo | todo | todo | — | Contract page and capture |
 | Gemini CLI | `gemini` | M4 | Command hook | done | todo | todo | todo | todo | todo | 0.66.0 (survey) | Capture; settle exit-code behavior |
 | Factory Droid | `droid` | M3 | Command hook, Claude-shaped | done | todo | todo | todo | todo | todo | — | Capture |
@@ -177,6 +180,10 @@ check joins the harness receipt by tool-use ID and the outcome by decision
 record ID. Preserve both scenario summaries and the tested revisions.
 
 ## Reference
+
+- **Docs/Src, 2026-12-15:** desktop and IDE surfaces of the implemented harnesses, from vendor documentation. Claude Code's VS Code extension shares the CLI's settings, hooks included, and the Desktop app reads the same settings files in local sessions; which workspace trust rule either follows is not documented. Its JetBrains plugin runs the installed CLI ([contract](harnesses/claude-code.md#desktop-app-ide-extensions-and-workspace-trust)). Codex documents "Review hooks" in the desktop app for plugin hooks only; whether the app or the IDE extension loads the hooks under `CODEX_HOME` is unverified ([contract](harnesses/codex-cli.md#configuration-and-scope)). VS Code, the GitHub Copilot app and Copilot CLI share the harness and its hook format; VS Code's Copilot session target reads the user hook folder, which is not established for the Copilot app ([contract](harnesses/copilot-cli.md#configuration-and-scope)). No desktop or IDE surface has been run with Telltale. Session sources already cover Codex Desktop, whose sessions are ordinary `CODEX_HOME` rollouts, and `claude.projects` was validated on Windows with the Claude desktop app's Code tab ([session sources](../session-sources.md)).
+
+- **E2E, 2026-12-16:** [Local interactive checks](harness-testing.md#local-interactive-checks) with scripted providers on Linux x86-64 and the runner's network guard in place: Telltale 0.8.5 built at `db6b2ac`, Claude Code 2.1.332, Codex CLI 0.167.0, tmux 3.8. Claude Code (`Bash`) prompted in manual and auto modes; Codex CLI (`exec_command`) blocked an enforced ask, which the decision record shows returned as deny. Both ran observe markers and honored enforced denials; all 20 cases passed (7 manual, 7 auto, 6 Codex). Process sampling during the run saw no connection beyond loopback, no `ssh` and no marketplace clone. The guard exists because an earlier run let Claude Code clone its plugin marketplace from GitHub over SSH (see the Log). Optional Ollama fixture generation is separate from this evidence.
 
 - **Docs/Src, 2026-11-27:** [Hooks journal recovery and admission](adr/0005-telemetry-envelope.md#addendum-2026-11-26-size-rotation-and-incremental-readback) cover torn tails, Recent startup snapshots, nonblocking Unix opens and hard-link refusal. Synthetic Linux filesystem tests only; no new native Windows or macOS evidence.
 
@@ -341,6 +348,16 @@ Checked 2026-11-29 at source tag
   extension that fails to load is skipped and Pi starts without it
   (fail-open); `--no-extensions` (`-ne`), `--agent-dir` and
   `PI_CODING_AGENT_DIR` drop a user-level extension.
+- **3P, 2026-12-16:** no first-party desktop app or IDE extension was found.
+  Third-party VS Code extensions run Pi in different ways: in a terminal or as
+  `pi --mode rpc` from the installed CLI
+  ([Pi Agent Studio](https://marketplace.visualstudio.com/items?itemName=johnny-zhao.pi-agent-studio),
+  [Pi Coding Agent UI](https://marketplace.visualstudio.com/items?itemName=yesho.pi-coding-agent-vscode)),
+  with a bundled Pi ([Pi for VS Code](https://marketplace.visualstudio.com/items?itemName=narumi.narumi-pi)),
+  or through the Pi SDK in the extension host
+  ([Pi Agent VSCode](https://marketplace.visualstudio.com/items?itemName=RahulArya.pi-agent-vscode)).
+  Whether each loads the user's extensions, and so the forwarding extension,
+  is not checked.
 
 ### Goose
 
@@ -491,7 +508,7 @@ Checked 2026-11-17.
 
 ### VS Code Copilot agent mode
 
-Checked 2026-11-17.
+Checked 2026-11-17; rechecked 2026-12-15.
 
 - Links: [VS Code hooks](https://code.visualstudio.com/docs/copilot/customization/hooks),
   [hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration),
@@ -506,6 +523,13 @@ Checked 2026-11-17.
 - Payload: `sessionId`, `timestamp`, `cwd`, `toolName`, `toolArgs`.
 - Notes: preview. Shares the Copilot harness with Copilot CLI; default since
   VS Code 1.143.
+- 2026-12-15: VS Code, the GitHub Copilot app and Copilot CLI share the
+  harness and its hook format. Repository hooks run only in a trusted working
+  folder. The Local harness is deprecated and due to be removed in February
+  2027; it also reads `chat.hookFilesLocations` and, with
+  `chat.useClaudeHooks`, Claude settings files. VS Code's Claude and Codex
+  session targets use those harnesses' hooks. Details:
+  [Copilot CLI contract](harnesses/copilot-cli.md#configuration-and-scope).
 
 ### Second survey batch
 
@@ -603,6 +627,14 @@ harness's entry.
 - WorkBuddy: no readable vendor page on hooks was found.
 - Mux: whether installs from before the rename still read the old paths.
 - Kilo Code extension: whether the older extension has any hook.
+- Claude Code: which workspace trust rule the Desktop app and the VS Code
+  extension follow.
+- Codex: whether the desktop app and the IDE extension share the CLI's
+  `CODEX_HOME` hooks, trust records and app-server daemon.
+- GitHub Copilot: whether the Copilot app reads the user hook folder
+  (`~/.copilot/hooks/`); hooks in IDEs other than VS Code.
+- OpenCode: whether the desktop app and `opencode serve` load the v2 plugin
+  as the TUI does.
 
 ## Log
 
@@ -653,3 +685,6 @@ harness's entry.
 - 2026-11-29: the long-lived evaluator runs on Windows over a named pipe with the Unix socket's protocol, limits and fallback; user-only pipe ACL with a mandatory label, first-instance creation, client and server token (user, integrity level, AppContainer, restricted) per connection, so a sandboxed same-user squatter is refused. Windows CI unit and binary tests only; no Windows latency figures, no harness run on Windows and no harness stages changed.
 - 2026-11-29: Pi gained a Hooks adapter (`pi`) and a forwarding extension, request-only, built from source tag v1.7.0 (Docs/Src) with synthetic payloads; Contract and Adapter stages done, Capture and E2E still to do. Hooks records now carry v2 action records for clients that v1 cannot name, so Pi's calls are scored. Synthetic and process tests on Linux only.
 - 2026-12-05: README "Where to install" separates user and project installs from the managed forms of Claude Code, Copilot CLI and Codex CLI, which are not qualified; the Codex quick start and contract page no longer redirect over an existing `hooks.json`. Codex setup reviews the intended handlers before trusting them, and removal notes that shifted handlers need trust again. "Check, switch back and remove": a new decision record, not the `status` inventory, shows the harness ran the hook, and its absence alone does not show the hook did not run; `--expect-enforce` and harness-side blocking outlast `hooks.mode: observe`; a harness is switched off by removing Telltale's entries, while the shared binary, config roots and grants stay until nothing else uses them. Docs only; no harness run; no harness stages changed.
+- 2026-12-15: Added opt-in `make hooks-tui-test` for Claude Code manual and auto modes and Codex CLI. Declining Claude's prompt interrupted the call without execution; telemetry settled as unknown at session end. Claude can also replay validated Ollama-generated fixtures. Each case reports PASS or FAIL with its error and kept artifacts; exit codes and `--json` serve automation.
+- 2026-12-15: Surveyed the desktop and IDE surfaces of the implemented harnesses from vendor documentation (Docs/Src). Claude Code's Desktop app (local sessions) and VS Code extension read the CLI's settings files, and VS Code's Copilot target reads Copilot CLI's user hook folder. For the Codex desktop app the vendor documents only the review of plugin hooks, and for the GitHub Copilot app only the shared harness and hook format. None has been run with Telltale. Added rows for the GitHub Copilot app, Claude Code desktop and IDE extensions, and the Codex desktop app and IDE extension, plus open questions; Claude Code workspace trust and the Codex app-server daemon are recorded on the contract pages.
+- 2026-12-16: The 2026-12-15 interactive run showed Claude Code 2.1.332 cloning its official plugin marketplace from GitHub over SSH in each new case home; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover that, and OpenSSH reads `~/.ssh` from the password database rather than `HOME`. The runner now guards the version probes and every case: the auto-install is switched off, Git is limited to local repositories, and an `ssh` that refuses fails the case, or setup for a probe. Teardown signals only the user's processes whose `HOME` is exactly the case home and runs each step even after one fails. A tmux server that still answers after `kill-server`, a Codex `app-server daemon stop` that exits nonzero, or a process that outlives SIGKILL fails the case; with no daemon running, Codex CLI 0.167.0 reports `notRunning` and exits 0. A Ctrl-C cannot skip teardown, including one that arrives while the scripted model starts. The enforced Codex ask must record its return as deny. Teardown, refusals, exit statuses, Ctrl-C and `--json` write failures were checked without a harness. A rerun passed all 20 cases (E2E; Telltale 0.8.5 at `db6b2ac`, Claude Code 2.1.332, Codex CLI 0.167.0), and in each Codex case `daemon stop` exited 0 with a daemon running; process sampling saw no connection beyond loopback, no `ssh` and no marketplace clone. Files in the user's Claude Code and Telltale hooks state, including Claude Code's list of known plugin marketplaces, changed during the run's window. Each also changed when no run process existed. Other sessions were active, so the timestamps alone cannot establish which processes wrote the files during the run. Vendor pages rechecked: the JetBrains plugin runs the installed CLI, Codex names "Review hooks" for plugin hooks, VS Code's Local harness is due to be removed in February 2027, and the Pi entry now cites the extensions it describes. No harness stages changed.

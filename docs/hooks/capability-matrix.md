@@ -162,5 +162,8 @@ Advisory permission handling is not enforcement: a harness is listed as
 enforcing only when a real run shows the denied call did not execute.
 
 Hosted and remote platforms (Claude Code Cloud, Antigravity, OpenAI, xAI,
-Copilot cloud agent, Cursor, Devin) are covered separately in
-research/hosted-platforms.md.
+Copilot cloud agent, Cursor, Devin) are not covered here, and that research
+is not published yet. Desktop apps and IDE extensions of the harnesses above
+have not been run with Telltale; see the
+[harness tracker](harness-tracker.md#reference) for what their vendors
+document.
