@@ -86,6 +86,17 @@ E2E (real binary, canary checked), Capture, Docs, Src, Unknown.
 | Claude Code compatibility | Repository `.claude/settings.json` hooks run when the folder is trusted | E2E |
 | Plugins | Plugin `hooks.json` | Docs |
 
+Other surfaces (Docs, checked 2026-12-15, not run with Telltale): "VS Code,
+the GitHub Copilot app, and GitHub Copilot CLI share this harness and its hook
+format" ([VS Code hooks](https://code.visualstudio.com/docs/copilot/customization/hooks)).
+VS Code's Copilot session target reads user hooks from the same
+`~/.copilot/hooks/` folder, so a user install of `telltale-hooks.json` is
+expected to apply there too. VS Code runs repository hooks only in a trusted
+working folder, and agent-declared hooks only when every folder in the session
+is trusted. VS Code's older Local harness, which is being deprecated, finds
+hooks through `chat.hookFilesLocations` and `chat.useClaudeHooks` instead.
+VS Code's Claude and Codex session targets use those harnesses' own hooks.
+
 Per-run injection: point `COPILOT_HOME` at a disposable directory holding
 `hooks/<name>.json` (`{"version":1,"hooks":{...}}`). Each entry is
 `{"type":"command","bash":"<cmd>","timeoutSec":N}` (default timeout 30 s).

@@ -42,6 +42,16 @@ the binary at a trusted path keeps trust (E2E).
 `requirements.toml` `allow_managed_hooks_only = true` restricts hooks to
 managed sources (Src).
 
+Other surfaces (Docs, checked 2026-12-15, not run with Telltale): the
+[hooks reference](https://developers.openai.com/codex/hooks) lets a desktop app
+user trust hooks with "Review hooks" in the composer or under Settings > Hooks,
+in place of `/hooks`. The [IDE extension page](https://developers.openai.com/codex/ide)
+does not mention hooks. Codex 0.167.0 on Linux detaches one `codex app-server`
+daemon per `CODEX_HOME`, which outlives the TUI until `codex app-server daemon
+stop` (observed by the [local interactive checks](../harness-testing.md#local-interactive-checks)).
+Whether the desktop app or the IDE extension shares that daemon, its hooks and
+its trust records is unverified.
+
 ## Payloads (Capture)
 
 PreToolUse:

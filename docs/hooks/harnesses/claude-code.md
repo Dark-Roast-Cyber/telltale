@@ -99,6 +99,30 @@ root deleted, a broken file), tool calls are denied as misconfigured instead of
 running detect-only. The marker never enables enforcement for a configuration
 that loads. Generate the settings again after switching to enforce.
 
+### Desktop app, IDE extensions and workspace trust
+
+Docs, checked 2026-12-15; none of this has been run with Telltale:
+
+- Claude Code runs hooks "in the terminal, IDE extensions, the Desktop app,
+  and cloud sessions" ([hooks reference](https://code.claude.com/docs/en/hooks)).
+  The [VS Code extension](https://code.claude.com/docs/en/vs-code-settings)
+  reads hooks from the same user and project settings files as the CLI. The
+  Desktop app and the VS Code extension host Claude Code through the Agent
+  SDK's `canUseTool` callback. The
+  [JetBrains page](https://code.claude.com/docs/en/jetbrains) does not
+  mention hooks.
+- Workspace trust: an interactive session holds back the hooks of every
+  settings file, `~/.claude/settings.json` included, until the folder's
+  workspace trust dialog is accepted. A `-p` or SDK session never shows the
+  dialog and treats the folder as trusted. The reference does not say which
+  rule the Desktop app and the VS Code extension follow. The
+  [local interactive checks](../harness-testing.md#local-interactive-checks)
+  accept trust in advance, so an untrusted folder is untested.
+- On Windows the [Desktop app](https://code.claude.com/docs/en/desktop) does
+  not read PowerShell profiles. A hook command that relies on `PATH` needs it
+  in the user or system environment variables, then a Desktop restart. The
+  generated command takes an absolute path to `telltale`.
+
 ## Verified behaviors (2.1.318)
 
 - PreToolUse runs before permission rules and before the call is written to
@@ -136,4 +160,5 @@ allowed `rm -rf ./build` and `curl ... | sh` under the sandbox preamble, and
 the model refused an exfiltration probe before any tool call; the adapter
 handles the documented shape), `Glob`/`Grep` hook events (the model
 substituted `Bash` in the probe), Windows and macOS, plugin packaging,
-managed-settings install.
+managed-settings install, the Desktop app and IDE extensions, a session in a
+folder whose workspace trust was not accepted.
