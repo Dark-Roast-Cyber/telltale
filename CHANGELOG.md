@@ -76,7 +76,10 @@
   never stopped on history, and `[]` turns a kind of window off. Lifetime
   escalation (`session_ask`, `session_deny`) is now off unless set: to keep
   the previous behaviour, set `session_ask: 150`, `session_deny: 300` and both
-  window lists to `[]`. Under the new defaults an enforcing hook can deny a
+  window lists to `[]`. A settings file that already sets them, as the
+  documented settings file of earlier releases did, keeps lifetime escalation
+  on beside the windows until the keys are removed from it: a later file can
+  change them but not turn them off. Under the new defaults an enforcing hook can deny a
   burst of calls it would have asked about, and no longer escalates on a
   session's lifetime total. A running session keeps its lifetime score and
   starts its windows empty, and an earlier build rejects the new settings
@@ -89,7 +92,8 @@
   thresholds and repeated denials, the lifetime score, the time windows and
   the command windows, each `off` when unset. Embedders that build
   `hooks::config::Thresholds` set `session_ask` and `session_deny` as
-  `Option<u64>` and the two window lists. See
+  `Option<u64>` and the two window lists; the runtime ignores a window that
+  `Config::validate` would refuse. See
   [Rolling risk](docs/hooks/README.md#rolling-risk). Changes like this
   normally wait for a minor release; 0.8.0 is recent enough that this one
   ships in 0.8.x.

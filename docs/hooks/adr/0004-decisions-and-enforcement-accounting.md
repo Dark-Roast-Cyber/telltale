@@ -211,7 +211,8 @@ session thresholds become rolling windows
    `command_windows` (`commands`, `ask`, `deny`), each window checked on its
    own and counting the current call. Defaults: 60 seconds at 100/200 and 300
    at 150/300; 5 commands at 100/200 and 20 at 200/400. An empty list turns
-   that kind off.
+   that kind off. The runtime ignores a window validation would refuse,
+   which only a configuration an embedder hands over unvalidated has.
 2. The lifetime thresholds stay, off unless set; an explicit 0 covers every
    scored call. The action and repeated-denial thresholds are unchanged. The
    strictest verdict wins.
@@ -221,9 +222,12 @@ session thresholds become rolling windows
    grant covered count nowhere, as in the lifetime score.
 4. A session keeps one total per Unix second and one slot per request, keyed
    by its decision record ID, each only as far back as the longest configured
-   window reaches (at most 3600 totals and 1023 slots). Every point in them is
-   in the lifetime score too. The clock is the wall clock, held at the latest
-   second recorded.
+   window reaches (at most 3600 totals and 1023 slots). The windows count
+   each call's promotion score; the lifetime score counts the same points but
+   saturates, so no window exceeds it. A history this code could not have
+   written makes the ledger unreadable (`state_corrupt_reset`). The clock is
+   the wall clock, held at the latest second recorded, and every request and
+   result moves it, one that counts nowhere too.
 5. A verdict a window decided records the window beside `basis:
    session_score` ([ADR 0005 addendum](0005-telemetry-envelope.md#addendum-2026-12-16-triggering-risk-window)).
 

@@ -394,7 +394,7 @@ hooks:
     command_windows:     # [] turns them off
       - {commands: 5, ask: 100, deny: 200}
       - {commands: 20, ask: 200, deny: 400}
-    # session_ask: <score>   # lifetime session score; off when unset
+    # session_ask: <score>   # lifetime session score; off when unset; a later file cannot unset it
     # session_deny: <score>
     repeated_denials: 3  # after this many returned denials, any scored call is denied
   window:                # journal records evaluated with the pending action
@@ -571,10 +571,16 @@ with nothing between them, cross the five-command deny threshold.
 - A time window holds the current Unix second and the `seconds - 1` before
   it. A result finding counts when it arrives; in the command windows it adds
   to its request while that request is still in them, without taking a slot.
-- The windows read the wall clock and never run it back. A clock set back
+- The windows read the wall clock and never run it back. Every tool request
+  and result moves them on, one that counts nowhere too. A clock set back
   holds them until it catches up; one set forward expires what that much time
   would. One reading far in the future holds the time windows, which then keep
   every point, until the clock gets there; a new session starts afresh.
+- The session's ledger keeps one total per second and one slot per request,
+  no further back than the longest window reaches. A ledger edited to hold
+  more, or seconds out of order or ahead of its clock, does not load: it is
+  kept aside as `state.json.corrupt`, reported as `state_corrupt_reset`, and
+  the session starts afresh, as for any unreadable ledger.
 - A later settings file replaces a list it sets whole; `[]` turns that kind
   off. Each list takes up to 32 windows, each 1 to 3600 seconds or 1 to 1024
   commands, with `0 < ask <= deny`. `hooks.window` is separate: it bounds the
@@ -590,7 +596,10 @@ with nothing between them, cross the five-command deny threshold.
   unless set; it was on at 150 and 300. To keep the former behaviour, set
   `session_ask: 150`, `session_deny: 300` and both window lists to `[]`. A
   lifetime threshold that is set applies beside the windows, and 0 covers
-  every scored call. A running session keeps its lifetime score and starts
+  every scored call. Once a settings file sets one, a later file can change
+  the number but not turn it off. The documented settings file of earlier
+  releases set both, at 150 and 300: a copy of it keeps lifetime escalation
+  on until the keys are removed from it. A running session keeps its lifetime score and starts
   its windows empty; a window made longer later starts from what the shorter
   one kept. `repeated_denials` is unchanged; 0 turns it off.
 - **Downgrading:** an earlier build keeps a session's lifetime score and
