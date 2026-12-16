@@ -479,6 +479,20 @@ fn a_store_without_the_transcript_columns_is_an_unsupported_schema() {
     );
 }
 
+#[test]
+fn a_transcript_read_of_a_store_without_the_transcript_columns_is_an_unsupported_schema() {
+    let (_directory, source) = fixture(&[]);
+    let connection = rusqlite::Connection::open(&source.path).unwrap();
+    connection
+        .execute_batch("DROP TABLE transcript_events; CREATE TABLE transcript_events (id TEXT);")
+        .unwrap();
+    drop(connection);
+    assert_eq!(
+        transcript_read(&source, None, crate::source_read::PRODUCTION_SOURCE_BYTES).map(|_| ()),
+        Err(AcquisitionError::UnsupportedSourceSchema)
+    );
+}
+
 /// A rootless transcript read, given the resolved path its one caller
 /// passes (a temporary directory may sit behind a link, such as macOS `/var`).
 fn transcript_read(
