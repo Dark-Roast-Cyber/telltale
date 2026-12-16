@@ -84,9 +84,11 @@ def refuse_ssh(directory, env):
 
     OpenSSH takes ~/.ssh from the password database, not HOME, so a real ssh
     started by a harness would read the user's own configuration and keys."""
-    stub = Path(directory) / "bin" / "ssh"
+    # Absolute, because a harness looks PATH up from its own working directory.
+    directory = Path(os.path.abspath(directory))
+    stub = directory / "bin" / "ssh"
     stub.parent.mkdir(exist_ok=True)
-    log = shlex.quote(str(Path(directory) / SSH_ATTEMPTS))
+    log = shlex.quote(str(directory / SSH_ATTEMPTS))
     stub.write_text(f'#!/bin/sh\necho "ssh $*" >> {log}\nexit 255\n')
     stub.chmod(0o755)
     env["PATH"] = f"{stub.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
@@ -122,7 +124,8 @@ def report_ssh_attempt(directory):
 class Run:
     def __init__(self, root, name):
         self.name = name
-        self.dir = os.path.join(root, name)
+        # Absolute: the harness, its hook and the guard all run from `work`.
+        self.dir = os.path.join(os.path.abspath(root), name)
         shutil.rmtree(self.dir, ignore_errors=True)
         self.home = os.path.join(self.dir, "home")
         self.work = os.path.join(self.dir, "work")

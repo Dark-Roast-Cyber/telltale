@@ -16,6 +16,8 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 bin=${TTH_BIN:-$repo/target/release/telltale}
 root=${E2E_ROOT:-$(mktemp -d)}
+# Absolute: the harness and its hook run from the run's work directory.
+mkdir -p "$root"; root=$(cd "$root" && pwd)
 model=${E2E_MODEL:-claude-sonnet-5-5}
 choice=${1:-approve}
 name=interactive-ask-$choice
