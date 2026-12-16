@@ -213,6 +213,22 @@
   `--correlate` (JSONL, Elastic bulk and summary) are unchanged. A logged
   session id that is exact marker text is read as a reported id, since a log
   row cannot show whether it was a raw id.
+- More sources and rows that hold percent escapes (`%20`, `%2F`) can now be
+  evaluated. Redaction charged its search for encoded URLs four times the square
+  of each text with an escape, about 67 MB for 4 KB, so a few such texts in a
+  detection's evidence or in action records used up a source's 256 MiB work
+  budget. The source then failed (`canonical_processing_bounds`), or the rows of
+  an OpenCode window were quarantined (`evaluation_capacity_exceeded`), and their
+  detections were lost. Ordinary sessions with encoded query strings did this,
+  and so could text an attacker puts in a session. That search reads in linear
+  time since 0.8.5, and is now charged 128 per byte of such a text, a bound on
+  what it reads: 0.5 MiB for 4 KB. A source or row that failed only for this
+  charge can now be evaluated when it is read again, and can then produce
+  detections and action records it did not before. Quarantine moved the cursor
+  past a row, so such a row is read again only where a later read covers it.
+  Redacted text, excerpts and their highlights are unchanged. A text or URL
+  part under 32 bytes with an escape is charged a little more than before, a few
+  KB at most.
 
 ## 0.8.5 — published stable (2026-12-13)
 

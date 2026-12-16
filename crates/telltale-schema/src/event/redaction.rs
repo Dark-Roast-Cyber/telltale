@@ -633,15 +633,7 @@ fn run_passes<E>(
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(redacted.len())?;
-    let encoded_reservation = if has_percent_escape(&redacted) {
-        redacted
-            .len()
-            .saturating_mul(redacted.len().max(1))
-            .saturating_mul(4)
-    } else {
-        redacted.len().saturating_mul(4)
-    };
-    charge(encoded_reservation)?;
+    charge(encoded_url_search_reads(&redacted))?;
     redacted = redact_encoded_url_candidates(&redacted, charge)?;
     redacted = redact_urls_at_depth(&redacted, 0, charge)?;
     charge(redacted.len())?;
@@ -2450,7 +2442,7 @@ fn join_words(text: &str) -> String {
 /// through the hit must redact to that same join, so a value opened before
 /// the hit that masks it never leaves a later copy of the hit located. Only
 /// text up to the hit is redacted: the text after the hit is the larger part
-/// of a region, and redaction can reserve work quadratic in its input.
+/// of a region, and each redaction of it is charged again.
 fn exact_highlight<E>(
     region: &str,
     hit: Range<usize>,
@@ -3802,6 +3794,31 @@ fn has_percent_escape(text: &str) -> bool {
     })
 }
 
+/// Reads per byte, at most, of [`find_encoded_url_candidate`] and the decoding
+/// around it in a text with a percent escape. At each character: one binary
+/// search over the literal URLs, of which a text of `n` bytes holds at most
+/// `n / 4`, so at most `ceil(log2(n / 4)) + 1` probes: 13 at 16 KiB, and 29 for
+/// any text up to 1 GiB, whatever the passes make of a charged text. Where a
+/// run of scheme characters is read again, at each of the 3 decodings `p`, 5
+/// decoded bytes of up to `3^p` bytes each (its end twice, the rest of `://`
+/// and its first byte), so 65; and under 4 inside the runs, which do not
+/// overlap. The escape checks, the candidates found and the decoding of the
+/// text between them read each byte under 30 times more. With 13 probes that
+/// is under 112, and with 29 under 128. The session-text passes
+/// ([`url_pass_line`]) are not charged, as before.
+const ENCODED_URL_READS_PER_BYTE: usize = 128;
+
+/// What the encoded-URL search reads of `text` at most. Without a percent
+/// escape there is no search.
+fn encoded_url_search_reads(text: &str) -> usize {
+    let per_byte = if has_percent_escape(text) {
+        ENCODED_URL_READS_PER_BYTE
+    } else {
+        4
+    };
+    text.len().saturating_mul(per_byte)
+}
+
 fn redact_encoded_url_candidates<E>(
     text: &str,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
@@ -3983,14 +4000,7 @@ fn decode_url_component_for_inspection<E>(
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(value.len())?;
-    charge(if has_percent_escape(value) {
-        value
-            .len()
-            .saturating_mul(value.len().max(1))
-            .saturating_mul(4)
-    } else {
-        value.len().saturating_mul(4)
-    })?;
+    charge(encoded_url_search_reads(value))?;
     let literal_urls = URL_RE
         .find_iter(value)
         .map(|capture| (capture.start(), capture.end()))
