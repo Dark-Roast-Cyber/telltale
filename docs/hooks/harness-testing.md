@@ -34,9 +34,9 @@ shells and the commands they run keep the user's file access.
     the scenario's `ssh_refused`, fail the scenario, name it on stderr and
     exit 1.
   - `tui-test.py` looks after each version probe, after each case's
-    teardown and at the run root at the end. It fails the case, setup, or
-    for a refusal from outside the cases the run, and names the refusal in
-    its report.
+    teardown and at the run root at the end. It fails the case, or setup,
+    or the whole run when the refusal comes from outside the cases, and
+    names the refusal in its report.
   - The harness version probe the e2e scripts record raises an error,
     also when the probe failed or timed out.
   - `claude-code-e2e.sh` looks when it writes each scenario's summary row,
@@ -53,17 +53,23 @@ shells and the commands they run keep the user's file access.
   - In the Python e2e and capture scripts and the two shell scripts, an
     uncaught error or an interrupt exits nonzero, and may do so before a
     refusal is named; the run directory, which records it, is kept.
+- A run root you give (`E2E_ROOT`, `CAPTURE_ROOT`) is used as given, and
+  each script deletes a scenario's run directory under it before running
+  the scenario: give an empty or disposable directory.
 - The guard refuses a run directory whose path contains the `PATH`
   separator, which would split the stub's `PATH` entry, or a line break,
   which would split the lines the shell scripts read from
-  `capture_common.py guard`. A scenario run also refuses a name that leads
-  outside its run root, or names the root itself, before it removes
-  anything. Either stops the script with an error that says why, before it
-  starts the scenario's harness session.
+  `capture_common.py guard`. On Linux it also refuses one where the stub it
+  writes cannot be executed, such as on a `noexec` mount: a harness would
+  skip the stub for the next `ssh` on `PATH`. A scenario run also refuses
+  a name that leads outside its run root, or names the root itself, before
+  it removes anything. Each stops the script with an error that says why,
+  before it starts the scenario's harness session.
 - The stub catches only an `ssh` found through `PATH`: a process that runs
-  ssh by absolute path, or replaces `PATH`, is not intercepted. A client
-  that ignores proxy variables and opens its own connections is not
-  blocked either.
+  ssh by absolute path, or replaces `PATH`, is not intercepted, and the
+  check that the stub can be executed does not change that. A client that
+  ignores proxy variables and opens its own connections is not blocked
+  either.
 
 | Script | Model | Guard | Redirected | Also from the machine |
 | --- | --- | --- | --- | --- |
