@@ -45,7 +45,8 @@ CLIENTS = {
 # Screen text is waited on for this long before a case fails.
 WAIT_SECONDS = 25
 # Short socket paths, and sessions outside the checkout even with a project TMPDIR.
-TEMP_PARENT = "/tmp"
+# Physical, as Run spells a case's directories, so CASE_HOME matches them.
+TEMP_PARENT = os.path.realpath("/tmp")
 # The only HOME a case sets: <setup's mkdtemp root>/<case id>/home.
 CASE_HOME = re.compile(re.escape(TEMP_PARENT) + r"/tui-[a-z0-9_]+/[a-z0-9-]+/home")
 SCREEN_TAIL_LINES = 12

@@ -83,9 +83,11 @@ def guard_network(directory, env, offline=True):
 
 def guarded_directory(directory):
     """`directory` made absolute, because a harness looks PATH up from its own
-    working directory. Raises ValueError, before anything is written, for a
-    path that cannot hold the refusing ssh: there is no safe way to escape it."""
-    directory = os.path.abspath(directory)
+    working directory, and physical, as the kernel resolves it: abspath would
+    remove a ".." after a symlink as text and name another directory. Raises
+    ValueError, before anything is written, for a path that cannot hold the
+    refusing ssh: there is no safe way to escape it."""
+    directory = os.path.realpath(directory)
     for part, why in (
         (os.pathsep, "the PATH separator, which would split the stub's PATH entry"),
         ("\n", "a line break, which would split the guard command's lines"),
@@ -147,17 +149,14 @@ def report_ssh_attempt(directory):
 class Run:
     def __init__(self, root, name):
         self.name = name
-        # Checked before anything is created or started, the mock model included.
-        # The directory is removed below, and abspath resolves ".." in a name as
-        # text, so it must stay strictly inside the root, symlinks resolved.
-        root = os.path.abspath(root)
-        directory = os.path.abspath(os.path.join(root, name))
-        real_root, real_dir = os.path.realpath(root), os.path.realpath(directory)
-        if real_dir == real_root:
-            raise ValueError(f"run name {name!r} names the run root {root!r} itself")
-        if os.path.commonpath([real_root, real_dir]) != real_root:
+        # Checked before anything is created or started, the mock model included:
+        # the directory is removed below, so it must lie strictly inside the root.
+        root = os.path.realpath(root)
+        directory = os.path.realpath(os.path.join(root, name))
+        if directory == root or os.path.commonpath([root, directory]) != root:
             raise ValueError(
-                f"run name {name!r} leads outside {root!r}, to {real_dir!r}"
+                f"run name {name!r} leads to {directory!r}, "
+                f"not strictly inside the run root {root!r}"
             )
         self.dir = guarded_directory(directory)
         shutil.rmtree(self.dir, ignore_errors=True)
