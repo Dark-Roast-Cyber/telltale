@@ -530,3 +530,64 @@ fn a_build_failure_with_no_operator_files_is_never_an_allow_by_default() {
     let (response, _) = after_a_build_failure(|c| c.on_unevaluable = OnError::Allow, true);
     assert_eq!(response, Response::None);
 }
+
+/// A call that counts nowhere, one a grant covered or only a test signature
+/// matched, still moves the windows' clock to its second: points that had
+/// expired for it stay expired for a call decided after the clock stepped
+/// back.
+#[test]
+fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
+    use crate::hooks::config::Thresholds;
+    let config = Config {
+        thresholds: Thresholds {
+            command_windows: Vec::new(),
+            ..Thresholds::default()
+        },
+        ..Config::default()
+    };
+    let uncounted = |test_signature, grant| RequestDecision {
+        outcome: policy::Outcome {
+            verdict: Verdict::Ask,
+            basis: Basis::ActionScore,
+            session_score_after: 55,
+        },
+        risk_second: 1060,
+        rule_ids: Vec::new(),
+        categories: Vec::new(),
+        telltale: Vec::new(),
+        session_before: 0,
+        denied_before: 0,
+        action_score: 55,
+        promotion_score: 55,
+        returned: true,
+        substituted: None,
+        concerns: Vec::new(),
+        test_signature,
+        grant,
+    };
+    let grant = Some(("once", format!("tth:{:032x}", 1)));
+    for decision in [uncounted(true, None), uncounted(false, grant)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            SessionHandle::open(dir.path(), "claude-code", "synthetic-session").unwrap();
+        session
+            .state
+            .risk
+            .request(1000, "tth:earlier", 100, &config.thresholds);
+        // 20 points at 1059, a second before the clock stepped back to:
+        // the 100 points at 1000 are still in the 60-second window.
+        let at_1059 = |session: &SessionHandle| {
+            let inputs = Inputs {
+                action_score: 20,
+                session_score: 100,
+                denied_attempts: 0,
+            };
+            policy::decide_with_history(inputs, &config.thresholds, &session.state.risk, 1059)
+                .verdict
+        };
+        assert_eq!(at_1059(&session), Verdict::Ask);
+        apply_decision(&mut session, &decision, "tth:uncounted", &config);
+        assert_eq!(at_1059(&session), Verdict::Allow);
+        assert_eq!(session.state.cumulative_score, 0, "it counts nowhere");
+    }
+}

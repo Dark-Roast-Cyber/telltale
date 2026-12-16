@@ -426,16 +426,6 @@ fn edit_ledger(h: &Harness, edit: impl FnOnce(&mut serde_json::Map<String, Value
     std::fs::write(&path, serde_json::to_vec(&ledger).unwrap()).unwrap();
 }
 
-/// Rolling risk with one time window an hour long, so a slow host keeps
-/// every call of a test in it.
-fn hour_window(config: &mut telltale_core::hooks::config::Config) {
-    config.thresholds.time_windows = vec![telltale_core::hooks::config::TimeWindow {
-        seconds: 3600,
-        ask: 100,
-        deny: 200,
-    }];
-}
-
 /// Every record of a session decided on command windows reads back through
 /// the strict consumer, and each window counts what it should: a benign
 /// call takes a slot, a denied attempt counts, a call a grant covered and a
@@ -525,10 +515,18 @@ fn every_record_of_a_session_decided_on_command_windows_reads_back() {
 
 /// Records stay consistent with their windows when the ledger was written
 /// by a build without rolling risk, when a window grows mid-session, when
-/// the lifetime score saturates, and when the ledger is deleted.
+/// the lifetime score saturates, and when the ledger is deleted. One time
+/// window, half an hour long and then an hour, so a slow host keeps every
+/// call in it.
 #[test]
 fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
-    let mut h = Harness::with(hour_window);
+    let mut h = Harness::with(|c| {
+        c.thresholds.time_windows = vec![telltale_core::hooks::config::TimeWindow {
+            seconds: 1800,
+            ask: 100,
+            deny: 200,
+        }];
+    });
     let teardown = "terraform destroy";
     for id in ["one", "two"] {
         h.pre_bash(id, teardown);
@@ -545,17 +543,18 @@ fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
 
     // A longer, stricter window applies from the next call, to what was kept.
     let mut config = h.runtime.config().clone();
-    config.thresholds.time_windows[0].seconds = 3601;
+    config.thresholds.time_windows[0].seconds = 3600;
     config.thresholds.time_windows[0].deny = 110;
     h.runtime =
         telltale_core::hooks::runtime::Runtime::new(config).with_limits(common::no_deadline());
     assert_eq!(common::verdict(&h.pre_bash("four", teardown)), Some("deny"));
-    assert_eq!(
-        h.decision_for("four")["decision"]["risk_window"],
-        json!({"unit": "seconds", "size": 3601, "score": 110, "threshold": 110})
-    );
+    let hour =
+        |score: u64| json!({"unit": "seconds", "size": 3600, "score": score, "threshold": 110});
+    assert_eq!(h.decision_for("four")["decision"]["risk_window"], hour(110));
 
-    // A saturated lifetime score still explains the window.
+    // Once the lifetime score saturates, the record reports what it gained
+    // and the window still counts each call's whole score: three, four,
+    // five and six.
     edit_ledger(&h, |ledger| {
         ledger.insert("cumulative_score".into(), json!(u64::MAX - 10));
     });
@@ -563,13 +562,18 @@ fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
     let five = &h.decision_for("five")["decision"];
     assert_eq!(five["action_score"], 10);
     assert_eq!(five["session_score_after"], u64::MAX);
-    assert_eq!(five["risk_window"]["score"], 165);
+    assert_eq!(five["risk_window"], hour(165));
+    assert_eq!(common::verdict(&h.pre_bash("six", teardown)), Some("deny"));
+    let six = &h.decision_for("six")["decision"];
+    assert_eq!(six["action_score"], 0);
+    assert_eq!(six["session_score_before"], u64::MAX);
+    assert_eq!(six["risk_window"], hour(220));
 
     std::fs::remove_file(session_dir(&h).join("state.json")).unwrap();
-    assert_eq!(common::verdict(&h.pre_bash("six", teardown)), Some("ask"));
-    let six = &h.decision_for("six")["decision"];
-    assert_eq!(six["session_score_before"], 0);
-    assert!(six.get("risk_window").is_none());
+    assert_eq!(common::verdict(&h.pre_bash("seven", teardown)), Some("ask"));
+    let seven = &h.decision_for("seven")["decision"];
+    assert_eq!(seven["session_score_before"], 0);
+    assert!(seven.get("risk_window").is_none());
 
     let records = assert_every_record(&h);
     assert!(
@@ -577,4 +581,58 @@ fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
             .iter()
             .any(|record| record["error_code"] == "state_missing_journal_present")
     );
+}
+
+/// A window that validation refuses decides nothing even in a
+/// configuration handed to the runtime unvalidated: every record reads back
+/// through the strict consumer, and none names a window. Without that, a
+/// window of no size or with a zero threshold would be recorded as one the
+/// schema refuses, and one past the limits would be decided on the history
+/// the limits keep under a size it never saw. A teardown (55) is asked
+/// about on its own score; a low-scoring call stays below every threshold.
+#[test]
+fn a_window_validation_refuses_decides_nothing() {
+    use telltale_core::hooks::config::{CommandWindow, TimeWindow};
+    let time = |seconds, ask, deny| (vec![TimeWindow { seconds, ask, deny }], Vec::new());
+    let commands = |commands| {
+        let window = CommandWindow {
+            commands,
+            ask: 1,
+            deny: 1,
+        };
+        (Vec::new(), vec![window])
+    };
+    let shapes = [
+        ("no seconds", time(0, 1, 1)),
+        ("no commands", commands(0)),
+        ("deny at 0", time(60, 1, 0)),
+        ("ask at 0", time(60, 0, 1000)),
+        ("ask above deny", time(60, 2, 1)),
+        ("past the longest time window", time(3601, 1, 1)),
+        ("past the longest command window", commands(1025)),
+    ];
+    for (shape, (time_windows, command_windows)) in shapes {
+        let mut h = Harness::with(|c| {
+            c.thresholds.time_windows = time_windows;
+            c.thresholds.command_windows = command_windows;
+        });
+        assert!(h.runtime.config().validate().is_err(), "{shape}");
+        assert_eq!(
+            common::verdict(&h.pre_bash("teardown", "terraform destroy")),
+            Some("ask"),
+            "{shape}"
+        );
+        assert_eq!(h.pre_bash("low", "bash -c 'echo hi'"), None, "{shape}");
+        let low = h.decision_for("low");
+        assert!(
+            low["decision"]["action_score"].as_u64().unwrap() > 0,
+            "{shape}"
+        );
+        for record in assert_every_record(&h) {
+            assert!(
+                record["decision"].get("risk_window").is_none(),
+                "{shape}: {record}"
+            );
+        }
+    }
 }

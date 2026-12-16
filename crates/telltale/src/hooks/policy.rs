@@ -11,6 +11,7 @@ use telltale_schema::hooks_record::{HooksRiskWindow, HooksWindowUnit};
 
 use crate::hooks::config::{MAX_WINDOW_COMMANDS, MAX_WINDOW_SECONDS, Thresholds};
 use crate::hooks::state::Verdict;
+use crate::hooks::telemetry::RECORD_ID_BYTES;
 
 /// Why a verdict was reached. Stable snake_case labels for telemetry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -50,17 +51,22 @@ impl Basis {
 /// The session's rolling risk, which [`Thresholds::time_windows`] and
 /// [`Thresholds::command_windows`] read: one total per Unix second that
 /// scored, and one slot per tool request. Each is kept only as far back as
-/// the longest configured window of its kind reaches, and never further than
-/// the longest window validation allows: at most 3600 totals and 1023 slots,
-/// whatever configuration an embedder passes. A window made longer later
-/// starts from what was kept. A slot is keyed by its request's decision
-/// record ID, so a result that comes back later adds to its own request
-/// instead of taking a slot.
+/// the longest configured window of its kind reaches, so the limits
+/// validation sets bound it: at most 3600 totals and 1023 slots. A window
+/// validation would refuse, in a configuration handed over unvalidated, is
+/// ignored, here and when deciding. A window made longer later starts from
+/// what was kept. A slot is keyed by its request's decision record ID, so a
+/// result that comes back later adds to its own request instead of taking a
+/// slot.
 ///
-/// Every point recorded here is added to the session's lifetime score too,
-/// so no window holds more than that score.
+/// The session's lifetime score counts every point recorded here, saturating
+/// at `u64::MAX`, so no window holds more than that score.
+///
+/// A ledger is a file the agent's user can write, so a history is checked as
+/// it is read: one this code could not have written makes the ledger
+/// unreadable, and the session starts afresh as for any unreadable ledger.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(try_from = "StoredRiskHistory")]
 pub struct RiskHistory {
     /// The latest second recorded ([`Self::clock`]).
     last_second: i64,
@@ -89,6 +95,15 @@ impl RiskHistory {
         now_second.max(self.last_second)
     }
 
+    /// Move the clock to `now_second` and drop seconds no time window
+    /// reaches any more, adding nothing: for a call that counts nowhere. A
+    /// call a grant covered was decided on the windows at that second, so a
+    /// clock that steps back later must not show points that had expired
+    /// for it.
+    pub(super) fn advance(&mut self, now_second: i64, thresholds: &Thresholds) {
+        self.add_time(now_second, 0, thresholds);
+    }
+
     /// Move the clock to `now_second`, drop seconds no time window reaches
     /// any more, and add `points` to the current second.
     fn add_time(&mut self, now_second: i64, points: u64, thresholds: &Thresholds) {
@@ -97,10 +112,10 @@ impl RiskHistory {
         let longest = thresholds
             .time_windows
             .iter()
+            .filter(|window| window.check().is_ok())
             .map(|window| window.seconds)
             .max()
-            .unwrap_or(0)
-            .min(MAX_WINDOW_SECONDS);
+            .unwrap_or(0);
         let since = now.saturating_sub(i64::from(longest));
         while self
             .seconds
@@ -118,9 +133,10 @@ impl RiskHistory {
         }
     }
 
-    /// Count a tool request: its `points` at `now_second`, and a slot of its
-    /// own under its decision record ID. A request with no points still
-    /// takes a slot, so benign calls move the command windows on.
+    /// Count a tool request: its `points`, the promotion score it was
+    /// decided on, at `now_second`, and a slot of its own under its decision
+    /// record ID. A request with no points still takes a slot, so benign
+    /// calls move the command windows on.
     pub(super) fn request(
         &mut self,
         now_second: i64,
@@ -132,10 +148,10 @@ impl RiskHistory {
         let longest = thresholds
             .command_windows
             .iter()
+            .filter(|window| window.check().is_ok())
             .map(|window| window.commands)
             .max()
-            .unwrap_or(0)
-            .min(MAX_WINDOW_COMMANDS);
+            .unwrap_or(0);
         // A decision counts its own call beside the history, so a window of
         // N commands needs only the N - 1 requests before it.
         let kept = (longest as usize).saturating_sub(1);
@@ -206,28 +222,36 @@ impl RiskHistory {
     ) -> Option<(Verdict, HooksRiskWindow)> {
         let now = self.clock(now_second);
         let score = |history: u64| action.saturating_add(history).min(lifetime);
-        let time = thresholds.time_windows.iter().map(|window| {
-            let score = score(self.in_last_seconds(now, window.seconds));
-            window_verdict(
-                HooksWindowUnit::Seconds,
-                window.seconds,
-                score,
-                window.ask,
-                window.deny,
-            )
-        });
-        let commands = thresholds.command_windows.iter().map(|window| {
-            // The call itself is the window's last command.
-            let earlier = (window.commands as usize).saturating_sub(1);
-            let score = score(self.in_last_requests(earlier));
-            window_verdict(
-                HooksWindowUnit::Commands,
-                window.commands,
-                score,
-                window.ask,
-                window.deny,
-            )
-        });
+        let time = thresholds
+            .time_windows
+            .iter()
+            .filter(|window| window.check().is_ok())
+            .map(|window| {
+                let score = score(self.in_last_seconds(now, window.seconds));
+                window_verdict(
+                    HooksWindowUnit::Seconds,
+                    window.seconds,
+                    score,
+                    window.ask,
+                    window.deny,
+                )
+            });
+        let commands = thresholds
+            .command_windows
+            .iter()
+            .filter(|window| window.check().is_ok())
+            .map(|window| {
+                // The call itself is the window's last command.
+                let earlier = (window.commands as usize).saturating_sub(1);
+                let score = score(self.in_last_requests(earlier));
+                window_verdict(
+                    HooksWindowUnit::Commands,
+                    window.commands,
+                    score,
+                    window.ask,
+                    window.deny,
+                )
+            });
         let mut first_ask = None;
         for (verdict, window) in time.chain(commands).flatten() {
             if verdict == Verdict::Deny {
@@ -261,6 +285,54 @@ fn window_verdict(
         threshold,
     };
     Some((verdict, window))
+}
+
+/// A [`RiskHistory`] as a ledger holds it, before it is checked.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StoredRiskHistory {
+    last_second: i64,
+    seconds: Vec<(i64, u64)>,
+    commands: Vec<(String, u64)>,
+}
+
+impl TryFrom<StoredRiskHistory> for RiskHistory {
+    type Error = &'static str;
+
+    /// Accept only what this code keeps: no more totals and slots than the
+    /// longest windows validation allows, seconds in strictly increasing
+    /// order and none past the clock, and record IDs no longer than those
+    /// it writes. Trimming reads the seconds from the front and the windows
+    /// from the back, so anything else could keep points no window should
+    /// see, or more than any window holds.
+    fn try_from(stored: StoredRiskHistory) -> Result<Self, Self::Error> {
+        if stored.seconds.len() > MAX_WINDOW_SECONDS as usize {
+            return Err("more second totals than the longest time window has seconds");
+        }
+        let increasing = stored.seconds.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let within_clock = stored
+            .seconds
+            .last()
+            .is_none_or(|&(second, _)| second <= stored.last_second);
+        if !increasing || !within_clock {
+            return Err("second totals out of order or past the clock");
+        }
+        if stored.commands.len() >= MAX_WINDOW_COMMANDS as usize {
+            return Err("more command slots than the longest command window keeps");
+        }
+        if stored
+            .commands
+            .iter()
+            .any(|(record_id, _)| record_id.len() > RECORD_ID_BYTES)
+        {
+            return Err("a command slot's record ID is longer than a record ID");
+        }
+        Ok(Self {
+            last_second: stored.last_second,
+            seconds: stored.seconds.into(),
+            commands: stored.commands.into(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

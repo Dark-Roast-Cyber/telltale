@@ -90,15 +90,46 @@ pub struct CommandWindow {
     pub deny: u64,
 }
 
+impl TimeWindow {
+    /// Validation's check of this window. The runtime ignores a window it
+    /// refuses, which only a configuration handed over unvalidated has: such
+    /// a window keeps no history and decides nothing.
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if !(1..=MAX_WINDOW_SECONDS).contains(&self.seconds) {
+            return Err("hooks.thresholds.time_windows: seconds must be 1 to 3600");
+        }
+        if !window_thresholds_ordered(self.ask, self.deny) {
+            return Err("hooks.thresholds.time_windows: ask must be positive and at most deny");
+        }
+        Ok(())
+    }
+}
+
+impl CommandWindow {
+    /// Validation's check of this window; the runtime ignores a window it
+    /// refuses, as for [`TimeWindow::check`].
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        if !(1..=MAX_WINDOW_COMMANDS).contains(&self.commands) {
+            return Err("hooks.thresholds.command_windows: commands must be 1 to 1024");
+        }
+        if !window_thresholds_ordered(self.ask, self.deny) {
+            return Err("hooks.thresholds.command_windows: ask must be positive and at most deny");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thresholds {
     /// Telltale action `promotion_score` at or above which the action needs approval.
     pub action_ask: u64,
     /// Action `promotion_score` at or above which the action is denied.
     pub action_deny: u64,
-    /// Rolling time windows, each checked on its own. Empty turns them off.
+    /// Rolling time windows, each checked on its own. Empty turns them off;
+    /// a window [`TimeWindow::check`] refuses is ignored.
     pub time_windows: Vec<TimeWindow>,
-    /// Rolling command windows, each checked on its own. Empty turns them off.
+    /// Rolling command windows, each checked on its own. Empty turns them
+    /// off; a window [`CommandWindow::check`] refuses is ignored.
     pub command_windows: Vec<CommandWindow>,
     /// Session lifetime score (distinct scored actions, including denied
     /// attempts) at or above which a scored call needs approval. `None` turns
@@ -535,16 +566,7 @@ impl Config {
             ));
         }
         for window in &t.time_windows {
-            if !(1..=MAX_WINDOW_SECONDS).contains(&window.seconds) {
-                return Err(ConfigError::Invalid(
-                    "hooks.thresholds.time_windows: seconds must be 1 to 3600",
-                ));
-            }
-            if !window_thresholds_ordered(window.ask, window.deny) {
-                return Err(ConfigError::Invalid(
-                    "hooks.thresholds.time_windows: ask must be positive and at most deny",
-                ));
-            }
+            window.check().map_err(ConfigError::Invalid)?;
         }
         if t.command_windows.len() > MAX_RISK_WINDOWS {
             return Err(ConfigError::Invalid(
@@ -552,16 +574,7 @@ impl Config {
             ));
         }
         for window in &t.command_windows {
-            if !(1..=MAX_WINDOW_COMMANDS).contains(&window.commands) {
-                return Err(ConfigError::Invalid(
-                    "hooks.thresholds.command_windows: commands must be 1 to 1024",
-                ));
-            }
-            if !window_thresholds_ordered(window.ask, window.deny) {
-                return Err(ConfigError::Invalid(
-                    "hooks.thresholds.command_windows: ask must be positive and at most deny",
-                ));
-            }
+            window.check().map_err(ConfigError::Invalid)?;
         }
         if self.window.max_records == 0 || self.window.max_bytes == 0 {
             return Err(ConfigError::Invalid("window bounds must be positive"));

@@ -266,6 +266,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// The length of a record ID: `tth:` and 32 hex digits ([`new_record_id`]).
+pub(crate) const RECORD_ID_BYTES: usize = 36;
+
 /// Unique per record: time, process and a process-local counter, hashed.
 pub fn new_record_id() -> String {
     let nanos = time::OffsetDateTime::now_utc().unix_timestamp_nanos();

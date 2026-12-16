@@ -20,6 +20,7 @@ use time::macros::format_description;
 use crate::hooks::config::{Config, GrantCover, HOST_RULE_ID_PREFIX, Mode, OnError, ReasonDetail};
 use crate::hooks::engine::{
     Engine, EvalStatus, Evaluation, Focus, Limits, PendingScan, RecoveryBudget, Request, ScanTrace,
+    highest_promotion_score,
 };
 use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
@@ -458,7 +459,12 @@ struct RequestDecision {
     telltale: Vec<TelltaleAction>,
     session_before: u64,
     denied_before: u32,
+    /// What the session's lifetime score gained, as the record reports it:
+    /// less than the call's promotion score once that score saturates.
     action_score: u64,
+    /// The promotion score the call was decided on, which the rolling
+    /// windows count whatever the lifetime score has reached.
+    promotion_score: u64,
     returned: bool,
     substituted: Option<Verdict>,
     /// What the matched rules are about, for the reason: their categories,
@@ -516,11 +522,11 @@ impl RequestDecision {
 }
 
 /// Count the decision in the session's scores, rolling windows and attempts.
-/// The windows take the points the lifetime score takes, a denied attempt's
-/// too, and a request with none still takes a command slot. A call that only
-/// an enforcement test signature matched counts nowhere: a test must not make
+/// The windows take the call's promotion score, a denied attempt's too, and
+/// a request with none still takes a command slot. A call that only an
+/// enforcement test signature matched counts nowhere: a test must not make
 /// the session's later calls stricter. Nor does a call a grant covered: the
-/// user allowed it.
+/// user allowed it. Either still moves the windows' clock to its second.
 fn apply_decision(
     session: &mut SessionHandle,
     decision: &RequestDecision,
@@ -528,13 +534,17 @@ fn apply_decision(
     config: &Config,
 ) {
     if decision.test_signature || decision.grant.is_some() {
+        session
+            .state
+            .risk
+            .advance(decision.risk_second, &config.thresholds);
         return;
     }
     session.state.cumulative_score = decision.outcome.session_score_after;
     session.state.risk.request(
         decision.risk_second,
         record_id,
-        decision.action_score,
+        decision.promotion_score,
         &config.thresholds,
     );
     if decision.action_score > 0 {
@@ -2045,6 +2055,7 @@ impl Runtime {
         } else {
             outcome.session_score_after - session_before
         };
+        let promotion_score = highest_promotion_score(&telltale);
         let returned = self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow;
         // What the harness is given when the policy verdict cannot be put to
         // it as is (ask on a harness that cannot ask). The ledger keeps the
@@ -2061,6 +2072,7 @@ impl Runtime {
             session_before,
             denied_before,
             action_score,
+            promotion_score,
             returned,
             substituted,
             test_signature,
@@ -2329,32 +2341,30 @@ impl Runtime {
         let owner = take_result_owner(&mut session, ctx, &call_id, t);
         let (result, window_records, window_truncated) =
             self.evaluate_result(ctx, &session, &owner.journal_id, t, result_text, completion)?;
-        // A result with a finding adds its score to the rolling windows as
-        // `result_finding` adds it to the lifetime score. Every result moves
-        // the windows' clock on, a clean one too.
-        let result_score = result
+        // Whether the result has a finding, and its score, decided once for
+        // the rolling windows and the lifetime score alike. Every result
+        // moves the windows' clock on, a clean one too.
+        let finding = result
             .as_ref()
             .ok()
-            .filter(|evaluation| !evaluation.focus_records.is_empty())
-            .map_or(0, Evaluation::action_score);
+            .filter(|evaluation| !evaluation.focus_records.is_empty());
+        let score = finding.map_or(0, Evaluation::action_score);
         session.state.risk.result(
             now_second(),
             owner
                 .decision
                 .as_ref()
                 .map(|decision| decision.record_id.as_str()),
-            result_score,
+            score,
             &self.config.thresholds,
         );
-        let (response, finding_record) = match self.result_finding(
-            ctx,
-            call,
-            &mut session,
-            &result,
-            window_records,
-            window_truncated,
-        ) {
-            Some((record, response)) => (response, Some(record)),
+        let (response, finding_record) = match finding {
+            Some(evaluation) => {
+                let info = self.evaluation_info(&result, window_records, window_truncated);
+                let (record, response) =
+                    self.result_finding(ctx, call, &mut session, evaluation, score, info);
+                (response, Some(record))
+            }
             None => (Response::None, None),
         };
         session.save().map_err(|error| error.code())?;
@@ -2426,34 +2436,24 @@ impl Runtime {
         Ok(evaluated)
     }
 
-    /// Score a result that Telltale found something in, and build its record
-    /// and the advisory answer for the model. `None` when there is no finding.
+    /// Add the `score` of a result that Telltale found something in
+    /// (`evaluation`, described by `info`) to the session's lifetime score,
+    /// and build its record and the advisory answer for the model.
     fn result_finding(
         &self,
         ctx: &Context,
         call: &ToolCall,
         session: &mut SessionHandle,
-        result: &Result<Evaluation, &'static str>,
-        window_records: usize,
-        window_truncated: bool,
-    ) -> Option<(Record, Response)> {
-        let Ok(evaluation) = result else {
-            return None;
-        };
-        if evaluation.focus_records.is_empty() {
-            return None;
-        }
-        let score = evaluation.action_score();
+        evaluation: &Evaluation,
+        score: u64,
+        info: EvaluationInfo,
+    ) -> (Record, Response) {
         let before = session.state.cumulative_score;
         session.state.cumulative_score = before.saturating_add(score);
         session.state.scored_actions += 1;
         let mut record = self.record(ctx, Kind::ResultFinding);
         record.action = Some(action_of(call));
-        record.evaluation = Some(bounded_limits(self.evaluation_info(
-            result,
-            window_records,
-            window_truncated,
-        )));
+        record.evaluation = Some(bounded_limits(info));
         record.decision = Some(DecisionInfo {
             mode: if self.config.mode == Mode::Enforce {
                 "enforce"
@@ -2475,7 +2475,7 @@ impl Runtime {
         });
         record.telltale = evaluation.focus_records.clone();
         let response = self.flagged_result_context(call, evaluation, score, &record.record_id);
-        Some((record, response))
+        (record, response)
     }
 
     /// The advisory context for the model when a result scores at or above

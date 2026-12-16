@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::json;
+
 use crate::hooks::config::{
     CommandWindow, MAX_RISK_WINDOWS, MAX_WINDOW_COMMANDS, MAX_WINDOW_SECONDS, TimeWindow,
 };
@@ -211,12 +213,12 @@ fn the_strictest_verdict_wins_across_windows_and_thresholds() {
         command_windows: vec![
             CommandWindow {
                 commands: 3,
-                ask: 1000,
+                ask: 60,
                 deny: 60,
             },
             CommandWindow {
                 commands: 2,
-                ask: 1000,
+                ask: 60,
                 deny: 60,
             },
         ],
@@ -301,8 +303,8 @@ fn history_kept_follows_the_longest_window_configured() {
 /// At the configuration's limits the history holds at most one total per
 /// second of the longest time window and one slot per command before the
 /// call in the longest command window, whatever the session did. A window
-/// past the limits, which only an unvalidated configuration has, keeps no
-/// more.
+/// past the limits, which only an unvalidated configuration has, is
+/// ignored.
 #[test]
 fn history_is_bounded_by_the_configuration_limits() {
     let mut t = Thresholds {
@@ -327,7 +329,7 @@ fn history_is_bounded_by_the_configuration_limits() {
     let start = 1_800_000_000;
     let mut history = RiskHistory::default();
     for second in start..start + 2 * i64::from(MAX_WINDOW_SECONDS) {
-        let record_id = format!("tth:{second:032x}");
+        let record_id = crate::hooks::telemetry::new_record_id();
         history.request(second, &record_id, u64::MAX / 2, &t);
         history.result(second, Some(&record_id), u64::MAX / 2, &t);
     }
@@ -335,8 +337,92 @@ fn history_is_bounded_by_the_configuration_limits() {
     assert_eq!(history.commands.len(), MAX_WINDOW_COMMANDS as usize - 1);
     // About 186 KB of JSON, saturated scores included; the ledger has no
     // size cap of its own to stay under.
-    let bytes = serde_json::to_vec(&history).unwrap().len();
-    assert!(bytes < 200_000, "{bytes}");
+    let json = serde_json::to_vec(&history).unwrap();
+    assert!(json.len() < 200_000, "{}", json.len());
+    // What this code keeps at the limits is what a ledger may hold.
+    let read: RiskHistory = serde_json::from_slice(&json).unwrap();
+    assert_eq!(serde_json::to_vec(&read).unwrap(), json);
+}
+
+/// A stored history is read only as this code could have written it: a
+/// ledger edited past the limits, with seconds out of order or ahead of the
+/// clock, or with an overlong record ID, does not load.
+#[test]
+fn a_stored_history_past_the_limits_or_out_of_order_does_not_load() {
+    let t = Thresholds::default();
+    let mut history = RiskHistory::default();
+    history.request(1000, "tth:00000000000000000000000000000001", 40, &t);
+    history.request(1010, "tth:00000000000000000000000000000002", 60, &t);
+    let written = serde_json::to_value(&history).unwrap();
+    // `count` consecutive seconds up to the clock, 1010.
+    let seconds = |count: i64| {
+        (1011 - count..1011)
+            .map(|second| json!([second, 1]))
+            .collect::<Vec<_>>()
+    };
+    let slots = |count: usize| {
+        (0..count)
+            .map(|n| json!([format!("tth:{n:032x}"), 0]))
+            .collect::<Vec<_>>()
+    };
+    let cases = [
+        (
+            "the totals of a whole longest window",
+            "seconds",
+            json!(seconds(i64::from(MAX_WINDOW_SECONDS))),
+            true,
+        ),
+        (
+            "a total past the longest window",
+            "seconds",
+            json!(seconds(i64::from(MAX_WINDOW_SECONDS) + 1)),
+            false,
+        ),
+        (
+            "a second counted twice",
+            "seconds",
+            json!([[1000, 40], [1000, 60]]),
+            false,
+        ),
+        (
+            "seconds out of order",
+            "seconds",
+            json!([[1010, 60], [1000, 40]]),
+            false,
+        ),
+        (
+            "a second past the clock",
+            "seconds",
+            json!([[1000, 40], [1011, 60]]),
+            false,
+        ),
+        (
+            "the slots of the longest command window",
+            "commands",
+            json!(slots(MAX_WINDOW_COMMANDS as usize - 1)),
+            true,
+        ),
+        (
+            "a slot past the longest command window",
+            "commands",
+            json!(slots(MAX_WINDOW_COMMANDS as usize)),
+            false,
+        ),
+        (
+            "an overlong record ID",
+            "commands",
+            json!([[format!("tth:{:033x}", 1), 0]]),
+            false,
+        ),
+    ];
+    for (case, field, value, loads) in cases {
+        let mut stored = written.clone();
+        stored[field] = value;
+        let read = serde_json::from_value::<RiskHistory>(stored);
+        assert_eq!(read.is_ok(), loads, "{case}: {read:?}");
+    }
+    let read: RiskHistory = serde_json::from_value(written.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), written);
 }
 
 #[test]
