@@ -805,7 +805,8 @@ def setup(clients, ollama, report):
         try:
             os.chdir(root)
             guard_network(Path(root), os.environ)
-        except OSError as error:
+        # ValueError: the guard refuses the directory, saying why.
+        except (OSError, ValueError) as error:
             raise SetupError(f"cannot prepare the run directory: {error}") from error
         versions = {}
         for name, binary in binaries.items():

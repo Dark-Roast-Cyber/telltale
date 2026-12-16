@@ -107,6 +107,13 @@ def refuse_ssh(directory, env):
     log = shlex.quote(str(directory / SSH_ATTEMPTS))
     stub.write_text(f'#!/bin/sh\necho "ssh $*" >> {log}\nexit 255\n')
     stub.chmod(0o755)
+    # A stub that cannot be executed, as on a noexec mount, is skipped for the
+    # next ssh on PATH without a word. On Linux access() also checks the mount.
+    if not os.access(stub, os.X_OK):
+        raise ValueError(
+            f"cannot guard {str(directory)!r}: the refusing ssh cannot be executed "
+            "there, so a harness would run the next ssh on PATH"
+        )
     env["PATH"] = f"{stub.parent}{os.pathsep}{env.get('PATH', os.defpath)}"
 
 
@@ -158,6 +165,9 @@ class Run:
         self.work = os.path.join(self.dir, "work")
         for d in (self.home, self.work):
             os.makedirs(d)
+        # The stub now, so that a directory that cannot hold it is refused
+        # before the mock model starts; base_env writes it again.
+        refuse_ssh(self.dir, {})
         self.rec_log = os.path.join(self.dir, "hooks.jsonl")
         self.model_log = os.path.join(self.dir, "model-requests.jsonl")
         open(self.rec_log, "w").close()
