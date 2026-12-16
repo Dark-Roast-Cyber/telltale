@@ -59,9 +59,11 @@ shells and the commands they run keep the user's file access.
   physically, as the kernel does, so a root given through a symlink is
   used at its real path, and a `..` after a symlink leads where the kernel
   leads. The Python scripts also spell run directories by their real
-  path; the shell scripts keep the spelling given. The scripts' recorded
-  runs are on Linux. macOS, where the default temporary directory is
-  behind a symlink, is not verified.
+  path. The shell scripts prefix a relative root with the working
+  directory and keep its components as given, unresolved, in what they
+  write; they start the harness in the run's work directory at its real
+  path. The scripts' recorded runs are on Linux. macOS, where the default
+  temporary directory is behind a symlink, is not verified.
 - The guard refuses a run directory whose path contains the `PATH`
   separator, which would split the stub's `PATH` entry, or a line break,
   which would split the lines the shell scripts read from
