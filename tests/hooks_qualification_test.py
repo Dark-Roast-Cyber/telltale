@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-import urllib.parse
 from unittest import mock
 
 HARNESS = pathlib.Path(__file__).resolve().parents[1] / "scripts/hooks/harness"
@@ -281,7 +280,10 @@ class GuardTests(unittest.TestCase):
                 shutil.which("ssh", path=guarded["PATH"]),
                 str(real / "real" / "x" / "shell" / "bin" / "ssh"),
             )
-            subprocess.run(["sh", "-c", "ssh -T git@example.invalid"], env=guarded)
+            ssh = subprocess.run(
+                ["sh", "-c", "ssh -T git@example.invalid"], env=guarded
+            )
+            self.assertEqual(ssh.returncode, 255)
             refused = subprocess.run(
                 [*script, "refused", given],
                 env={"PATH": os.defpath},
@@ -315,13 +317,13 @@ class GuardTests(unittest.TestCase):
                 NO_PROXY="*",
                 no_proxy="*",
             )
+            # The values, not capture_common.NO_NETWORK_PROXY: that would pass
+            # with the constant itself pointed somewhere open.
             for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
                 for name in (key, key.lower()):
-                    self.assertEqual(
-                        urllib.parse.urlsplit(env[name]).hostname, "127.0.0.1", name
-                    )
+                    self.assertEqual(env[name], "http://127.0.0.1:9", name)
             for name in ("NO_PROXY", "no_proxy"):
-                self.assertLessEqual(
+                self.assertEqual(
                     set(env[name].split(",")), {"127.0.0.1", "localhost"}, name
                 )
             self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "file")
