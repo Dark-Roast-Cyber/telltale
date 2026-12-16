@@ -1,9 +1,15 @@
 //! Host promotion policy: turns Telltale action scores plus session history
 //! into a verdict. Telltale decides what was detected; this decides what to do.
+//!
+//! Session history is the lifetime ledger (scores and denied attempts) and
+//! [`RiskHistory`], the rolling risk the time and command windows read.
 
-use serde::Serialize;
+use std::collections::VecDeque;
 
-use crate::hooks::config::Thresholds;
+use serde::{Deserialize, Serialize};
+use telltale_schema::hooks_record::{HooksRiskWindow, HooksWindowUnit};
+
+use crate::hooks::config::{MAX_WINDOW_COMMANDS, MAX_WINDOW_SECONDS, Thresholds};
 use crate::hooks::state::Verdict;
 
 /// Why a verdict was reached. Stable snake_case labels for telemetry.
@@ -15,7 +21,11 @@ pub enum Basis {
     /// Scored, but below every threshold.
     BelowThreshold,
     ActionScore,
+    /// The session's lifetime score reached a threshold.
     SessionScore,
+    /// A rolling window reached a threshold. Recorded as `session_score`,
+    /// with the window beside it.
+    Window(HooksRiskWindow),
     RepeatedDenials,
     /// The hook could not evaluate (infrastructure failure); `on_error` applied.
     EvaluationGap,
@@ -29,12 +39,228 @@ impl Basis {
             Self::NoFinding => "no_finding",
             Self::BelowThreshold => "below_threshold",
             Self::ActionScore => "action_score",
-            Self::SessionScore => "session_score",
+            Self::SessionScore | Self::Window(_) => "session_score",
             Self::RepeatedDenials => "repeated_denials",
             Self::EvaluationGap => "evaluation_gap",
             Self::UnevaluableInput => "unevaluable_input",
         }
     }
+}
+
+/// The session's rolling risk, which [`Thresholds::time_windows`] and
+/// [`Thresholds::command_windows`] read: one total per Unix second that
+/// scored, and one slot per tool request. Each is kept only as far back as
+/// the longest configured window of its kind reaches, and never further than
+/// the longest window validation allows: at most 3600 totals and 1023 slots,
+/// whatever configuration an embedder passes. A window made longer later
+/// starts from what was kept. A slot is keyed by its request's decision
+/// record ID, so a result that comes back later adds to its own request
+/// instead of taking a slot.
+///
+/// Every point recorded here is added to the session's lifetime score too,
+/// so no window holds more than that score.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RiskHistory {
+    /// The latest second recorded ([`Self::clock`]).
+    last_second: i64,
+    /// `(second, points)`, oldest first, one entry per second that scored.
+    seconds: VecDeque<(i64, u64)>,
+    /// `(decision record ID, points)` per request, oldest first.
+    commands: VecDeque<(String, u64)>,
+}
+
+impl RiskHistory {
+    /// The windows' clock: the wall clock in whole seconds, never earlier
+    /// than the latest second recorded. Hooks run as separate processes, so
+    /// no monotonic clock spans a session; holding the clock is what keeps
+    /// the windows in order instead.
+    ///
+    /// - A clock that steps back holds the windows where they were until it
+    ///   catches up: nothing expires meanwhile, and nothing that had expired
+    ///   comes back.
+    /// - A clock that steps forward expires what that much real time would.
+    /// - One reading far ahead does both: it expires what the step would,
+    ///   then holds the time windows at that second until the wall clock
+    ///   reaches it, which can be the rest of the session. Until then every
+    ///   point the time windows record stays in them. Command windows do not
+    ///   read the clock.
+    fn clock(&self, now_second: i64) -> i64 {
+        now_second.max(self.last_second)
+    }
+
+    /// Move the clock to `now_second`, drop seconds no time window reaches
+    /// any more, and add `points` to the current second.
+    fn add_time(&mut self, now_second: i64, points: u64, thresholds: &Thresholds) {
+        let now = self.clock(now_second);
+        self.last_second = now;
+        let longest = thresholds
+            .time_windows
+            .iter()
+            .map(|window| window.seconds)
+            .max()
+            .unwrap_or(0)
+            .min(MAX_WINDOW_SECONDS);
+        let since = now.saturating_sub(i64::from(longest));
+        while self
+            .seconds
+            .front()
+            .is_some_and(|&(second, _)| second <= since)
+        {
+            self.seconds.pop_front();
+        }
+        if longest == 0 || points == 0 {
+            return;
+        }
+        match self.seconds.back_mut() {
+            Some((second, total)) if *second == now => *total = total.saturating_add(points),
+            _ => self.seconds.push_back((now, points)),
+        }
+    }
+
+    /// Count a tool request: its `points` at `now_second`, and a slot of its
+    /// own under its decision record ID. A request with no points still
+    /// takes a slot, so benign calls move the command windows on.
+    pub(super) fn request(
+        &mut self,
+        now_second: i64,
+        record_id: &str,
+        points: u64,
+        thresholds: &Thresholds,
+    ) {
+        self.add_time(now_second, points, thresholds);
+        let longest = thresholds
+            .command_windows
+            .iter()
+            .map(|window| window.commands)
+            .max()
+            .unwrap_or(0)
+            .min(MAX_WINDOW_COMMANDS);
+        // A decision counts its own call beside the history, so a window of
+        // N commands needs only the N - 1 requests before it.
+        let kept = (longest as usize).saturating_sub(1);
+        self.commands.push_back((record_id.to_owned(), points));
+        while self.commands.len() > kept {
+            self.commands.pop_front();
+        }
+    }
+
+    /// Count a tool result: its `points` at `now_second`, and in its
+    /// request's slot while that request (`record_id`, the request's
+    /// decision record) is still in the command windows. A result takes no
+    /// slot of its own.
+    pub(super) fn result(
+        &mut self,
+        now_second: i64,
+        record_id: Option<&str>,
+        points: u64,
+        thresholds: &Thresholds,
+    ) {
+        self.add_time(now_second, points, thresholds);
+        let Some(record_id) = record_id else {
+            return;
+        };
+        if let Some((_, total)) = self
+            .commands
+            .iter_mut()
+            .find(|(request, _)| request == record_id)
+        {
+            *total = total.saturating_add(points);
+        }
+    }
+
+    /// The points recorded in the `seconds` seconds up to `now`, `now`
+    /// included.
+    fn in_last_seconds(&self, now: i64, seconds: u32) -> u64 {
+        let since = now.saturating_sub(i64::from(seconds));
+        self.seconds
+            .iter()
+            .rev()
+            .take_while(|(second, _)| *second > since)
+            .fold(0, |sum, (_, points)| sum.saturating_add(*points))
+    }
+
+    /// The points of the `requests` most recent requests.
+    fn in_last_requests(&self, requests: usize) -> u64 {
+        self.commands
+            .iter()
+            .rev()
+            .take(requests)
+            .fold(0, |sum, (_, points)| sum.saturating_add(*points))
+    }
+
+    /// The strictest verdict any window reaches for a call scoring `action`
+    /// at `now_second`, and the first window that reaches it: time windows,
+    /// then command windows, each in configuration order.
+    ///
+    /// A window's score is capped at `lifetime`, the session's lifetime
+    /// score with the call's. The history holds a share of the same points,
+    /// so only a ledger edited by hand holds more, and a record must not
+    /// name a window score its own session scores cannot explain.
+    fn strictest(
+        &self,
+        now_second: i64,
+        action: u64,
+        lifetime: u64,
+        thresholds: &Thresholds,
+    ) -> Option<(Verdict, HooksRiskWindow)> {
+        let now = self.clock(now_second);
+        let score = |history: u64| action.saturating_add(history).min(lifetime);
+        let time = thresholds.time_windows.iter().map(|window| {
+            let score = score(self.in_last_seconds(now, window.seconds));
+            window_verdict(
+                HooksWindowUnit::Seconds,
+                window.seconds,
+                score,
+                window.ask,
+                window.deny,
+            )
+        });
+        let commands = thresholds.command_windows.iter().map(|window| {
+            // The call itself is the window's last command.
+            let earlier = (window.commands as usize).saturating_sub(1);
+            let score = score(self.in_last_requests(earlier));
+            window_verdict(
+                HooksWindowUnit::Commands,
+                window.commands,
+                score,
+                window.ask,
+                window.deny,
+            )
+        });
+        let mut first_ask = None;
+        for (verdict, window) in time.chain(commands).flatten() {
+            if verdict == Verdict::Deny {
+                return Some((verdict, window));
+            }
+            first_ask.get_or_insert((verdict, window));
+        }
+        first_ask
+    }
+}
+
+/// What one window says about a call whose score in it is `score`.
+fn window_verdict(
+    unit: HooksWindowUnit,
+    size: u32,
+    score: u64,
+    ask: u64,
+    deny: u64,
+) -> Option<(Verdict, HooksRiskWindow)> {
+    let (verdict, threshold) = if score >= deny {
+        (Verdict::Deny, deny)
+    } else if score >= ask {
+        (Verdict::Ask, ask)
+    } else {
+        return None;
+    };
+    let window = HooksRiskWindow {
+        unit,
+        size,
+        score,
+        threshold,
+    };
+    Some((verdict, window))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +281,23 @@ pub struct Outcome {
     pub session_score_after: u64,
 }
 
-/// Escalation ladder. Unscored calls are always allowed: session history
-/// raises scrutiny of risky calls, it never blocks benign ones.
+/// The decision for a call in a session with no rolling history: a fresh
+/// session's, or a call decided on its own score.
 pub fn decide(inputs: Inputs, thresholds: &Thresholds) -> Outcome {
+    decide_with_history(inputs, thresholds, &RiskHistory::default(), 0)
+}
+
+/// Escalation ladder. Unscored calls are always allowed: session history
+/// raises scrutiny of risky calls, it never blocks benign ones. The strictest
+/// verdict wins; the basis named for it is the first that reaches it of the
+/// action's own score, repeated denials, the lifetime score and the rolling
+/// windows of `history` at `now_second`.
+pub(super) fn decide_with_history(
+    inputs: Inputs,
+    thresholds: &Thresholds,
+    history: &RiskHistory,
+    now_second: i64,
+) -> Outcome {
     let after = inputs.session_score.saturating_add(inputs.action_score);
     let outcome = |verdict, basis| Outcome {
         verdict,
@@ -73,58 +313,24 @@ pub fn decide(inputs: Inputs, thresholds: &Thresholds) -> Outcome {
     if thresholds.repeated_denials > 0 && inputs.denied_attempts >= thresholds.repeated_denials {
         return outcome(Verdict::Deny, Basis::RepeatedDenials);
     }
-    if after >= thresholds.session_deny {
+    if thresholds.session_deny.is_some_and(|deny| after >= deny) {
         return outcome(Verdict::Deny, Basis::SessionScore);
+    }
+    let window = history.strictest(now_second, inputs.action_score, after, thresholds);
+    if let Some((Verdict::Deny, window)) = window {
+        return outcome(Verdict::Deny, Basis::Window(window));
     }
     if inputs.action_score >= thresholds.action_ask {
         return outcome(Verdict::Ask, Basis::ActionScore);
     }
-    if after >= thresholds.session_ask {
+    if thresholds.session_ask.is_some_and(|ask| after >= ask) {
         return outcome(Verdict::Ask, Basis::SessionScore);
+    }
+    if let Some((verdict, window)) = window {
+        return outcome(verdict, Basis::Window(window));
     }
     outcome(Verdict::Allow, Basis::BelowThreshold)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(action_score: u64, session_score: u64, denied_attempts: u32) -> (Verdict, Basis) {
-        let outcome = decide(
-            Inputs {
-                action_score,
-                session_score,
-                denied_attempts,
-            },
-            &Thresholds::default(),
-        );
-        (outcome.verdict, outcome.basis)
-    }
-
-    #[test]
-    fn unscored_calls_are_allowed_even_in_hot_sessions() {
-        assert_eq!(run(0, 10_000, 99), (Verdict::Allow, Basis::NoFinding));
-    }
-
-    #[test]
-    fn action_thresholds() {
-        assert_eq!(run(20, 0, 0), (Verdict::Allow, Basis::BelowThreshold));
-        assert_eq!(run(50, 0, 0), (Verdict::Ask, Basis::ActionScore));
-        assert_eq!(run(90, 0, 0), (Verdict::Deny, Basis::ActionScore));
-        assert_eq!(run(115, 0, 0), (Verdict::Deny, Basis::ActionScore));
-    }
-
-    #[test]
-    fn cumulative_session_risk_escalates_low_actions() {
-        // Individually low (20) actions: ask once the session reaches 150, deny at 300.
-        assert_eq!(run(20, 120, 0), (Verdict::Allow, Basis::BelowThreshold));
-        assert_eq!(run(20, 130, 0), (Verdict::Ask, Basis::SessionScore));
-        assert_eq!(run(20, 280, 0), (Verdict::Deny, Basis::SessionScore));
-    }
-
-    #[test]
-    fn repeated_denials_harden_the_session() {
-        assert_eq!(run(20, 0, 2), (Verdict::Allow, Basis::BelowThreshold));
-        assert_eq!(run(20, 0, 3), (Verdict::Deny, Basis::RepeatedDenials));
-    }
-}
+mod tests;

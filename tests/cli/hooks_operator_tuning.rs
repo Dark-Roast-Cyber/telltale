@@ -438,6 +438,57 @@ fn an_override_on_one_rule_leaves_self_protection_denials_alone() {
     assert_eq!(outcome.decision["basis"], "action_score");
 }
 
+#[test]
+fn command_windows_persist_across_hook_processes_and_expire_on_benign_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::config_root(
+        dir.path(),
+        "hooks:\n  mode: enforce\n  thresholds:\n    time_windows: []\n    command_windows: [{commands: 2, ask: 20, deny: 30}]\n",
+    );
+    let mut session = Session::new(&[&config]);
+    assert!(session.call(SHELL).reason.is_none());
+    let stopped = session.call(SHELL);
+    assert_eq!(stopped.decision["verdict"], "deny");
+    assert!(
+        stopped
+            .reason
+            .unwrap()
+            .contains("risk 30 in the last 2 commands")
+    );
+    assert_eq!(
+        stopped.decision["risk_window"],
+        json!({"unit": "commands", "size": 2, "score": 30, "threshold": 30})
+    );
+    assert!(session.call("podman ps").reason.is_none());
+    assert!(session.call(SHELL).reason.is_none());
+}
+
+/// Each call runs in a hook process of its own, and the time windows carry
+/// from one to the next. A benign call between them changes nothing: time
+/// windows move with the clock, not with calls.
+#[test]
+fn time_windows_persist_across_hook_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = common::config_root(
+        dir.path(),
+        "hooks:\n  mode: enforce\n  thresholds:\n    time_windows: [{seconds: 3600, ask: 20, deny: 30}]\n    command_windows: []\n",
+    );
+    let mut session = Session::new(&[&config]);
+    assert!(session.call(SHELL).reason.is_none());
+    assert!(session.call("podman ps").reason.is_none());
+    let stopped = session.call(SHELL);
+    assert_eq!(
+        stopped.decision["risk_window"],
+        json!({"unit": "seconds", "size": 3600, "score": 30, "threshold": 30})
+    );
+    assert!(
+        stopped
+            .reason
+            .unwrap()
+            .contains("risk 30 in the last 3600 seconds reached the deny threshold (30)")
+    );
+}
+
 /// Points a session already counted stay; a rule disabled mid-session stops
 /// adding from the next call on.
 #[test]
@@ -461,7 +512,9 @@ fn a_rule_disabled_mid_session_keeps_the_points_already_counted() {
         );
         assert_eq!(outcome.decision["session_score_after"], 180, "{command}");
     }
-    // 180 + 15 crosses the session ask threshold of 150.
+    // The rolling windows still hold the earlier uploads, so 15 more points
+    // reach their ask thresholds (in the last minute 180 + 15 >= 100); with
+    // lifetime escalation off by default, the session total alone would not.
     let outcome = session.call(SHELL);
     assert_eq!(
         outcome.brief(),

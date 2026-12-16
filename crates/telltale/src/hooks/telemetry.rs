@@ -158,6 +158,10 @@ pub struct DecisionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returned_verdict: Option<&'static str>,
     pub basis: &'static str,
+    /// The rolling window that decided the verdict, beside its
+    /// `session_score` basis; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_window: Option<telltale_schema::hooks_record::HooksRiskWindow>,
     pub action_score: u64,
     pub session_score_before: u64,
     pub session_score_after: u64,

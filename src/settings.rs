@@ -784,8 +784,8 @@ mod hooks_section {
 
     use serde::Deserialize;
     use telltale_core::hooks::config::{
-        AskRoute, Config, EvaluatorSettings, GrantCover, Grants, Mode, OnError, ReasonDetail,
-        Thresholds, Window,
+        AskRoute, CommandWindow, Config, EvaluatorSettings, GrantCover, Grants, Mode, OnError,
+        ReasonDetail, Thresholds, TimeWindow, Window,
     };
 
     use super::{
@@ -851,6 +851,10 @@ mod hooks_section {
         session_ask: Option<u64>,
         session_deny: Option<u64>,
         repeated_denials: Option<u32>,
+        /// Each list replaces the one before it as a whole; an empty list
+        /// turns that kind of window off.
+        time_windows: Option<Vec<TimeWindow>>,
+        command_windows: Option<Vec<CommandWindow>>,
     }
 
     #[derive(Debug, Default, Deserialize)]
@@ -889,9 +893,11 @@ mod hooks_section {
         grants_covers: Setting<GrantCover>,
         action_ask: Setting<u64>,
         action_deny: Setting<u64>,
-        session_ask: Setting<u64>,
-        session_deny: Setting<u64>,
+        session_ask: Setting<Option<u64>>,
+        session_deny: Setting<Option<u64>>,
         repeated_denials: Setting<u32>,
+        time_windows: Setting<Vec<TimeWindow>>,
+        command_windows: Setting<Vec<CommandWindow>>,
         max_records: Setting<usize>,
         max_bytes: Setting<u64>,
         max_result_bytes: Setting<usize>,
@@ -914,6 +920,8 @@ mod hooks_section {
                 session_ask,
                 session_deny,
                 repeated_denials,
+                time_windows,
+                command_windows,
             } = config.thresholds;
             let Window {
                 max_records,
@@ -947,6 +955,8 @@ mod hooks_section {
                 session_ask: Setting::new(session_ask),
                 session_deny: Setting::new(session_deny),
                 repeated_denials: Setting::new(repeated_denials),
+                time_windows: Setting::new(time_windows),
+                command_windows: Setting::new(command_windows),
                 max_records: Setting::new(max_records),
                 max_bytes: Setting::new(max_bytes),
                 max_result_bytes: Setting::new(max_result_bytes),
@@ -985,10 +995,15 @@ mod hooks_section {
             let thresholds = section.thresholds;
             self.action_ask.set(thresholds.action_ask, origin());
             self.action_deny.set(thresholds.action_deny, origin());
-            self.session_ask.set(thresholds.session_ask, origin());
-            self.session_deny.set(thresholds.session_deny, origin());
+            self.session_ask
+                .set(thresholds.session_ask.map(Some), origin());
+            self.session_deny
+                .set(thresholds.session_deny.map(Some), origin());
             self.repeated_denials
                 .set(thresholds.repeated_denials, origin());
+            self.time_windows.set(thresholds.time_windows, origin());
+            self.command_windows
+                .set(thresholds.command_windows, origin());
             let window = section.window;
             self.max_records.set(window.max_records, origin());
             self.max_bytes.set(window.max_bytes, origin());
@@ -1049,6 +1064,11 @@ mod hooks_section {
                 (
                     "hooks.thresholds.repeated_denials",
                     entry(&self.repeated_denials),
+                ),
+                ("hooks.thresholds.time_windows", entry(&self.time_windows)),
+                (
+                    "hooks.thresholds.command_windows",
+                    entry(&self.command_windows),
                 ),
                 ("hooks.window.max_records", entry(&self.max_records)),
                 ("hooks.window.max_bytes", entry(&self.max_bytes)),
@@ -1125,6 +1145,8 @@ mod hooks_section {
                     session_ask: self.session_ask.value,
                     session_deny: self.session_deny.value,
                     repeated_denials: self.repeated_denials.value,
+                    time_windows: self.time_windows.value.clone(),
+                    command_windows: self.command_windows.value.clone(),
                 },
                 window: Window {
                     max_records: self.max_records.value,

@@ -133,9 +133,12 @@ fn a_project_grant_covers_the_project_directory_and_below() {
         .enumerate()
     {
         let call = format!("toolu_out{n}");
+        // The covered calls do not count toward rolling risk. The four
+        // outside the grant score 50 each, so the fourth reaches the default
+        // 60-second window's deny threshold: 4 * 50 = 200.
         assert_eq!(
             verdict(&call_in(&mut h, &call, ASKED, cwd)),
-            Some("ask"),
+            Some(if n == 3 { "deny" } else { "ask" }),
             "{cwd:?}"
         );
         assert!(grant_of(&h, &call).is_null(), "{cwd:?}");

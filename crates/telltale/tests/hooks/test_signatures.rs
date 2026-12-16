@@ -366,8 +366,8 @@ fn a_test_decided_on_session_risk_reports_its_own_score() {
         c.rules.test_signatures = true;
         c.thresholds.action_ask = 96;
         c.thresholds.action_deny = 99;
-        c.thresholds.session_ask = 90;
-        c.thresholds.session_deny = 95;
+        c.thresholds.session_ask = Some(90);
+        c.thresholds.session_deny = Some(95);
     });
     // Scored, below every threshold: the session now has a score of its own.
     assert_eq!(h.pre_bash("toolu_h", HARVEST), None);

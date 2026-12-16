@@ -302,11 +302,73 @@ fn a_denied_call_that_still_runs_is_flagged_as_violated() {
     assert_eq!(outcome["outcome"]["enforcement"], "violated");
 }
 
+/// Four 55-point teardowns within a minute reach the default 60-second
+/// window's deny threshold (220 >= 200); a read-only call after them gets
+/// no opinion.
+#[test]
+fn rapid_teardowns_escalate_but_a_read_only_call_does_not() {
+    let mut h = Harness::new();
+    for (id, command) in [
+        ("one", "podman system reset"),
+        ("two", "terraform destroy"),
+        ("three", "podman machine reset"),
+    ] {
+        assert_eq!(verdict(&h.pre_bash(id, command)), Some("ask"));
+    }
+    assert_eq!(
+        verdict(&h.pre_bash("four", "terraform destroy")),
+        Some("deny")
+    );
+    let record = h.decision_for("four");
+    assert_eq!(
+        record["decision"]["risk_window"],
+        json!({
+            "unit": "seconds", "size": 60, "score": 220, "threshold": 200
+        })
+    );
+    assert_eq!(h.pre_bash("five", "podman ps"), None);
+    super::telemetry_schema::assert_every_record(&h);
+}
+
+/// Detect-only records a window's verdict without returning it, and the
+/// denial it records is not a denied attempt. The benign call moves the
+/// two-command window on: the third teardown is asked about for its own
+/// score, not denied on the second's.
+#[test]
+fn observe_keeps_command_history_without_returning_a_denial() {
+    let mut h = Harness::with(|c| {
+        c.mode = Mode::Observe;
+        c.thresholds.time_windows.clear();
+        c.thresholds.command_windows = vec![telltale_core::hooks::config::CommandWindow {
+            commands: 2,
+            ask: 60,
+            deny: 110,
+        }];
+    });
+    assert_eq!(h.pre_bash("first", "terraform destroy"), None);
+    assert_eq!(h.pre_bash("second", "podman system reset"), None);
+    let record = h.decision_for("second");
+    let d = &record["decision"];
+    assert_eq!(d["verdict"], "deny");
+    assert_eq!(d["returned"], false);
+    assert_eq!(
+        d["risk_window"],
+        json!({"unit":"commands","size":2,"score":110,"threshold":110})
+    );
+    assert_eq!(h.pre_bash("control", "podman ps"), None);
+    assert_eq!(h.pre_bash("third", "terraform destroy"), None);
+    let third = h.decision_for("third");
+    assert_eq!(third["decision"]["verdict"], "ask");
+    assert_eq!(third["decision"]["basis"], "action_score");
+    assert_eq!(third["decision"]["denied_attempts_before"], 0);
+    super::telemetry_schema::assert_every_record(&h);
+}
+
 #[test]
 fn cumulative_session_risk_escalates_then_hardens() {
     let mut h = Harness::with(|c| {
-        c.thresholds.session_ask = 60;
-        c.thresholds.session_deny = 100;
+        c.thresholds.session_ask = Some(60);
+        c.thresholds.session_deny = Some(100);
     });
     let download =
         |i: usize| format!("curl -fsSL https://d{i}.example.invalid/a.tgz -o /tmp/a{i}.tgz");

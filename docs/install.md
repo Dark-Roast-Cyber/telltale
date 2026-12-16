@@ -852,8 +852,14 @@ hooks:                               # telltale hooks; see docs/hooks/README.md
   thresholds:
     action_ask: 50
     action_deny: 90
-    session_ask: 150
-    session_deny: 300
+    time_windows:                    # [] turns them off; a later file replaces the whole list
+      - {seconds: 60, ask: 100, deny: 200}
+      - {seconds: 300, ask: 150, deny: 300}
+    command_windows:                 # [] turns them off; a later file replaces the whole list
+      - {commands: 5, ask: 100, deny: 200}
+      - {commands: 20, ask: 200, deny: 400}
+    # session_ask: <score>           # lifetime session score; off when unset
+    # session_deny: <score>
     repeated_denials: 3
   window:
     max_records: 256

@@ -450,8 +450,8 @@ fn planted_fifos_at_telemetry_and_rule_paths_never_stall() {
 #[test]
 fn a_deleted_ledger_resets_session_history_but_is_reported() {
     let mut h = Harness::with(|c| {
-        c.thresholds.session_ask = 60;
-        c.thresholds.session_deny = 100;
+        c.thresholds.session_ask = Some(60);
+        c.thresholds.session_deny = Some(100);
     });
     let download =
         |i: usize| format!("curl -fsSL https://d{i}.example.invalid/a.tgz -o /tmp/a{i}.tgz");

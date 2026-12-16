@@ -163,6 +163,7 @@ fn telemetry_replaces_a_record_over_the_array_bound_in_the_stream() {
             returned: true,
             returned_verdict: None,
             basis: "action_score",
+            risk_window: None,
             action_score: 0,
             session_score_before: 0,
             session_score_after: 0,

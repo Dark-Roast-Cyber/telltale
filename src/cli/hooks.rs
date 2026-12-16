@@ -1068,6 +1068,64 @@ fn check_rules_json(config_dirs: &[PathBuf]) -> i32 {
     }
 }
 
+/// What `check` says about when a hook asks or denies: the single-call
+/// thresholds, the session's lifetime score and each rolling window. An absent
+/// lifetime threshold and an empty window list read as `off`.
+fn threshold_lines(thresholds: &telltale_core::hooks::config::Thresholds) -> Vec<String> {
+    let lifetime = match (thresholds.session_ask, thresholds.session_deny) {
+        (None, None) => "off".to_owned(),
+        (ask, deny) => format!(
+            "ask {}, deny {}",
+            lifetime_threshold(ask),
+            lifetime_threshold(deny)
+        ),
+    };
+    let time: Vec<String> = thresholds
+        .time_windows
+        .iter()
+        .map(|window| {
+            format!(
+                "last {}s: ask at {}, deny at {}",
+                window.seconds, window.ask, window.deny
+            )
+        })
+        .collect();
+    let commands: Vec<String> = thresholds
+        .command_windows
+        .iter()
+        .map(|window| {
+            format!(
+                "last {} commands: ask at {}, deny at {}",
+                window.commands, window.ask, window.deny
+            )
+        })
+        .collect();
+    vec![
+        format!(
+            "thresholds: ask at action score {}, deny at action score {}, repeated denials: {}",
+            thresholds.action_ask, thresholds.action_deny, thresholds.repeated_denials
+        ),
+        format!("session lifetime score: {lifetime}"),
+        format!("time windows: {}", listed_or_off(&time)),
+        format!("command windows: {}", listed_or_off(&commands)),
+    ]
+}
+
+fn lifetime_threshold(threshold: Option<u64>) -> String {
+    match threshold {
+        Some(score) => format!("at {score}"),
+        None => "off".to_owned(),
+    }
+}
+
+fn listed_or_off(windows: &[String]) -> String {
+    if windows.is_empty() {
+        "off".to_owned()
+    } else {
+        windows.join("; ")
+    }
+}
+
 fn check(config_dirs: &[PathBuf], list_rules: bool) -> i32 {
     let (config, checked) = match status::checked(config_dirs, |_, _| {}) {
         Err(error) => {
@@ -1093,15 +1151,9 @@ fn check(config_dirs: &[PathBuf], list_rules: bool) -> i32 {
                 config.on_error,
                 config.on_unevaluable
             );
-            let thresholds = &config.thresholds;
-            println!(
-                "thresholds: ask at action score {} or session score {}, deny at action score {} or session score {}, repeated denials: {}",
-                thresholds.action_ask,
-                thresholds.session_ask,
-                thresholds.action_deny,
-                thresholds.session_deny,
-                thresholds.repeated_denials
-            );
+            for line in threshold_lines(&config.thresholds) {
+                println!("{line}");
+            }
             println!("{}", ask_route_line(config.ask));
             println!("{}", grants_line(&config));
             for left_out in &config.grants.left_out {
