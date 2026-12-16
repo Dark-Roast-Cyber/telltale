@@ -5,8 +5,9 @@
 Run `make hooks-tui-test` on Linux 5.3 or later with `uv`, Python 3.11 or
 later, `tmux`, `telltale`, `claude` and `codex` on `PATH`. Teardown
 signals through process file descriptors, which need that kernel; setup
-fails if they are missing. The target is opt-in and refuses GitHub
-Actions. It prints the installed versions, then runs every selected case.
+fails if they are missing or Python is older. The target is opt-in and
+refuses GitHub Actions. It prints the installed versions, then runs every
+selected case.
 To select one client, some cases or a different Telltale binary:
 
 ```sh
@@ -26,10 +27,12 @@ results. Color and the in-progress row appear only on a terminal;
 `NO_COLOR` turns color off. `--keep` keeps the case directories after a
 passing run.
 
-The script exits 0 when every case passed, 1 when one failed, 2 for a
-usage or setup problem with no case run, and 130 when interrupted. A
-`--json` file that cannot be written is a setup problem, found before any
-case runs. Arguments the parser refuses, including the GitHub Actions
+The script exits 0 when every case passed, 1 when a case failed, 2 for a
+setup problem with no case run, and 130 when interrupted. A `--json` file
+that cannot be opened is found before any case runs and exits 2. A later
+failure to write it is reported; after the cases it also prints
+`RESULT: ERROR`, keeps the case directories and exits 2, or 130 when
+interrupted. Arguments the parser refuses, including the GitHub Actions
 refusal, also exit 2 but print only a usage message: no `RESULT` line and
 no JSON. `make` reports any of these failures as its own status 2, so
 automation should read the `--json` file or run
@@ -55,11 +58,12 @@ as the user, with the user's file access.
   new home it clones the marketplace from GitHub over SSH. OpenSSH reads
   `~/.ssh` from the password database rather than `HOME`, so `PATH` starts
   with an `ssh` that refuses. A case in which any process ran it fails, and
-  a version probe that ran it stops the run as a setup problem. The stub
-  catches only an `ssh` found through `PATH`: a process that runs ssh by
-  absolute path, or replaces `PATH`, is not intercepted. A client that
-  ignores proxy variables and opens its own connections is not blocked
-  either.
+  a version probe that ran it stops the run as a setup problem. Another
+  process that ran it, such as the scripted model, fails the run (exit 1)
+  without failing a case. The stub catches only an `ssh` found through
+  `PATH`: a process that runs ssh by absolute path, or replaces `PATH`, is
+  not intercepted. A client that ignores proxy variables and opens its own
+  connections is not blocked either.
 - Still from the machine: the installed harnesses, including the helper
   programs a standalone Codex CLI install runs from the user's `~/.codex`;
   machine-wide managed settings, such as Claude Code's managed settings or
@@ -68,15 +72,28 @@ as the user, with the user's file access.
   as Claude Code listing running processes and asking the package manager
   about its own binary.
 
-Codex CLI 0.167.0 detaches an app-server daemon for each `CODEX_HOME`, with
-a lock and socket in the system temporary directory, so teardown runs
-`codex app-server daemon stop` after closing tmux. It then sends SIGTERM,
-and after 3 s SIGKILL, to the user's processes whose `HOME` is exactly the
-case home, and stops the scripted model, killing it if it is still running
-after 5 s. Each step runs even when an earlier one failed. A step that
-fails, or a process still running 3 s after SIGKILL, fails the case, keeps
-its directory and is named in the error, so the run cannot pass. A Ctrl-C
-during teardown waits for it to finish.
+Teardown runs four steps, each even when an earlier one failed:
+
+1. Close the case's tmux server. It fails the case if the server still
+   answers after `kill-server`.
+2. For Codex, run `codex app-server daemon stop`. Codex CLI 0.167.0
+   detaches an app-server daemon for each `CODEX_HOME`, with a lock and
+   socket in the system temporary directory. With no daemon running the
+   command exits 0. It fails the case if it exits nonzero.
+3. Send SIGTERM, and after 3 s SIGKILL, to the user's processes whose
+   `HOME` is exactly the case home. It fails the case if one is still
+   running 3 s after SIGKILL.
+4. Stop the scripted model, killing it if it is still running after 5 s.
+
+A tmux or Codex command that cannot start or does not finish in time
+also fails the case, as does any other error a step raises. The error
+names the step, and the case directory is kept.
+
+A first Ctrl-C stops the running case. Teardown still runs every step,
+and a further Ctrl-C is held until it finishes. A Ctrl-C from the
+terminal also reaches the command a step is running, which can make that
+step fail. The run then ends as interrupted, and any teardown error is
+listed under the `RESULT` line and in the `--json` file.
 
 Each case checks the terminal response, hook decision and outcome, and
 whether the command wrote exactly one marker or none. Codex cannot put an
