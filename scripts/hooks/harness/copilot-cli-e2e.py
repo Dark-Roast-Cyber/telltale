@@ -28,6 +28,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import subprocess
@@ -92,7 +93,11 @@ from capture_common import (
 )
 
 MCP = os.path.join(HERE, "mock-mcp.py")
-BIN = os.environ.get("COPILOT_BIN", "copilot")
+# Resolved once: the interactive scenarios start it with os.execve, which does
+# not search PATH.
+BIN = shutil.which(os.environ.get("COPILOT_BIN", "copilot")) or os.environ.get(
+    "COPILOT_BIN", "copilot"
+)
 TTH = os.environ.get("TTH_BIN", os.path.join(REPO, "target", "release", "telltale"))
 ROOT = os.environ.get("E2E_ROOT") or tempfile.mkdtemp(prefix="copilot-e2e-")
 EVALUATOR = os.environ.get("E2E_EVALUATOR", "true")
