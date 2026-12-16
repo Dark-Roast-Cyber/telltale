@@ -1,12 +1,13 @@
 """Opt-in Linux TUI checks against installed binaries, with loopback models.
 
-Every case prints one `PASS <case>` or `FAIL <case>` row; a failure adds an
-`error:` line, the last screen lines and its kept directory. The run ends with
-one `RESULT: PASS|FAIL|ERROR` line. Exit status: 130 when interrupted;
-otherwise 2 for a setup problem (no case ran) or a `--json` file that could
-not be written, 1 when a case failed or a process outside the cases ran ssh,
-and 0 when every selected case passed. Arguments the parser refuses also exit
-2, without a RESULT line or JSON. `--json FILE` writes the same results for
+Every completed case prints one `PASS <case>` or `FAIL <case>` row; a failure
+adds an `error:` line, the last screen lines and its kept directory. An
+interrupted case is listed as not run. The run ends with one
+`RESULT: PASS|FAIL|ERROR` line. Exit status: 130 when interrupted; otherwise
+2 for a setup problem (no case ran) or a `--json` file that could not be
+written, 1 when a case failed or a process outside the cases ran ssh, and 0
+when every selected case passed. Arguments the parser refuses also exit 2,
+without a RESULT line or JSON. `--json FILE` writes the same results for
 other tools.
 Color and the in-progress row appear only on a terminal; NO_COLOR disables
 color.
@@ -150,17 +151,24 @@ def configure(run, binary, tt, client, mode, verdict, fixtures):
                 "description": "Synthetic execution marker",
             },
         }
-    run.start_mock(
-        {
-            "conversations": [
-                {
-                    "match": "TTHSCRIPTED",
-                    "steps": [{"tool_calls": [call]}, {"text": "QC_FINISHED"}],
-                }
-            ]
-        },
-        str(Path(HERE) / ("mock-model.py" if codex else "mock-anthropic.py")),
-    )
+    # The mock keeps the run root's HOME, so teardown reaches it only through
+    # run.mock: hold a Ctrl-C until start_mock has recorded it. The mock
+    # inherits the blocked signal; teardown stops it with SIGTERM.
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])
+        run.start_mock(
+            {
+                "conversations": [
+                    {
+                        "match": "TTHSCRIPTED",
+                        "steps": [{"tool_calls": [call]}, {"text": "QC_FINISHED"}],
+                    }
+                ]
+            },
+            str(Path(HERE) / ("mock-model.py" if codex else "mock-anthropic.py")),
+        )
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGINT])
     url = f"http://127.0.0.1:{run.port}"
     config = write_telltale_config(
         run.home, f"  mode: {mode}\n  evaluator:\n    enabled: false\n", [RULES]
@@ -747,7 +755,12 @@ def version_of(name, binary):
     flag = "-V" if name == "tmux" else "--version"
     try:
         done = subprocess.run(
-            [binary, flag], capture_output=True, text=True, timeout=10, check=False
+            [binary, flag],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -824,11 +837,13 @@ def setup(clients, ollama, report):
         root = tempfile.mkdtemp(prefix="tui-", dir=TEMP_PARENT)
     except OSError as error:
         raise SetupError(f"cannot create the run directory: {error}") from error
-    # The mock, version probes and tmux server must also start without host
-    # credentials, and the version probes already run the harnesses.
-    os.environ.clear()
-    os.environ.update(PATH=os.defpath, HOME=root, TERM="xterm-256color", LANG="C.UTF-8")
     try:
+        # The mock, version probes and tmux server must also start without host
+        # credentials, and the version probes already run the harnesses.
+        os.environ.clear()
+        os.environ.update(
+            PATH=os.defpath, HOME=root, TERM="xterm-256color", LANG="C.UTF-8"
+        )
         try:
             os.chdir(root)
             guard_network(Path(root), os.environ)

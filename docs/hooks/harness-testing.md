@@ -18,24 +18,26 @@ make hooks-tui-test ARGS="-k enforce-ask --fail-fast"
 TTH_BIN=target/release/telltale make hooks-tui-test
 ```
 
-Each case prints one `PASS <case>` or `FAIL <case>` row with its expected
-behavior and duration. A failure adds an `error:` line, the last screen
-lines and the case directory, which is kept with its screen, telemetry
-and model requests. The run ends with one `RESULT: PASS`, `FAIL` or
-`ERROR` line. `ARGS="--json results.json"` also writes the per-case
-results. Color and the in-progress row appear only on a terminal;
-`NO_COLOR` turns color off. `--keep` keeps the case directories after a
-passing run.
+Each completed case prints one `PASS <case>` or `FAIL <case>` row with its
+expected behavior and duration; an interrupted case is listed as not run.
+A failure adds an `error:` line, the last screen lines and the case
+directory, which is kept with its screen, telemetry and model requests.
+The run ends with one `RESULT: PASS`, `FAIL` or `ERROR` line.
+`ARGS="--json results.json"` also writes the per-case results. Color and
+the in-progress row appear only on a terminal; `NO_COLOR` turns color off.
+`--keep` keeps the case directories after a passing run.
 
 The script exits 0 when every case passed, 1 when a case failed, 2 for a
 setup problem with no case run, and 130 when interrupted. A `--json` file
 that cannot be opened is found before any case runs and exits 2. A later
 failure to write it is reported; after the cases it also prints
 `RESULT: ERROR`, keeps the case directories and exits 2, or 130 when
-interrupted. Arguments the parser refuses, including the GitHub Actions
-refusal, also exit 2 but print only a usage message: no `RESULT` line and
-no JSON. `make` reports any of these failures as its own status 2, so
-automation should read the `--json` file or run
+interrupted. In the JSON, `artifacts: null` means that a passing run
+meant to remove the case directories; a removal that then fails is
+reported on the terminal only. Arguments the parser refuses, including the
+GitHub Actions refusal, also exit 2 but print only a usage message: no
+`RESULT` line and no JSON. `make` reports any of these failures as its own
+status 2, so automation should read the `--json` file or run
 `uv run --offline --no-project python -B scripts/hooks/harness/tui-test.py`
 directly.
 
@@ -90,10 +92,14 @@ also fails the case, as does any other error a step raises. The error
 names the step, and the case directory is kept.
 
 A first Ctrl-C stops the running case. Teardown still runs every step,
-and a further Ctrl-C is held until it finishes. A Ctrl-C from the
-terminal also reaches the command a step is running, which can make that
-step fail. The run then ends as interrupted, and any teardown error is
-listed under the `RESULT` line and in the `--json` file.
+and a further Ctrl-C is held until it finishes. A Ctrl-C while the
+scripted model starts is held until the runner has recorded it, so that
+teardown can stop it. A Ctrl-C from the terminal also reaches the command
+a step is running, which can make that step fail. The run then ends as
+interrupted, and any teardown error is listed under the `RESULT` line and
+in the `--json` file. This covers case execution and teardown; a Ctrl-C
+after the last case, while the report is written or the directories are
+removed, gets Python's default handling.
 
 Each case checks the terminal response, hook decision and outcome, and
 whether the command wrote exactly one marker or none. Codex cannot put an
