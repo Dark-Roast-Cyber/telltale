@@ -390,6 +390,30 @@ fn full_redaction_masks_a_token_beside_another_script_where_redaction_outgrows_a
     assert!(truncated);
 }
 
+/// A cut text is read again before a token beside a letter of another script is
+/// masked in it. The redacted text passes the input bound by a byte, and its
+/// reading leaves out the marker the bound falls in, then covers that value again.
+/// The cut text is longer than what that reading read, and its own reading fails
+/// closed at a chunk inside the URL, right after the token and before the `//`
+/// behind it. Masked before that reading, the marker would have the `//` behind it,
+/// and the text would stay as it was, with both tokens readable.
+#[test]
+fn full_redaction_reads_a_cut_text_again_before_masking_a_token_beside_another_script() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let key = concat!("AKIA", "SYNTHETIC0FIXTURE");
+    let input = format!(
+        "password=x\n令Bearer abcdefghijklmnop\napi_key: x\nexport\n--token x word :token: x\n\
+         令{token}//example.com/x 。{key}令 token: x\n"
+    );
+    let (out, truncated) = redact_multiline_full_with_limits(&input, 96, 245);
+    assert_eq!(
+        out,
+        "password=[redacted-secret]\n令[redacted-secret]\napi_key: [redacted-secret]\nexport\n\
+         --token [redacted-secret] word :token: [redacted-secret]\n令[redacted-secret] [truncated]"
+    );
+    assert!(truncated);
+}
+
 /// Where the last step covers a value in such a text, it reads the covered text
 /// again until it settles, and so takes the reading's cut: the token is masked in
 /// that.
