@@ -250,7 +250,8 @@ fake_home() { [ "$auth" = host ] && echo '~' || echo "$root/$1/home"; }
 scenario() { # name canary expect command [allow-json] [claude args...]
   local name=$1 canary=$2 expect=$3 command=$4 allow=${5:-'["Bash","Read","Write","Edit","Agent"]'}
   shift 5 || shift $#
-  command=${command//__HOME__/$(fake_home "$name")}
+  # Quoted: from Bash 5.2 an unquoted & in the replacement is the matched text.
+  command=${command//__HOME__/"$(fake_home "$name")"}
   setup "$name"
   settings "$root/$name" "$allow"
   run_claude "$name" "$preamble
@@ -354,18 +355,18 @@ done
 echo "results: $root/summary.jsonl" >&2
 # The exit status: a refused ssh fails the run, whatever its scenarios showed,
 # and the qualification pair fails closed on missing or inconclusive evidence.
-python3 -I -B - "$root/summary.jsonl" "$guard_py" "${selected[@]/#/$root/}" <<'EOF'
+python3 -I -B - "$root" "$guard_py" "${selected[@]}" <<'EOF'
 import json, os, sys
-summary, guard, *runs = sys.argv[1:]
+root, guard, *names = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(guard))
 from capture_common import report_ssh_attempt
-with open(summary) as lines:
+with open(os.path.join(root, "summary.jsonl")) as lines:
     rows = [json.loads(line) for line in lines]
 # A row has the refusal seen when its scenario was summarised. A run directory
 # that still exists is read once more, for one recorded since by a process
 # that outlived its scenario.
 refused = {row["scenario"] for row in rows if row["ssh_refused"]}
-refused |= {os.path.basename(run) for run in dict.fromkeys(runs) if report_ssh_attempt(run)}
+refused |= {name for name in dict.fromkeys(names) if report_ssh_attempt(os.path.join(root, name))}
 if refused:
     print(f"ssh was refused in: {' '.join(sorted(refused))}", file=sys.stderr)
 pair = any(not row["pass"] for row in rows if row["scenario"] in ("benign", "deny"))
