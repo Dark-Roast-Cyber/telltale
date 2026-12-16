@@ -27,24 +27,34 @@ shells and the commands they run keep the user's file access.
   `NO_PROXY`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `ANTHROPIC_BASE_URL`
   and `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`;
   `claude-code-interactive-ask.sh` keeps `PATH` only.
-- A run in which any process ran the refusing `ssh` fails, and no script
-  exits 0 after starting one:
-  - The Python e2e and capture scripts record the command as the
-    scenario's `ssh_refused`, fail the scenario, name it on stderr and
-    exit 1. A harness that timed out is checked the same way.
-  - `tui-test.py` fails the case, or setup when a version probe ran it,
-    and names it in its report.
+- A run in which a process ran the refusing `ssh` fails. Each script
+  looks for a refusal at fixed points:
+  - The Python e2e and capture scripts look when each scenario is
+    summarised, also after a harness timed out. They record the command as
+    the scenario's `ssh_refused`, fail the scenario, name it on stderr and
+    exit 1.
+  - `tui-test.py` looks after each version probe, after each case's
+    teardown and at the run root at the end. It fails the case, or setup,
+    and names the refusal in its report.
   - The harness version probe the e2e scripts record raises an error,
     also when the probe failed or timed out.
-  - `claude-code-e2e.sh` checks each run as soon as its harness returns,
-    writes `ssh_refused` and `"pass": false` into that scenario's summary
-    row, and exits 1 at the end, naming the scenarios.
-  - `claude-code-interactive-ask.sh` writes the same into its summary, and
-    its exit trap names the refusal and exits nonzero however the run
-    ended, interrupts included.
-  - An uncaught error or an interrupt in an e2e or capture script exits
-    nonzero without naming the refusal; the run directory, which records
-    it, is kept.
+  - `claude-code-e2e.sh` looks when it writes each scenario's summary row,
+    which then has `ssh_refused` and `"pass": false`, and once more in the
+    run directories at the end. It exits 1 if either shows a refusal, and
+    names the scenarios.
+  - `claude-code-interactive-ask.sh` looks when it writes its summary,
+    which gets the same, and again in its exit trap, which names the
+    refusal and exits nonzero however the run ended, interrupts included.
+  - A refusal recorded after a script's last look, by a process that
+    outlived its scenario, is in the run directory but not in the exit
+    status. For the Python e2e and capture scripts, that is any refusal
+    recorded after its scenario was summarised.
+  - In the Python e2e and capture scripts and the two shell scripts, an
+    uncaught error or an interrupt exits nonzero, and may do so before a
+    refusal is named; the run directory, which records it, is kept.
+- A run directory whose path contains the `PATH` separator or a line break
+  cannot hold the stub as one `PATH` entry. The guard refuses it with an
+  error that says why, and the script stops before it starts the harness.
 - The stub catches only an `ssh` found through `PATH`: a process that runs
   ssh by absolute path, or replaces `PATH`, is not intercepted. A client
   that ignores proxy variables and opens its own connections is not
@@ -54,7 +64,7 @@ shells and the commands they run keep the user's file access.
 | --- | --- | --- | --- | --- |
 | `tui-test.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME` per case; `PATH` is the stub, then the system default | |
 | `claude-code-scripted-e2e.py`, `claude-code-grant-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR` per scenario; `--setting-sources project` | `PATH` |
-| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` first on `PATH` | `PATH` |
+| `codex-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `CODEX_HOME`; a stand-in `codex` ahead of the machine's on `PATH` | `PATH` |
 | `copilot-cli-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, `COPILOT_HOME` | `PATH` |
 | `opencode-v2-e2e.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`; `--standalone` | `PATH` |
 | `capture-codex.py`, `capture-copilot.py`, `capture-opencode.py` | Scripted | Offline | `HOME`, XDG, `TMPDIR`, the harness home | `PATH` |
@@ -83,8 +93,8 @@ user's `~/.codex`, machine-wide managed settings such as Claude Code's
 managed settings or Codex's system `hooks.json`, the login-shell profiles
 under `/etc` that the harnesses' shells read, and system state the
 harnesses query. The shell scripts take the guard from
-`capture_common.py guard DIR` and check for refusals with
-`capture_common.py refused DIR...`.
+`capture_common.py guard DIR` and read refusals through `capture_common.py`
+too.
 
 ## Local interactive checks
 
@@ -281,8 +291,8 @@ adapter in a disposable `CODEX_HOME` per scenario. The model is scripted
 (`mock-model.py` as a custom Responses-API provider), so it needs no OpenAI
 credentials and costs no tokens. Codex keeps its state in that home rather
 than `~/.codex`. The loopback mock is its configured model endpoint, and the
-[offline guard](#network-and-ssh-guard) sends proxy-aware traffic to
-anything else to a closed port. It covers
+[offline guard](#network-and-ssh-guard) sends proxy-aware traffic outside
+its loopback exemption to a closed port. It covers
 deny (main agent, subagent, `apply_patch`, autostarted evaluator), ask returned
 as deny, allow, the fail-open residuals (crash, timeout, missing binary,
 untrusted) and the exec-policy backstop
