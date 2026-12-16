@@ -59,8 +59,9 @@
   readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
   stays readable: in text that redaction would still change other than by that
   cut, or that the rest of the last step does not settle, where the readings of
-  its own do not settle, directly before text that the rest of the step would
-  then mask behind its marker (`令牌hf_…//example.com/x`), where a field's size
+  its own do not settle, directly before text that remains after any cut and
+  that the rest of the step would then mask behind its marker
+  (`令牌hf_…//example.com/x`), where a field's size
   cut leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`) or
   the cut of full session text leaves a Bearer or Basic value in part (at a
   `/` in it), and the rest of a `ghp_` token or `sk-` key after such a `-` or

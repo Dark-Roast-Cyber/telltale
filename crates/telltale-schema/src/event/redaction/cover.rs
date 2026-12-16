@@ -48,9 +48,10 @@
 //! only into a text that the rest settled, or had nothing to cover in, and that
 //! its reading leaves as it is, or only cuts (`cut_reading`): then into the cut
 //! text, which the rest also settles on where it covers a value. Where they do not
-//! settle, or the rest would cover more in what they leave (a `//` behind a marker
-//! reads as a value), the text stays as the rest left it. So a text the rest
-//! leaves as the passes did, or that a reader refuses, stays exactly so, and
+//! settle, or the rest would cover more in what they leave, the text stays as the
+//! rest left it. The rest reads a `//` behind a marker as a value. Where the cut
+//! drops the `//`, the token can be masked. So a text the rest leaves as the
+//! passes did, or that a reader refuses, stays exactly so, and
 //! redaction leaves what this step leaves as it is. A correction of record text
 //! that holds such a token is one redaction does not leave as it is, so the record
 //! withholds it. The words a command shows come from the rest alone
@@ -68,9 +69,9 @@
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times (at most 49 readings), and only where
-//! there is something to cover. Sharing the budget, it could fail an evaluation
-//! that passes without it.
+//! charged for, each a bounded number of times (49 readings is a loose upper
+//! bound), and only where there is something to cover. Sharing the budget, it
+//! could fail an evaluation that passes without it.
 
 use std::ops::Range;
 
@@ -87,9 +88,8 @@ use super::{
 /// the values, then for the credentials after a scheme, and for those again from
 /// where the words settled where they do not. Where nothing settles with the ranges
 /// told, it starts again without them. The tokens beside a letter of another script
-/// get as many, with the reading that checks a text first, and one more where that
-/// reading cuts the text. So it reads a text at most six times this often, and once
-/// more.
+/// get as many rounds of their own after the reading that checks the text. That
+/// gives a loose upper bound of six times this many readings plus one.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -265,7 +265,9 @@ where
 /// of another script, read until it settles, where no value of `source` is then
 /// left to cover, or else as it is. Only a text that its reading leaves as it is,
 /// or only cuts shorter ([`cut_reading`]), gets these readings, from what the
-/// reading leaves. A text that did not settle stays as the passes left it.
+/// reading leaves. A `//` directly behind a token keeps it readable only where
+/// the reading leaves the `//` there. A text that did not settle stays as the
+/// passes left it.
 pub(super) fn beside_script(
     values: Result<EvidenceExcerpt, EvidenceExcerpt>,
     source: &Source,

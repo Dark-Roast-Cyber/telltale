@@ -1027,7 +1027,9 @@ redacted text again the same way: in pieces, and only up to 256 KiB. Where
 that text holds such a value and this reading withholds the rest of it, past
 256 KiB or where a piece of it has no safe boundary, the record is cut there,
 ends in `[truncated]`, and `truncated()` is true, also when the source text
-was within 256 KiB and was not cut. Other redacted text is returned whole, also
+was within 256 KiB and was not cut. A cut at a piece with no safe boundary
+withholds the record text from that piece on. If nothing before it can be
+kept, only `[truncated]` remains. Other redacted text is returned whole, also
 over 256 KiB, and so is text that the step leaves as the earlier rules left
 it, as the privacy model describes.
 
