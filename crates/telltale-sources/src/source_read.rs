@@ -152,15 +152,14 @@ pub(crate) fn read_jsonl_mapped_with_limits<T>(
         SourceAccess::Direct(DirectRead { root, limits }) => {
             let bytes = confined_file_bytes(root, &source.path, limits.bytes)
                 .map_err(SourceReadError::Bounded)?;
-            check_json_depth(&bytes, limits.json_depth)
-                .map_err(|_| SourceReadError::Bounded(BoundedReadError::LimitExceeded))?;
+            check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
             let mut values = Vec::new();
             for line in bytes
                 .split(|b| *b == b'\n')
                 .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
             {
                 if values.len() == limits.records {
-                    return Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded));
+                    return Err(limit_error());
                 }
                 values.push(map(serde_json::from_slice(line)?, line.len()));
             }
@@ -187,7 +186,8 @@ pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 /// The native unit floor; JSONL session sources scale it by bytes read.
 pub(crate) const PRODUCTION_NATIVE_UNITS: usize = 100_000;
 
-fn production_limit_error() -> SourceReadError {
+/// A read that would exceed one of its bounds.
+pub(crate) fn limit_error() -> SourceReadError {
     SourceReadError::Bounded(BoundedReadError::LimitExceeded)
 }
 
@@ -220,14 +220,14 @@ fn read_production_jsonl<T>(
         total = total
             .checked_add(read)
             .filter(|bytes| *bytes <= source_bytes)
-            .ok_or_else(production_limit_error)?;
+            .ok_or_else(limit_error)?;
         units = SourceScale::for_source_bytes(total).apply(PRODUCTION_NATIVE_UNITS);
         for part in chunk[..read].split_inclusive(|byte| *byte == b'\n') {
             record
                 .len()
                 .checked_add(part.len())
                 .filter(|bytes| *bytes <= PRODUCTION_RECORD_BYTES)
-                .ok_or_else(production_limit_error)?;
+                .ok_or_else(limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
                 decode_production_record(&record, &mut values, units, &mut map)?;
@@ -250,7 +250,7 @@ fn decode_production_record<T>(
             .len()
             .checked_add(1)
             .filter(|count| *count <= units)
-            .ok_or_else(production_limit_error)?;
+            .ok_or_else(limit_error)?;
         let length = record.len() - usize::from(record.last() == Some(&b'\n'));
         values.push(map(serde_json::from_str(line)?, length));
     }

@@ -1165,13 +1165,7 @@ fn openclaw_sqlite_records(
         source,
         options.transcript_positions.is_some(),
     )
-    .map_err(|error| match error {
-        SourceReadError::Bounded(reason @ BoundedReadError::LimitExceeded) => {
-            AcquisitionError::BoundedSourceRead(reason)
-        }
-        SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
-        _ => AcquisitionError::SourceRead,
-    })?;
+    .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
     *stored_seqs = read.stored_seqs.map(|seqs| (seqs, read.unfound_sessions));
     Ok((
@@ -1230,6 +1224,17 @@ fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> Acquisit
     }
 }
 
+/// A SQLite store read failure. SQLite opens a store by name, so it is
+/// classified as a production read; a schema the reader refuses keeps its own
+/// class.
+#[cfg(feature = "opencode-sqlite")]
+fn map_store_read(error: SourceReadError) -> AcquisitionError {
+    match error {
+        SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
+        error => map_source_read(error, SourceAccess::ByName),
+    }
+}
+
 /// OpenCode-only bounded reads; these controls are not shared acquisition options.
 pub fn acquire_opencode_sqlite(
     source: &Source,
@@ -1254,13 +1259,8 @@ pub fn acquire_opencode_sqlite(
         let order = options.transcript_positions.as_ref();
         let extraction =
             extract_opencode_native_source(source, read, order).map_err(|error| match error {
-                // A resumed read's part limit, or a cell, column-name, byte or row admission bound.
-                SourceReadError::Bounded(BoundedReadError::LimitExceeded) => {
-                    AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
-                }
                 SourceReadError::ResumeRegressed => AcquisitionError::ResumeRegressed,
-                SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
-                _ => AcquisitionError::SourceRead,
+                error => map_store_read(error),
             })?;
         let mut accounting = AccountingBuilder::default();
         let mut quarantined = Vec::new();

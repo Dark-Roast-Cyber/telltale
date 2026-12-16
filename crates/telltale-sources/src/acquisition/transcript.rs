@@ -388,19 +388,6 @@ type StoreWindow = (
     usize,
 );
 
-#[cfg(feature = "opencode-sqlite")]
-fn store_read_error(error: crate::source_read::SourceReadError) -> AcquisitionError {
-    match error {
-        crate::source_read::SourceReadError::Bounded(reason) => {
-            AcquisitionError::BoundedSourceRead(reason)
-        }
-        crate::source_read::SourceReadError::UnsupportedSchema => {
-            AcquisitionError::UnsupportedSourceSchema
-        }
-        _ => AcquisitionError::SourceRead,
-    }
-}
-
 /// Positions of one OpenCode row's observations, or none when any of them has
 /// no position: the reader refuses such a row whole. Stages of one tool keep
 /// their slots as the row is updated in place: a position is
@@ -450,7 +437,7 @@ fn opencode_rows(
         read_bytes,
         STORE_WINDOW_BYTES,
     )
-    .map_err(store_read_error)?
+    .map_err(super::map_store_read)?
     {
         SessionTranscript::Rows(rows) => rows,
         SessionTranscript::Legacy | SessionTranscript::Unordered => {
@@ -543,7 +530,7 @@ fn openclaw_rows(
         read_bytes,
         STORE_WINDOW_BYTES,
     )
-    .map_err(store_read_error)?
+    .map_err(super::map_store_read)?
     {
         SessionTranscript::Rows(window) => window,
         SessionTranscript::Unordered => {

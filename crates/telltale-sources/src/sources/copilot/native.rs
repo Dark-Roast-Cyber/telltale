@@ -9,7 +9,7 @@ use telltale_schema::record::RecordKind;
 
 use crate::source_read::{
     BoundedReadError, PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES,
-    SourceReadError, anchored_file_bytes, bounded_file_bytes, resolved_file_bytes,
+    SourceReadError, anchored_file_bytes, bounded_file_bytes, limit_error, resolved_file_bytes,
 };
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
@@ -92,7 +92,7 @@ pub(crate) fn extract_copilot_native_events_with(
 
     for line in raw.split_inclusive('\n') {
         if line.len() > PRODUCTION_RECORD_BYTES {
-            return Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded));
+            return Err(limit_error());
         }
         let line = line.trim();
         if line.is_empty() {
@@ -206,7 +206,7 @@ fn push_event(
     event: CopilotNativeEvent,
 ) -> Result<(), SourceReadError> {
     if events.len() == PRODUCTION_NATIVE_UNITS {
-        return Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded));
+        return Err(limit_error());
     }
     events.push(event);
     Ok(())
@@ -247,7 +247,7 @@ fn bounded_output_items(raw: &str, limit: usize) -> Result<Option<Vec<Value>>, S
         exceeded: &mut exceeded,
     });
     if exceeded {
-        return Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded));
+        return Err(limit_error());
     }
     Ok(parsed.ok().filter(|_| deserializer.end().is_ok()))
 }

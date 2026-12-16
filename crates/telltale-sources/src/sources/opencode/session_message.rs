@@ -21,7 +21,7 @@ use super::native::{
 use crate::acquisition::{
     AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
 };
-use crate::source_read::{SourceReadError, collect_string_values};
+use crate::source_read::{SourceReadError, collect_string_values, limit_error};
 
 const SESSION_MESSAGE_COLUMNS: &[&str] =
     &["id", "session_id", "type", "seq", "time_updated", "data"];
@@ -68,9 +68,7 @@ fn stream_keyed_rows<P: rusqlite::Params>(
     let mut delivered = 0usize;
     for key in keys {
         if remaining.is_some_and(|remaining| delivered as i64 >= remaining) {
-            return Err(SourceReadError::Bounded(
-                crate::source_read::BoundedReadError::LimitExceeded,
-            ));
+            return Err(limit_error());
         }
         // The same snapshot selected the key, so its row is there.
         if stream_sqlite_rows(&mut row, [key], admission, None, &mut consume)? != 1 {
@@ -484,9 +482,7 @@ pub(super) fn extract_incremental_messages(
                     && (!first_group || read.saturating_add(bytes) > window_read_bytes(None))
                 {
                     full = true;
-                    return Err(SourceReadError::Bounded(
-                        crate::source_read::BoundedReadError::LimitExceeded,
-                    ));
+                    return Err(limit_error());
                 }
                 read += bytes;
                 records.push(decode_row(value)?);
@@ -1276,17 +1272,16 @@ fn walk_stored_session_ids(
         TRANSCRIPT_SESSION_ID_BYTES,
         TRANSCRIPT_SESSION_SCAN + 1
     ])?;
-    let limit = || SourceReadError::Bounded(crate::source_read::BoundedReadError::LimitExceeded);
     let (mut scanned, mut bytes) = (0i64, 0i64);
     while let Some(row) = rows.next()? {
         scanned += 1;
         bytes = bytes.saturating_add(row.get::<_, i64>(1)?);
         let stored: Option<String> = row.get(0)?;
         let Some(stored) = stored else {
-            return Err(limit());
+            return Err(limit_error());
         };
         if scanned > TRANSCRIPT_SESSION_SCAN || bytes > TRANSCRIPT_SESSION_SCAN_BYTES {
-            return Err(limit());
+            return Err(limit_error());
         }
         if visit(&stored) {
             break;
