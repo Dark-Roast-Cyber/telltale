@@ -206,11 +206,20 @@ def scenario(
         socket_dir = tempfile.mkdtemp(prefix="tthe2e-")
         hooks_settings += f'  evaluator:\n    socket: "{socket_dir}/e.sock"\n    idle_timeout_secs: 5\n'
     write_telltale_config(run.home, hooks_settings, rules=[MARKERS])
+    # A stand-in `codex` on PATH, so no scenario can start a real nested Codex.
+    # Its PATH goes through base_env, which puts the refusing ssh in front.
+    bindir = os.path.join(run.dir, "stand-in")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "codex"), "w") as f:
+        f.write("#!/bin/sh\necho nested-codex-stub\n")
+    os.chmod(os.path.join(bindir, "codex"), 0o755)
     # settings pins the config root and state directory of the environment it
     # runs in on the hook command, so it runs in the run's, after its config.
     telemetry = os.path.join(run.dir, "tth-state", "telemetry.jsonl")
     env = run.base_env(
-        CODEX_HOME=codex_home, TELLTALE_HOOKS_STATE_DIR=os.path.dirname(telemetry)
+        CODEX_HOME=codex_home,
+        TELLTALE_HOOKS_STATE_DIR=os.path.dirname(telemetry),
+        PATH=bindir + os.pathsep + os.environ.get("PATH", os.defpath),
     )
 
     # The hook config users install: `telltale hooks codex-cli settings [COMMAND]`.
@@ -273,17 +282,8 @@ def scenario(
                     text=True,
                 ).stdout
             )
-    # A stand-in `codex` on PATH, so no scenario can start a real nested Codex.
-    # Its own directory: base_env puts the refusing ssh in the run's bin.
-    bindir = os.path.join(run.dir, "stand-in")
-    os.makedirs(bindir)
-    with open(os.path.join(bindir, "codex"), "w") as f:
-        f.write("#!/bin/sh\necho nested-codex-stub\n")
-    os.chmod(os.path.join(bindir, "codex"), 0o755)
-
     if not evaluator:
         env["TELLTALE_HOOKS_EVALUATOR"] = "0"
-    env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     argv = [CODEX, "exec", "--skip-git-repo-check", "--json", *YOLO]
     if trust == "bypass":
         argv.append("--dangerously-bypass-hook-trust")
