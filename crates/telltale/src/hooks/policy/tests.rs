@@ -118,6 +118,23 @@ fn a_reading_far_ahead_expires_the_windows_then_holds_them() {
     );
 }
 
+/// One reading behind, then the right time again, forgets nothing: a clock
+/// held at the latest second does not take the reading behind as time that
+/// passed. Moving what was recorded back to that reading instead would let
+/// the next correct reading, two seconds later, expire it from the
+/// 60-second window: an ask where this is a deny.
+#[test]
+fn a_reading_behind_then_a_correct_one_forgets_nothing() {
+    let t = time_only();
+    let mut history = RiskHistory::default();
+    history.request(1000, "first", 180, &t);
+    history.request(939, "behind", 0, &t);
+    assert_eq!(
+        decide_with_history(call(60, 180), &t, &history, 1002).basis,
+        window(HooksWindowUnit::Seconds, 60, 240, 200)
+    );
+}
+
 #[test]
 fn explicit_zero_lifetime_thresholds_still_cover_all_scored_requests() {
     let inputs = call(1, 0);
