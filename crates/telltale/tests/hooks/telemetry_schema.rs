@@ -568,12 +568,35 @@ fn rolling_records_read_back_across_ledger_upgrades_resets_and_new_windows() {
     assert_eq!(six["action_score"], 0);
     assert_eq!(six["session_score_before"], u64::MAX);
     assert_eq!(six["risk_window"], hour(220));
+    // With the windows and repeated denials off, a call is decided on its
+    // own score, and its reason names that score, not the nothing the
+    // saturated lifetime score gained.
+    let windowed = h.runtime.config().clone();
+    let mut config = windowed.clone();
+    config.thresholds.time_windows = Vec::new();
+    config.thresholds.command_windows = Vec::new();
+    config.thresholds.repeated_denials = 0;
+    h.runtime =
+        telltale_core::hooks::runtime::Runtime::new(config).with_limits(common::no_deadline());
+    let seven = h.pre_bash("seven", teardown);
+    assert_eq!(common::verdict(&seven), Some("ask"));
+    let reason = seven.as_ref().unwrap()["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("Telltale action score 55 reached the ask threshold (50)"),
+        "{reason}"
+    );
+    assert_eq!(h.decision_for("seven")["decision"]["action_score"], 0);
 
+    // A deleted ledger starts the windows, on again, empty.
+    h.runtime =
+        telltale_core::hooks::runtime::Runtime::new(windowed).with_limits(common::no_deadline());
     std::fs::remove_file(session_dir(&h).join("state.json")).unwrap();
-    assert_eq!(common::verdict(&h.pre_bash("seven", teardown)), Some("ask"));
-    let seven = &h.decision_for("seven")["decision"];
-    assert_eq!(seven["session_score_before"], 0);
-    assert!(seven.get("risk_window").is_none());
+    assert_eq!(common::verdict(&h.pre_bash("eight", teardown)), Some("ask"));
+    let eight = &h.decision_for("eight")["decision"];
+    assert_eq!(eight["session_score_before"], 0);
+    assert!(eight.get("risk_window").is_none());
 
     let records = assert_every_record(&h);
     assert!(

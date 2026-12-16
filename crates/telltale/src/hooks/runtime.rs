@@ -1728,11 +1728,13 @@ impl Runtime {
             decision.substituted.unwrap_or(decision.outcome.verdict),
             decision.outcome.basis,
             decision.denied_before,
-            decision.action_score,
+            // The score the call was decided on; the record reports what the
+            // lifetime score gained, which stops at saturation.
+            decision.promotion_score,
             // A test signature was decided as in a fresh session, where the
             // session's risk is the call's own score.
             if decision.test_signature {
-                decision.action_score
+                decision.promotion_score
             } else {
                 decision.outcome.session_score_after
             },
