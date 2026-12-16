@@ -44,7 +44,8 @@
   does, or leaves a piece without a safe boundary, the token is masked in the
   text cut there: the record ends in `[truncated]` and `truncated()` is true,
   also where the source text was within 256 KiB and was not cut, as for such a
-  record with another value that the last step masks. So it shows
+  record with another value that the last step masks. Where that cut keeps
+  nothing, the record text is `[truncated]` alone. So it shows
   nothing redaction hid before: record text withheld before stays withheld,
   readers accept records, and the work budget is charged as before.
   The one exception is a record rationale withheld for its size: the marker,
@@ -63,8 +64,9 @@
   that the rest of the step would then mask behind its marker
   (`令牌hf_…//example.com/x`), where a field's size
   cut leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`) or
-  the cut of full session text leaves a Bearer or Basic value in part (at a
-  `/` in it), and the rest of a `ghp_` token or `sk-` key after such a `-` or
+  the cut of full session text leaves a part of a Bearer or Basic value that is
+  no longer read as one, for example fewer than eight characters (at a `/` in
+  it), and the rest of a `ghp_` token or `sk-` key after such a `-` or
   `_` (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
   validating as before, also those that show such a token: search stored output
   for these tokens in text without spaces, rotate the credential, and restrict
