@@ -589,5 +589,13 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         apply_decision(&mut session, &decision, "tth:uncounted", &config);
         assert_eq!(at_1059(&session), Verdict::Allow);
         assert_eq!(session.state.cumulative_score, 0, "it counts nowhere");
+        // The moved clock reaches the ledger, as `tool_requested` saves it
+        // after every decision.
+        let advanced = serde_json::to_value(&session.state.risk).unwrap();
+        session.save().unwrap();
+        drop(session);
+        let session = SessionHandle::open(dir.path(), "claude-code", "synthetic-session").unwrap();
+        assert_eq!(serde_json::to_value(&session.state.risk).unwrap(), advanced);
+        assert_eq!(at_1059(&session), Verdict::Allow);
     }
 }
