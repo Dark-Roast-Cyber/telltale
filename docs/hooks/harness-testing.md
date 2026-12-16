@@ -19,21 +19,44 @@ Each case prints one `PASS <case>` or `FAIL <case>` row with its expected
 behavior and duration. A failure adds an `error:` line, the last screen
 lines and the case directory, which is kept with its screen, telemetry
 and model requests. The run ends with one `RESULT: PASS`, `FAIL` or
-`ERROR` line. The exit status is 0 when every case passed, 1 when one
-failed, 2 for a usage or setup problem with no case run, and 130 when
-interrupted. `ARGS="--json results.json"` also writes the per-case
+`ERROR` line. `ARGS="--json results.json"` also writes the per-case
 results. Color and the in-progress row appear only on a terminal;
 `NO_COLOR` turns color off. `--keep` keeps the case directories after a
 passing run.
 
+The script exits 0 when every case passed, 1 when one failed, 2 for a
+usage or setup problem with no case run, and 130 when interrupted. `make`
+reports any of these failures as its own status 2, so automation should
+read the `--json` file or run
+`uv run --offline --no-project python -B scripts/hooks/harness/tui-test.py`
+directly.
+
 Each case starts a private tmux server, temporary home, working directory
-and loopback scripted model. No login or model tokens are needed. The
-runner trusts the generated Codex hooks only in that disposable home.
-Codex CLI 0.167.0 detaches an app-server daemon for each home, so teardown
-runs `codex app-server daemon stop` and then stops any process still using
-the case home.
-It checks the terminal response, hook decision and outcome, and whether
-the command wrote exactly one marker or none. The evaluator is disabled.
+and loopback scripted model. No login or model tokens are needed. `HOME`,
+the XDG directories, `TMPDIR` and `CODEX_HOME` point into the case;
+Claude Code loads no user settings, only the case's settings file, and the
+hook command names the case's Telltale config and state directories.
+Machine-wide managed settings, such as Claude Code's managed settings or
+Codex's system `hooks.json`, would still apply. The runner trusts the
+generated Codex hooks only in that disposable home.
+
+Proxy variables point at a closed loopback port, and Git may read local
+repositories only. Claude Code's official plugin marketplace auto-install
+is switched off (`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL`):
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` does not cover it, and on a new
+home it clones the marketplace from GitHub over SSH. OpenSSH reads `~/.ssh`
+from the password database rather than `HOME`, so the case's `PATH` starts
+with an `ssh` that refuses, and a case in which any process ran it fails.
+
+Codex CLI 0.167.0 detaches an app-server daemon for each `CODEX_HOME`, with
+a lock and socket in the system temporary directory, so teardown runs
+`codex app-server daemon stop`. It then sends SIGTERM, and after 3 s
+SIGKILL, to the user's processes whose `HOME` is exactly the case home. A
+Ctrl-C during teardown waits for it to finish.
+
+Each case checks the terminal response, hook decision and outcome, and
+whether the command wrote exactly one marker or none. The evaluator is
+disabled.
 
 | Case | Observe | Enforce |
 | --- | --- | --- |

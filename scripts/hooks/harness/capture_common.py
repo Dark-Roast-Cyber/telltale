@@ -69,7 +69,7 @@ class Run:
             json.dump(script, f, indent=1)
         port_file = os.path.join(self.dir, "mock.port")
         self.mock = subprocess.Popen(
-            [sys.executable, "-I", server, path, self.model_log, port_file]
+            [sys.executable, "-I", "-B", server, path, self.model_log, port_file]
         )
         for _ in range(100):
             if os.path.exists(port_file) and open(port_file).read().strip():

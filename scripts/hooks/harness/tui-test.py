@@ -39,6 +39,14 @@ CLIENTS = {
 }
 # Screen text is waited on for this long before a case fails.
 WAIT_SECONDS = 25
+# Short socket paths, and sessions outside the checkout even with a project TMPDIR.
+TEMP_PARENT = "/tmp"
+# The only HOME a case sets: <setup's mkdtemp root>/<case id>/home.
+CASE_HOME = re.compile(re.escape(TEMP_PARENT) + r"/tui-[a-z0-9_]+/[a-z0-9-]+/home")
+# A closed loopback port: a client that honors proxy variables cannot get out.
+NO_NETWORK_PROXY = "http://127.0.0.1:9"
+# Written by the refusing ssh stub; its presence fails the case.
+SSH_ATTEMPTS = "ssh-refused.txt"
 SCREEN_TAIL_LINES = 12
 SCREEN_WIDTH = 110
 
@@ -153,7 +161,16 @@ def configure(run, binary, tt, client, mode, verdict, fixtures):
     config = write_telltale_config(
         run.home, f"  mode: {mode}\n  evaluator:\n    enabled: false\n", [RULES]
     )
-    env = run.base_env(SHELL="/bin/bash", USER="qc", XDG_RUNTIME_DIR=directory / "tmp")
+    env = run.base_env(
+        SHELL="/bin/bash",
+        USER="qc",
+        XDG_RUNTIME_DIR=directory / "tmp",
+        ALL_PROXY=NO_NETWORK_PROXY,
+        all_proxy=NO_NETWORK_PROXY,
+        # Git may read local repositories only: no ssh, https or git transport.
+        GIT_ALLOW_PROTOCOL="file",
+    )
+    refuse_ssh(directory, env)
     adapter = "codex-cli" if codex else "claude-code"
     hook = shlex.join(
         [
@@ -207,6 +224,9 @@ trust_level = "trusted"
             ANTHROPIC_BASE_URL=url,
             ANTHROPIC_API_KEY="synthetic-not-a-key",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+            # Not covered by the switch above: on a new home Claude Code clones
+            # the official plugin marketplace from GitHub, over SSH by default.
+            CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="1",
             DISABLE_AUTOUPDATER="1",
         )
         (home / ".claude.json").write_text(
@@ -238,6 +258,19 @@ trust_level = "trusted"
             '{"mcpServers":{}}',
         ]
     return env, argv, command
+
+
+def refuse_ssh(directory, env):
+    """Put an ssh that refuses, and records the attempt, first on the case's PATH.
+
+    OpenSSH takes ~/.ssh from the password database, not HOME, so a real ssh
+    started by a harness would read the user's own configuration and keys."""
+    stub = directory / "bin" / "ssh"
+    stub.parent.mkdir()
+    log = shlex.quote(str(directory / SSH_ATTEMPTS))
+    stub.write_text(f'#!/bin/sh\necho "ssh $*" >> {log}\nexit 255\n')
+    stub.chmod(0o755)
+    env["PATH"] = f"{stub.parent}{os.pathsep}{env['PATH']}"
 
 
 def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
@@ -300,6 +333,26 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
         if screen.strip():
             (Path(run.dir) / "screen.txt").write_text(screen)
 
+    def close():
+        # Give an interrupted harness time to finish SessionEnd before HOME is removed.
+        if tmux("has-session", check=False).returncode == 0:
+            for key in ("Escape", "C-c", "C-c", "C-d"):
+                tmux("send-keys", key, check=False)
+                if exited(0.4):
+                    break
+            exited(5)
+        tmux("kill-server", check=False)
+        if client == "codex":
+            # Codex detaches an app-server daemon per CODEX_HOME; tmux cannot reach it.
+            subprocess.run(
+                [argv[0], "app-server", "daemon", "stop"],
+                env=env,
+                cwd=run.work,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+
     try:
         tmux("new-session", "-d", "-x", "140", "-y", "40", *argv)
         if client == "codex":
@@ -349,55 +402,62 @@ def drive(run, env, argv, command, client, choice, blocked, tmux_bin):
         save_screen()
         raise
     finally:
-        # Give an interrupted harness time to finish SessionEnd before removing HOME.
-        if tmux("has-session", check=False).returncode == 0:
-            for key in ("Escape", "C-c", "C-c", "C-d"):
-                tmux("send-keys", key, check=False)
-                if exited(0.4):
-                    break
-            exited(5)
-        tmux("kill-server", check=False)
-        if client == "codex":
-            # Codex detaches an app-server daemon per home; tmux cannot reach it.
-            subprocess.run(
-                [argv[0], "app-server", "daemon", "stop"],
-                env=env,
-                cwd=run.work,
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-        stop_strays(run.home)
+        # A Ctrl-C here is held until the case's processes are stopped.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+        try:
+            try:
+                close()
+            except (OSError, subprocess.SubprocessError):
+                pass  # A hung or missing tmux or codex: stop_strays still stops them.
+            stop_strays(run.home)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
 
 
 def stop_strays(home):
-    """Stop any process still running with this case's disposable HOME."""
+    """Stop this user's processes whose HOME is exactly this case's home.
+
+    Only a case sets that HOME: a new directory inside the run's private
+    temporary root. Names and path prefixes are never matched."""
+    if not CASE_HOME.fullmatch(home):
+        raise RuntimeError(f"refusing to stop processes for HOME={home!r}")
     marker = f"HOME={home}".encode()
+    uid = os.getuid()
+
+    def ours(pid):
+        try:
+            proc = Path("/proc", str(pid))
+            return proc.stat().st_uid == uid and marker in (
+                (proc / "environ").read_bytes().split(b"\0")
+            )
+        except OSError:
+            return False
 
     def strays():
-        found = []
-        for proc in Path("/proc").iterdir():
-            try:
-                if proc.name.isdigit() and marker in (
-                    (proc / "environ").read_bytes().split(b"\0")
-                ):
-                    found.append(int(proc.name))
-            except OSError:
-                pass
-        return found
+        return [
+            int(p.name)
+            for p in Path("/proc").iterdir()
+            if p.name.isdigit() and ours(p.name)
+        ]
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        pids = strays()
-        for pid in pids:
+        for pid in strays():
             try:
-                os.kill(pid, sig)
+                pidfd = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            try:
+                # Check again with the process pinned, so a reused PID is never signalled.
+                if ours(pid):
+                    signal.pidfd_send_signal(pidfd, sig)
             except ProcessLookupError:
                 pass
+            finally:
+                os.close(pidfd)
         deadline = time.monotonic() + 3
-        while pids and time.monotonic() < deadline:
+        while strays() and time.monotonic() < deadline:
             time.sleep(0.1)
-            pids = strays()
-        if not pids:
+        if not strays():
             return
 
 
@@ -411,6 +471,10 @@ def only(records, key):
 
 
 def verify(run, mode, verdict, choice, blocked):
+    attempts = Path(run.dir) / SSH_ATTEMPTS
+    if attempts.exists():
+        first = attempts.read_text().splitlines()[0]
+        raise CaseFailure(f"a harness process ran ssh, which was refused: {first}")
     telemetry = Path(run.dir) / "state/telemetry.jsonl"
     if not telemetry.exists():
         raise CaseFailure("no hook telemetry: the harness never ran the hook")
@@ -613,8 +677,8 @@ def version_of(name, binary):
 
 
 def ollama_fixtures(model):
-    installed = ollama_request("/api/tags")["models"]
-    local = [m for m in installed if m["name"] == model]
+    installed = ollama_request("/api/tags").get("models", [])
+    local = [m for m in installed if m.get("name") == model]
     if len(local) != 1 or local[0].get("remote_host") or local[0].get("remote_model"):
         raise SetupError("use the exact name of a local model from ollama list")
     info = ollama_request("/api/show", {"model": model})
@@ -640,20 +704,12 @@ def setup(clients, ollama, report):
         if not path:
             raise SetupError(f"missing executable: {name}")
         binaries[name] = os.path.abspath(path)
-    # Keep sockets short and sessions outside the checkout even with a project TMPDIR.
-    root = tempfile.mkdtemp(prefix="tui-", dir="/tmp")
+    root = tempfile.mkdtemp(prefix="tui-", dir=TEMP_PARENT)
     # The mock, version probes and tmux server must also start without host credentials.
     os.environ.clear()
-    os.environ.update(
-        PATH=os.defpath,
-        HOME=root,
-        TERM="xterm-256color",
-        LANG="C.UTF-8",
-        NO_PROXY="127.0.0.1,localhost",
-        PYTHONDONTWRITEBYTECODE="1",
-    )
+    os.environ.update(PATH=os.defpath, HOME=root, TERM="xterm-256color", LANG="C.UTF-8")
     for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]:
-        os.environ[key] = os.environ[key.lower()] = "http://127.0.0.1:9"
+        os.environ[key] = os.environ[key.lower()] = NO_NETWORK_PROXY
     os.chdir(root)
     try:
         versions = {}
@@ -761,6 +817,10 @@ def main():
         print(f"\nRESULT: {report.paint('ERROR', '1;31')}  {error}", flush=True)
         write_json(json_path, result="error", error=str(error), cases=[])
         sys.exit(2)
+    except KeyboardInterrupt:
+        print(f"\nRESULT: {report.paint('FAIL', '1;31')}  interrupted before any case")
+        write_json(json_path, result="fail", interrupted=True, cases=[])
+        sys.exit(130)
 
     started = time.monotonic()
     interrupted = False
