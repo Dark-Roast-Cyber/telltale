@@ -34,8 +34,9 @@ shells and the commands they run keep the user's file access.
     the scenario's `ssh_refused`, fail the scenario, name it on stderr and
     exit 1.
   - `tui-test.py` looks after each version probe, after each case's
-    teardown and at the run root at the end. It fails the case, or setup,
-    and names the refusal in its report.
+    teardown and at the run root at the end. It fails the case, setup, or
+    for a refusal from outside the cases the run, and names the refusal in
+    its report.
   - The harness version probe the e2e scripts record raises an error,
     also when the probe failed or timed out.
   - `claude-code-e2e.sh` looks when it writes each scenario's summary row,
@@ -46,15 +47,19 @@ shells and the commands they run keep the user's file access.
     which gets the same, and again in its exit trap, which names the
     refusal and exits nonzero however the run ended, interrupts included.
   - A refusal recorded after a script's last look, by a process that
-    outlived its scenario, is in the run directory but not in the exit
-    status. For the Python e2e and capture scripts, that is any refusal
-    recorded after its scenario was summarised.
+    outlived its scenario, may remain in the run directory but is not in
+    the exit status. For the Python e2e and capture scripts, that is any
+    refusal recorded after its scenario was summarised.
   - In the Python e2e and capture scripts and the two shell scripts, an
     uncaught error or an interrupt exits nonzero, and may do so before a
     refusal is named; the run directory, which records it, is kept.
-- A run directory whose path contains the `PATH` separator or a line break
-  cannot hold the stub as one `PATH` entry. The guard refuses it with an
-  error that says why, and the script stops before it starts the harness.
+- The guard refuses a run directory whose path contains the `PATH`
+  separator, which would split the stub's `PATH` entry, or a line break,
+  which would split the lines the shell scripts read from
+  `capture_common.py guard`. A scenario run also refuses a name that leads
+  outside its run root, or names the root itself, before it removes
+  anything. Either stops the script with an error that says why, before it
+  starts the scenario's harness session.
 - The stub catches only an `ssh` found through `PATH`: a process that runs
   ssh by absolute path, or replaces `PATH`, is not intercepted. A client
   that ignores proxy variables and opens its own connections is not
