@@ -968,10 +968,14 @@ fn without_cut(text: &str, truncated: bool) -> &str {
 }
 
 /// [`redact_multiline_bounded`] without an output bound: the whole text, up
-/// to the input bound, redacted in chunks and never cut to a size. Line
+/// to the input bound, redacted in chunks and never cut to an output size. Line
 /// breaks are kept and other whitespace runs in a line collapse to one space.
 /// Returns the text and whether anything was withheld; withheld text ends in
-/// the truncation suffix (alone when nothing could be kept).
+/// the truncation suffix (alone when nothing could be kept). The last step
+/// reads the redacted text again the same way, and markers can make it longer
+/// than the input bound or leave a chunk without a safe cut: where that step
+/// masks something in such a text, it is cut where its reading cuts it
+/// ([`cover()`]).
 ///
 /// Chunks end at a newline when one is safe, by the argument of
 /// [`redact_multiline_bounded`]. A line that has none within the chunk bound
@@ -1072,7 +1076,8 @@ impl FullSessionText {
     }
 
     /// What the passes make of `text`, a covered text that `truncated` says was
-    /// cut, and whether it is cut now.
+    /// cut, read up to the input bound like the text itself, and whether it is
+    /// cut now.
     fn read(&self, text: &str, truncated: bool) -> (String, bool) {
         let (input, over) = multiline_input(without_cut(text, truncated), self.input_limit);
         let (mut body, cut) = redact_multiline_full_uncovered(&input, over, self.chunk_limit);

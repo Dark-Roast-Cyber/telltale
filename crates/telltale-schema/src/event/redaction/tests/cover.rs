@@ -567,6 +567,52 @@ fn a_marker_a_cut_leaves_in_half_is_no_value() {
     }
 }
 
+/// Where a reading of a text changes nothing but its end, which it cuts, a token
+/// beside a letter of another script is masked in the cut text. A reading that
+/// also masks a word before its cut, or cuts without saying so, leaves the text as
+/// it was, and so does a token before `//`, behind whose marker the rest would read
+/// a value.
+#[test]
+fn a_token_beside_another_script_is_masked_in_a_reading_that_only_cuts() {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    let text = format!("令牌{token} kept words");
+    let slashes = format!("令牌{token}//example.com/x kept words");
+    for (text, reading, cut, expected) in [
+        (
+            &text,
+            format!("令牌{token} kept [truncated]"),
+            true,
+            "令牌[redacted-secret] kept [truncated]",
+        ),
+        (
+            &text,
+            format!("令牌{token} [redacted-secret] [truncated]"),
+            true,
+            text.as_str(),
+        ),
+        (&text, format!("令牌{token} kept"), false, text.as_str()),
+        (
+            &slashes,
+            format!("令牌{token}//example.com/x kept [truncated]"),
+            true,
+            slashes.as_str(),
+        ),
+    ] {
+        // Reads `text` as `reading`, and any other text as it is.
+        let read = |seen: &str, truncated: bool| {
+            if seen == text.as_str() {
+                (reading.clone(), cut)
+            } else {
+                (seen.to_owned(), truncated)
+            }
+        };
+        let end = End::Final(EvidenceExcerpt::whole(text.clone()));
+        let covered = cover(end, Vec::new(), None, &Source::new(text), read, |_| ());
+        assert_eq!(covered.text, expected, "{reading}");
+        assert_eq!(covered.elided_after, expected != text, "{reading}");
+    }
+}
+
 /// Where a reading changes the text after the marker over a token beside a letter
 /// of another script, nothing tells where its own markers went, and the words left
 /// can stand elsewhere too: the highlight is gone. Without such a reading it moves

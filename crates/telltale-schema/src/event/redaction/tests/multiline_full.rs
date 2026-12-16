@@ -299,9 +299,11 @@ fn full_redaction_fails_closed_and_marks_what_it_withholds() {
     assert!(truncated && out.ends_with("[truncated]") && out.len() < 300);
 }
 
-/// A token beside a letter of another script is masked in session text that was
-/// cut, in chunks or whole, and the cut stays marked. The value is longer than its
-/// marker, so the covered text still fits the input bound.
+/// A token beside a letter of another script is masked in session text redacted in
+/// one call or in chunks, also where the input was cut at its bound, and the cut
+/// stays marked. The value is longer than its marker, so the redacted text is
+/// shorter than the input, and its reading at the bound takes it whole. Redacted
+/// text longer than the bound is in the tests below.
 #[test]
 fn full_redaction_masks_a_token_beside_another_script_in_cut_text() {
     let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
@@ -330,6 +332,134 @@ fn full_redaction_masks_a_token_beside_another_script_in_cut_text() {
         let (out, was_cut) = redact_multiline_full_with_limits(&input, chunk, input_limit);
         assert_eq!(out, expected, "{chunk} {input_limit}");
         assert_eq!(was_cut, truncated, "{chunk} {input_limit}");
+    }
+}
+
+/// The head of the texts below: a token beside a letter of another script, which
+/// the passes leave readable, and a short value they mask with a longer marker.
+fn beside_script_head(declaration: &str) -> String {
+    let token = concat!("hf_", "SyntheticFixtureTokenBodyValue");
+    format!("说明：令牌{token}。\n{declaration}\n")
+}
+
+/// The passes mask `x` with a longer marker, so the redacted text is longer than
+/// the input bound, which the input passes in the first two cases and not in the
+/// last. A reading at the bound cuts it again. The token is masked in that cut
+/// text, which ends in the truncation suffix and reports the cut, also where the
+/// input itself was within the bound.
+#[test]
+fn full_redaction_masks_a_token_beside_another_script_where_redaction_outgrows_the_bound() {
+    let head = beside_script_head("export TOKEN=x");
+    let cut_input = format!("{head}{}", "word ".repeat(30));
+    let uncut_input = format!("{head}word word word");
+    assert_eq!(uncut_input.len(), 81);
+    for (input, input_limit, expected) in [
+        (
+            cut_input.as_str(),
+            100,
+            "说明：令牌[redacted-secret]。\nexport TOKEN=[redacted-secret]\nword word word [truncated]",
+        ),
+        // The reading's cut falls inside the marker over `x`.
+        (
+            cut_input.as_str(),
+            80,
+            "说明：令牌[redacted-secret]。\nexport [truncated]",
+        ),
+        (
+            uncut_input.as_str(),
+            82,
+            "说明：令牌[redacted-secret]。\nexport [truncated]",
+        ),
+    ] {
+        for chunk in [MAX_INPUT_BYTES, 64] {
+            let (out, truncated) = redact_multiline_full_with_limits(input, chunk, input_limit);
+            assert_eq!(out, expected, "{input_limit} {chunk}");
+            assert!(truncated, "{input_limit} {chunk}");
+        }
+    }
+}
+
+/// The same where the redacted text is within the input bound, but one of its
+/// lines is longer than a chunk and has nowhere safe to cut, while the line it was
+/// made from fits one: the reading fails closed at that line.
+#[test]
+fn full_redaction_masks_a_token_beside_another_script_where_redaction_outgrows_a_chunk() {
+    let input = beside_script_head("export TOKEN=x;TOKEN=x;TOKEN=x");
+    let (out, truncated) = redact_multiline_full_with_limits(&input, 64, MAX_MULTILINE_INPUT_BYTES);
+    assert_eq!(out, "说明：令牌[redacted-secret]。\nexport [truncated]");
+    assert!(truncated);
+}
+
+/// Where the last step covers a value in such a text, it reads the covered text
+/// again until it settles, and so takes the reading's cut: the token is masked in
+/// that.
+#[test]
+fn full_redaction_cuts_text_over_the_bound_where_a_value_is_covered() {
+    let input = format!(
+        "{}{}",
+        beside_script_head("password: str = \"FAKEvalue\""),
+        "word ".repeat(30)
+    );
+    let expected = "说明：令牌[redacted-secret]。\npassword: [redacted-secret] = \
+                    \"[redacted-secret]\"\nword word word [truncated]";
+    for chunk in [MAX_INPUT_BYTES, 64] {
+        let (out, truncated) = redact_multiline_full_with_limits(&input, chunk, 120);
+        assert_eq!(out, expected, "{chunk}");
+        assert!(truncated, "{chunk}");
+    }
+}
+
+/// Text that redaction makes longer than the input bound, with no token beside a
+/// letter of another script, is returned whole and not reported cut.
+#[test]
+fn full_redaction_returns_text_redaction_outgrows_whole_without_such_a_token() {
+    let input = "export TOKEN=x\nword word word";
+    let expected = "export TOKEN=[redacted-secret]\nword word word";
+    assert!(expected.len() > input.len() + 1);
+    for chunk in [MAX_INPUT_BYTES, 64] {
+        let (out, truncated) = redact_multiline_full_with_limits(input, chunk, input.len() + 1);
+        assert_eq!(out, expected, "{chunk}");
+        assert!(!truncated, "{chunk}");
+    }
+}
+
+/// The same at the production input bound, with eight short values: the input
+/// passes the bound, or stays 40 bytes under it while its redacted text does not.
+/// What is left is the start of the redacted text with the token masked, cut near
+/// the bound and marked.
+#[test]
+fn full_redaction_masks_a_token_beside_another_script_at_the_input_bound() {
+    let head = beside_script_head("export TOKEN=x\n".repeat(8).trim_end());
+    let masked_head = format!(
+        "说明：令牌[redacted-secret]。\n{}",
+        "export TOKEN=[redacted-secret]\n".repeat(8)
+    );
+    let line = "ordinary filler line of plain words\n";
+    for target in [
+        MAX_MULTILINE_INPUT_BYTES + 1_000,
+        MAX_MULTILINE_INPUT_BYTES - 40,
+    ] {
+        let mut input = head.clone();
+        while input.len() + line.len() <= target {
+            input.push_str(line);
+        }
+        input.push_str(&"y".repeat(target - input.len()));
+        assert_eq!(input.len(), target);
+        let masked = format!("{masked_head}{}", &input[head.len()..]);
+        let (out, truncated) = redact_multiline_full(&input);
+        assert!(truncated, "{target}");
+        let kept = out.strip_suffix(" [truncated]").expect("a marked cut");
+        assert!(
+            masked.starts_with(kept),
+            "{target}: not the masked text's start"
+        );
+        assert!(kept.starts_with(&masked_head), "{target}");
+        assert!(
+            (MAX_MULTILINE_INPUT_BYTES - line.len()..=MAX_MULTILINE_INPUT_BYTES)
+                .contains(&kept.len()),
+            "{target}: cut at {}",
+            kept.len()
+        );
     }
 }
 
