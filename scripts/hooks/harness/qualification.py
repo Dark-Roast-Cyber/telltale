@@ -24,16 +24,19 @@ def executable_identity(executable):
     with tempfile.TemporaryDirectory(prefix="identity-") as home:
         env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home}
         guard_network(home, env)
-        version = subprocess.run(
-            [path, "--version"],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        )
-        if report_ssh_attempt(home):
-            raise RuntimeError(f"{path} --version ran ssh, which was refused")
+        try:
+            version = subprocess.run(
+                [path, "--version"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            )
+        finally:
+            # Also when the probe failed or timed out: the log goes with the home.
+            if report_ssh_attempt(home):
+                raise RuntimeError(f"{path} --version ran ssh, which was refused")
     with open(path, "rb") as binary:
         digest = hashlib.file_digest(binary, "sha256").hexdigest()
     return {"version": version.stdout.strip(), "sha256": digest}

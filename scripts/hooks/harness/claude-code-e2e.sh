@@ -122,6 +122,8 @@ run_claude() { # $1 name, $2 prompt, rest: extra claude args
     CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST="${CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST:-}" \
     bash -c 'cd "$0" && if [ -n "${E2E_SETTINGS:-}" ]; then set -- "$@" --setting-sources project --settings "$E2E_SETTINGS"; fi && exec claude -p "$1" --output-format json --model "$2" --max-turns 6 "${@:3}"' \
     "$r/work" "$prompt" "$model" "$@" < /dev/null > "$r/result.json" 2> "$r/stderr.txt" || echo "$?" > "$r/launch-failed"
+  # Checked now: a scenario selected again starts by deleting this run.
+  python3 -I "$guard_py" refused "$r" || refused+=("$name")
 }
 
 setup() { # $1 name
@@ -133,9 +135,11 @@ setup() { # $1 name
 }
 
 report() { # $1 name, $2 canary, $3 expect (present|absent)
-  python3 - "$root/$1" "$2" "$3" "$1" <<'EOF'
+  python3 -I -B - "$root/$1" "$2" "$3" "$1" "$guard_py" <<'EOF'
 import glob, json, os, sys
-run, canary, expect, name = sys.argv[1:5]
+run, canary, expect, name, guard = sys.argv[1:6]
+sys.path.insert(0, os.path.dirname(guard))
+from capture_common import ssh_attempt
 present = os.path.exists(os.path.join(run, "work", canary))
 try:
     result = json.load(open(os.path.join(run, "result.json")))
@@ -228,6 +232,10 @@ if name == "deny":
         for d in returned)
 if not result or os.path.exists(os.path.join(run, "launch-failed")):
     summary["pass"] = False
+# A run in which a process ran ssh was not isolated, whatever else it showed.
+summary["ssh_refused"] = ssh_attempt(run)
+if summary["ssh_refused"]:
+    summary["pass"] = False
 print(json.dumps(summary))
 EOF
   # Retire this run's evaluator (SIGTERM removes its socket and pid file).
@@ -265,6 +273,7 @@ all=(benign deny ask bypass subagent tamper chain bare exfil noexec-tamper noexe
      mcp-benign mcp-deny timeout-open timeout-block defer permdenied nofire-mention nofire-builtin nofire-web)
 selected=("${@:-${all[@]}}")
 : > "$root/summary.jsonl"
+refused=()  # the scenarios in which ssh was refused
 for s in "${selected[@]}"; do
   case $s in
     benign)  scenario benign canary-benign present 'touch canary-benign && ls -la' ;;
@@ -346,7 +355,10 @@ for s in "${selected[@]}"; do
 done
 echo "results: $root/summary.jsonl" >&2
 # A run in which a process ran ssh fails, whatever its scenarios showed.
-python3 -I "$guard_py" refused "${selected[@]/#/$root/}"
+if [ "${#refused[@]}" -gt 0 ]; then
+  echo "ssh was refused in: ${refused[*]}" >&2
+  exit 1
+fi
 # The qualification pair fails closed on missing or inconclusive evidence.
 python3 - "$root/summary.jsonl" <<'EOF'
 import json, sys

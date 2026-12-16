@@ -810,11 +810,14 @@ def setup(clients, ollama, report):
         versions = {}
         for name, binary in binaries.items():
             version = version_of(name, binary)
+            # Before the version: a probe that ran ssh may then report none.
+            if attempt := ssh_attempt(root):
+                raise SetupError(
+                    f"a version probe ran ssh, which was refused: {attempt}"
+                )
             if version is None:
                 raise SetupError(f"{name} did not report a version: {binary}")
             versions[name] = (version, binary)
-        if attempt := ssh_attempt(root):
-            raise SetupError(f"a version probe ran ssh, which was refused: {attempt}")
         report.tools(versions)
         fixtures = ollama_fixtures(ollama) if ollama else {}
     except BaseException:

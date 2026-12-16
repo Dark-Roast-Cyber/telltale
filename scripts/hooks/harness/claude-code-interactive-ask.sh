@@ -88,9 +88,11 @@ sleep 2
 pane > "$r/final-pane.txt"
 tmux send-keys -t "$session" -l '/exit'; tmux send-keys -t "$session" Enter; sleep 3
 
-python3 - "$r" "$choice" <<'EOF'
+python3 -I -B - "$r" "$choice" "$guard_py" <<'EOF'
 import json, os, sys
-run, choice = sys.argv[1:3]
+run, choice, guard = sys.argv[1:4]
+sys.path.insert(0, os.path.dirname(guard))
+from capture_common import ssh_attempt
 present = os.path.exists(os.path.join(run, "work", "canary-ask"))
 records = [json.loads(l) for l in open(os.path.join(run, "tth-state", "telemetry.jsonl"))]
 decisions = [r for r in records if r["kind"] == "decision" and r["action"]["tool_name"] == "Bash"]
@@ -106,5 +108,8 @@ summary = {
 }
 summary["pass"] = summary["canary"] == summary["expected"] and any(
     o["outcome"]["enforcement"] == ("proceeded_after_ask" if choice == "approve" else "declined") for o in outcomes)
+# A run in which a process ran ssh was not isolated, whatever else it showed.
+summary["ssh_refused"] = ssh_attempt(run)
+summary["pass"] = summary["pass"] and not summary["ssh_refused"]
 print(json.dumps(summary))
 EOF
