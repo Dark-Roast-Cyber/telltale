@@ -104,6 +104,10 @@
   any earlier offer. If an older build saves a live session and you switch
   back, results may no longer match calls with digested IDs and a subagent
   with a digested ID can be counted twice.
+- Hooks reset a session ledger over 16 MiB, report `state_corrupt_reset`
+  and still evaluate the call. They try to keep the old file as
+  `state.json.corrupt`. An update that would exceed 16 MiB instead reports
+  `state_write_failed` and leaves the previous ledger in place.
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema

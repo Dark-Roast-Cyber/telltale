@@ -581,10 +581,21 @@ with nothing between them, cross the five-command deny threshold.
   would. One reading far in the future holds the time windows, which then keep
   every point, until the clock gets there; a new session starts afresh.
 - The session's ledger keeps one total per second and one slot per request,
-  no further back than the longest window reaches. A ledger edited to hold
-  more, or seconds out of order or ahead of its clock, does not load: it is
-  kept aside as `state.json.corrupt`, reported as `state_corrupt_reset`, and
-  the session starts afresh, as for any unreadable ledger.
+  no further back than the longest window reaches. On read, more than 3600
+  totals or 1023 slots, seconds not strictly increasing or ahead of the
+  stored clock, or a slot ID longer than 36 bytes reset the ledger.
+- `state.json` has a [16 MiB limit](adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size).
+  An older build running on the same session writes without this limit.
+  If it or a hand edit leaves a larger file, the next hook that opens it
+  normally resets it once, as for malformed JSON: it tries to move the file
+  to `state.json.corrupt`, reports `state_corrupt_reset` and starts afresh.
+  The journal stays and the call is still evaluated. The agent's OS user can
+  write the file; the limit does not bound memory used to decode it.
+- If an update would exceed 16 MiB, `state_write_failed` leaves the previous
+  ledger intact. In enforce mode the tool request gets the stricter of
+  `on_error` and `on_unevaluable` (default `ask`). With a nearly full older
+  ledger this can repeat until a smaller update fits. Start a new session
+  if it persists.
 - A later settings file replaces a list it sets whole; `[]` turns that kind
   off. Each list takes up to 32 windows, each 1 to 3600 seconds or 1 to 1024
   commands, with `0 < ask <= deny`. `hooks.window` is separate: it bounds the

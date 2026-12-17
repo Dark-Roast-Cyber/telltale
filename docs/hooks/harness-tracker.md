@@ -73,7 +73,7 @@ found, whatever the source.
 
 | Harness | Catalog | Milestone | Mechanism | Survey | Contract | Capture | Adapter | E2E | Documented | Pin | Next |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude` | M1 | Command hook | done | done | done | done | done | done | 2.1.332 TUI; 2.1.327 E2E; 2.1.318 capture | Broader mode qualification; check batch settlement with long call IDs |
+| Claude Code | `claude` | M1 | Command hook | done | done | done | done | done | done | 2.1.332 TUI; 2.1.327 E2E; 2.1.318 capture | Broader mode qualification; check batch settlement with long call IDs and recovery from an oversized ledger |
 | GitHub Copilot CLI | `copilot` | M1 | Command hook | done | done | done | done | done | done | 1.0.105 | Real-model run separately authorized |
 | OpenAI Codex CLI | `codex` | M1 | Command hook | done | done | done | done | done | done | 0.167.0 TUI; 0.166.0 E2E | Real-model run separately authorized |
 | OpenCode v2 | `opencode` | M2 | In-process plugin | done | done | done | done | done | done | 2.2.5; queue plugin rerun on 2.3.2 | Request-only pilot; service and hardened install remain unqualified |
@@ -165,6 +165,7 @@ Work that serves several harnesses.
 | Hooks operator status | done | [Status commands and schema](README.md#hooks-status); read-only inventory, explicit `not_inspected` for TOML, and bounded telemetry summary |
 | Rolling risk thresholds | done | [Time and command windows](README.md#rolling-risk); synthetic hook requests and strict record readback |
 | Session ledger admission | done | [Correlation keys and the mixed-version limit](adr/0004-decisions-and-enforcement-accounting.md), distinct subagents and [grant offers](adr/0010-grants.md); shared across harnesses |
+| Session ledger size | done | [16 MiB on read and save](adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size); shared across harnesses |
 | Operator check, switch back and removal | done | [README](README.md#check-switch-back-and-remove); user and project installs, docs only, no harness run |
 | Managed deployment | todo | Managed Claude Code settings, Copilot CLI policy files and Codex CLI `requirements.toml` are not qualified; install, update and removal belong to a deployment tool (#281) |
 | Windows evaluator transport | wip | [Named-pipe transport](adr/0003-process-model.md#addendum-2026-11-29-windows-named-pipe-transport); Windows CI with real pipes and the real binary; no Windows latency figures or harness runs |
@@ -182,6 +183,8 @@ check joins the harness receipt by tool-use ID and the outcome by decision
 record ID. Preserve both scenario summaries and the tested revisions.
 
 ## Reference
+
+- **Docs/Src, 2026-12-17:** Synthetic Linux tests of [ledger size](README.md#rolling-risk) cover the exact limit, reset with continued evaluation, save refusal and a full ledger round trip.
 
 - **Docs/Src, 2026-12-17:** An older writer drops the [ledger's identity marker](adr/0004-decisions-and-enforcement-accounting.md) on save. Switching back can break correlation for stored stand-ins.
 
@@ -710,3 +713,4 @@ harness's entry.
 - 2026-12-16: `claude-code-e2e.sh` takes its exit status from the summary rows, so a refusal any row records fails the run whichever scenario it is in, and reads the run directories once more at the end for one recorded since by a process that outlived its scenario. A refusal recorded after a script's last look may remain in the run directory but is not in its exit status. The guard refuses a run directory whose path contains the `PATH` separator, which had kept the refusing `ssh` off `PATH`, or a line break, which splits the lines the shell scripts read from `guard`; the shell scripts no longer drop a trailing line break from their run root before the guard sees it. A scenario run refuses a name that leads outside its run root or names the root itself, which a `capture-codex.py explore:` model id could do, removing that directory. Each stops the script before it starts the scenario's harness session. `claude-code-interactive-ask.sh` checks its choice before the choice names a directory, `claude-code-e2e.sh` accepts only `NAME=VALUE` words in `E2E_EXTRA_ENV`, and a run root containing `&` no longer changes the directories or fake home the script names. On Linux the guard also refuses a run directory where the stub fails the executable-access check, such as on a `noexec` mount, where a harness would have run the machine's `ssh`; a scenario run checks this before its mock model starts, and `tui-test.py` reports it as a setup error. Run directories and the stub are resolved physically, as the kernel resolves them: a `..` after a symlink in the run root had put a Python script's run directory, or the shell scripts' stub and refusal log, where the text led rather than where the harness ran, so the shell scripts missed a refused `ssh`. `claude-code-e2e.sh` also changes into the run's work directory physically: its logical `cd` had started Claude Code in the textual directory when one existed there, outside the run's work directory and away from where its canary is checked. Checked against stand-in harnesses; the scripted-provider scripts then passed with real harnesses (see Reference). No harness stages changed.
 - 2026-12-16: `tests/hooks_qualification_test.py`, which had failed in CI since the guard's first change because it could not import `capture_common.py`, imports the harness modules as the scripts do and now also tests the guard's owner without a harness: run names that lead outside their root, the stub on `PATH` and its refusal log, a `..` after a symlink, directories the guard cannot hold, the offline proxies and the version probe. It runs in CI on Linux and macOS. No harness stages changed.
 - 2026-12-17: documented the limit on outcome correlation when switching builds mid-session. Docs only; no harness stage changed.
+- 2026-12-17: capped session ledgers at 16 MiB on read and save. Synthetic Linux tests only; no harness stage changed.
