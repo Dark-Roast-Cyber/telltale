@@ -287,8 +287,11 @@ request gets the stricter of `on_error` and `on_unevaluable` in enforce mode,
 even if evaluation had reached a verdict.
 
 An inherited grant with a very large rule list, an old raw journal key or
-a hand edit can leave so little room that every later save fails. Each
-tool request then gets the failure policy instead of its verdict. The
-agent's OS user can already force that by making the file unreadable. A
-smaller update can still succeed: session end clears the queues, offer and
-grants. If no update fits, a new session starts with a separate ledger.
+a hand edit can leave so little room that a tool request's save no longer
+fits. In enforce mode each such request gets the failure policy instead of
+its verdict. In observe mode the harness is told nothing either way, and an
+`error` record replaces the decision record. The agent's OS user can
+already force the enforce-mode answer by making the file unreadable. An
+update that shrinks the ledger still succeeds: session end clears the
+queues, offer and grants. If none does, a new session starts with a
+separate ledger.

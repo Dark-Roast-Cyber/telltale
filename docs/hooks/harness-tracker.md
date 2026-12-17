@@ -184,7 +184,7 @@ record ID. Preserve both scenario summaries and the tested revisions.
 
 ## Reference
 
-- **Docs/Src, 2026-12-17:** Synthetic Linux tests of [ledger size](README.md#rolling-risk) cover the exact limit, reset with continued evaluation, save refusal and a full ledger round trip. A ledger left just under the limit can make every later save fail; that is documented, not tested through a harness.
+- **Docs/Src, 2026-12-17:** Synthetic Linux tests of [ledger size](README.md#rolling-risk) cover the exact limit, reset with continued evaluation, save refusal and a full ledger round trip. A ledger left just under the limit can make each tool request's save fail; that is documented, not tested through a harness.
 
 - **Docs/Src, 2026-12-17:** An older writer drops the [ledger's identity marker](adr/0004-decisions-and-enforcement-accounting.md) on save. Switching back can break correlation for stored stand-ins.
 
