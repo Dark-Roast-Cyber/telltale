@@ -353,11 +353,9 @@ fn ledger_identity_uses_utf8_bytes_and_rejects_control_characters() {
 
 #[test]
 fn ordinary_decisions_keep_the_same_ledger_bytes() {
-    let mut state = SessionState {
-        version: 1,
-        ..SessionState::default()
-    };
-    state.remember(
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = SessionHandle::open(dir.path(), "claude-code", "normal").unwrap();
+    session.state.remember(
         "call~1",
         PendingDecision {
             call_id: Some("call".into()),
@@ -366,8 +364,9 @@ fn ordinary_decisions_keep_the_same_ledger_bytes() {
             ..decision("r")
         },
     );
+    session.save().unwrap();
     assert_eq!(
-        serde_json::to_string(&state).unwrap(),
+        std::fs::read_to_string(session.dir.join("state.json")).unwrap(),
         concat!(
             r#"{"version":1,"last_time_ms":0,"cumulative_score":0,"risk":{"last_second":0,"seconds":[],"commands":[]},"#,
             r#""scored_actions":0,"denied_attempts":0,"asked_attempts":0,"pending":{"call~1":{"record_id":"r","#,

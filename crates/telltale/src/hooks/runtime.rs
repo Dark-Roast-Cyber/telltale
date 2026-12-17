@@ -26,7 +26,7 @@ use crate::hooks::journal::{Line, bound_history, cut_escaped, cut_utf8};
 use crate::hooks::policy::{self, Basis, Inputs};
 use crate::hooks::state::{
     Grant, GrantOffer, GrantScope, PendingDecision, SessionHandle, SessionState, Settled,
-    StateError, Verdict,
+    StateError, Verdict, ledger_identity, ledger_label,
 };
 use crate::hooks::telemetry::{
     Action, DecisionInfo, EvaluationInfo, GrantInfo, Harness, Kind, OutcomeInfo, Producer, Record,
@@ -581,13 +581,14 @@ fn take_result_owner(
     let mut ambiguous = false;
     // Pending calls match before provisionally settled ones: a settled
     // call rarely gets a result, a pending one is waiting for it.
-    let (journal_id, decision) = match session.state.take(call_id) {
+    let key = ledger_identity(call_id);
+    let (journal_id, decision) = match session.state.take_key(&key) {
         Some((journal_id, decision)) => (journal_id, Some(decision)),
         // A batch or turn settled this call before its result arrived
         // (hooks race across processes): correct that record. Only within
         // the same agent and turn: a result never crosses them.
-        None => match session.state.take_settled(
-            call_id,
+        None => match session.state.take_settled_key(
+            &key,
             ctx.agent_id.as_deref(),
             ctx.prompt_id.as_deref(),
         ) {
@@ -1033,6 +1034,7 @@ impl Runtime {
     ) -> Result<Option<Response>, &'static str> {
         let session = self.open(ctx)?;
         let asked_at = format_ms(asked_at);
+        let id = ledger_identity(id);
         let Some(decision) = session
             .state
             .pending
@@ -1437,11 +1439,11 @@ impl Runtime {
         for (journal_id, decision) in unsettled {
             self.emit_outcome(
                 ctx,
-                decision.call_id(&journal_id),
+                ledger_label(decision.call_id(&journal_id)),
                 Some(&decision),
                 "unknown",
                 None,
-                &decision.tool_name,
+                ledger_label(&decision.tool_name),
                 None,
                 None,
                 None,
@@ -1460,10 +1462,9 @@ impl Runtime {
         agent_type: Option<&str>,
     ) -> Result<Response, &'static str> {
         let mut session = self.open(ctx)?;
-        session.state.agents.insert(
-            agent_id.to_owned(),
-            agent_type.unwrap_or_default().to_owned(),
-        );
+        session
+            .state
+            .remember_agent(agent_id, agent_type.unwrap_or_default());
         session.save().map_err(|error| error.code())?;
         drop(session);
         self.lifecycle(
@@ -1679,18 +1680,16 @@ impl Runtime {
         }
         // The latest stopped call is the only one a grant line can allow: a
         // stopped call that cannot be granted withdraws the offer.
-        let offered = decision.returned && ctx.can_grant && decision.grantable(&self.config, whole);
+        let offered = decision.returned
+            && ctx.can_grant
+            && decision.rule_ids.len() <= HOOKS_RECORD_MAX_ARRAY_ITEMS
+            && decision.grantable(&self.config, whole);
         if decision.returned {
-            session.state.offer = offered.then(|| {
-                let mut rule_ids = decision.rule_ids.clone();
-                rule_ids.sort();
-                rule_ids.dedup();
-                GrantOffer {
-                    record_id: id.record_id.clone(),
-                    tool_name: call.tool_name.clone(),
-                    input_sha256: digest.clone(),
-                    rule_ids,
-                }
+            session.state.offer = offered.then(|| GrantOffer {
+                record_id: id.record_id.clone(),
+                tool_name: call.tool_name.clone(),
+                input_sha256: digest.clone(),
+                rule_ids: decision.rule_ids.clone(),
             });
         }
         apply_decision(&mut session, &decision, &id.record_id, &self.config);
@@ -2522,11 +2521,11 @@ impl Runtime {
         };
         self.emit_outcome(
             ctx,
-            call_id,
+            label(call_id, Metadata),
             owner.decision.as_ref(),
             result,
             duration_ms,
-            &call.tool_name,
+            label(&call.tool_name, Metadata),
             None,
             owner.supersedes,
             code,
@@ -2537,11 +2536,11 @@ impl Runtime {
             // so that a call of this shape having run is not lost.
             self.emit_outcome(
                 ctx,
-                call_id,
+                label(call_id, Metadata),
                 None,
                 completion.as_str(),
                 duration_ms,
-                &call.tool_name,
+                label(&call.tool_name, Metadata),
                 None,
                 None,
                 None,
@@ -2574,11 +2573,11 @@ impl Runtime {
         for (call, decision, outcome_record_id, _) in settled {
             self.emit_outcome(
                 ctx,
-                &call.tool_use_id,
+                label(&call.tool_use_id, Metadata),
                 Some(&decision),
                 "not_executed",
                 None,
-                &call.tool_name,
+                label(&call.tool_name, Metadata),
                 Some(outcome_record_id),
                 None,
                 None,
@@ -2647,15 +2646,18 @@ impl Runtime {
     /// returned decision explains it, `unknown` otherwise.
     fn turn_settled(&mut self, ctx: &Context) -> Result<Response, &'static str> {
         let mut session = self.open(ctx)?;
+        let agent_id = ctx.agent_id.as_deref().map(ledger_identity);
+        let prompt_id = ctx.prompt_id.as_deref().map(ledger_identity);
         let in_scope: Vec<String> = session
             .state
             .pending_order
             .iter()
             .filter(|key| {
-                session.state.pending.get(*key).is_some_and(|d| {
-                    d.agent_id == ctx.agent_id
-                        && (ctx.prompt_id.is_none() || d.prompt_id == ctx.prompt_id)
-                })
+                session
+                    .state
+                    .pending
+                    .get(*key)
+                    .is_some_and(|d| d.in_scope(agent_id.as_deref(), prompt_id.as_deref()))
             })
             .cloned()
             .collect();
@@ -2679,11 +2681,11 @@ impl Runtime {
         for (journal_id, decision, result, outcome_record_id, _) in settled {
             self.emit_outcome(
                 ctx,
-                decision.call_id(&journal_id),
+                ledger_label(decision.call_id(&journal_id)),
                 Some(&decision),
                 result,
                 None,
-                &decision.tool_name,
+                ledger_label(&decision.tool_name),
                 Some(outcome_record_id),
                 None,
                 None,
@@ -2696,11 +2698,11 @@ impl Runtime {
     fn emit_outcome(
         &self,
         ctx: &Context,
-        tool_use_id: &str,
+        tool_use_label: String,
         decision: Option<&PendingDecision>,
         result: &'static str,
         duration_ms: Option<u64>,
-        tool_name: &str,
+        tool_label: String,
         record_id: Option<String>,
         supersedes: Option<String>,
         error_code: Option<&'static str>,
@@ -2728,14 +2730,11 @@ impl Runtime {
         record.error_code = error_code.map(str::to_owned);
         if let Some(decision) = decision {
             // Report the agent that made the call, even when settled elsewhere.
-            record.session.agent_id = decision
-                .agent_id
-                .as_deref()
-                .map(|value| label(value, Metadata));
+            record.session.agent_id = decision.agent_id.as_deref().map(ledger_label);
         }
         record.action = Some(Action {
-            tool_use_id: Some(label(tool_use_id, Metadata)),
-            tool_name: Some(label(tool_name, Metadata)),
+            tool_use_id: Some(tool_use_label),
+            tool_name: Some(tool_label),
             input_sha256: None,
         });
         record.outcome = Some(OutcomeInfo {

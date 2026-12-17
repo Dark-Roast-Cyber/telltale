@@ -6,6 +6,7 @@
 //! Trust note: these files are writable by the same OS user as the agent.
 //! They are integrity-relevant but not tamper-proof; see docs/threat-model.md.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
@@ -13,13 +14,18 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use telltale_schema::event::SanitizationContext::Metadata;
+use telltale_schema::hooks_record::{HOOK_LABEL_MAX_BYTES, escaped_hook_label};
 
-use crate::hooks::journal::Journal;
+use crate::hooks::journal::{Journal, escaped};
 use crate::hooks::policy::RiskHistory;
+use crate::hooks::telemetry::label;
 
 pub const STATE_VERSION: u32 = 1;
 /// Decisions kept for outcome correlation; older ones are dropped.
 const MAX_PENDING: usize = 1024;
+/// Distinct subagents counted at session end.
+const MAX_AGENTS: usize = 1024;
 /// Grants a session keeps; a new one past the bound replaces the oldest.
 pub const MAX_GRANTS: usize = 32;
 /// How long a hook waits behind a session's other calls before it gives up with
@@ -27,6 +33,29 @@ pub const MAX_GRANTS: usize = 32;
 /// open), and the shortest hook timeout installed is 30 s: this, plus the
 /// evaluator's 10.5 s and one evaluation, has to stay under it.
 pub const SESSION_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The leading space is part of the reserved form. Even a literal of that
+/// form needs escaping in telemetry, so every digest carries exactly the
+/// label the raw value would have had, including for a literal stand-in.
+fn digest_label(value: &str) -> Option<&str> {
+    value.strip_prefix(' ').filter(|s| escaped_hook_label(s))
+}
+
+pub(super) fn ledger_identity(value: &str) -> Cow<'_, str> {
+    if value.len() > HOOK_LABEL_MAX_BYTES
+        || value.chars().any(char::is_control)
+        || digest_label(value).is_some()
+    {
+        Cow::Owned(format!(" {}", escaped(value)))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
+/// Turn and session end have no incoming call to take the label from.
+pub(super) fn ledger_label(value: &str) -> String {
+    digest_label(value).map_or_else(|| label(value, Metadata), str::to_owned)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +108,27 @@ pub struct PendingDecision {
 }
 
 impl PendingDecision {
+    fn bound_identities(&mut self, key: &str) {
+        if let Cow::Owned(id) = ledger_identity(self.call_id(key)) {
+            self.call_id = Some(id);
+        }
+        for value in self
+            .agent_id
+            .iter_mut()
+            .chain(&mut self.prompt_id)
+            .chain([&mut self.tool_name])
+        {
+            if let Cow::Owned(id) = ledger_identity(value) {
+                *value = id;
+            }
+        }
+    }
+
+    pub(super) fn in_scope(&self, agent_id: Option<&str>, prompt_id: Option<&str>) -> bool {
+        self.agent_id.as_deref() == agent_id
+            && (prompt_id.is_none() || self.prompt_id.as_deref() == prompt_id)
+    }
+
     /// The verdict the harness was given (the policy verdict unless substituted).
     pub fn effective_verdict(&self) -> Verdict {
         self.returned_verdict.unwrap_or(self.verdict)
@@ -182,6 +232,16 @@ pub struct SessionState {
     pub grants: Vec<Grant>,
 }
 
+/// Older ledgers can hold a literal of the reserved form. Mark the file
+/// only when it contains a digest, so ordinary sessions keep their bytes.
+#[derive(Serialize, Deserialize)]
+struct StoredSession<T> {
+    #[serde(flatten)]
+    state: T,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    identity_digests: bool,
+}
+
 impl SessionState {
     /// Next strictly increasing source time (ms). Telltale identifies the
     /// pending action by its source time, so no two journal lines share one.
@@ -201,7 +261,7 @@ impl SessionState {
     ///
     /// The ID is written into journal lines Telltale reads, and a call ID is
     /// harness- or model-supplied, so it is made safe first
-    /// ([`crate::hooks::journal::safe_id`]); `PendingDecision::call_id` keeps the raw key.
+    /// ([`crate::hooks::journal::safe_id`]); the ledger bounds its key separately.
     pub fn journal_id(&self, call_id: &str, time_ms: i64) -> String {
         let mut id = format!("{}~{time_ms}", crate::hooks::journal::safe_id(call_id));
         while self.pending.contains_key(&id) || self.settled.contains_key(&id) {
@@ -256,7 +316,16 @@ impl SessionState {
             .map(|grant| (GrantScope::Session, grant.granted_by.clone()))
     }
 
-    pub fn remember(&mut self, journal_id: &str, decision: PendingDecision) {
+    pub(super) fn remember_agent(&mut self, agent_id: &str, agent_type: &str) {
+        if self.agents.len() < MAX_AGENTS {
+            self.agents
+                .entry(ledger_identity(agent_id).into_owned())
+                .or_insert_with(|| ledger_identity(agent_type).into_owned());
+        }
+    }
+
+    pub fn remember(&mut self, journal_id: &str, mut decision: PendingDecision) {
+        decision.bound_identities(journal_id);
         if self
             .pending
             .insert(journal_id.to_owned(), decision)
@@ -295,14 +364,25 @@ impl SessionState {
         agent_id: Option<&str>,
         prompt_id: Option<&str>,
     ) -> Option<(String, Settled)> {
+        self.take_settled_key(&ledger_identity(call_id), agent_id, prompt_id)
+    }
+
+    pub(super) fn take_settled_key(
+        &mut self,
+        call_id: &str,
+        agent_id: Option<&str>,
+        prompt_id: Option<&str>,
+    ) -> Option<(String, Settled)> {
+        let agent_id = agent_id.map(ledger_identity);
+        let prompt_id = prompt_id.map(ledger_identity);
         let journal_id = self
             .settled_order
             .iter()
             .find(|key| {
                 self.settled.get(*key).is_some_and(|s| {
                     s.decision.call_id(key) == call_id
-                        && s.decision.agent_id.as_deref() == agent_id
-                        && (prompt_id.is_none() || s.decision.prompt_id.as_deref() == prompt_id)
+                        && s.decision
+                            .in_scope(agent_id.as_deref(), prompt_id.as_deref())
                 })
             })?
             .clone();
@@ -314,6 +394,10 @@ impl SessionState {
     /// The oldest pending call reported under `call_id` (first in, first
     /// out when a key repeats), with its journal ID.
     pub fn take(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
+        self.take_key(&ledger_identity(call_id))
+    }
+
+    pub(super) fn take_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
         let journal_id = self
             .pending_order
             .iter()
@@ -536,8 +620,22 @@ impl SessionHandle {
             .unwrap_or(false);
         let state = match read_regular(&dir.join("state.json")) {
             Ok(bytes) => {
-                match serde_json::from_slice::<SessionState>(&bytes) {
-                    Ok(state) if state.version == STATE_VERSION => {
+                match serde_json::from_slice::<StoredSession<SessionState>>(&bytes) {
+                    Ok(StoredSession {
+                        mut state,
+                        identity_digests,
+                    }) if state.version == STATE_VERSION => {
+                        if !identity_digests {
+                            for (key, decision) in &mut state.pending {
+                                decision.bound_identities(key);
+                            }
+                            for (key, settled) in &mut state.settled {
+                                settled.decision.bound_identities(key);
+                            }
+                            for (id, ty) in std::mem::take(&mut state.agents) {
+                                state.remember_agent(&id, &ty);
+                            }
+                        }
                         if !journal_present && state.last_time_ms > 0 {
                             anomalies.push("journal_missing_state_present");
                         }
@@ -592,7 +690,28 @@ impl SessionHandle {
     pub fn save(&self) -> Result<(), StateError> {
         use std::io::Write;
         let tmp = self.dir.join("state.json.tmp");
-        let bytes = serde_json::to_vec(&self.state).map_err(|_| StateError::Corrupt)?;
+        let state = &self.state;
+        let identity_digests = state
+            .pending
+            .values()
+            .chain(state.settled.values().map(|s| &s.decision))
+            .any(|d| {
+                d.call_id
+                    .iter()
+                    .chain(&d.agent_id)
+                    .chain(&d.prompt_id)
+                    .chain([&d.tool_name])
+                    .any(|value| digest_label(value).is_some())
+            })
+            || state
+                .agents
+                .iter()
+                .any(|(id, ty)| digest_label(id).is_some() || digest_label(ty).is_some());
+        let bytes = serde_json::to_vec(&StoredSession {
+            state,
+            identity_digests,
+        })
+        .map_err(|_| StateError::Corrupt)?;
         create_fresh(&tmp)
             .and_then(|mut file| file.write_all(&bytes))
             .map_err(|e| StateError::Io("state_write_failed", e))?;
