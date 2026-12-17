@@ -593,9 +593,10 @@ with nothing between them, cross the five-command deny threshold.
   write the file; the limit does not bound memory used to decode it.
 - If an update would exceed 16 MiB, `state_write_failed` leaves the previous
   ledger intact. In enforce mode the tool request gets the stricter of
-  `on_error` and `on_unevaluable` (default `ask`). With a nearly full older
-  ledger this can repeat until a smaller update fits. Start a new session
-  if it persists.
+  `on_error` and `on_unevaluable` (default `ask`). A ledger that an older
+  build or a hand edit left just under the limit can make this happen on
+  every tool request for the rest of the session, as an unreadable file
+  would. Start a new session if it persists.
 - A later settings file replaces a list it sets whole; `[]` turns that kind
   off. Each list takes up to 32 windows, each 1 to 3600 seconds or 1 to 1024
   commands, with `0 < ask <= deny`. `hooks.window` is separate: it bounds the

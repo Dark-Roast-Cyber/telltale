@@ -145,8 +145,11 @@ taken as approval.
 The agent's OS user can edit `state.json`, and an older build on the same
 session can write without the [16 MiB limit](../hooks/adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size).
 An oversized file normally causes one reset on the next open. A failed
-rename and failed replacement can leave it in place. The cap bounds file
-bytes, not memory used to decode a hostile file within the limit.
+rename and failed replacement can leave it in place. A file left just under
+the limit can make every save fail, so each tool request gets the
+session-file failure policy for the rest of the session, as it does when
+the file is unreadable. The cap bounds file bytes, not memory used to
+decode a hostile file within the limit.
 
 ## Confounds in testing
 

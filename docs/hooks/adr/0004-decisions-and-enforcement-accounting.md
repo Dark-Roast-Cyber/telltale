@@ -275,8 +275,9 @@ An older build can still write without this limit, and the agent's OS user
 can edit the file. Treat an oversized ledger like malformed JSON: try to
 rename it to `state.json.corrupt`, report `state_corrupt_reset` and start
 with a fresh ledger. The journal remains and the call is still evaluated.
-Treating size as a read failure would let a planted file replace evaluation
-with the failure policy.
+An older build's ledger can have grown past the limit from hook input
+alone. Treating size as a read failure would leave that session on the
+failure policy for every later call.
 
 Never save a ledger the next call would discard. If the encoded replacement
 exceeds 16 MiB, leave the old file intact and report `state_write_failed`.
@@ -285,7 +286,9 @@ or result may already be in the journal without its ledger update. A tool
 request gets the stricter of `on_error` and `on_unevaluable` in enforce mode,
 even if evaluation had reached a verdict.
 
-An inherited grant with a very large rule list or an old raw journal key
-can leave so little room that successive saves fail. A smaller update can
-still succeed: session end clears the queues, offer and grants. If no
-update fits, a new session starts with a separate ledger.
+An inherited grant with a very large rule list, an old raw journal key or
+a hand edit can leave so little room that every later save fails. Each
+tool request then gets the failure policy instead of its verdict. The
+agent's OS user can already force that by making the file unreadable. A
+smaller update can still succeed: session end clears the queues, offer and
+grants. If no update fits, a new session starts with a separate ledger.
