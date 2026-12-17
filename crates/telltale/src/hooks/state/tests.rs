@@ -121,6 +121,158 @@ fn state_round_trips_under_lock() {
     assert!(handle.state.take("toolu_1").is_none());
 }
 
+#[test]
+fn only_the_byte_past_16_mib_resets_a_valid_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SessionHandle::open(dir.path(), "claude-code", "boundary").unwrap();
+    let mut handle = open();
+    handle.state.cumulative_score = 42;
+    handle.state.remember("call", decision("r1"));
+    handle.save().unwrap();
+    let path = handle.dir.join("state.json");
+    let evidence = handle.dir.join("state.json.corrupt");
+    drop(handle);
+
+    // Trailing JSON whitespace changes the file length but not the state.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.resize(16 * 1024 * 1024, b' ');
+    std::fs::write(&path, &bytes).unwrap();
+    let mut handle = open();
+    assert!(handle.anomalies.is_empty());
+    assert_eq!(handle.state.cumulative_score, 42);
+    assert_eq!(handle.state.take("call").unwrap().1.record_id, "r1");
+    drop(handle);
+
+    bytes.push(b' ');
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(&evidence, b"older evidence").unwrap();
+    let handle = open();
+    assert_eq!(handle.anomalies, ["state_corrupt_reset"]);
+    assert_eq!(handle.state.cumulative_score, 0);
+    assert!(handle.state.pending.is_empty());
+    assert!(!path.exists());
+    assert!(std::fs::read(evidence).unwrap() == bytes);
+}
+
+#[test]
+fn an_oversized_save_leaves_the_previous_ledger_and_no_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = SessionHandle::open(dir.path(), "claude-code", "save").unwrap();
+    // Bypass admission as inherited state can. The first save fits exactly.
+    handle.state.agents.insert("child".into(), String::new());
+    let room = 16 * 1024 * 1024 - serde_json::to_vec(&handle.state).unwrap().len();
+    *handle.state.agents.get_mut("child").unwrap() = "a".repeat(room);
+    handle.save().unwrap();
+    let path = handle.dir.join("state.json");
+    let previous = std::fs::read(&path).unwrap();
+    assert_eq!(previous.len(), 16 * 1024 * 1024);
+
+    handle.state.agents.get_mut("child").unwrap().push('b');
+    assert_eq!(handle.save().unwrap_err().code(), "state_write_failed");
+    assert!(!handle.dir.join("state.json.tmp").exists());
+    assert!(std::fs::read(path).unwrap() == previous);
+}
+
+/// Compact JSON upper bound for new admissions: a 256-byte identity can
+/// double under escaping. Each decision holds four, plus up to 255 bytes
+/// of fields and punctuation. Its quoted journal key (512 + '~' + 20
+/// digits/sign + quotes) occurs in both the map and the order vector.
+/// Pending: 1024 * (2303 + 2*535 + 3); settled adds 72 per decision.
+/// At 1024 * 99 bytes per rule list (96 ASCII bytes, quotes, comma),
+/// grants take 32 * 102127 and the offer 102050. Agents: 1024 * 1030.
+/// History: 3600 * 44 + 1023 * 62. With 411 for the remaining fields,
+/// empty containers and marker, that is at most 11,634,847 bytes.
+#[test]
+fn a_full_ledger_with_maximally_escaped_identities_round_trips() {
+    use crate::hooks::config::Thresholds;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SessionHandle::open(dir.path(), "claude-code", "full").unwrap();
+    let mut handle = open();
+    let state = &mut handle.state;
+    let name = "\"".repeat(256);
+    for i in 0..1024 {
+        // Quotes and backslashes both double in JSON. Vary ten of them.
+        let mut id = "\"".repeat(246);
+        for bit in 0..10 {
+            id.push(if i & (1 << bit) == 0 { '"' } else { '\\' });
+        }
+        state.remember_agent(&id, &name);
+    }
+    for i in 0..2048 {
+        let key = state.journal_id(&name, i64::MIN + i);
+        state.remember(
+            &key,
+            PendingDecision {
+                record_id: format!("tth:{i:032x}"),
+                call_id: Some(name.clone()),
+                agent_id: Some(name.clone()),
+                prompt_id: Some(name.clone()),
+                tool_name: name.clone(),
+                verdict: Verdict::Ask,
+                returned: true,
+                returned_verdict: Some(Verdict::Deny),
+                action_score: u64::MAX,
+                decided_at: "2026-12-16T21:23:00.000Z".into(),
+            },
+        );
+        if i < 1024 {
+            let decision = state.take_entry(&key).unwrap();
+            state.settle(
+                &key,
+                Settled {
+                    decision,
+                    outcome_record_id: format!("tth:{:032x}", i + 2048),
+                },
+            );
+        }
+    }
+    let rules: Vec<_> = (0..1024)
+        .map(|i| format!("{}{:04}", "a".repeat(92), i))
+        .collect();
+    for i in 0..32 {
+        state.add_grant(Grant {
+            scope: GrantScope::Once,
+            tool_name: name.clone(),
+            rule_ids: rules.clone(),
+            input_sha256: Some("a".repeat(64)),
+            granted_by: format!("tth:{:032x}", i + 4096),
+            offer_record_id: format!("tth:{:032x}", i + 8192),
+        });
+    }
+    state.offer = Some(GrantOffer {
+        record_id: "tth:ffffffffffffffffffffffffffffffff".into(),
+        tool_name: name,
+        input_sha256: "a".repeat(64),
+        rule_ids: rules,
+    });
+    let mut thresholds = Thresholds::default();
+    thresholds.time_windows[0].seconds = 3600;
+    thresholds.command_windows[0].commands = 1024;
+    for i in 0..3600 {
+        state
+            .risk
+            .request(i, &format!("tth:{i:032x}"), u64::MAX, &thresholds);
+    }
+    state.cumulative_score = u64::MAX;
+    assert_eq!(state.pending.len(), 1024);
+    assert_eq!(state.settled.len(), 1024);
+    assert_eq!(state.agents.len(), 1024);
+    assert_eq!(state.grants.len(), 32);
+    let history = serde_json::to_value(&state.risk).unwrap();
+    assert_eq!(history["seconds"].as_array().unwrap().len(), 3600);
+    assert_eq!(history["commands"].as_array().unwrap().len(), 1023);
+
+    handle.save().unwrap();
+    let bytes = std::fs::read(handle.dir.join("state.json")).unwrap();
+    assert!(bytes.len() <= 11_634_847 && bytes.len() < 16 * 1024 * 1024);
+    assert!(bytes == serde_json::to_vec(&handle.state).unwrap());
+    drop(handle);
+    let reopened = open();
+    assert!(reopened.anomalies.is_empty());
+    assert!(bytes == serde_json::to_vec(&reopened.state).unwrap());
+}
+
 /// The rolling windows survive a save and a load: time and command windows
 /// both still hold a request recorded before.
 #[test]
