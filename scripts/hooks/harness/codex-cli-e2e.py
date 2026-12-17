@@ -90,7 +90,7 @@ def trust_with_picker(run, env, config_path, timeout=45):
         os.chdir(run.work)
         os.execvpe(CODEX, [CODEX], {**env, "TERM": "xterm-256color"})
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-    screen, raw, trusted = "", b"", 0
+    screen, raw, recorded = "", b"", 0
     # Once the picker is up: move to the second item, then confirm (it asks for an explicit Enter).
     keys, pressed, next_press = [b"\x1b[B", b"\r", b"\r"], 0, None
     deadline = time.time() + timeout
@@ -112,8 +112,8 @@ def trust_with_picker(run, env, config_path, timeout=45):
                     raw.decode("utf-8", "replace"),
                 )
             if os.path.exists(config_path):
-                trusted = open(config_path).read().count("trusted_hash")
-                if trusted:
+                recorded = open(config_path).read().count("trusted_hash")
+                if recorded:
                     break
             if next_press is None and "Trust all and continue" in " ".join(
                 screen.split()
@@ -142,7 +142,7 @@ def trust_with_picker(run, env, config_path, timeout=45):
         "driven": "real TUI in a pty: startup hook review, Trust all and continue",
         "keys": pressed,
         "reported_new": int(count.group(1)) if count else None,
-        "trusted_recorded": trusted,
+        "trusted_recorded": recorded,
     }
 
 
