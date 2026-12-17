@@ -525,6 +525,7 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
     // text with `\u` or `\/` escapes is no repeat.
     let pretty = "{\n  \"items\": [\"synthetic\"]\n}";
     let escaped = "{\"items\":[\"\\u0073ynthetic\"]}";
+    let escaped_slash = r#"{"path":"a\/b"}"#;
     // An escaped backslash is no escape of its own; one before `\u` is.
     let windows = r#"{"path":"C:\\users"}"#;
     let after_backslash = r#"{"path":"C:\\\u0073ynthetic"}"#;
@@ -558,6 +559,13 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
             (
                 vec![meta(), with(text(escaped), json!({"items": ["synthetic"]}))],
                 vec![(Some(JsonValue::string(escaped)), true), structured.clone()],
+            ),
+            (
+                vec![meta(), with(text(escaped_slash), json!({"path": "a/b"}))],
+                vec![
+                    (Some(JsonValue::string(escaped_slash)), true),
+                    path(r#"{"path":"a/b"}"#),
+                ],
             ),
             (
                 vec![meta(), with(text(windows), json!({"path": "C:\\users"}))],
