@@ -30,7 +30,10 @@ harnesses show none.
    `telltale allow` or `telltale allow session` as a prompt of its own. The
    hook takes it only from the event a harness raises for the prompt of the
    person using it (`Adapter::can_grant`), only as the whole prompt, and
-   applies it to the most recent stopped call. There is no code to copy: a
+   applies it to the most recent stopped call. If more than 1,024 distinct
+   rules matched, the complete set would not fit the grant record. The hook
+   withdraws the previous offer and makes none for this call rather than
+   keeping part of the set. There is no code to copy: a
    code shown in the reason is readable by the model, so it would add typing
    and no protection.
 4. **The prompt goes on to the model.** The hook does not swallow it. The

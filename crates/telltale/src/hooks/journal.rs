@@ -48,8 +48,9 @@ pub(super) fn escaped(value: &str) -> String {
 /// `~<ms>` suffix on call keys and the per-session directories keep identities
 /// apart. A call key of about 243 bytes or more does not stay readable once `journal_id`
 /// adds `~<ms>`: the `tool_use_id` is then past 256 bytes and is hashed
-/// (the link and the line stay consistent). Correlation and the session state
-/// path use the raw value; telemetry has its own output check.
+/// (the link and the line stay consistent). Correlation uses the ledger's
+/// own bounded key. The session state path is hashed from the harness name
+/// and raw session ID; telemetry has its own output check.
 pub fn safe_id(value: &str) -> std::borrow::Cow<'_, str> {
     safe_id_within(value, MAX_ID_BYTES)
 }
