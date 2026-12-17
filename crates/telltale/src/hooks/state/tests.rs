@@ -265,7 +265,8 @@ fn a_full_ledger_with_maximally_escaped_identities_round_trips() {
 
     handle.save().unwrap();
     let bytes = std::fs::read(handle.dir.join("state.json")).unwrap();
-    assert!(bytes.len() <= 11_634_847 && bytes.len() < 16 * 1024 * 1024);
+    assert!(bytes.len() <= 11_634_847);
+    assert!((bytes.len() as u64) < MAX_STATE_BYTES);
     assert!(bytes == serde_json::to_vec(&handle.state).unwrap());
     drop(handle);
     let reopened = open();
