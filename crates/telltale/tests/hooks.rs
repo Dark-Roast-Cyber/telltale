@@ -26,6 +26,8 @@ mod harness_identity;
 mod host_rule_integrity;
 #[path = "hooks/journal_id_safety.rs"]
 mod journal_id_safety;
+#[path = "hooks/ledger.rs"]
+mod ledger;
 #[path = "hooks/native_parity.rs"]
 mod native_parity;
 #[path = "hooks/projection_padding.rs"]

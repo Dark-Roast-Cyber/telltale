@@ -275,6 +275,110 @@ fn pending_is_bounded() {
 }
 
 #[test]
+fn long_decisions_fit_both_queues_and_settle_in_order() {
+    let mut state = SessionState::default();
+    let long = "x".repeat(10 * 1024);
+    // Four digest forms (at most 48 bytes each), two journal keys (40
+    // bytes plus '~' and four digits), and 384 bytes for the other fields,
+    // including the outcome link and JSON punctuation. No risk or grants.
+    let bound = 512 + MAX_PENDING * (4 * 48 + 2 * 45 + 384);
+    for i in 0..MAX_PENDING {
+        let key = state.journal_id(&long, i as i64);
+        state.remember(
+            &key,
+            PendingDecision {
+                call_id: Some(long.clone()),
+                agent_id: Some(long.clone()),
+                prompt_id: Some(long.clone()),
+                tool_name: long.clone(),
+                ..decision(&format!("r{i}"))
+            },
+        );
+    }
+    let pending = serde_json::to_vec(&state).unwrap().len();
+    for i in 0..MAX_PENDING {
+        let (key, decision) = state.take(&long).unwrap();
+        assert_eq!(decision.record_id, format!("r{i}"));
+        state.settle(
+            &key,
+            Settled {
+                decision,
+                outcome_record_id: format!("o{i}"),
+            },
+        );
+    }
+    let settled = serde_json::to_vec(&state).unwrap().len();
+    assert_eq!(state.settled.len(), MAX_PENDING);
+    assert!(
+        pending < bound && settled < bound,
+        "{pending}, {settled} >= {bound}"
+    );
+    for i in 0..MAX_PENDING {
+        let (_, entry) = state.take_settled(&long, Some(&long), Some(&long)).unwrap();
+        assert_eq!(entry.outcome_record_id, format!("o{i}"));
+    }
+}
+
+#[test]
+fn ledger_identity_uses_utf8_bytes_and_rejects_control_characters() {
+    let mut state = SessionState::default();
+    let limit = "é".repeat(128);
+    for (id, expected) in [
+        (limit.clone(), limit.as_str()),
+        (
+            format!("{limit}a"),
+            " tth-esc-4d00e4d5112aba1cfe05d460e57b96e1",
+        ),
+        ("a\nb".into(), " tth-esc-7e18f737311b2dc3b2f269dd78396b03"),
+        ("a/b".into(), "a/b"),
+    ] {
+        state.remember(
+            "key",
+            PendingDecision {
+                call_id: Some(id.clone()),
+                agent_id: Some(id.clone()),
+                prompt_id: Some(id.clone()),
+                tool_name: id.clone(),
+                ..decision("r")
+            },
+        );
+        let stored = &state.pending["key"];
+        assert_eq!(stored.call_id("key"), expected);
+        assert_eq!(stored.agent_id.as_deref(), Some(expected));
+        assert_eq!(stored.prompt_id.as_deref(), Some(expected));
+        assert_eq!(stored.tool_name, expected);
+        assert_eq!(state.take(&id).unwrap().1.record_id, "r");
+    }
+}
+
+#[test]
+fn ordinary_decisions_keep_the_same_ledger_bytes() {
+    let mut state = SessionState {
+        version: 1,
+        ..SessionState::default()
+    };
+    state.remember(
+        "call~1",
+        PendingDecision {
+            call_id: Some("call".into()),
+            agent_id: Some("child".into()),
+            prompt_id: Some("turn".into()),
+            ..decision("r")
+        },
+    );
+    assert_eq!(
+        serde_json::to_string(&state).unwrap(),
+        concat!(
+            r#"{"version":1,"last_time_ms":0,"cumulative_score":0,"risk":{"last_second":0,"seconds":[],"commands":[]},"#,
+            r#""scored_actions":0,"denied_attempts":0,"asked_attempts":0,"pending":{"call~1":{"record_id":"r","#,
+            r#""verdict":"allow","returned":false,"action_score":0,"tool_name":"Bash","agent_id":"child","#,
+            r#""prompt_id":"turn","decided_at":"","call_id":"call"}},"pending_order":["call~1"],"#,
+            r#""settled":{},"settled_order":[],"agents":{},"prompts":0,"offer":null,"grants":[]}"#
+        )
+    );
+}
+
+#[test]
 fn session_key_hides_raw_ids() {
     let key = session_key("claude-code", "../../etc/passwd");
     assert_eq!(key.len(), 32);
