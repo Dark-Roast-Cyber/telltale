@@ -97,6 +97,11 @@
   [Rolling risk](docs/hooks/README.md#rolling-risk). Changes like this
   normally wait for a minor release; 0.8.0 is recent enough that this one
   ships in 0.8.x.
+- Hooks now keep identities over 256 bytes, those with control characters
+  and those that look like the reserved digest form as digests in the
+  session ledger. The distinct subagent count stops at 1,024. A stopped
+  call matching more than 1,024 rules gets no grant offer and withdraws
+  any earlier offer.
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema

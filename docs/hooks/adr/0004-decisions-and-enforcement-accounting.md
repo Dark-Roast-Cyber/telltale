@@ -107,13 +107,23 @@ real binaries with stub hooks.
    call's id; Codex and OpenCode v1 IDs are model-supplied and only unique
    in composite form, which the adapter builds statelessly. The runtime
    settles repeated keys first in, first out (pending before provisionally
-   settled). Every journal `tool_use` is identified by the harness key plus
+   settled). The ledger keeps call, agent and turn IDs and tool names
+   unchanged up to 256 UTF-8 bytes unless they contain a control character
+   or have the reserved form: one ASCII space followed by `tth-esc-` and
+   32 lowercase hexadecimal digits. Otherwise it stores the first 16 bytes
+   of SHA-256 over the original bytes in that form. A literal of that form
+   therefore gets its own digest. `identity_digests: true` distinguishes
+   files containing stand-ins from older files where every ID was literal.
+   Every journal `tool_use` is identified by the journal-safe key plus
    the pending line's source time (`<key>~<ms>`, unique per session), so
    every journal line identity is unique and each result links to its own
    request inside the window Telltale scans, whether the key repeats in
    parallel or in sequence. (A superseded settlement leaves two result
    lines for one request; the later one is authoritative.) Telemetry
-   always reports the harness key. Synthetic keys follow one convention,
+   reports the harness key's bounded label. The leading space makes even
+   a literal stand-in need a telemetry digest, so dropping that space
+   from a stored digest gives the same label at settlement.
+   Synthetic keys follow one convention,
    `tth-syn-<sha256(session, agent, tool, canonical input)[..32]>`
    (`runtime::synthetic_call_id`), so consumers tell them from harness IDs
    by the prefix alone; Copilot post events repeat `toolArgs`, so the key is

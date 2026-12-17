@@ -29,7 +29,11 @@ returns ask and deny verdicts to the harness. See
 - Configuration is the `hooks:` section of Telltale's `settings.d` YAML, read
   from the same config roots as `telltale scan`; hooks evaluate the same
   `rules.d`, `policies.d` and `overrides.d` content. State lives under
-  `<state home>/telltale/hooks`.
+  `<state home>/telltale/hooks`. The session ledger stores a digest for a
+  call, agent or turn ID, tool name or subagent type if it exceeds 256 UTF-8
+  bytes, contains a control character or matches the
+  [reserved form](adr/0004-decisions-and-enforcement-accounting.md).
+  Session end counts up to 1,024 distinct subagents.
 - The runtime reaches Telltale only through the same public facade an external
   embedder has, so it needs no private access to the detection crates.
 
@@ -817,7 +821,9 @@ How it works:
   ordinary prompt. In detect-only mode nothing is stopped, so the line is an
   ordinary prompt there too. It applies to the most recent stopped call of
   the session, which can be a subagent's call or the last of several calls
-  stopped together; allow the others when they are stopped again.
+  stopped together; allow the others when they are stopped again. A stopped
+  call matching more than 1,024 distinct rules gets no offer and withdraws
+  the previous one.
 - **The prompt still goes to the model**, which then repeats the call. On
   Claude Code the hook also shows the user what was allowed (tool and rule
   IDs), or that there was no stopped call to allow, and gives the model the
