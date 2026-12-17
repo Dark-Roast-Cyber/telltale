@@ -95,14 +95,16 @@ pub struct PendingDecision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_verdict: Option<Verdict>,
     pub action_score: u64,
+    /// Tool name in the ledger's bounded form, possibly a stand-in.
     pub tool_name: String,
+    /// Calling agent's ID in the same bounded form.
     pub agent_id: Option<String>,
-    /// The harness's per-turn identity at decision time (`Context::prompt_id`).
+    /// Turn ID at decision time (`Context::prompt_id`), bounded like `agent_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_id: Option<String>,
     pub decided_at: String,
-    /// The correlation key the harness reports outcomes under, when it is not
-    /// the entry's own key (older state files have no such field).
+    /// Bounded correlation key, possibly a stand-in for the harness's call ID.
+    /// Older entries without this field use the entry's own key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
 }
@@ -220,7 +222,8 @@ pub struct SessionState {
     pub settled: BTreeMap<String, Settled>,
     #[serde(default)]
     pub settled_order: Vec<String>,
-    /// agent_id -> agent_type for subagents seen in this session.
+    /// Subagent ID -> first reported type, both in the ledger's bounded
+    /// form. Either may be a stand-in.
     pub agents: BTreeMap<String, String>,
     pub prompts: u64,
     /// The stopped call a grant line would allow, if any.
@@ -324,6 +327,9 @@ impl SessionState {
         }
     }
 
+    /// Bound the decision's raw identities and remember it under its journal ID.
+    /// Direct insertion into the public maps bypasses this step. Only an
+    /// unmarked ledger has its identities bounded when next opened.
     pub fn remember(&mut self, journal_id: &str, mut decision: PendingDecision) {
         decision.bound_identities(journal_id);
         if self
@@ -357,7 +363,7 @@ impl SessionState {
     /// same agent and, when the report carries one, the same turn; with its
     /// journal ID. Narrower than [`take`](Self::take) because a result for a
     /// settled call is the exception, and must not be matched across agents
-    /// or turns.
+    /// or turns. All three IDs are raw values from the report.
     pub fn take_settled(
         &mut self,
         call_id: &str,
@@ -367,6 +373,8 @@ impl SessionState {
         self.take_settled_key(&ledger_identity(call_id), agent_id, prompt_id)
     }
 
+    /// Like [`Self::take_settled`], with `call_id` already bounded for the
+    /// pending lookup. The agent and turn IDs are still raw.
     pub(super) fn take_settled_key(
         &mut self,
         call_id: &str,
@@ -391,12 +399,13 @@ impl SessionState {
         Some((journal_id, settled))
     }
 
-    /// The oldest pending call reported under `call_id` (first in, first
-    /// out when a key repeats), with its journal ID.
+    /// The oldest pending call reported under the raw `call_id` (first in,
+    /// first out when a key repeats), with its journal ID.
     pub fn take(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
         self.take_key(&ledger_identity(call_id))
     }
 
+    /// Like [`Self::take`], with `call_id` already in the ledger's bounded form.
     pub(super) fn take_key(&mut self, call_id: &str) -> Option<(String, PendingDecision)> {
         let journal_id = self
             .pending_order

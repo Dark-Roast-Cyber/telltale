@@ -123,6 +123,19 @@ real binaries with stub hooks.
    reports the harness key's bounded label. The leading space makes even
    a literal stand-in need a telemetry digest, so dropping that space
    from a stored digest gives the same label at settlement.
+
+   **Accepted limit when switching builds mid-session.** An older build
+   drops the marker when it saves the ledger. Its raw IDs could be any
+   string, so without the marker we must treat even a stand-in as a literal
+   and digest it again. A call ID digested twice no longer matches a result
+   or batch reporting the original ID; the literal spelling of its stand-in
+   can match instead.
+   An agent or turn ID digested twice fails the corresponding scope check.
+   At session end a pending call's `unknown` outcome can carry a different
+   label from the decision but still links to it by record ID. A returning
+   subagent can be counted twice if there is room. Losing the marker does
+   not reset the scores.
+
    Synthetic keys follow one convention,
    `tth-syn-<sha256(session, agent, tool, canonical input)[..32]>`
    (`runtime::synthetic_call_id`), so consumers tell them from harness IDs
