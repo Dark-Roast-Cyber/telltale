@@ -347,6 +347,7 @@ mod flags_and_identifiers;
 mod marker_checker;
 mod multiline;
 mod multiline_full;
+mod multiline_full_cover;
 mod record_text;
 mod secrets;
 mod spellings;

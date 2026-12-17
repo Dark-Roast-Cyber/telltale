@@ -1005,7 +1005,7 @@ loop {
 
 Text goes through the same evidence redaction, with line breaks kept and
 other whitespace runs in a line collapsed to one space, in pieces of one
-sanitizer call each, and is never cut to a size. A piece ends at a line
+sanitizer call each, and is never cut to an output size. A piece ends at a line
 break, or inside a line longer than one piece at a run of spaces, only where
 cutting can be shown to change nothing: never inside an assignment (an
 authorization value runs to the end of its line, a quoted value or key to
@@ -1018,6 +1018,20 @@ rest of the record is withheld, the text ends in `[truncated]`, and
 redacted again together; where that differs from the pieces, the text is
 withheld from the first of them on. Text past 256 KiB is withheld the same
 way.
+
+Redacted text can be longer than its source, as a marker can be longer than
+the value it replaces (`TOKEN=x` becomes `TOKEN=[redacted-secret]`). The last
+redaction step, which masks what the earlier rules leave of a value (rule 6
+of the [privacy model](privacy-model.md#2-redacted-excerpt)), reads the
+redacted text again the same way: in pieces, and only up to 256 KiB. Where
+that text holds such a value and this reading withholds the rest of it, past
+256 KiB or where a piece of it has no safe boundary, the record is cut there,
+ends in `[truncated]`, and `truncated()` is true, also when the source text
+was within 256 KiB and was not cut. A cut at a piece with no safe boundary
+withholds the record text from that piece on. If nothing before it can be
+kept, only `[truncated]` remains. Other redacted text is returned whole, also
+over 256 KiB, and so is text that the step leaves as the earlier rules left
+it, as the privacy model describes.
 
 Fitting pieces at cuts, redacting text again until it settles, and the last
 covering step, which no budget charges, each read text more than once, so

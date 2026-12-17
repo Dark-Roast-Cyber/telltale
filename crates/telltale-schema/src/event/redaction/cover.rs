@@ -21,7 +21,9 @@
 //! - Bounded session text: each cut is read again as it is fitted to its size
 //!   (`redact_then_fit`, `fit_multiline`). The step comes after the last.
 //! - Full session text: the chunks are joined at cuts that read the same
-//!   (`first_unequal_cut`). The step comes after the join.
+//!   (`first_unequal_cut`). The step comes after the join. Its readings chunk the
+//!   text again and stop at the input bound, so they cut a text that markers
+//!   made longer than that, or left a chunk without a safe cut in.
 //! - An event is redacted again when it is written (`terminal_evidence`,
 //!   `emitted_rationale`), and a reader of action and hooks records refuses a text
 //!   that the passes change (`unredacted_text`, `passes_leave_unchanged`), without
@@ -44,29 +46,32 @@
 //! A token beside a letter of another script (`令牌hf_…`), where the passes see no
 //! word boundary, comes after all that, in readings of its own (`beside_script`):
 //! only into a text that the rest settled, or had nothing to cover in, and that
-//! its reading leaves as it is. Where they do not settle, or the rest would cover
-//! more in what they leave (a `//` behind a marker reads as a value), the text stays
-//! as the rest left it. So a text the rest leaves as the passes did, or that a
-//! reader refuses, stays exactly so, and redaction leaves what this step leaves as
-//! it is. A correction of record text that holds such a token is one redaction does
-//! not leave as it is, so the record withholds it. The words a command shows come
-//! from the rest alone ([`cover_values`]): a marker over a token would split a word
-//! into parts that evidence could then show on their own. In the evidence of a
-//! command's words, the marker over such a token there can still leave a part of a
-//! word that the command shows standing beside it, which a second reading with
-//! those words would mask: nothing reads that evidence so, only the readers of
-//! records, without them. These markers place a highlight by their own ranges, not
-//! by the words that are left, which can stand elsewhere in the text too: a
-//! highlight whose first or last character goes behind one, or in a text that a
-//! reading then changes, is gone, and none moves.
+//! its reading leaves as it is, or only cuts (`cut_reading`): then into the cut
+//! text, which the rest also settles on where it covers a value. Where they do not
+//! settle, or the rest would cover more in what they leave, the text stays as the
+//! rest left it. The rest reads a `//` behind a marker as a value. Where the cut
+//! drops the `//`, the token can be masked. So a text the rest leaves as the
+//! passes did, or that a reader refuses, stays exactly so, and
+//! redaction leaves what this step leaves as it is. A correction of record text
+//! that holds such a token is one redaction does not leave as it is, so the record
+//! withholds it. The words a command shows come from the rest alone
+//! ([`cover_values`]): a marker over a token would split a word into parts that
+//! evidence could then show on their own. In the evidence of a command's words,
+//! the marker over such a token there can still leave a part of a word that the
+//! command shows standing beside it, which a second reading with those words would
+//! mask: nothing reads that evidence so, only the readers of records, without
+//! them. These markers place a highlight by their own ranges, not by the words
+//! that are left, which can stand elsewhere in the text too: a highlight whose
+//! first or last character goes behind one, or in a text that a reading then
+//! changes, is gone, and none moves.
 //!
 //! The values are looked up where their lines are still apart, and the ranges
 //! follow the text through what the passes do to it later.
 //!
 //! None of this is charged to a work budget: it reads no text the passes were not
-//! charged for, each a fixed number of times (at most 48 readings), and only where
-//! there is something to cover. Sharing the budget, it could fail an evaluation
-//! that passes without it.
+//! charged for, each a bounded number of times (49 readings is a loose upper
+//! bound), and only where there is something to cover. Sharing the budget, it
+//! could fail an evaluation that passes without it.
 
 use std::ops::Range;
 
@@ -76,15 +81,15 @@ use super::declared_values::{
 use super::shown_words::ShownWords;
 use super::{
     EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SECRET_KEY_WORD_RE,
-    credentials_beside_script, ends_with_guard_word,
+    credentials_beside_script, ends_with_guard_word, without_cut,
 };
 
 /// The readings of a text before it is left as it was. [`cover`] reads a text for
 /// the values, then for the credentials after a scheme, and for those again from
 /// where the words settled where they do not. Where nothing settles with the ranges
 /// told, it starts again without them. The tokens beside a letter of another script
-/// get as many, with the reading that checks a text first. So it reads a text at
-/// most six times this often.
+/// get as many rounds of their own after the reading that checks the text. That
+/// gives a loose upper bound of six times this many readings plus one.
 const MAX_ROUNDS: usize = 8;
 
 /// A text at the end of a path's passes.
@@ -258,8 +263,11 @@ where
 
 /// The text [`cover_values`] settled, with a marker over each token beside a letter
 /// of another script, read until it settles, where no value of `source` is then
-/// left to cover, or else as it is. Only a text that its reading leaves as it is
-/// gets these readings. A text that did not settle stays as the passes left it.
+/// left to cover, or else as it is. Only a text that its reading leaves as it is,
+/// or only cuts shorter ([`cut_reading`]), gets these readings, from what the
+/// reading leaves. A `//` directly behind a token keeps it readable only where
+/// the reading leaves the `//` there. A text that did not settle stays as the
+/// passes left it.
 pub(super) fn beside_script(
     values: Result<EvidenceExcerpt, EvidenceExcerpt>,
     source: &Source,
@@ -270,13 +278,15 @@ pub(super) fn beside_script(
         Ok(found) => found,
         Err(end) => return end,
     };
-    if credentials_beside_script(&found.text).is_empty()
-        || read(&found.text, found.elided_after).0 != found.text
-    {
+    if credentials_beside_script(&found.text).is_empty() {
         return found;
     }
-    let mut next = found.clone();
-    let mut again = false;
+    let Some(mut next) = cut_reading(&found, &read) else {
+        return found;
+    };
+    // The passes can change their own cut output: it is read again before anything
+    // is masked in it, as a text a reading changed is in `Readings::settle`.
+    let mut again = next.text != found.text;
     for _ in 0..MAX_ROUNDS {
         if again {
             let (text, cut) = read(&next.text, next.elided_after);
@@ -299,6 +309,35 @@ pub(super) fn beside_script(
         fit(&mut next);
     }
     found
+}
+
+/// `found` as its reading leaves it, where that is as it is, or cut, with nothing
+/// before the cut changed: else `None`.
+///
+/// Full session text is read in chunks up to its input bound, and a marker longer
+/// than the value under it can take the redacted text past that bound, or leave a
+/// chunk without a safe cut, so its reading cuts it there. Where the rest covers a
+/// value in such a text, its readings settle on that cut, and so do these: a cut
+/// text shows only the start of what it was. A reading that changes more than its
+/// end, or does not say that it cut, leaves nothing to start from.
+fn cut_reading(
+    found: &EvidenceExcerpt,
+    read: impl Fn(&str, bool) -> (String, bool),
+) -> Option<EvidenceExcerpt> {
+    let (text, cut) = read(&found.text, found.elided_after);
+    if text == found.text {
+        return Some(found.clone());
+    }
+    if !(cut && found.text.starts_with(without_cut(&text, true))) {
+        return None;
+    }
+    Some(EvidenceExcerpt {
+        text,
+        // As after every reading here that changes a text.
+        highlight: None,
+        elided_after: true,
+        ..found.clone()
+    })
 }
 
 impl EvidenceExcerpt {

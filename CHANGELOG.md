@@ -38,9 +38,16 @@
   after their first eight letters or digits. Where `credential.api_key.pattern`
   matched such a token, its evidence showed it. The last redaction step now
   masks such a token after all else, in readings of its own, and only in text
-  that the rest of that step settled and that redaction leaves as it is. So it
-  shows nothing redaction hid before: record text withheld before stays
-  withheld, readers accept records, and the work budget is charged as before.
+  that the rest of that step settled and that redaction leaves as it is or only
+  cuts. Full session text is read again in pieces and only up to 256 KiB, so
+  where redaction makes it longer than that, as a marker over a short value
+  does, or leaves a piece without a safe boundary, the token is masked in the
+  text cut there: the record ends in `[truncated]` and `truncated()` is true,
+  also where the source text was within 256 KiB and was not cut, as for such a
+  record with another value that the last step masks. Where that cut keeps
+  nothing, the record text is `[truncated]` alone. So it shows
+  nothing redaction hid before: record text withheld before stays withheld,
+  readers accept records, and the work budget is charged as before.
   The one exception is a record rationale withheld for its size: the marker,
   shorter than the token, can bring it within its 256 bytes, and it is kept.
   For the same reason, text cut to a size can keep a little more of its end.
@@ -51,13 +58,16 @@
   after the marker changes the text; it never moves to other text.
   Where the encoded-blob rule masks a token's body first, its prefix stays
   readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
-  stays readable: in text that redaction would still change or that the rest
-  of the last step does not settle, where the readings of its own do not
-  settle, directly before text that the rest of the step would then mask
-  behind its marker (`令牌hf_…//example.com/x`), where a field's size cut
-  leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`), and the
-  rest of a `ghp_` token or `sk-` key after such a `-` or `_`
-  (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
+  stays readable: in text that redaction would still change other than by that
+  cut, or that the rest of the last step does not settle, where the readings of
+  its own do not settle, directly before text that remains after any cut and
+  that the rest of the step would then mask behind its marker
+  (`令牌hf_…//example.com/x`), where a field's size
+  cut leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`) or
+  the cut of full session text leaves a part of a Bearer or Basic value that is
+  no longer read as one, for example fewer than eight characters (at a `/` in
+  it), and the rest of a `ghp_` token or `sk-` key after such a `-` or
+  `_` (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
   validating as before, also those that show such a token: search stored output
   for these tokens in text without spaces, rotate the credential, and restrict
   or delete the copy. A session record whose bounded text this changes gets a
