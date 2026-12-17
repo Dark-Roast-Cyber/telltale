@@ -62,9 +62,9 @@ impl Basis {
 /// The session's lifetime score counts every point recorded here, saturating
 /// at `u64::MAX`, so no window holds more than that score.
 ///
-/// A ledger is a file the agent's user can write, so a history is checked as
-/// it is read: one this code could not have written makes the ledger
-/// unreadable, and the session starts afresh as for any unreadable ledger.
+/// On read, too many totals or slots, seconds out of order or ahead of the
+/// clock, or an overlong record ID reset the ledger. These are structural
+/// checks: the agent's OS user can still change the points, times or IDs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(try_from = "StoredRiskHistory")]
 pub struct RiskHistory {
@@ -308,7 +308,7 @@ struct StoredRiskHistory {
 impl TryFrom<StoredRiskHistory> for RiskHistory {
     type Error = &'static str;
 
-    /// Accept only what this code keeps: no more totals and slots than the
+    /// Check the shape of the history: no more totals and slots than the
     /// longest windows validation allows, seconds in strictly increasing
     /// order and none past the clock, and record IDs no longer than those
     /// it writes. Trimming reads the seconds from the front and the windows

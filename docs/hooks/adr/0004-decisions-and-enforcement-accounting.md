@@ -129,12 +129,14 @@ real binaries with stub hooks.
    string, so without the marker we must treat even a stand-in as a literal
    and digest it again. A call ID digested twice no longer matches a result
    or batch reporting the original ID; the literal spelling of its stand-in
-   can match instead.
+   can match instead. If the evaluator did not answer, looking up the
+   original ID misses the recorded decision and the hook evaluates the
+   request again.
    An agent or turn ID digested twice fails the corresponding scope check.
-   At session end a pending call's `unknown` outcome can carry a different
-   label from the decision but still links to it by record ID. A returning
-   subagent can be counted twice if there is room. Losing the marker does
-   not reset the scores.
+   A pending call settled at turn or session end can report a different
+   tool-use ID, tool name or agent label from its decision, but still links
+   to it by record ID. A returning subagent can be counted twice if there
+   is room. Losing the marker does not reset the scores.
 
    Synthetic keys follow one convention,
    `tth-syn-<sha256(session, agent, tool, canonical input)[..32]>`
@@ -247,8 +249,10 @@ session thresholds become rolling windows
    by its decision record ID, each only as far back as the longest configured
    window reaches (at most 3600 totals and 1023 slots). The windows count
    each call's promotion score; the lifetime score counts the same points but
-   saturates, so no window exceeds it. A history this code could not have
-   written makes the ledger unreadable (`state_corrupt_reset`). The clock is
+   saturates, so no window exceeds it. On read, too many totals or slots,
+   seconds not strictly increasing or ahead of the stored clock, or a slot
+   ID longer than 36 bytes reset the ledger (`state_corrupt_reset`). These
+   checks do not authenticate points, times or record IDs. The clock is
    the wall clock, held at the latest second recorded, and every request and
    result moves it, one that counts nowhere too.
 5. A verdict a window decided records the window beside `basis:
@@ -257,3 +261,37 @@ session thresholds become rolling windows
 Rejected: lifetime-only defaults, which escalate on points from any time in
 a session; recomputing the windows by replaying the session's events, whose
 cost grows with the session.
+
+## Addendum (2026-12-17): session ledger size
+
+The hook reads and rewrites `state.json` as a whole. New entries together
+fit in 11,634,847 bytes even with both queues full and the widest JSON
+escaping. We allow 16 MiB to leave room for older entries and encoding
+changes. Check the open file's length before reading, then read at most
+one byte past the limit to catch growth. This bounds file bytes, not the
+memory a hostile document can take to decode.
+
+An older build can still write without this limit, and the agent's OS user
+can edit the file. Treat an oversized ledger like malformed JSON: try to
+rename it to `state.json.corrupt`, report `state_corrupt_reset` and start
+with a fresh ledger. The journal remains and the call is still evaluated.
+An older build's ledger can have grown past the limit from hook input
+alone. Treating size as a read failure would leave that session on the
+failure policy for every later call.
+
+Never save a ledger the next call would discard. If the encoded replacement
+exceeds 16 MiB, leave the old file intact and report `state_write_failed`.
+Trimming could change a grant or lose a pending decision. A prompt, request
+or result may already be in the journal without its ledger update. A tool
+request gets the stricter of `on_error` and `on_unevaluable` in enforce mode,
+even if evaluation had reached a verdict.
+
+An inherited grant with a very large rule list, an old raw journal key or
+a hand edit can leave so little room that a tool request's save no longer
+fits. In enforce mode each such request gets the failure policy instead of
+its verdict. In observe mode the harness is told nothing either way, and an
+`error` record replaces the decision record. The agent's OS user can
+already force the enforce-mode answer by making the file unreadable. An
+update that shrinks the ledger still succeeds: session end clears the
+queues, offer and grants. If none does, a new session starts with a
+separate ledger.

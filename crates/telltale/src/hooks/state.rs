@@ -28,6 +28,11 @@ const MAX_PENDING: usize = 1024;
 const MAX_AGENTS: usize = 1024;
 /// Grants a session keeps; a new one past the bound replaces the oldest.
 pub const MAX_GRANTS: usize = 32;
+/// New admissions need at most 11,634,847 JSON bytes: both queues and
+/// their order vectors, 32 grants and one offer, 1024 agents and both
+/// risk windows (see the full-ledger test). Leave deliberate headroom
+/// for older ledgers and changes to the encoding.
+const MAX_STATE_BYTES: u64 = 16 * 1024 * 1024;
 /// How long a hook waits behind a session's other calls before it gives up with
 /// `state_lock_timeout`. A harness that times a hook out runs the call (fail
 /// open), and the shortest hook timeout installed is 30 s: this, plus the
@@ -433,8 +438,8 @@ pub struct SessionHandle {
     _lock: File,
     pub state: SessionState,
     /// Integrity signals found while opening, as closed telemetry codes. The
-    /// files are writable by the agent's OS user. A ledger that does not
-    /// parse, a ledger from another state version, or a half-missing session
+    /// files are writable by the agent's OS user. An oversized or unparseable
+    /// ledger, a ledger from another state version, or a half-missing session
     /// is recovered from (a fresh ledger; the journal still carries the
     /// history) and reported. Other session-file failures (unreadable or
     /// unwritable files, a directory in place of a file) are not recovered
@@ -555,11 +560,21 @@ pub fn read_operator_input(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
-/// Read a whole runtime file through [`open_regular`].
+/// Read the ledger through [`open_regular`], refusing more than 16 MiB.
 pub fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    open_regular(OpenOptions::new().read(true), path)?.read_to_end(&mut bytes)?;
+    use std::io::{ErrorKind, Read};
+    let file = open_regular(OpenOptions::new().read(true), path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_STATE_BYTES {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
+    // The file can grow after the check. Read one extra byte to distinguish
+    // a ledger at the limit from a valid prefix of a longer one.
+    let mut bytes = Vec::with_capacity(len as usize + 1);
+    file.take(MAX_STATE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(ErrorKind::FileTooLarge.into());
+    }
     Ok(bytes)
 }
 
@@ -627,7 +642,15 @@ impl SessionHandle {
         let journal_present = std::fs::symlink_metadata(dir.join("journal.jsonl"))
             .map(|m| m.len() > 0)
             .unwrap_or(false);
-        let state = match read_regular(&dir.join("state.json")) {
+        let path = dir.join("state.json");
+        // Preserve the evidence if possible, but keep evaluating the call
+        // even if the agent's user planted a huge or unparseable ledger.
+        let mut corrupt = || {
+            let _ = std::fs::rename(&path, dir.join("state.json.corrupt"));
+            anomalies.push("state_corrupt_reset");
+            fresh()
+        };
+        let state = match read_regular(&path) {
             Ok(bytes) => {
                 match serde_json::from_slice::<StoredSession<SessionState>>(&bytes) {
                     Ok(StoredSession {
@@ -653,22 +676,14 @@ impl SessionHandle {
                     // Another state version (an upgrade, not tampering):
                     // keep it aside and start over.
                     Ok(_) => {
-                        let _ =
-                            std::fs::rename(dir.join("state.json"), dir.join("state.json.stale"));
+                        let _ = std::fs::rename(&path, dir.join("state.json.stale"));
                         anomalies.push("state_version_reset");
                         fresh()
                     }
-                    // Unparseable ledger: keep the evidence, continue from a
-                    // fresh ledger (the journal still carries the history)
-                    // and report it rather than failing the evaluation.
-                    Err(_) => {
-                        let _ =
-                            std::fs::rename(dir.join("state.json"), dir.join("state.json.corrupt"));
-                        anomalies.push("state_corrupt_reset");
-                        fresh()
-                    }
+                    Err(_) => corrupt(),
                 }
             }
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => corrupt(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if journal_present {
                     anomalies.push("state_missing_journal_present");
@@ -721,6 +736,14 @@ impl SessionHandle {
             identity_digests,
         })
         .map_err(|_| StateError::Corrupt)?;
+        // Inherited state can exceed today's admission bounds. Never
+        // replace the ledger with one the next call would discard.
+        if bytes.len() as u64 > MAX_STATE_BYTES {
+            return Err(StateError::Io(
+                "state_write_failed",
+                std::io::ErrorKind::FileTooLarge.into(),
+            ));
+        }
         create_fresh(&tmp)
             .and_then(|mut file| file.write_all(&bytes))
             .map_err(|e| StateError::Io("state_write_failed", e))?;
