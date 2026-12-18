@@ -362,7 +362,7 @@ pub(super) fn assert_identity_kept(
     assert_eq!(output.occurred_at(), input.occurred_at());
     assert_eq!(output.observed_at(), input.observed_at());
     assert_eq!(output.sequence(), input.sequence());
-    assert!(output.session_id() == input.session_id());
+    assert_eq!(output.session_id(), input.session_id());
     assert_eq!(output.workflow_id(), input.workflow_id());
     assert_eq!(output.correlation(), input.correlation());
     assert_eq!(output.source(), input.source());
@@ -371,7 +371,7 @@ pub(super) fn assert_identity_kept(
     assert!(output.local().is_none() || output.local() == input.local());
     for (name, facet) in input.facets() {
         if !["command.text", "resource.path"].contains(&name.as_str()) {
-            assert_eq!(output.facets().get(name), Some(facet), "facet {name}");
+            assert_eq!(output.facets().get_key_value(name), Some((name, facet)));
         }
     }
     for (path, item) in output.fact_metadata() {
