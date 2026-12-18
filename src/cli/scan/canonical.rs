@@ -56,6 +56,8 @@ pub(super) struct CanonicalProcessingOptions<'a> {
     pub dry_run: bool,
     pub baseline_deviation: BaselineDeviationConfig,
     pub pre_policy_rules: Option<&'a RuleV1CompatibilityPlan>,
+    /// Experimental `tokenization:` setting, compiled for both plans.
+    pub tokenization: Option<telltale_core::canonical_runtime::SourceTokenization<'a>>,
 }
 
 impl CanonicalProcessingResult {
@@ -122,6 +124,7 @@ pub(super) fn process_canonical_source(
         process,
         prior: &state.baseline_snapshots,
         baseline_deviation: processing.baseline_deviation,
+        tokenization: processing.tokenization,
     };
     let process_window = |sqlite| {
         telltale_core::canonical_runtime::process_source(

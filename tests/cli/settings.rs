@@ -596,3 +596,144 @@ fn unordered_risk_thresholds_fail_every_consumer_before_output() {
         assert!(!log_path.exists() && !state_path.exists());
     }
 }
+
+/// Detection events of one `scan --once` over the fixture and a session
+/// holding a synthetic credential, without the fields each run restamps.
+fn tokenization_scan(temp: &Path, config_root: &Path, run: &str) -> (Vec<Value>, Value) {
+    let stores = temp.join("stores");
+    codex_store(&stores);
+    let sessions = stores.join("codex/sessions/2026/04");
+    fs::write(
+        sessions.join("credential.jsonl"),
+        concat!(
+            r#"{"type":"session_meta","session_id":"credential","timestamp":"2026-04-03T00:00:00Z","payload":{"source":"cli","model_provider":"fixture-provider","model":"fixture-model"}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-04-03T00:00:01Z","payload":{"type":"tool_call","tool_name":"bash","command":"export GH_TOKEN=ghp_Q7xK2mN9pR4sT6vW8yZ1aB3cD5eF7gH9jK2L"}}"#,
+            "\n",
+        ),
+    )
+    .expect("credential session");
+    let log_path = temp.join(format!("events-{run}.jsonl"));
+    let output = telltale(temp)
+        .args(["scan", "--once", "--allow-fixtures", "--client", "codex"])
+        .arg("--config-dir")
+        .arg(config_root)
+        .arg("--root")
+        .arg(&stores)
+        .arg("--log-path")
+        .arg(&log_path)
+        .arg("--state-path")
+        .arg(temp.join(format!("state-{run}.json")))
+        .output()
+        .expect("run telltale scan");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let detections = fs::read_to_string(&log_path)
+        .expect("event log")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
+        .filter(|event| event["event_type"] == "detection")
+        .map(|mut event| {
+            let object = event.as_object_mut().expect("event object");
+            for key in ["timestamp", "observed_at", "ingested_at", "event_id"] {
+                object.remove(key);
+            }
+            event
+        })
+        .collect::<Vec<_>>();
+    let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
+    (
+        detections,
+        summary["effective_configuration"]["settings"].clone(),
+    )
+}
+
+#[test]
+fn tokenization_absent_or_disabled_scans_exactly_as_before_and_enabled_keeps_rules() {
+    let temp = tempdir().expect("tempdir");
+    let absent = temp.path().join("absent");
+    fs::create_dir_all(&absent).expect("config root");
+    let disabled = temp.path().join("disabled");
+    settings_file(
+        &disabled,
+        "50-tokenization.yaml",
+        "version: 1\ntokenization: {enabled: false}\n",
+    );
+    let enabled = temp.path().join("enabled");
+    settings_file(
+        &enabled,
+        "50-tokenization.yaml",
+        "version: 1\ntokenization: {enabled: true}\n",
+    );
+    let (before, before_settings) = tokenization_scan(temp.path(), &absent, "absent");
+    let (off, _) = tokenization_scan(temp.path(), &disabled, "disabled");
+    let (on, on_settings) = tokenization_scan(temp.path(), &enabled, "enabled");
+    assert!(before.iter().any(|event| {
+        event["rule_ids"]
+            .to_string()
+            .contains("credential.api_key.pattern")
+    }));
+    assert!(off == before, "enabled: false changes nothing");
+    assert!(before_settings.get("tokenization.enabled").is_none());
+    assert_eq!(on_settings["tokenization.enabled"]["value"], true);
+    let decisions = |events: &[Value]| {
+        events
+            .iter()
+            .map(|event| (event["rule_ids"].clone(), event["risk_score"].clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions(&on), decisions(&before));
+    let text = serde_json::to_string(&on).expect("events");
+    assert!(!text.contains("Q7xK2mN9pR4sT6vW8yZ1"));
+    assert!(!text.chars().any(|c| ('\u{FDD0}'..='\u{FDEF}').contains(&c)));
+}
+
+#[test]
+fn a_tokenization_pattern_bound_to_an_unknown_rule_fails_scan_before_output() {
+    for (patterns, expected) in [
+        (
+            "    - {id: org.employee_id, pattern: 'SECRET-SHAPE-[0-9]+', rules: [synthetic.not.enabled]}\n",
+            "unknown_rule, pattern 0, rule 0",
+        ),
+        // An unbound pattern before it keeps the failing pattern's position.
+        (
+            "    - {id: org.unbound, pattern: 'SECRET-SHAPE-A[0-9]+'}\n    - {id: org.employee_id, pattern: 'SECRET-SHAPE-[0-9]+', rules: [synthetic.not.enabled]}\n",
+            "unknown_rule, pattern 1, rule 0",
+        ),
+    ] {
+        unknown_rule_fails_scan(patterns, expected);
+    }
+}
+
+fn unknown_rule_fails_scan(patterns: &str, expected: &str) {
+    let temp = tempdir().expect("tempdir");
+    let stores = temp.path().join("stores");
+    codex_store(&stores);
+    let config_root = temp.path().join("config");
+    settings_file(
+        &config_root,
+        "50-tokenization.yaml",
+        &format!("version: 1\ntokenization:\n  enabled: true\n  patterns:\n{patterns}"),
+    );
+    let log_path = temp.path().join("events.jsonl");
+    let output = telltale(temp.path())
+        .args(["scan", "--once", "--allow-fixtures", "--client", "codex"])
+        .arg("--config-dir")
+        .arg(&config_root)
+        .arg("--root")
+        .arg(&stores)
+        .arg("--log-path")
+        .arg(&log_path)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .output()
+        .expect("run telltale scan");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(expected), "{stderr}");
+    assert!(!stderr.contains("SECRET-SHAPE"), "{stderr}");
+    assert!(!log_path.exists(), "no output before the error");
+}

@@ -588,3 +588,155 @@ fn a_fifo_settings_file_is_refused_without_blocking() {
     let error = super::open_settings_file(&fifo).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[test]
+fn tokenization_is_off_and_unlisted_unless_a_file_declares_it() {
+    let defaults = resolve(&[], &env(&[]), &CliSettings::default()).expect("defaults");
+    assert!(defaults.tokenization.request().is_none());
+    let unlisted = defaults.to_json();
+    assert!(
+        unlisted
+            .as_object()
+            .expect("object")
+            .keys()
+            .all(|key| !key.starts_with("tokenization.")),
+        "an unconfigured scan records what it did before"
+    );
+
+    let temp = tempdir().expect("tempdir");
+    let file = write(
+        temp.path(),
+        "settings.yaml",
+        "version: 1\ntokenization:\n  enabled: false\n  patterns:\n    - {id: org.employee_id, pattern: 'EMP-[0-9]{6}'}\n",
+    );
+    let disabled = resolve(&[file], &env(&[]), &CliSettings::default()).expect("disabled");
+    assert!(disabled.tokenization.request().is_none());
+    let json = disabled.to_json();
+    assert_eq!(json["tokenization.enabled"]["value"], false);
+    assert_eq!(
+        json["tokenization.patterns"]["value"],
+        serde_json::json!([{"id": "org.employee_id", "rules": []}])
+    );
+    assert!(
+        !json.to_string().contains("EMP-"),
+        "pattern text is never shown"
+    );
+}
+
+#[test]
+fn tokenization_keys_merge_per_key_and_lists_are_replaced_whole() {
+    let temp = tempdir().expect("tempdir");
+    let first = write(
+        temp.path(),
+        "10-first.yaml",
+        "version: 1\ntokenization:\n  enabled: true\n  fields: [message]\n  patterns:\n    - {id: org.first, pattern: 'FIRST-[0-9]+', rules: [credential.api_key.pattern]}\n",
+    );
+    let second = write(
+        temp.path(),
+        "20-second.yaml",
+        "version: 1\ntokenization:\n  on_incomplete: pass_raw\n  credential_api_key: false\n  patterns:\n    - {id: org.second, pattern: 'SECOND-[0-9]+'}\n",
+    );
+    let settings = resolve(
+        &[first.clone(), second.clone()],
+        &env(&[]),
+        &CliSettings::default(),
+    )
+    .expect("merged");
+    let request = settings.tokenization.request().expect("enabled");
+    let config = &request.config;
+    assert_eq!(
+        config.families().iter().copied().collect::<Vec<_>>(),
+        [telltale_schema::tokenization::TokenFamily::Message]
+    );
+    assert!(!config.builtin_api_key());
+    assert_eq!(
+        config.on_incomplete(),
+        telltale_schema::tokenization::OnIncomplete::PassRaw
+    );
+    assert_eq!(
+        config
+            .operator_classes()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        ["org.second"]
+    );
+    // The earlier file's binding went with its list: no rule is bound.
+    assert!(
+        request
+            .bindings
+            .iter()
+            .all(|binding| binding.rule_ids.is_empty())
+    );
+    assert_eq!(
+        origin(&settings, "tokenization.enabled"),
+        ("settings_file".to_string(), path_hash(&first).into())
+    );
+    assert_eq!(
+        origin(&settings, "tokenization.patterns"),
+        ("settings_file".to_string(), path_hash(&second).into())
+    );
+
+    let defaults = write(
+        temp.path(),
+        "settings.yaml",
+        "version: 1\ntokenization: {enabled: true}\n",
+    );
+    let settings = resolve(&[defaults], &env(&[]), &CliSettings::default()).expect("defaults");
+    let config = &settings.tokenization.request().expect("enabled").config;
+    assert_eq!(config.families().len(), 3);
+    assert!(config.builtin_api_key());
+    assert_eq!(
+        config.on_incomplete(),
+        telltale_schema::tokenization::OnIncomplete::Withhold
+    );
+}
+
+#[test]
+fn tokenization_errors_never_show_pattern_text() {
+    let temp = tempdir().expect("tempdir");
+    for (text, expected) in [
+        (
+            "tokenization: {enabled: true, patterns: [{id: org.bad, pattern: 'SECRET-SHAPE-('}]}",
+            "invalid tokenization.patterns: tokenization configuration rejected (invalid_pattern, pattern 0) (settings file 30-tokens.yaml)",
+        ),
+        (
+            "tokenization: {enabled: true, patterns: [{id: org.a, pattern: 'SECRET-SHAPE-1'}, {id: org.a, pattern: 'SECRET-SHAPE-2'}]}",
+            "duplicate_id, pattern 1",
+        ),
+        (
+            "tokenization: {enabled: true, patterns: [{id: org.a, pattern: 'SECRET-SHAPE-1', rules: [x.y, x.y]}]}",
+            "pattern 0 names a rule twice",
+        ),
+        (
+            "tokenization: {enabled: true, fields: []}",
+            "invalid tokenization.fields",
+        ),
+        (
+            "tokenization: {enabled: true, credential_api_key: false, patterns: []}",
+            "invalid tokenization (settings file 30-tokens.yaml): enabled, but neither credential_api_key nor a pattern is on",
+        ),
+        (
+            "tokenization: {enabled: true, patterns: [{id: org.a, pattern: [SECRET-SHAPE-9]}]}",
+            "a tokenization pattern must be a string",
+        ),
+        (
+            "tokenization: {enabled: true, fields: [tool_output]}",
+            "unknown variant `tool_output`",
+        ),
+        (
+            "tokenization: {enabled: true, secret: SECRET-SHAPE-3}",
+            "unknown field `secret`",
+        ),
+    ] {
+        let path = write(
+            temp.path(),
+            "30-tokens.yaml",
+            &format!("version: 1\n{text}\n"),
+        );
+        let error = resolve(&[path], &env(&[]), &CliSettings::default())
+            .expect_err("invalid tokenization")
+            .to_string();
+        assert!(error.contains(expected), "{text}: {error}");
+        assert!(!error.contains("SECRET-SHAPE"), "{text}: {error}");
+    }
+}

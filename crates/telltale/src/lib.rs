@@ -944,6 +944,7 @@ impl Pipeline {
             process: process_rules.map(|rules| (rules, &process_config)),
             prior: &prior,
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
+            tokenization: None,
         };
         match detailed {
             Some(options) => canonical_runtime::process_source_detailed(

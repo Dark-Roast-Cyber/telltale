@@ -227,6 +227,7 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: BaselineDeviationConfig::default(),
+            tokenization: None,
         },
     );
     assert_eq!(

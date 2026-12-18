@@ -202,6 +202,7 @@ pub(crate) struct Settings {
     diagnostics_scan_phases: Setting<bool>,
     diagnostics_process_resources: Setting<bool>,
     diagnostics_path: Setting<Option<PathBuf>>,
+    pub(crate) tokenization: TokenizationSettings,
     #[cfg(feature = "hooks")]
     pub(crate) hooks: HooksSettings,
 }
@@ -237,6 +238,7 @@ impl Default for Settings {
             diagnostics_scan_phases: Setting::new(false),
             diagnostics_process_resources: Setting::new(false),
             diagnostics_path: Setting::new(None),
+            tokenization: TokenizationSettings::default(),
             #[cfg(feature = "hooks")]
             hooks: HooksSettings::default(),
         }
@@ -268,6 +270,9 @@ struct SettingsDocument {
     scan: ScanSection,
     #[serde(default)]
     diagnostics: DiagnosticsSection,
+    /// Experimental; see `tokenization`.
+    #[serde(default)]
+    tokenization: Option<tokenization::TokenizationSection>,
     #[cfg(feature = "hooks")]
     #[serde(default)]
     hooks: HooksSection,
@@ -452,6 +457,7 @@ fn resolve_observing_files(
     settings.apply_cli(cli);
     settings.check_risk_threshold_order()?;
     settings.check_scan_max_source_bytes()?;
+    settings.tokenization.check()?;
     Ok(settings)
 }
 
@@ -499,6 +505,8 @@ impl Settings {
             .set(document.diagnostics.process_resources, origin());
         self.diagnostics_path
             .set(document.diagnostics.path.map(Some), origin());
+        self.tokenization
+            .apply_document(document.tokenization, path);
         #[cfg(feature = "hooks")]
         self.hooks.apply_document(document.hooks, path);
     }
@@ -706,7 +714,6 @@ impl Settings {
     /// Each effective value with its default and origin, keyed by its
     /// `settings.d` path. A winning file appears only as its path hash.
     pub(crate) fn to_json(&self) -> serde_json::Value {
-        #[cfg_attr(not(feature = "hooks"), allow(unused_mut))]
         let mut json = serde_json::json!({
             "rules.community": entry(&self.community_rules),
             "detections.process_chain": entry(&self.process_chain),
@@ -731,8 +738,9 @@ impl Settings {
             "diagnostics.process_resources": entry(&self.diagnostics_process_resources),
             "diagnostics.path": path_entry(&self.diagnostics_path),
         });
-        #[cfg(feature = "hooks")]
         if let serde_json::Value::Object(map) = &mut json {
+            self.tokenization.extend_json(map);
+            #[cfg(feature = "hooks")]
             self.hooks.extend_json(map);
         }
         json
@@ -771,6 +779,9 @@ fn path_entry(setting: &Setting<Option<PathBuf>>) -> serde_json::Value {
     let hashed = |path: &Option<PathBuf>| serde_json::json!(path.as_deref().map(path_hash));
     described(setting, hashed(&setting.value), hashed(&setting.default))
 }
+
+mod tokenization;
+pub(crate) use tokenization::{TokenizationRequest, TokenizationSettings};
 
 #[cfg(feature = "hooks")]
 use hooks_section::HooksSection;

@@ -115,6 +115,7 @@ mod pinned_read {
                 process: None,
                 prior: &BaselineSnapshotStore::default(),
                 baseline_deviation: Default::default(),
+                tokenization: None,
             },
             None,
         )
@@ -218,6 +219,7 @@ mod pinned_read {
                     process: None,
                     prior: &BaselineSnapshotStore::default(),
                     baseline_deviation: Default::default(),
+                    tokenization: None,
                 },
             )
             .expect("a linked coordinate is scanned");
@@ -228,3 +230,4 @@ mod pinned_read {
 mod failure_atomicity;
 mod policy_evaluation;
 mod source_domains;
+mod tokenization;

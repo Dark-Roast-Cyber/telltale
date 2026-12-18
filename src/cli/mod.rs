@@ -766,6 +766,7 @@ impl PreparedScanExecution {
             summary: self.summary,
             runtime,
             effective_configuration: &self.effective_configuration,
+            tokenization: self.settings.tokenization.request(),
         }
     }
 }
@@ -1961,6 +1962,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         process: None,
                         prior: &crate::baseline::BaselineSnapshotStore::default(),
                         baseline_deviation: Default::default(),
+                        tokenization: None,
                     },
                 )
                 .map_err(|error| format!("rules test failed: {error}"))?;
