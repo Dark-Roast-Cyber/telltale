@@ -107,6 +107,20 @@ impl RuleV1CompatibilityPlan {
     ) -> super::SemanticProvenance {
         super::actions::provenance(&self.export, options)
     }
+    /// Semantic provenance of an evaluation over observations tokenized
+    /// under `tokenization`: [`Self::semantic_provenance_with_options`] (or
+    /// the default options) with the tokenization identity added.
+    pub fn semantic_provenance_tokenized(
+        &self,
+        options: Option<&super::DetailedEvaluationOptions>,
+        tokenization: &super::tokenization::CompiledTokenization,
+    ) -> super::SemanticProvenance {
+        super::actions::provenance_with(
+            &self.export,
+            options.unwrap_or(&super::DetailedEvaluationOptions::default()),
+            Some(tokenization.identity()),
+        )
+    }
     pub(crate) fn action_export(&self) -> &RuleV1CompatibilityExport {
         &self.export
     }
@@ -316,6 +330,15 @@ pub(crate) fn evaluate_rule_v1_session_with_budget(
     observations: &[&telltale_schema::observation::CanonicalObservationV2],
     budget: &mut super::session::RetentionBudget,
 ) -> Result<RuleV1SessionEvaluation, RuleV1SessionError> {
+    evaluate_rule_v1_session_with_tokens(plan, observations, budget, None)
+}
+
+pub(crate) fn evaluate_rule_v1_session_with_tokens(
+    plan: &RuleV1CompatibilityPlan,
+    observations: &[&telltale_schema::observation::CanonicalObservationV2],
+    budget: &mut super::session::RetentionBudget,
+    tokens: Option<&super::tokenization::SourceTokens<'_>>,
+) -> Result<RuleV1SessionEvaluation, RuleV1SessionError> {
     let mut detectors = Vec::with_capacity(plan.detectors.len());
     let mut evidence_material = BTreeMap::new();
     let mut matched_atomic_rule_ids = BTreeSet::new();
@@ -329,6 +352,7 @@ pub(crate) fn evaluate_rule_v1_session_with_budget(
             budget,
             &mut evidence_material,
             &mut matched,
+            tokens,
         )?;
         if aggregate.outcome == RuleV1DetectorOutcome::Match {
             retain_text(budget, &aggregate.detector_id)?;
@@ -457,6 +481,7 @@ fn aggregate_detector_session(
     budget: &mut super::session::RetentionBudget,
     evidence_material: &mut BTreeMap<(usize, String), (String, String)>,
     matched: &mut Vec<usize>,
+    tokens: Option<&super::tokenization::SourceTokens<'_>>,
 ) -> Result<RuleV1DetectorSessionEvaluation, RuleV1SessionError> {
     retain_text(budget, detector.detector().id())?;
     let mut aggregate = RuleV1DetectorSessionEvaluation {
@@ -464,8 +489,10 @@ fn aggregate_detector_session(
         ..RuleV1DetectorSessionEvaluation::default()
     };
     for (occurrence, observation) in observations.iter().enumerate() {
+        let typed = tokens.and_then(|t| t.session_matcher(detector.detector().id(), observation));
+        let withheld = tokens.is_some_and(|t| t.message_withheld(observation));
         let result = detector
-            .try_evaluate(observation, budget)
+            .try_evaluate_with(observation, budget, typed, withheld)
             .map_err(|_| RuleV1SessionError::Bounds)?;
         if result.evaluation_status() == EvaluationStatus::EvaluatedMatch {
             budget.charge(1).map_err(|_| RuleV1SessionError::Bounds)?;
@@ -514,12 +541,17 @@ fn aggregate_detector_session(
                         continue;
                     };
                     // Event 3 detection evidence only (`event3::project_event3`).
-                    let redacted_value = PrivacySanitizer::try_sanitize_event3_evidence(
-                        SanitizationContext::Evidence,
-                        value,
-                        &mut |bytes| budget.charge(bytes),
-                    )
-                    .map_err(|_| RuleV1SessionError::Bounds)?;
+                    // Sanitized and rendered for output; hashed below as evaluated.
+                    let tokenized = budget.tokenized;
+                    let redacted_value =
+                        super::tokenization::sanitized(tokenized, value, &mut |text| {
+                            PrivacySanitizer::try_sanitize_event3_evidence(
+                                SanitizationContext::Evidence,
+                                text,
+                                &mut |bytes| budget.charge(bytes),
+                            )
+                        })
+                        .map_err(|_| RuleV1SessionError::Bounds)?;
                     super::session::RetentionBudget::validate_text(&redacted_value)
                         .map_err(|_| RuleV1SessionError::Bounds)?;
                     budget
@@ -749,6 +781,7 @@ pub(super) fn evaluate_content_matcher(
     reading: super::actions::SessionReading,
     observation: &telltale_schema::observation::CanonicalObservationV2,
     budget: &mut super::session::RetentionBudget,
+    message_withheld: bool,
 ) -> Result<(MatchState, Vec<String>), super::session::ProcessingError> {
     // A field the bundled rule's field guard does not read is neither resolved
     // nor charged: it is neither a match nor unknown.
@@ -760,6 +793,18 @@ pub(super) fn evaluate_content_matcher(
                 .is_none_or(|read| read(target.as_str(), observation))
         })
         .collect::<Vec<_>>();
+    // A message whose content tokenization withheld shows its text to no rule
+    // that reads message text here; other targets read as they always do.
+    if message_withheld
+        && targets
+            .iter()
+            .any(|target| selector_families(target) == [ObservationFamily::Message])
+    {
+        return Ok((
+            MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility),
+            Vec::new(),
+        ));
+    }
     let registry = super::SelectorRegistry::new();
     let mut resolutions = Vec::new();
     let mut borrowed_results = Vec::new();

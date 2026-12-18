@@ -19,7 +19,7 @@ use super::DetectionError;
 use super::RuleV1CompatibilityPlan;
 use super::process_chain::{ProcessChainSessionEvaluation, evaluate_tool_process_chain_views};
 use super::rule_v1::{
-    RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_budget,
+    RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_tokens,
 };
 use crate::process_chain::ProcessChainConfig;
 use crate::process_chain_session::ProcessChainSessionConfig;
@@ -75,6 +75,13 @@ impl EvaluationWorkBudget {
         }
     }
 
+    /// Charge `bytes` of the caller's own work over this source (such as
+    /// tokenizing its observations) to the shared allowance. Exhaustion is
+    /// [`ProcessingError::Bounds`], and later charges fail too.
+    pub fn charge(&self, bytes: usize) -> Result<(), ProcessingError> {
+        RetentionBudget::with_work(self.used.clone(), self.scale).charge(bytes)
+    }
+
     #[cfg(test)]
     pub(crate) fn with_used_bytes(bytes: usize) -> Self {
         Self {
@@ -102,6 +109,9 @@ pub(crate) struct RetentionBudget {
     bytes: usize,
     pub(crate) work_bytes: Arc<AtomicUsize>,
     pub(crate) bounds: SourceBounds,
+    /// Whether the evaluated observations are tokenized: output text is then
+    /// sanitized, rendered and sanitized again (`super::tokenization::sanitized`).
+    pub(crate) tokenized: bool,
 }
 
 impl RetentionBudget {
@@ -115,6 +125,7 @@ impl RetentionBudget {
             bytes: 0,
             work_bytes,
             bounds: SourceBounds::new(scale),
+            tokenized: false,
         }
     }
 
@@ -127,6 +138,7 @@ impl RetentionBudget {
             bytes: 0,
             work_bytes: Arc::default(),
             bounds: self.bounds,
+            tokenized: self.tokenized,
         }
     }
 
@@ -306,6 +318,7 @@ pub struct CanonicalSourceEvaluation {
     pub(crate) sessions: Vec<CanonicalSessionEvaluation>,
     completion: EvaluationCompletion,
     visibility_limits: BTreeSet<VisibilityLimit>,
+    pub(crate) tokenized: bool,
 }
 impl CanonicalSourceEvaluation {
     pub fn source_instance(&self) -> Option<&CorrelationId> {
@@ -359,7 +372,7 @@ pub fn evaluate_source_with_work_budget(
     process: Option<(&CompiledProcessChainRules, &ProcessChainConfig)>,
     work: &EvaluationWorkBudget,
 ) -> Result<CanonicalSourceEvaluation, ProcessingError> {
-    evaluate_source_inner(input, rules, process, None, work)
+    evaluate_source_inner(input, rules, process, None, work, None)
 }
 
 /// Same-pass action findings and the caller-owned work budget. The budget is
@@ -372,7 +385,24 @@ pub fn evaluate_source_with_options_and_work_budget(
     work: &EvaluationWorkBudget,
 ) -> Result<CanonicalSourceEvaluation, ProcessingError> {
     options.validate()?;
-    evaluate_source_inner(input, rules, process, Some(options), work)
+    evaluate_source_inner(input, rules, process, Some(options), work, None)
+}
+
+/// Experimental: evaluate observations tokenized under `tokens`'
+/// configuration (see `super::tokenization`), with or without action
+/// findings. Default entry points never tokenize.
+pub fn evaluate_source_tokenized(
+    input: CanonicalSourceInput<'_>,
+    rules: &RuleV1CompatibilityPlan,
+    process: Option<(&CompiledProcessChainRules, &ProcessChainConfig)>,
+    options: Option<&super::DetailedEvaluationOptions>,
+    work: &EvaluationWorkBudget,
+    tokens: super::tokenization::TokenizedObservations<'_>,
+) -> Result<CanonicalSourceEvaluation, ProcessingError> {
+    if let Some(options) = options {
+        options.validate()?;
+    }
+    evaluate_source_inner(input, rules, process, options, work, Some(tokens))
 }
 
 fn evaluate_source_inner(
@@ -381,6 +411,7 @@ fn evaluate_source_inner(
     process: Option<(&CompiledProcessChainRules, &ProcessChainConfig)>,
     detailed: Option<&super::DetailedEvaluationOptions>,
     work: &EvaluationWorkBudget,
+    tokens: Option<super::tokenization::TokenizedObservations<'_>>,
 ) -> Result<CanonicalSourceEvaluation, ProcessingError> {
     let bounds = SourceBounds::new(work.scale);
     if input.observations.len() > bounds.observations {
@@ -418,7 +449,11 @@ fn evaluate_source_inner(
         }
     }
     let mut sessions = Vec::new();
+    let tokens = tokens
+        .map(|tokens| super::tokenization::SourceTokens::new(tokens, input.observations))
+        .transpose()?;
     let mut budget = RetentionBudget::with_work(work.used.clone(), work.scale);
+    budget.tokenized = tokens.is_some();
     budget.retain_text(input.source_id)?;
     if let Some(instance) = input.source_instance {
         budget.retain_text(instance.value())?;
@@ -427,16 +462,22 @@ fn evaluate_source_inner(
     let mut visibility_limits = BTreeSet::new();
     let mut replay_counts = BTreeMap::new();
     for observations in group_sessions(input.observations, input.source_instance.is_some()) {
-        let rule_result = evaluate_rule_v1_session_with_budget(rules, &observations, &mut budget)
-            .map_err(|error| error.processing_error())?;
+        let rule_result = evaluate_rule_v1_session_with_tokens(
+            rules,
+            &observations,
+            &mut budget,
+            tokens.as_ref(),
+        )
+        .map_err(|error| error.processing_error())?;
         let (mut action_findings, candidate_counts) = detailed
             .map(|options| {
-                super::actions::evaluate(
+                super::actions::evaluate_with_tokens(
                     rules.action_export(),
                     &rules.action_rules,
                     &observations,
                     options,
                     &mut budget,
+                    tokens.as_ref(),
                 )
             })
             .transpose()?
@@ -594,6 +635,7 @@ fn evaluate_source_inner(
         sessions,
         completion,
         visibility_limits,
+        tokenized: budget.tokenized,
     })
 }
 

@@ -112,12 +112,15 @@ impl ProcessProjection {
                     ),
             )
             .map_err(|_| DetectionError::InvalidBounds)?;
+        let tokenized = budget.tokenized;
         let mut redact = |text: &str| {
-            telltale_schema::event::PrivacySanitizer::try_sanitize(
-                telltale_schema::event::SanitizationContext::Evidence,
-                text,
-                &mut |bytes| budget.charge(bytes),
-            )
+            super::tokenization::sanitized(tokenized, text, &mut |text| {
+                telltale_schema::event::PrivacySanitizer::try_sanitize(
+                    telltale_schema::event::SanitizationContext::Evidence,
+                    text,
+                    &mut |bytes| budget.charge(bytes),
+                )
+            })
             .map_err(|_| DetectionError::InvalidBounds)
         };
         // A POSIX command shows no parent process, so only standalone
@@ -486,11 +489,14 @@ fn evidence(
     rule_id: &str,
     budget: &mut super::session::RetentionBudget,
 ) -> Result<Evidence, ProcessingError> {
-    let redacted_value = telltale_schema::event::PrivacySanitizer::try_sanitize_event3_evidence(
-        telltale_schema::event::SanitizationContext::Evidence,
-        value,
-        &mut |bytes| budget.charge(bytes),
-    )?;
+    let tokenized = budget.tokenized;
+    let redacted_value = super::tokenization::sanitized(tokenized, value, &mut |text| {
+        telltale_schema::event::PrivacySanitizer::try_sanitize_event3_evidence(
+            telltale_schema::event::SanitizationContext::Evidence,
+            text,
+            &mut |bytes| budget.charge(bytes),
+        )
+    })?;
     budget.charge(value.len())?;
     let hash = evidence_hash(value);
     budget.charge(field.len().saturating_add(rule_id.len()))?;
@@ -534,6 +540,7 @@ pub fn project_event3(
     let mut metadata_values = BTreeSet::new();
     let mut budget =
         super::session::RetentionBudget::with_work(evaluation.work_bytes.clone(), evaluation.scale);
+    budget.tokenized = evaluation.tokenized;
     for metadata in context.sessions {
         super::session::RetentionBudget::validate_text(metadata.session_id.value())?;
         for value in [metadata.agent, metadata.model, metadata.provider]
@@ -799,10 +806,16 @@ pub fn project_event3(
                             rule_id,
                             RiskContributionType::DeterministicRule,
                             score,
-                            telltale_schema::event::PrivacySanitizer::try_sanitize(
-                                telltale_schema::event::SanitizationContext::Evidence,
+                            super::tokenization::sanitized(
+                                budget.tokenized,
                                 &projection.reason,
-                                &mut |bytes| budget.charge(bytes),
+                                &mut |text| {
+                                    telltale_schema::event::PrivacySanitizer::try_sanitize(
+                                        telltale_schema::event::SanitizationContext::Evidence,
+                                        text,
+                                        &mut |bytes| budget.charge(bytes),
+                                    )
+                                },
                             )?,
                         )
                         .map_err(|_| ProcessingError::Projection)?,
