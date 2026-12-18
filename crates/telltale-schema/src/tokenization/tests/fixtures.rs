@@ -362,7 +362,7 @@ pub(super) fn assert_identity_kept(
     assert_eq!(output.occurred_at(), input.occurred_at());
     assert_eq!(output.observed_at(), input.observed_at());
     assert_eq!(output.sequence(), input.sequence());
-    assert_eq!(output.session_id(), input.session_id());
+    assert!(output.session_id() == input.session_id());
     assert_eq!(output.workflow_id(), input.workflow_id());
     assert_eq!(output.correlation(), input.correlation());
     assert_eq!(output.source(), input.source());

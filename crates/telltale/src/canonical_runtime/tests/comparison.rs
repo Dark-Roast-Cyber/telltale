@@ -86,6 +86,16 @@ fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Whether the repository's evaluation fixtures are here. A published crate
+/// is verified without the rest of the repository; the comparison reads
+/// those fixtures and pins counts over them, so it runs wherever the
+/// worktree is present and not there.
+fn repository_present() -> bool {
+    repository()
+        .join("tests/evaluation/manifest.yaml")
+        .is_file()
+}
+
 /// `key: value` in a manifest case, where `key` is not the end of a longer
 /// key (`kind` is not `source_kind`).
 fn field<'a>(block: &'a str, key: &str) -> Option<&'a str> {
@@ -321,6 +331,9 @@ fn assert_clean(totals: &report::Totals) {
 
 #[test]
 fn a_subset_of_the_comparison_holds_every_assertion() {
+    if !repository_present() {
+        return;
+    }
     let totals = comparison(false);
     assert!(totals.cases > 50);
     assert_clean(&totals);
@@ -328,6 +341,9 @@ fn a_subset_of_the_comparison_holds_every_assertion() {
 
 #[test]
 fn no_tokenization_is_the_untokenized_public_path() {
+    if !repository_present() {
+        return;
+    }
     let engine = Engine::new();
     let (inputs, _) = inputs(false);
     let dir = tempfile::tempdir().unwrap();
@@ -369,6 +385,9 @@ fn the_codex_wrapping_fills_the_searchable_result() {
 #[test]
 #[ignore = "the full comparison; set TELLTALE_TOKENIZATION_COMPARISON_REPORT to keep its report"]
 fn the_full_comparison_holds_every_assertion() {
+    if !repository_present() {
+        return;
+    }
     let totals = comparison(true);
     assert_clean(&totals);
 }

@@ -7,23 +7,30 @@ use super::fixtures::{config, run, text_message};
 use crate::observation::ContentRewriter;
 use crate::tokenization::{ObservationReport, Slot, TokenFamily, TokenizationConfig};
 
-/// The bundled rule document. The schema crate cannot depend on the rules
-/// crate, so the test reads the data file itself.
-const RULES_YAML: &str = include_str!("../../../../telltale-rules/data/tool-call-regex.yaml");
-
 /// The `credential.api_key.pattern` regex, compiled as Rule v2 compiles a
 /// `|re|i` item: the pattern inside a case-insensitive group.
-fn bundled_rule() -> Regex {
-    let start = RULES_YAML
+///
+/// The schema crate cannot depend on the rules crate, so the test reads the
+/// rule document from the repository. `None` when it is absent: a published
+/// crate is verified without the rest of the repository, and the comparison
+/// runs wherever the worktree is present.
+fn bundled_rule() -> Option<Regex> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../telltale-rules/data/tool-call-regex.yaml");
+    if !path.exists() {
+        return None;
+    }
+    let rules = std::fs::read_to_string(path).expect("read the bundled rule document");
+    let start = rules
         .find("name: credential.api_key.pattern")
         .expect("the bundled rule exists");
-    let line = RULES_YAML[start..]
+    let line = rules[start..]
         .lines()
         .find(|line| line.contains("&pattern '"))
         .expect("the rule names its pattern");
     let pattern = &line[line.find('\'').unwrap() + 1..line.rfind('\'').unwrap()];
     // YAML single-quoted scalar: `''` is one quote.
-    Regex::new(&format!("(?i:{})", pattern.replace("''", "'"))).unwrap()
+    Some(Regex::new(&format!("(?i:{})", pattern.replace("''", "'"))).unwrap())
 }
 
 /// A copy of `credential_token` in `crates/telltale-detect/src/v2/actions.rs`
@@ -216,7 +223,9 @@ const AFTER: [&str; 5] = ["", " tail", "_x", "-x", "\u{17F}"];
 
 #[test]
 fn the_bundled_rule_matches_exactly_when_a_credential_slot_is_written() {
-    let rule = bundled_rule();
+    let Some(rule) = bundled_rule() else {
+        return;
+    };
     let config = config(&[TokenFamily::Message], true, &[]);
     let mut checked = 0;
     let mut matched = 0;
@@ -260,7 +269,9 @@ fn the_bundled_rule_matches_exactly_when_a_credential_slot_is_written() {
 
 #[test]
 fn whole_observations_agree_with_the_rule_too() {
-    let rule = bundled_rule();
+    let Some(rule) = bundled_rule() else {
+        return;
+    };
     let config = config(&[TokenFamily::Message], true, &[]);
     let sample: Vec<String> = tokens().into_iter().step_by(37).collect();
     let input: Vec<_> = sample
