@@ -30,6 +30,7 @@ pub(crate) mod process_chain;
 pub(crate) mod rule_v1;
 mod selector;
 pub mod session;
+pub mod tokenization;
 
 mod shell_text;
 
@@ -43,8 +44,8 @@ pub use matcher::{MAX_PATTERN_BYTES, MatchState};
 pub use session::{
     CanonicalActivity, CanonicalSessionEvaluation, CanonicalSourceEvaluation, CanonicalSourceInput,
     EvaluationCompletion, EvaluationWorkBudget, ProcessingError, VisibilityLimit, evaluate_source,
-    evaluate_source_with_options, evaluate_source_with_options_and_work_budget,
-    evaluate_source_with_work_budget,
+    evaluate_source_tokenized, evaluate_source_with_options,
+    evaluate_source_with_options_and_work_budget, evaluate_source_with_work_budget,
 };
 
 pub use observation_match::{

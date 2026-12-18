@@ -43,6 +43,7 @@ pub(crate) fn run_rules_coverage(
                 process: None,
                 prior: &prior,
                 baseline_deviation: Default::default(),
+                tokenization: None,
             },
         )?;
         detections.extend(

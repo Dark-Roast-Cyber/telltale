@@ -6,6 +6,21 @@
 
 ## Unreleased
 
+- Experimental, off by default: a `tokenization:` settings section lets `scan`
+  and `watch` replace recognized sensitive values with a placeholder before
+  detection runs, so rules and evidence do not hold the values it recognizes.
+  It recognizes the credential shapes of `credential.api_key.pattern` and
+  operator-defined patterns, which can be bound to rules; a pattern is
+  applied to each text separately, so one that depends on surrounding text
+  can leave a copy of a value readable, and patterns with a text or line
+  anchor are rejected. Names and behavior may change. With
+  it on, evidence hashes and action identities differ for fields that held a
+  replaced value, a rule that needed the replaced bytes no longer matches
+  them, and output is not guaranteed to be redacted as strictly as the
+  default in every case. Hooks, session records and the embedding API do not
+  use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
+  Embedding: `canonical_runtime::SourceContext` gains a `tokenization` field;
+  pass `None` to keep today's behavior.
 - Security: more forms of a secret's value are now redacted where they stayed
   readable in Event 3.0 evidence, action records, hooks records and
   session-record text: a credential after `Basic` or `Bearer` behind a secret's

@@ -30,6 +30,7 @@ fn codex_instruction_roles_are_isolated_in_shared_runtime_event3() {
                         process: None,
                         prior: &prior,
                         baseline_deviation: Default::default(),
+                        tokenization: None,
                     },
                 )
                 .unwrap()
@@ -232,6 +233,7 @@ telltale:
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: BaselineDeviationConfig::default(),
+            tokenization: None,
         },
     )
     .unwrap();

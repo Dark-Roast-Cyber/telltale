@@ -91,6 +91,8 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) summary: SummaryForm,
     pub(crate) runtime: &'a serde_json::Value,
     pub(crate) effective_configuration: &'a serde_json::Value,
+    /// Experimental `tokenization:` setting, when enabled.
+    pub(crate) tokenization: Option<&'a crate::settings::TokenizationRequest>,
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -225,9 +227,52 @@ pub(super) fn validate_scan_execution(
 ) -> Result<(), Box<dyn std::error::Error>> {
     validate_scan_execution_paths(execution)?;
     let resolution = execution.rules.resolve()?;
-    cached_rule_plan(&resolution.rule_set.compatibility_export())?;
+    let plan = cached_rule_plan(&resolution.rule_set.compatibility_export())?;
+    if let Some(request) = execution.tokenization {
+        cached_tokenization(&plan, request)?;
+    }
     load_allowlist(execution.allowlist_path)?;
     Ok(())
+}
+
+/// Compiles the tokenization setting for one rule plan, reusing an identical
+/// compile: watch mode resolves both on every cycle. The key holds the plan
+/// itself, so its address is never reused while cached.
+fn cached_tokenization(
+    plan: &std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
+    request: &crate::settings::TokenizationRequest,
+) -> Result<
+    std::sync::Arc<telltale_detect::v2::tokenization::CompiledTokenization>,
+    telltale_detect::v2::tokenization::TokenizationBindingError,
+> {
+    type Entry = (
+        std::sync::Arc<telltale_detect::v2::RuleV1CompatibilityPlan>,
+        String,
+        std::sync::Arc<telltale_detect::v2::tokenization::CompiledTokenization>,
+    );
+    static COMPILED: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+    let key = format!("{}{:?}", request.config.digest(), request.bindings);
+    let mut compiled = COMPILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, _, hit)) = compiled
+        .iter()
+        .find(|(cached, digest, _)| std::sync::Arc::ptr_eq(cached, plan) && *digest == key)
+    {
+        return Ok(hit.clone());
+    }
+    let built = std::sync::Arc::new(
+        telltale_detect::v2::tokenization::CompiledTokenization::compile(
+            plan,
+            request.config.clone(),
+            &request.bindings,
+        )?,
+    );
+    if compiled.len() == 2 {
+        compiled.remove(0);
+    }
+    compiled.push((plan.clone(), key, built.clone()));
+    Ok(built)
 }
 
 /// Compiles a resolved rule set, reusing the plan of an identical one.
@@ -407,6 +452,20 @@ fn run_scan_with_recorder(
         cached_rule_plan(&compiled.compatibility_export())
             .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
     });
+    let tokenization = config
+        .execution
+        .tokenization
+        .map(|request| {
+            let rules = cached_tokenization(&rules, request)?;
+            let pre_policy = match pre_policy_rules.as_ref() {
+                Some(Ok(plan)) => Some(cached_tokenization(plan, request)?),
+                _ => None,
+            };
+            Ok::<_, telltale_detect::v2::tokenization::TokenizationBindingError>((
+                rules, pre_policy,
+            ))
+        })
+        .transpose()?;
     let observed_at = ObservedAt::new(
         OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
     )?;
@@ -447,6 +506,12 @@ fn run_scan_with_recorder(
                     .as_ref()
                     .and_then(|rules| rules.as_ref().ok())
                     .map(std::sync::Arc::as_ref),
+                tokenization: tokenization.as_ref().map(|(rules, pre_policy)| {
+                    telltale_core::canonical_runtime::SourceTokenization {
+                        rules,
+                        pre_policy_rules: pre_policy.as_deref(),
+                    }
+                }),
             },
             observed_at.clone(),
             &rules,

@@ -503,3 +503,40 @@ mod rule_v1_compatibility;
 mod selector_registry;
 mod selector_views;
 mod signal_identity;
+
+/// Withheld message text is unknown only to targets that read message text.
+#[test]
+fn a_withheld_message_is_not_visible_only_to_message_targets() {
+    let matcher = bundled_plan()
+        .action_export()
+        .rules()
+        .iter()
+        .find(|rule| rule.id == "credential.api_key.pattern")
+        .unwrap()
+        .compile_content_matcher()
+        .unwrap();
+    let observation = message(MessageRole::Assistant, "plain", "withheld");
+    let evaluate = |targets: &[&str], withheld| {
+        let targets = targets.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        rule_v1::evaluate_content_matcher(
+            &matcher,
+            &targets,
+            Default::default(),
+            &observation,
+            &mut RetentionBudget::new(),
+            withheld,
+        )
+        .unwrap()
+        .0
+    };
+    assert_eq!(evaluate(&["command"], true), evaluate(&["command"], false));
+    assert_eq!(evaluate(&["command"], false), MatchState::NoMatch);
+    assert_eq!(
+        evaluate(&["command", "assistant_context"], true),
+        MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility)
+    );
+    assert_eq!(
+        evaluate(&["command", "assistant_context"], false),
+        MatchState::NoMatch
+    );
+}

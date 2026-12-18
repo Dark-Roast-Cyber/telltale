@@ -1,6 +1,8 @@
 //! Closed, typed observation bodies, one per observation family, with their
 //! minimum required facts.
 
+pub(super) mod rewrite;
+
 use std::collections::BTreeMap;
 
 use super::value::{ArgumentText, BoundedTarget, BoundedValue, non_empty};

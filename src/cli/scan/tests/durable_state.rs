@@ -92,6 +92,7 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
             summary: SummaryForm::Full,
             runtime: &runtime,
             effective_configuration: &effective_configuration,
+            tokenization: None,
         },
         backfill: false,
         rebuild_baselines: false,

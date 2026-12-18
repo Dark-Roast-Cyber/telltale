@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+pub(crate) use body::rewrite::{ContentRewriter, rewrite_content};
 pub use body::{
     BrowserObservation, ContentPart, FileObservation, InferenceMetrics, InferenceObservation,
     McpObservation, MessageObservation, NetworkObservation, ObservationBody, OtherObservation,

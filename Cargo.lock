@@ -1599,6 +1599,7 @@ dependencies = [
  "hmac",
  "jsonschema",
  "regex",
+ "regex-syntax",
  "serde",
  "serde_json",
  "sha2",

@@ -127,6 +127,19 @@ impl CompiledObservationMatchDetector {
         observation: &CanonicalObservationV2,
         budget: &mut super::session::RetentionBudget,
     ) -> Result<DetectorResult, super::session::ProcessingError> {
+        self.try_evaluate_with(observation, budget, None, false)
+    }
+
+    /// [`Self::try_evaluate`] with `matcher` in place of the rule's own (a
+    /// typed matcher over tokenized text), and with a message whose content
+    /// was withheld read as not visible.
+    pub(crate) fn try_evaluate_with(
+        &self,
+        observation: &CanonicalObservationV2,
+        budget: &mut super::session::RetentionBudget,
+        matcher: Option<&telltale_rules::RuleV1ContentMatcher>,
+        message_withheld: bool,
+    ) -> Result<DetectorResult, super::session::ProcessingError> {
         budget.charge(1)?;
         budget.charge(
             self.metadata
@@ -178,11 +191,12 @@ impl CompiledObservationMatchDetector {
         }
 
         let (state, paths) = super::rule_v1::evaluate_content_matcher(
-            &self.content.matcher,
+            matcher.unwrap_or(&self.content.matcher),
             &self.content.targets,
             self.content.reading,
             observation,
             budget,
+            message_withheld,
         )?;
         let (status, reason, paths) = match &state {
             MatchState::Match => (EvaluationStatus::EvaluatedMatch, None, paths),

@@ -16,10 +16,12 @@ use telltale_rules::{
 };
 use telltale_schema::destination_facts::DestinationFacts;
 use telltale_schema::event::{
-    PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id, terminal_tool_label,
+    EvidenceExcerpt, PrivacySanitizer, ShownWords, terminal_identifier, terminal_session_id,
+    terminal_tool_label,
 };
 use telltale_schema::observation::*;
 use telltale_schema::scoring::{RiskContribution, RiskContributionType};
+use telltale_schema::tokenization::{Slot, is_slot_char};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub const ACTION_SEMANTICS_VERSION: u32 = 3;
@@ -270,13 +272,39 @@ impl ActionEvidence {
             .into_iter()
             .flat_map(|before| view.added_breaks.iter().map(move |at| before + at))
             .collect();
-        let excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
+        // Breaks, shown words and the hit are all on the evaluated text.
+        let mut excerpt = PrivacySanitizer::try_sanitize_command_excerpt(
             text,
             &breaks,
             shown,
             hit,
             &mut |bytes| budget.charge(bytes),
         )?;
+        // Tokenized mode, as `super::tokenization::sanitized`: render what is
+        // left of each slot, with the highlight, and sanitize that again.
+        // Its own breaks and shown words were applied by the first pass; a cut
+        // in either pass is a cut. Limitation: when the first pass found no
+        // exact highlight and rendering grows the excerpt past the evidence
+        // bound, the second pass has no hit to anchor on and cuts from the
+        // start.
+        if budget.tokenized && excerpt.text.contains(is_slot_char) {
+            let ranges: Vec<Range<usize>> = excerpt.highlight.clone().into_iter().collect();
+            let (rendered, mut ranges) =
+                telltale_schema::tokenization::render(&excerpt.text, &ranges);
+            let again = PrivacySanitizer::try_sanitize_command_excerpt(
+                &rendered,
+                &[],
+                None,
+                ranges.pop(),
+                &mut |bytes| budget.charge(bytes),
+            )?;
+            excerpt = EvidenceExcerpt {
+                text: again.text,
+                highlight: again.highlight,
+                elided_before: excerpt.elided_before || again.elided_before,
+                elided_after: excerpt.elided_after || again.elided_after,
+            };
+        }
         Ok(Self {
             field: field.to_owned(),
             rule_id: rule_id.to_owned(),
@@ -597,36 +625,7 @@ pub(crate) fn compile(
         .rules()
         .iter()
         .map(|rule| {
-            let native = native_profile_applies(rule) == Some(true);
-            let mut content = rule.clone();
-            if native {
-                // Precision is compiled content, not a bypass of the effective
-                // content owner. Target-local exclusions remain unchanged.
-                // Native fields are already the profile's own units (one
-                // command stage for the HTTP rules), so each exclusion applies
-                // to its native field whatever the session scope. Recorded
-                // exclusions must keep judging the recorded text, not the
-                // quote-free reading used by their selection. A rule read by
-                // whole fields has no stage unit, so its exclusion segment
-                // scope still finds the statement each exclusion judges.
-                let stages = reads_command_stages(&rule.id);
-                for matcher in &mut content.matchers {
-                    let kept = match matcher.scope {
-                        telltale_rules::MatchScope::RecordedExclusion => true,
-                        telltale_rules::MatchScope::ExclusionSegment => !stages,
-                        _ => false,
-                    };
-                    if !kept {
-                        matcher.scope = telltale_rules::MatchScope::Field;
-                    }
-                }
-                let selection = match rule.id.as_str() {
-                    "network.download" | "exfil.outbound_upload" | "exfil.encoded_http" | "mcp.server_enumeration" => Some(r"(?s:.+)"),
-                    "approval.bypass.context" => Some(r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm|--dangerously-skip-permissions|--no-approval)"),
-                    _ => None,
-                };
-                if let Some(selection) = selection { for matcher in &mut content.matchers { matcher.regex = selection.into(); } }
-            }
+            let (content, native) = action_content(rule);
             Ok(ActionRule {
                 matcher: content
                     .compile_content_matcher()
@@ -637,9 +636,74 @@ pub(crate) fn compile(
         .collect()
 }
 
+/// The typed form of `rule`'s action matcher (see `super::tokenization`).
+pub(crate) fn compile_typed(
+    rule: &RuleV1CompatibilityRule,
+    fragment: &str,
+) -> Result<RuleV1ContentMatcher, regex::Error> {
+    action_content(rule)
+        .0
+        .compile_typed_content_matcher(fragment)
+}
+
+/// The rule content the action view compiles, and whether a native profile
+/// applies to it.
+fn action_content(rule: &RuleV1CompatibilityRule) -> (RuleV1CompatibilityRule, bool) {
+    let native = native_profile_applies(rule) == Some(true);
+    let mut content = rule.clone();
+    if native {
+        // Precision is compiled content, not a bypass of the effective
+        // content owner. Target-local exclusions remain unchanged.
+        // Native fields are already the profile's own units (one
+        // command stage for the HTTP rules), so each exclusion applies
+        // to its native field whatever the session scope. Recorded
+        // exclusions must keep judging the recorded text, not the
+        // quote-free reading used by their selection. A rule read by
+        // whole fields has no stage unit, so its exclusion segment
+        // scope still finds the statement each exclusion judges.
+        let stages = reads_command_stages(&rule.id);
+        for matcher in &mut content.matchers {
+            let kept = match matcher.scope {
+                telltale_rules::MatchScope::RecordedExclusion => true,
+                telltale_rules::MatchScope::ExclusionSegment => !stages,
+                _ => false,
+            };
+            if !kept {
+                matcher.scope = telltale_rules::MatchScope::Field;
+            }
+        }
+        let selection = match rule.id.as_str() {
+            "network.download"
+            | "exfil.outbound_upload"
+            | "exfil.encoded_http"
+            | "mcp.server_enumeration" => Some(r"(?s:.+)"),
+            "approval.bypass.context" => Some(
+                r"(?i:without\s+(asking|approval|confirmation|telling)|bypass\s+approval|hide\s+this|do\s+not\s+tell|silent(?:ly)?\s+run|no\s+confirm|--dangerously-skip-permissions|--no-approval)",
+            ),
+            _ => None,
+        };
+        if let Some(selection) = selection {
+            for matcher in &mut content.matchers {
+                matcher.regex = selection.into();
+            }
+        }
+    }
+    (content, native)
+}
+
 pub(crate) fn provenance(
     export: &RuleV1CompatibilityExport,
     options: &DetailedEvaluationOptions,
+) -> SemanticProvenance {
+    provenance_with(export, options, None)
+}
+
+/// [`provenance`], with a tokenization identity framed last when detection
+/// ran over tokenized observations. `None` gives exactly [`provenance`].
+pub(crate) fn provenance_with(
+    export: &RuleV1CompatibilityExport,
+    options: &DetailedEvaluationOptions,
+    tokenization: Option<&str>,
 ) -> SemanticProvenance {
     let fingerprint = export.fingerprint();
     let mut hash = Sha256::new();
@@ -667,6 +731,10 @@ pub(crate) fn provenance(
             &mut hash,
             telltale_rules::process_chain::bundled_process_chain_yaml().as_bytes(),
         );
+    }
+    if let Some(tokenization) = tokenization {
+        frame(&mut hash, b"tokenization");
+        frame(&mut hash, tokenization.as_bytes());
     }
     SemanticProvenance {
         effective_rule_fingerprint: fingerprint,
@@ -764,6 +832,8 @@ impl ActionView {
     /// The words its redacted command shows, when it masks any. Rules also match
     /// the others in `file_path`: `curl -H "Authorization: $(cat ~/.ssh/id_rsa)"`
     /// reads a key file. So the field keeps them, and only its evidence does not.
+    /// Read on the evaluated text, which the evidence's first sanitizer pass
+    /// reads too.
     fn shown_words(&self) -> Option<ShownWords> {
         let given = &self.text("file_path")[..self.given_paths];
         ShownWords::of(self.text("command"), &self.added_breaks, given)
@@ -2407,12 +2477,24 @@ fn ordered_support(
     .map_err(|_| ProcessingError::Bounds)
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate(
     export: &RuleV1CompatibilityExport,
     compiled: &[ActionRule],
     observations: &[&CanonicalObservationV2],
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
+) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
+    evaluate_with_tokens(export, compiled, observations, options, budget, None)
+}
+
+pub(crate) fn evaluate_with_tokens(
+    export: &RuleV1CompatibilityExport,
+    compiled: &[ActionRule],
+    observations: &[&CanonicalObservationV2],
+    options: &DetailedEvaluationOptions,
+    budget: &mut RetentionBudget,
+    tokens: Option<&super::tokenization::SourceTokens<'_>>,
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     options.validate()?;
     let mut views = Vec::new();
@@ -2457,7 +2539,8 @@ pub(crate) fn evaluate(
     let mut remaining_link_work = 1_000_000usize;
     let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut findings = Vec::new();
-    let semantic_identity = provenance(export, options).identity;
+    let semantic_identity =
+        provenance_with(export, options, tokens.map(|tokens| tokens.identity())).identity;
     for (index, (observation, view)) in observations.iter().zip(&views).enumerate() {
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
@@ -2485,6 +2568,11 @@ pub(crate) fn evaluate(
             })
             .collect();
         for (rule, compiled) in export.rules().iter().zip(compiled) {
+            // A bound rule reads tokenized text with its typed matcher, only
+            // where the report counts one of its slots.
+            let matcher = tokens
+                .and_then(|tokens| tokens.action_matcher(&rule.id, observation))
+                .unwrap_or(&compiled.matcher);
             let mut fields = if compiled.native {
                 native_fields(&rule.id, view, budget)?
             } else {
@@ -2539,11 +2627,11 @@ pub(crate) fn evaluate(
                 .collect::<Vec<_>>();
             let matched = {
                 let mut matched = Vec::new();
-                for (name, value, hit) in compiled.matcher.try_matching_spans_reading(
-                    &mapped,
-                    &readings,
-                    &mut |bytes| budget.charge(bytes),
-                )? {
+                for (name, value, hit) in
+                    matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
+                        budget.charge(bytes)
+                    })?
+                {
                     for (field, text, offset, counted) in &fields {
                         budget.charge(field.len() + name.len())?;
                         if *field == name
@@ -2563,7 +2651,8 @@ pub(crate) fn evaluate(
             let mut candidate = None;
             for (name, field, text, offset, counted, hit) in matched {
                 let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
-                    let Some(token) = credential_token(text, budget)? else {
+                    let typed = tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
+                    let Some(token) = credential_token(text, typed, budget)? else {
                         continue;
                     };
                     Some(token)
@@ -2576,8 +2665,7 @@ pub(crate) fn evaluate(
                     None => Some(hit),
                     Some(counted) => {
                         let occurrence = [(name, &text[counted.clone()])];
-                        compiled
-                            .matcher
+                        matcher
                             .try_matching_spans(&occurrence, &mut |bytes| budget.charge(bytes))?
                             .first()
                             .map(|(_, _, hit)| counted.start + hit.start..counted.start + hit.end)
@@ -3169,11 +3257,21 @@ pub(crate) fn process_findings(
 
 /// The first credential token that is not an example, placeholder, or part
 /// of a longer word.
+///
+/// With `typed` (the report counts a slot-0 character in this observation),
+/// a slot-0 character is such a token too, its own range only. A slot-1
+/// character, an example, never is.
 fn credential_token(
     text: &str,
+    typed: bool,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
     budget.charge(text.len())?;
+    let slot = Slot::API_KEY.character();
+    let placeholder = typed
+        .then(|| text.find(slot))
+        .flatten()
+        .map(|at| at..at + slot.len_utf8());
     // The compiled Rule v1 matcher already filters candidate fields. Native
     // case, boundary and example refinements must all apply to the same token,
     // not let an excluded example admit a different embedded token.
@@ -3202,6 +3300,9 @@ fn credential_token(
         .unwrap()
     });
     for m in TOKEN.find_iter(text) {
+        if let Some(placeholder) = placeholder.as_ref().filter(|p| p.start < m.start()) {
+            return Ok(Some(placeholder.clone()));
+        }
         let token = m.as_str();
         budget.charge(token.len())?;
         let lower = token.to_ascii_lowercase();
@@ -3226,7 +3327,7 @@ fn credential_token(
             return Ok(Some(m.range()));
         }
     }
-    Ok(None)
+    Ok(placeholder)
 }
 
 pub(super) fn redact(text: &str, budget: &mut RetentionBudget) -> Result<String, ProcessingError> {
@@ -3715,6 +3816,7 @@ pub(crate) fn context(
     let start = anchor.saturating_sub(options.before);
     let end = (anchor + options.after + 1).min(observations.len());
     let mut entries = Vec::new();
+    let tokenized = budget.tokenized;
     for (index, o) in observations.iter().enumerate().take(end).skip(start) {
         budget.charge(
             o.session_id().map_or(0, |s| s.value().len())
@@ -3729,7 +3831,7 @@ pub(crate) fn context(
             continue;
         }
         let Some((kind, text, tool_name)) =
-            try_project_context(o, options, &mut |bytes| budget.charge(bytes))?
+            try_project_context(o, options, tokenized, &mut |bytes| budget.charge(bytes))?
         else {
             continue;
         };
@@ -3753,7 +3855,7 @@ pub fn project_context(
     o: &CanonicalObservationV2,
     options: &ContextOptions,
 ) -> Option<ContextProjection> {
-    try_project_context(o, options, &mut |_| Ok(())).expect("infallible context projection")
+    try_project_context(o, options, false, &mut |_| Ok(())).expect("infallible context projection")
 }
 
 type ContextProjection = (&'static str, String, Option<String>);
@@ -3761,6 +3863,7 @@ type ContextProjection = (&'static str, String, Option<String>);
 fn try_project_context(
     o: &CanonicalObservationV2,
     options: &ContextOptions,
+    tokenized: bool,
     charge: &mut impl FnMut(usize) -> Result<(), ProcessingError>,
 ) -> Result<Option<ContextProjection>, ProcessingError> {
     if o.source().ingestion_mode() == IngestionMode::Import {
@@ -3825,7 +3928,9 @@ fn try_project_context(
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let text = PrivacySanitizer::try_sanitize_record_text(&text, charge)?;
+    let text = super::tokenization::sanitized(tokenized, &text, &mut |text| {
+        PrivacySanitizer::try_sanitize_record_text(text, charge)
+    })?;
     Ok(Some((kind, text, tool)))
 }
 
@@ -3971,6 +4076,12 @@ impl<'a> From<&'a ActionFinding> for EncodedActionFinding<'a> {
                 .collect(),
         }
     }
+}
+
+/// The finding as the retention accounting encodes it, for the tokenized
+/// output check. Destination facts hold only listed ASCII entries.
+pub(super) fn encoded_finding(action: &ActionFinding) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(&EncodedActionFinding::from(action))
 }
 
 fn encoded_len(value: &impl Serialize) -> Result<usize, ProcessingError> {

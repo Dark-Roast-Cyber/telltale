@@ -31,6 +31,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: Default::default(),
+            tokenization: None,
         },
     )
     .unwrap();
@@ -83,6 +84,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: Default::default(),
+            tokenization: None,
         },
     );
     assert!(matches!(
@@ -150,6 +152,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
                 process: None,
                 prior: &BaselineSnapshotStore::default(),
                 baseline_deviation: Default::default(),
+                tokenization: None,
             },
         )
     };
@@ -213,6 +216,7 @@ fn activity_failure_discards_successful_source_output() {
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: BaselineDeviationConfig::default(),
+            tokenization: None,
         },
     );
     let error = result
@@ -270,6 +274,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
                 process: None,
                 prior: &BaselineSnapshotStore::default(),
                 baseline_deviation: BaselineDeviationConfig::default(),
+                tokenization: None,
             },
         );
         let error = result.err().expect("failure must discard source output");
@@ -303,6 +308,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             process: None,
             prior: &BaselineSnapshotStore::default(),
             baseline_deviation: BaselineDeviationConfig::default(),
+            tokenization: None,
         },
     );
     assert_eq!(

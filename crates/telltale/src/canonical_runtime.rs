@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use telltale_detect::baseline::{BaselineDeviationConfig, BaselineSnapshotStore};
 use telltale_detect::process_chain::ProcessChainConfig;
 use telltale_detect::v2::activity::{BaselineReplacement, evaluate_activity};
+use telltale_detect::v2::tokenization::TokenizedObservations;
 use telltale_detect::v2::{
     CanonicalSourceInput, EvaluationCompletion, EvaluationWorkBudget, Event3CompatibilityContext,
     Event3SessionMetadata, PolicyMatchAccounting, PolicyMatchAccountingError, ProcessingError,
@@ -159,6 +160,18 @@ pub struct SourceContext<'a> {
     pub process: Option<(&'a CompiledProcessChainRules, &'a ProcessChainConfig)>,
     pub prior: &'a BaselineSnapshotStore,
     pub baseline_deviation: BaselineDeviationConfig,
+    /// Experimental, opt-in: detect over tokenized copies of the observations.
+    /// `None` everywhere except scan and watch with tokenization enabled.
+    pub tokenization: Option<SourceTokenization<'a>>,
+}
+
+/// One tokenization configuration compiled for each plan a source is
+/// evaluated with.
+#[derive(Clone, Copy)]
+pub struct SourceTokenization<'a> {
+    pub rules: &'a telltale_detect::v2::tokenization::CompiledTokenization,
+    /// Required when [`SourceContext::pre_policy_rules`] is set.
+    pub pre_policy_rules: Option<&'a telltale_detect::v2::tokenization::CompiledTokenization>,
 }
 
 /// The caller supplies exactly one observation time per acquisition operation.
@@ -362,21 +375,53 @@ fn finish_batch_with_work(
         acquisition: None,
         processing: Some(error),
     };
+    // Detection reads tokenized copies, made once and charged to the shared
+    // work budget; session records, investigation context, accounting and
+    // cursors keep reading `batch`'s raw observations.
+    let tokenized = context
+        .tokenization
+        .map(|tokenization| {
+            telltale_schema::tokenization::tokenize(
+                &batch.observations,
+                tokenization.rules.config(),
+                &mut |bytes| work.charge(bytes),
+            )
+        })
+        .transpose()
+        .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let observations = tokenized
+        .as_ref()
+        .map_or(batch.observations.as_slice(), |tokenized| {
+            tokenized.observations.as_slice()
+        });
     let input = CanonicalSourceInput {
         client: source.client,
         source_id: &source.source_id,
         source_instance: Some(instance),
-        observations: &batch.observations,
+        observations,
     };
-    let evaluation = match detailed {
-        Some(options) => telltale_detect::v2::evaluate_source_with_options_and_work_budget(
+    let evaluation = match (context.tokenization, tokenized.as_ref()) {
+        (Some(tokenization), Some(tokenized)) => telltale_detect::v2::evaluate_source_tokenized(
             input,
             context.rules,
             context.process,
-            options,
+            detailed,
             work,
+            TokenizedObservations {
+                compiled: tokenization.rules,
+                report: &tokenized.report,
+            },
         ),
-        None => evaluate_source_with_work_budget(input, context.rules, context.process, work),
+        _ => match detailed {
+            Some(options) => telltale_detect::v2::evaluate_source_with_options_and_work_budget(
+                input,
+                context.rules,
+                context.process,
+                options,
+                work,
+            ),
+            None => evaluate_source_with_work_budget(input, context.rules, context.process, work),
+        },
     }
     .map_err(|error| fail(error, FailureStage::Evaluation))?;
     let sessions = batch
@@ -417,17 +462,31 @@ fn finish_batch_with_work(
     // no legacy record conversion. Work exhaustion still discards the source;
     // other comparison failures remain diagnostic-only.
     let before = context.pre_policy_rules.map(|rules| {
-        evaluate_source_with_work_budget(
-            CanonicalSourceInput {
-                client: source.client,
-                source_id: &source.source_id,
-                source_instance: Some(instance),
-                observations: &batch.observations,
-            },
-            rules,
-            None,
-            work,
-        )
+        let input = CanonicalSourceInput {
+            client: source.client,
+            source_id: &source.source_id,
+            source_instance: Some(instance),
+            observations,
+        };
+        match (context.tokenization, tokenized.as_ref()) {
+            (Some(tokenization), Some(tokenized)) => {
+                let compiled = tokenization
+                    .pre_policy_rules
+                    .ok_or(ProcessingError::Evaluation)?;
+                telltale_detect::v2::evaluate_source_tokenized(
+                    input,
+                    rules,
+                    None,
+                    None,
+                    work,
+                    TokenizedObservations {
+                        compiled,
+                        report: &tokenized.report,
+                    },
+                )
+            }
+            _ => evaluate_source_with_work_budget(input, rules, None, work),
+        }
     });
     if work.is_exhausted() {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
@@ -482,10 +541,15 @@ fn finish_batch_with_work(
     }
     Ok(SourceResult {
         action_findings: projected.action_findings,
-        semantic_provenance: detailed.map_or_else(
-            || context.rules.semantic_provenance(),
-            |options| context.rules.semantic_provenance_with_options(options),
-        ),
+        semantic_provenance: match context.tokenization {
+            Some(tokenization) => context
+                .rules
+                .semantic_provenance_tokenized(detailed, tokenization.rules),
+            None => detailed.map_or_else(
+                || context.rules.semantic_provenance(),
+                |options| context.rules.semantic_provenance_with_options(options),
+            ),
+        },
         events: projected.events,
         occurrences: projected.occurrences,
         completion: projected.completion,

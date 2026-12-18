@@ -19,3 +19,4 @@ pub mod record;
 pub mod rule_catalog;
 pub mod scoring;
 pub mod source;
+pub mod tokenization;

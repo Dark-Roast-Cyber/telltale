@@ -376,6 +376,7 @@ fn rule_v1_content_on_an_omitted_searchable_text_is_not_evaluated() {
             Default::default(),
             &omitted_text_call(omitted, token),
             &mut super::super::session::RetentionBudget::new(),
+            false,
         )
         .unwrap()
     };
@@ -600,6 +601,7 @@ fn rule_v1_content_over_replaced_values_is_not_evaluated() {
             Default::default(),
             observation,
             &mut super::super::session::RetentionBudget::new(),
+            false,
         )
         .unwrap()
         .0
