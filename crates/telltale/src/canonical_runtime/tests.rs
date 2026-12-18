@@ -227,6 +227,7 @@ mod pinned_read {
     }
 }
 
+mod comparison;
 mod failure_atomicity;
 mod policy_evaluation;
 mod source_domains;
