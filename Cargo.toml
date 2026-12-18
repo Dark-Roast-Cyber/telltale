@@ -31,6 +31,9 @@ repository = "https://github.com/Dark-Roast-Cyber/telltale"
 
 [workspace.dependencies]
 regex = "1.11"
+# Already in the lock through `regex`, at the floor `regex` 1.11 sets itself;
+# parses operator patterns for their look-around assertions.
+regex-syntax = "0.8.5"
 # A range, so a host that also links SQLx can resolve the line SQLx allows. The
 # CLI lock holds the newest; tests/embedding-consumer locks the oldest.
 rusqlite = { version = ">=0.32.1, <0.42", features = ["bundled"] }
