@@ -830,6 +830,12 @@ diagnostics:                         # opt-in scan records; see docs/telemetry-o
   scan_phases: false                 # TELLTALE_DIAGNOSTICS_SCAN_PHASES, scan --diagnostics scan-phases
   process_resources: false           # TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES, scan --diagnostics process-resources
   # path: <path>                     # TELLTALE_DIAGNOSTICS_PATH, scan --diagnostics-path; default diagnostics/ beside the state file
+tokenization:                        # experimental; scan and watch; see Pre-detection tokenization below
+  enabled: false
+  fields: [message, tool_arguments, tool_result] # a later file replaces the whole list
+  credential_api_key: true
+  patterns: []                       # [{id, pattern, rules}]; a later file replaces the whole list
+  on_incomplete: withhold            # withhold or pass_raw
 hooks:                               # telltale hooks; see docs/hooks/README.md
   mode: observe                      # detect-only; enforce returns ask and deny to the harness
   on_error: allow                    # allow, ask or deny when evaluation fails
@@ -922,6 +928,57 @@ honor user files runs with `--config-dir /etc/telltale` (root-owned) and sets
 variables and flags in its service unit. Scan summaries record each setting's
 origin and source, so a SIEM can alert when a value comes from an unexpected
 file or variable.
+
+#### Pre-detection tokenization (experimental)
+
+Experimental and off by default; names and behavior may change. With
+`tokenization.enabled: true`, `scan` and `watch` replace recognized
+sensitive values in the selected `fields` with a placeholder before
+detection runs, and output shows each one as `[redacted-secret]`.
+`credential_api_key` recognizes the credential shapes the bundled
+`credential.api_key.pattern` rule matches. Each `patterns` entry adds an
+operator class: a dotted `id`, a regular expression, and optional `rules`,
+the ids of enabled rules that should also match that class's placeholder.
+Any other rule that needed the replaced bytes no longer sees them, and a
+bound rule's exclusion cannot match inside a replaced value, so a match the
+exclusion suppresses by default can be reported. A value
+shorter than its placeholder cannot be replaced: `on_incomplete: withhold`
+then withholds that field family of the observation from detection, which
+reports visibility-limited coverage; `pass_raw` evaluates it with the short
+value left as text.
+
+- Session records and contextual investigation still read the raw session
+  text through the output sanitizer.
+- `telltale hooks` does not use this setting.
+- Evidence hashes and action identities differ for fields that held a
+  replaced value, and the semantic provenance identity changes whenever the
+  setting is on.
+- Errors and `telltale config show` name patterns by `id` and position, never
+  by their text. An unknown or disabled rule in `rules` fails the scan
+  before it reads any session.
+- Output is not guaranteed to be redacted at least as strictly as with the
+  setting off. A recognized value never reaches output, but the output
+  sanitizer sees a placeholder where the value stood. When a credential is
+  glued to a keyword the sanitizer relies on (`<token>password: <value>`),
+  the credential pattern takes the keyword with it and the value after it
+  can be shown. Where the default cover was wider than the recognized value,
+  more of the surrounding text (a scheme word, part of a URL) stays visible.
+
+A pattern is applied to each text value separately, never to a key together
+with its value. One value often appears in several texts: a structured
+value, the flattened search text of a result, a command line, a path. A
+pattern that depends on surrounding text would replace the value in some of
+them and leave it readable in others. Write a pattern that recognizes the
+value by its own characters (word boundaries such as `\b` are fine). Patterns
+with a text or line anchor (`^`, `$`, `\A`, `\z`) are rejected for that
+reason. Recognition work per text is bounded: a text that patterns would
+search over and over (overlapping classes, a `value` group much shorter
+than its match) stops being recognized and counts as incomplete. The bound
+does not cover a pattern whose alternatives make the regex engine read past
+the match it reports (`a+b|a`), so prefer patterns without such
+alternatives.
+
+The [privacy model](privacy-model.md) still describes what output contains.
 
 #### Source admission
 
