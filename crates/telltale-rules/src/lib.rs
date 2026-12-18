@@ -59,6 +59,22 @@ pub const SUPPORTED_RULE_TARGETS: &[&str] = &[
     "written_path",
 ];
 
+/// Targets read from content a caller can tokenize (message text, tool
+/// arguments and results, and what is derived from them). The others,
+/// `tool_name` and `tool_kind`, are identity: never rewritten or
+/// neutralized, so a slot character in them is literal input.
+#[doc(hidden)]
+pub const TOKENIZED_CONTENT_TARGETS: &[&str] = &[
+    "arguments",
+    "assistant_context",
+    "command",
+    "file_path",
+    "tool_result",
+    "url",
+    "user_context",
+    "written_path",
+];
+
 /// Most bytes one compiled pattern may hold, flag group included. Rule v2
 /// rejects a longer pattern at load; Detection v2 rejects it at compile.
 pub const MAX_PATTERN_BYTES: usize = 1_024;
@@ -345,6 +361,46 @@ impl RuleV1CompatibilityRule {
                     Ok(CompiledMatcher {
                         target: matcher.target.clone(),
                         regex: shared_regex(&matcher.regex)?,
+                        exclusion_regex: matcher
+                            .exclusion_regex
+                            .as_deref()
+                            .map(shared_regex)
+                            .transpose()?,
+                        scope: matcher.scope,
+                    })
+                })
+                .collect::<Result<Vec<_>, regex::Error>>()?,
+        })
+    }
+
+    /// [`Self::compile_content_matcher`], except that each matcher's pattern
+    /// also matches `fragment`, a regex character class: `(?:<pattern>)|<fragment>`.
+    /// For text in which a value the rule would match was replaced by one
+    /// such character before detection. Only a matcher whose target is in
+    /// [`TOKENIZED_CONTENT_TARGETS`] gets the alternative; an identity target
+    /// keeps its own pattern. Exclusions and scope are unchanged, and the
+    /// rule's export, fingerprint and pattern text are untouched.
+    ///
+    /// An exclusion still reads the text as given, so it cannot match inside
+    /// a replaced value: a match its exclusion would suppress in the original
+    /// text (a fixture marker inside the value, say) is reported here.
+    pub fn compile_typed_content_matcher(
+        &self,
+        fragment: &str,
+    ) -> Result<RuleV1ContentMatcher, regex::Error> {
+        Ok(RuleV1ContentMatcher {
+            matchers: self
+                .matchers
+                .iter()
+                .map(|matcher| {
+                    let regex = if TOKENIZED_CONTENT_TARGETS.contains(&matcher.target.as_str()) {
+                        shared_regex(&format!("(?:{})|{fragment}", matcher.regex))?
+                    } else {
+                        shared_regex(&matcher.regex)?
+                    };
+                    Ok(CompiledMatcher {
+                        target: matcher.target.clone(),
+                        regex,
                         exclusion_regex: matcher
                             .exclusion_regex
                             .as_deref()

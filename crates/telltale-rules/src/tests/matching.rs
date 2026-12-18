@@ -385,3 +385,66 @@ fn bundled_secret_access_requires_read_evidence_on_context_surfaces() {
         );
     }
 }
+
+#[test]
+fn a_typed_matcher_also_matches_its_fragment_and_keeps_exclusions_and_identity() {
+    let alpha = rule(
+        "test.alpha",
+        "execution",
+        "selection_command:\n    tool.command|re: needle\nfilter_command:\n    tool.command|re: quoted\ncondition: selection_command and not filter_command",
+        "",
+    );
+    let documents = [alpha];
+    let export = compile(&documents).compatibility_export();
+    let fingerprint = export.fingerprint();
+    let typed = export.rules()[0]
+        .compile_typed_content_matcher(r"[\x{FDD0}]")
+        .unwrap();
+    let plain = export.rules()[0].compile_content_matcher().unwrap();
+    let fields = [
+        ("command", "needle"),
+        ("command", "token \u{FDD0}"),
+        ("command", "token \u{FDD1}"),
+        ("command", "quoted \u{FDD0}"),
+    ];
+    assert_eq!(
+        typed.matching_fields(&fields),
+        vec![("command", "needle"), ("command", "token \u{FDD0}")]
+    );
+    assert_eq!(plain.matching_fields(&fields), vec![("command", "needle")]);
+    assert_eq!(export.fingerprint(), fingerprint);
+    assert_eq!(
+        compile(&documents).compatibility_export().rules()[0].matchers[0].regex,
+        export.rules()[0].matchers[0].regex
+    );
+}
+
+#[test]
+fn a_typed_matcher_never_adds_its_fragment_to_an_identity_target() {
+    for (field, target) in [("tool.name", "tool_name"), ("tool.kind", "tool_kind")] {
+        let documents = [rule(
+            "test.identity",
+            "execution",
+            &format!("selection:\n    {field}|re: never-matches\ncondition: selection"),
+            "",
+        )];
+        let export = compile(&documents).compatibility_export();
+        let typed = export.rules()[0]
+            .compile_typed_content_matcher(r"[\x{FDD0}]")
+            .unwrap();
+        assert!(
+            typed
+                .matching_fields(&[(target, "Bash\u{FDD0}")])
+                .is_empty(),
+            "{target}"
+        );
+    }
+    // Every supported target is either tokenized content or identity.
+    for target in crate::SUPPORTED_RULE_TARGETS {
+        assert!(
+            crate::TOKENIZED_CONTENT_TARGETS.contains(target)
+                || ["tool_name", "tool_kind"].contains(target),
+            "{target}"
+        );
+    }
+}
