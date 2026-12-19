@@ -11,6 +11,7 @@ use telltale_schema::tokenization::{
     is_slot_char,
 };
 
+mod glued_shapes;
 mod limits;
 
 const TOKEN: &str = "ghp_Q7xK2mN9pR4sT6vW8yZ1aB3cD5eF7gH9jK2L";

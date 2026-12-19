@@ -13,6 +13,7 @@
 mod checks;
 mod classify;
 mod corpus;
+mod known_limits;
 mod pyrandom;
 mod report;
 mod run;
@@ -32,17 +33,206 @@ use run::{Engine, WRAPPINGS};
 pub(super) const REPORT_DIR: &str = "TELLTALE_TOKENIZATION_COMPARISON_REPORT";
 
 /// Per configuration, the expected counts of categories 10 (default withheld,
-/// tokenized emits), 11 (context keyword absorbed) and 12 (context visible,
-/// no value). Configurations not listed expect none. A changed count, either
-/// way, fails the run.
+/// tokenized emits), 11 (a secret value default redacts is shown) and 12
+/// (context visible, no value). Configurations not listed expect none. A
+/// changed count, either way, fails the run.
+///
+/// Against the counts before category 11 covered every shown secret value
+/// (125, 18, 38 in `builtin_all`): a highlight raw evidence could not place
+/// used to end the comparison as category 2 before the evidence text was
+/// read. Read now, 64 such inputs show a secret value (11), 60 show only
+/// context words (12) and 30 differ by marker length or cut (5). Category
+/// 11 also takes the three inputs of slash case 2562, where a lost unbound
+/// rule was the category, and the three of 1169, where another evidence
+/// text was withheld (10). Fifteen slash cases in all: 1145, 1169, 1282,
+/// 1315, 1363, 1554, 1658, 2267, 2333, 2372, 2386, 2431, 2482, 2552, 2562.
+///
+/// The `earlier_pass` and `glued` segments glue a built-in credential to
+/// what the sanitizer redacts before its credential passes. In
+/// `builtin_all`, 522 of their inputs show a secret value (11; by segment
+/// and shape in `known_limits`) and 220 show only context words (12: the
+/// `Bearer` scheme word in 119, a key such as `password` the span left in
+/// front of a redacted value in most others).
 const PINNED_FULL: &[(&str, u64, u64, u64)] = &[
-    ("builtin_all", 125, 18, 38),
-    ("builtin_all_pass_raw", 125, 18, 38),
-    ("builtin_message", 50, 6, 13),
-    ("builtin_tool_arguments", 50, 6, 13),
-    ("builtin_tool_result", 25, 6, 12),
+    ("builtin_all", 122, 610, 318),
+    ("builtin_all_pass_raw", 122, 610, 318),
+    ("builtin_message", 49, 203, 104),
+    ("builtin_tool_arguments", 49, 203, 104),
+    ("builtin_tool_result", 24, 204, 110),
 ];
-const PINNED_SUBSET: &[(&str, u64, u64, u64)] = &[];
+/// Every configuration a run compares. The pins below account for each:
+/// one a pin does not name expects zero, and one missing from a run, or
+/// present and not listed here, fails it.
+pub(super) const CONFIGURATIONS: &[&str] = &[
+    "builtin_all",
+    "builtin_tool_arguments",
+    "builtin_tool_result",
+    "builtin_message",
+    "operator_only",
+    "builtin_all_pass_raw",
+    "short_values_withhold",
+    "short_values_pass_raw",
+    "never_matching_class",
+];
+
+/// The subset's `earlier_pass` cases (shell command wrapping): four show a
+/// secret value (11: `sk_block`, `bearer_url_userinfo`, `sk_flag`,
+/// `ghp_key_dash`), and the two URL controls show only the `Bearer` word
+/// default output covered (12).
+const PINNED_SUBSET: &[(&str, u64, u64, u64)] = &[
+    ("builtin_all", 0, 4, 2),
+    ("builtin_all_pass_raw", 0, 4, 2),
+    ("builtin_tool_arguments", 0, 4, 2),
+];
+
+/// The `earlier_pass` cases the default subset runs: one per mechanism of
+/// `known_limits`, and the two controls of a `Bearer` value running into a
+/// URL. The full run takes every case.
+const SUBSET_EARLIER_PASS: &[&str] = &[
+    "sk_block",
+    "bearer_url_userinfo",
+    "sk_flag",
+    "ghp_key_dash",
+    "bearer_url_tail",
+    "bearer_example_sk",
+];
+
+/// Every input's lost and gained rules against raw, whatever its category:
+/// `(configuration, "lost" or "gained", rule, inputs)`. Configurations and
+/// rules not listed expect none; a changed list fails the run.
+///
+/// The operator class takes the employee value the unbound rule reads and
+/// the bound rule's exclusion cannot read (both by design); a withheld
+/// argument family leaves its credential rule not evaluated.
+///
+/// Known limits (see `known_limits`): a credential span that takes a private
+/// key block's `-----BEGIN` leaves no block for `secret.private_key.read`
+/// (slash case 2562, the `earlier_pass` block cases, `private_key.before`
+/// in the glued matrix); a credential glued into a key body leaves a slot
+/// character there, and the native gate no longer matches the tool result
+/// (`akia.private_key.value_start`, tool result wrappings).
+const PINNED_RULES_FULL: &[(&str, &str, &str, u64)] = &[
+    ("builtin_all", "lost", "action:secret.private_key.read", 2),
+    ("builtin_all", "lost", "event:secret.private_key.read", 33),
+    (
+        "builtin_all_pass_raw",
+        "lost",
+        "action:secret.private_key.read",
+        2,
+    ),
+    (
+        "builtin_all_pass_raw",
+        "lost",
+        "event:secret.private_key.read",
+        33,
+    ),
+    (
+        "builtin_tool_arguments",
+        "lost",
+        "event:secret.private_key.read",
+        11,
+    ),
+    (
+        "builtin_tool_result",
+        "lost",
+        "action:secret.private_key.read",
+        2,
+    ),
+    (
+        "builtin_tool_result",
+        "lost",
+        "event:secret.private_key.read",
+        22,
+    ),
+    (
+        "operator_only",
+        "gained",
+        "action:synthetic.employee.excluded",
+        1,
+    ),
+    (
+        "operator_only",
+        "gained",
+        "event:synthetic.employee.excluded",
+        1,
+    ),
+    (
+        "operator_only",
+        "lost",
+        "action:synthetic.employee.unbound",
+        6,
+    ),
+    (
+        "operator_only",
+        "lost",
+        "event:synthetic.employee.unbound",
+        6,
+    ),
+    (
+        "short_values_withhold",
+        "lost",
+        "action:credential.api_key.pattern",
+        6,
+    ),
+    (
+        "short_values_withhold",
+        "lost",
+        "event:credential.api_key.pattern",
+        4,
+    ),
+];
+/// As [`PINNED_RULES_FULL`]; `sk_block` is the private key loss here.
+const PINNED_RULES_SUBSET: &[(&str, &str, &str, u64)] = &[
+    ("builtin_all", "lost", "event:secret.private_key.read", 1),
+    (
+        "builtin_all_pass_raw",
+        "lost",
+        "event:secret.private_key.read",
+        1,
+    ),
+    (
+        "builtin_tool_arguments",
+        "lost",
+        "event:secret.private_key.read",
+        1,
+    ),
+    (
+        "operator_only",
+        "gained",
+        "action:synthetic.employee.excluded",
+        1,
+    ),
+    (
+        "operator_only",
+        "gained",
+        "event:synthetic.employee.excluded",
+        1,
+    ),
+    (
+        "operator_only",
+        "lost",
+        "action:synthetic.employee.unbound",
+        6,
+    ),
+    (
+        "operator_only",
+        "lost",
+        "event:synthetic.employee.unbound",
+        6,
+    ),
+    (
+        "short_values_withhold",
+        "lost",
+        "action:credential.api_key.pattern",
+        1,
+    ),
+    (
+        "short_values_withhold",
+        "lost",
+        "event:credential.api_key.pattern",
+        1,
+    ),
+];
 
 /// One source to compare.
 pub(super) struct Input {
@@ -228,6 +418,11 @@ pub(super) fn inputs(full: bool) -> (Vec<Input>, Vec<String>) {
     others.extend(corpus::operator_cases());
     others.extend(corpus::blind_spot_cases());
     others.extend(
+        corpus::earlier_pass_cases()
+            .into_iter()
+            .filter(|case| full || SUBSET_EARLIER_PASS.contains(&case.id.as_str())),
+    );
+    others.extend(
         corpus::size_cases()
             .into_iter()
             .filter(|case| full || case.text.len() < 20_000),
@@ -235,6 +430,12 @@ pub(super) fn inputs(full: bool) -> (Vec<Input>, Vec<String>) {
     for case in &others {
         for wrapping in wrappings {
             inputs.push(Input::wrapped(case, wrapping, true));
+        }
+    }
+    // Full runs only, and without measuring work: the matrix is large.
+    for case in corpus::glued_matrix_cases().iter().filter(|_| full) {
+        for wrapping in wrappings {
+            inputs.push(Input::wrapped(case, wrapping, false));
         }
     }
     for (name, spelling) in corpus::SPOOF_KEYS {
@@ -305,6 +506,11 @@ fn comparison(full: bool) -> report::Totals {
     let elapsed = started.elapsed();
     let deterministic = checks::determinism(&first, &second);
     let pinned = if full { PINNED_FULL } else { PINNED_SUBSET };
+    let pinned_rules = if full {
+        PINNED_RULES_FULL
+    } else {
+        PINNED_RULES_SUBSET
+    };
     let totals = report::totals(
         &engine,
         &inputs,
@@ -312,7 +518,16 @@ fn comparison(full: bool) -> report::Totals {
         deterministic,
         skipped,
         elapsed,
-        pinned,
+        &report::Pins {
+            categories: pinned,
+            rules: pinned_rules,
+            secret_shown_by_segment: if full {
+                known_limits::SECRET_SHOWN_BY_SEGMENT_FULL
+            } else {
+                known_limits::SECRET_SHOWN_BY_SEGMENT_SUBSET
+            },
+            full,
+        },
     );
     if let Some(dir) = std::env::var_os(REPORT_DIR) {
         report::write(Path::new(&dir), &inputs, &first, &totals);
