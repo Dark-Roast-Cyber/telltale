@@ -4,6 +4,8 @@
 //! This crate performs no I/O beyond serde serialization; filesystem
 //! discovery, parsing, and delivery live in the downstream crates.
 
+#![forbid(unsafe_code)]
+
 pub mod action_record;
 pub mod action_record_v2;
 pub mod activity_facts;
