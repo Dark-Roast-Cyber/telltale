@@ -25,8 +25,8 @@ use regex::Regex;
 
 use super::{
     AUTHORIZATION_KEY_WORDS, DecodedAssignmentSyntax, REDACTED_SECRET, REPLACEMENT_MARKERS,
-    SECRET_KEY_WORD_RE, TRUNCATED_SUFFIX, URL_RE, authorization_value_end,
-    decode_assignment_syntax, ends_with_guard_word, line_end,
+    SECRET_KEY_WORD_RE, TRUNCATED_SUFFIX, URL_RE, authorization_value_end, continued_quote,
+    decode_assignment_syntax, ends_with_guard_word, line_end, value_closing_quote,
 };
 
 /// The longest rest of a type, with a run of whitespace as one byte.
@@ -155,6 +155,8 @@ impl<'a> Source<'a> {
 
     /// Whether the text holds `literal` after a secret's name behind a prefix or
     /// in a call that only holds it, or cannot tell: then it is taken for one.
+    /// Each run of whitespace counts as one blank, since session text joins and
+    /// collapses the lines of one.
     fn wraps(&self, literal: &str) -> bool {
         let wrapped = self.wrapped.get_or_init(|| {
             let text = self.scan();
@@ -163,9 +165,9 @@ impl<'a> Source<'a> {
                 secret_name(before).filter(|_| before.ends_with(is_assignment_syntax))?;
                 literal_at(text, found.end() - 1)
             });
-            wrapped.map(str::to_owned).collect()
+            wrapped.map(collapsed).collect()
         });
-        holds(wrapped, literal).unwrap_or(true)
+        holds(wrapped, &collapsed(literal)).unwrap_or(true)
     }
 
     /// Whether the text holds `literal` after a secret's name and a colon only
@@ -212,6 +214,11 @@ impl<'a> Source<'a> {
         });
         decoded.as_ref().map_or(self.text, |decoded| &decoded.text)
     }
+}
+
+/// `text` with each run of whitespace as one blank.
+fn collapsed(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether the text before the passes holds `literal`, of `literals` found there:
@@ -342,6 +349,7 @@ fn cut_values(text: &str) -> Vec<Range<usize>> {
 
 /// What to cover of a value that goes on with a `//` at `start`, behind its marker
 /// at `marker`: up to where one without it ends, or to a URL with a scheme. A
+/// quoted one ends where an assignment's value does, also on a later line. A
 /// quote nothing closes is covered too: it would take in the next line once they
 /// are joined.
 fn slashed_value(text: &str, marker: usize, start: usize) -> Range<usize> {
@@ -349,11 +357,13 @@ fn slashed_value(text: &str, marker: usize, start: usize) -> Range<usize> {
     let name = before.trim_end_matches(is_assignment_syntax);
     // No value ends in whitespace.
     let trimmed = |end: usize| text[..end].trim_end().len();
-    let value = if ends_with_guard_word(name, &AUTHORIZATION_WORD_RE) {
+    let quoted = before.chars().next_back().filter(|quote| is_quote(*quote));
+    let value = if quoted.is_none() && ends_with_guard_word(name, &AUTHORIZATION_WORD_RE) {
         marker..trimmed(authorization_value_end(text, start))
-    } else if let Some(quote) = before.chars().next_back().filter(|quote| is_quote(*quote)) {
+    } else if let Some(quote) = quoted {
         let own = escapes(&before[..marker - 1]);
-        match quote_outside(text, start, quote, own) {
+        let later = || continued_quote(text, start, quote as u8, own == 1);
+        match quote_outside(text, start, quote, own).or_else(|| (own < 2).then(later).flatten()) {
             Some(closing) => marker..closing,
             None => marker - 1 - own..trimmed(line_end(text, start)),
         }
@@ -400,6 +410,20 @@ fn escapes(text: &str) -> usize {
     text.len() - text.trim_end_matches('\\').len()
 }
 
+/// Where the values of secrets declared with a string type or as a subscript
+/// start in `scan`: at their quotes.
+pub(super) fn declared_starts(scan: &str) -> impl Iterator<Item = usize> + '_ {
+    let typed = STRING_TYPE_RE.find_iter(scan).filter_map(|found| {
+        let name = &scan[..=found.start()];
+        ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| found.end() - 1)
+    });
+    let subscript = SUBSCRIPT_RE.find_iter(scan).filter_map(|found| {
+        let name = found.as_str().split(is_quote).nth(1)?;
+        ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| found.end() - 1)
+    });
+    typed.chain(subscript)
+}
+
 /// The values of secrets declared with a type.
 fn declared_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usize>> {
     if !text.contains('=') && !text.contains(REDACTED_SECRET) {
@@ -414,14 +438,7 @@ fn declared_values(text: &str, source: &Source, schemes: bool) -> Vec<Range<usiz
         .match_indices(REDACTED_SECRET)
         .flat_map(|(at, _)| values_after_marker(scan, at, source).into_iter().flatten())
         .collect();
-    values.extend(STRING_TYPE_RE.find_iter(scan).filter_map(|found| {
-        let name = &scan[..=found.start()];
-        ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| found.end() - 1)
-    }));
-    values.extend(SUBSCRIPT_RE.find_iter(scan).filter_map(|found| {
-        let name = found.as_str().split(is_quote).nth(1)?;
-        ends_with_guard_word(name, &SECRET_KEY_WORD_RE).then(|| found.end() - 1)
-    }));
+    values.extend(declared_starts(scan));
     // With `schemes`, the credentials after a scheme instead, each to its end: on its
     // line in the text the passes read, or where the scheme still shows, also on
     // the next line.
@@ -639,16 +656,30 @@ const AFTER_QUOTE: [char; 3] = ['+', '/', '.'];
 /// took what stands before it (`password:str="x"`, `b"x"`). Nothing else shows
 /// that it did, so neither a quote that ends a value counts, nor one in prose
 /// (`Bob's`). One that starts with [`AFTER_QUOTE`] counts, but not a `.` that ends
-/// a sentence.
+/// a sentence. A literal runs over lines only to the quote that closes an
+/// assignment's value there ([`value_closing_quote`]).
 fn behind_literal(text: &str) -> Option<&str> {
     let quote = text.chars().next().filter(|quote| is_quote(*quote))?;
     let (value, after) = text[1..].split_once(quote)?;
     let ends_a_value = |next: char| next.is_whitespace() || ",;:)]}&|<>=\\\"'`".contains(next);
-    let other_text = |c: char| matches!(c, '\r' | '\n') || quote == '\'' && c.is_whitespace();
+    let closes_later =
+        || value_closing_quote(text, 1, quote as u8) == Some(text.len() - after.len() - 1);
+    let lines = !value.contains(['\r', '\n']) || closes_later();
+    let other_text = |c: char| quote == '\'' && c.is_whitespace() && !matches!(c, '\r' | '\n');
     let ends_a_sentence = |next: char| next == '.' || ends_a_value(next);
     let sentence = value.starts_with('.') && value[1..].chars().next().is_none_or(ends_a_sentence);
     let starts = !sentence && value.chars().next().is_some_and(|next| !ends_a_value(next));
-    (starts && !value.contains(other_text)).then_some(after)
+    (starts && lines && !value.contains(other_text)).then_some(after)
+}
+
+/// The offset of the quote that opens a literal at the start of `text`, also
+/// behind a prefix or in a call, or behind the marker that took one, closed
+/// or not.
+pub(super) fn literal_quote(text: &str) -> usize {
+    match text.strip_prefix(REDACTED_SECRET) {
+        Some(rest) if rest.starts_with(['"', '\'']) => REDACTED_SECRET.len(),
+        _ => LITERAL_RE.find(text).map_or(0, |found| found.end() - 1),
+    }
 }
 
 /// The offset of the quote of a literal that starts `text`, also one behind a
@@ -684,7 +715,7 @@ fn is_last_word(text: &str) -> bool {
 /// The offset after the `=` that ends a type, of which `rest` is what stands
 /// behind the marker: nothing, the other members of a union, or all up to a
 /// bracket whose opening one the marker covers.
-fn type_end(rest: &str) -> Option<usize> {
+pub(super) fn type_end(rest: &str) -> Option<usize> {
     let mut bytes = 0;
     let mut blank = false;
     let window = rest
@@ -820,20 +851,16 @@ fn readable_value(text: &str, value: usize) -> Option<Range<usize>> {
 
 /// The offset of the `quote` that closes a value whose text starts at `inner`, with
 /// its first character that is no blank at `first`. One of three characters can
-/// close it on any line.
+/// close it on any line, one character as an assignment's value closes
+/// ([`value_closing_quote`]).
 fn closing_quote(text: &str, inner: usize, first: usize, quote: &str) -> Option<usize> {
-    let mut read_to = first;
-    for (at, _) in text[first..].match_indices(quote) {
-        let at = first + at;
-        if quote.len() == 1 && text[read_to..at].contains(['\r', '\n']) {
-            return None;
-        }
-        if at == inner || !text[..at].ends_with('\\') {
-            return Some(at);
-        }
-        read_to = at;
+    if quote.len() == 1 {
+        return value_closing_quote(text, first, quote.as_bytes()[0]);
     }
-    None
+    text[first..]
+        .match_indices(quote)
+        .map(|(at, _)| first + at)
+        .find(|at| *at == inner || !text[..*at].ends_with('\\'))
 }
 
 /// The end of the word at `start`: before a blank, or what ends a command.

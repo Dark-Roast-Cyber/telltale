@@ -53,12 +53,16 @@ pub(super) const REPORT_DIR: &str = "TELLTALE_TOKENIZATION_COMPARISON_REPORT";
 /// and shape in `known_limits`) and 220 show only context words (12: the
 /// `Bearer` scheme word in 119, a key such as `password` the span left in
 /// front of a redacted value in most others).
+///
+/// Closing multiline passwords lets default evidence settle. Of 122 formerly
+/// withheld inputs, 120 now differ only by a placeholder; two wrappings of
+/// slash 1169 already showed the value and now count under 11 instead of 10.
 const PINNED_FULL: &[(&str, u64, u64, u64)] = &[
-    ("builtin_all", 122, 610, 318),
-    ("builtin_all_pass_raw", 122, 610, 318),
-    ("builtin_message", 49, 203, 104),
-    ("builtin_tool_arguments", 49, 203, 104),
-    ("builtin_tool_result", 24, 204, 110),
+    ("builtin_all", 0, 612, 318),
+    ("builtin_all_pass_raw", 0, 612, 318),
+    ("builtin_message", 0, 204, 104),
+    ("builtin_tool_arguments", 0, 204, 104),
+    ("builtin_tool_result", 0, 204, 110),
 ];
 /// Every configuration a run compares. The pins below account for each:
 /// one a pin does not name expects zero, and one missing from a run, or

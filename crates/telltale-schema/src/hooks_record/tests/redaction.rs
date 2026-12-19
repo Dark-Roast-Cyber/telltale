@@ -102,3 +102,58 @@ fn native_labels_require_readability_in_bytes_or_an_exact_stand_in() {
     changed["action"]["tool_name"] = json!(format!("tth-esc-{}", "1".repeat(32)));
     assert!(HooksRecordV1::from_json(&bytes(&changed)).is_ok());
 }
+
+/// What the producer writes for a secret's quoted value that closes on a later
+/// line, in each spelling that closes there, shows none of it, and its readers
+/// accept it as written: an action record, and a hooks record holding one.
+#[test]
+fn records_of_values_that_close_on_a_later_line_read_back_as_written() {
+    use crate::event::PrivacySanitizer;
+    let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+    let parts = ["QxFirst01", "QxMid03", "QxSec02", "QxTail09"];
+    for value in [
+        "password=\"QxFirst01\nQxSec02\"",
+        "password='QxFirst01\r\nQxSec02'",
+        "\\\"password\\\": \\\"QxFirst01\nQxSec02\\\"",
+        "authorization=\"QxFirst01\nQxSec02\"",
+        "Authorization: \"QxFirst01\nQxSec02\"",
+        "Authorization: \"QxFirst01//host/p\nQxSec02\"",
+        "password=\"QxFirst01//QxMid03\nQxSec02\"",
+        "password = b\"QxFirst01\n  QxMid03\nQxSec02\"",
+        "password = SecretStr(\"QxFirst01\n\tQxSec02\")",
+        "export TOKEN=$'QxFirst01\nQxSec02'",
+        "password: str = b\"QxFirst01\nQxSec02\"",
+        "password=\"QxFirst01\nexport TOKEN='ab\"QxTail09'",
+    ] {
+        let text = format!("{value}\nrm -rf /tmp/x");
+        let breaks: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+        let hit = text.find("rm -rf").map(|at| at..at + 6);
+        let excerpt =
+            PrivacySanitizer::try_sanitize_command_excerpt(&text, &breaks, None, hit, charge)
+                .unwrap();
+        let context = PrivacySanitizer::try_sanitize_record_text(&text, charge).unwrap();
+        for written in [&excerpt.text, &context] {
+            assert!(
+                !parts.iter().any(|part| written.contains(part)),
+                "{written}"
+            );
+        }
+        let mut value = record();
+        let action = &mut value["telltale"][0]["record"];
+        action["evidence"] = json!([{
+            "field": "command", "rule_id": "exfil.outbound_upload",
+            "redacted_value": excerpt.text, "highlight": null,
+            "elided_before": excerpt.elided_before, "elided_after": excerpt.elided_after
+        }]);
+        action["context"] = json!([{
+            "offset": -1, "kind": "user_message", "stage": "message_observed",
+            "occurred_at": null, "tool_name": null, "redacted_text": context
+        }]);
+        let read = ActionRecordV1::from_json(&bytes(action)).unwrap();
+        assert_eq!(read.evidence[0].redacted_value, excerpt.text);
+        assert_eq!(read.context[0].redacted_text, context);
+        HooksRecordV1::from_json(&bytes(&value))
+            .map_err(HooksRecordError::code)
+            .unwrap();
+    }
+}

@@ -307,14 +307,24 @@ fn a_rationale_a_marker_brings_within_its_size_is_kept() {
 }
 
 /// The record text is corrected to the reading that masks the quoted value's
-/// rest. Redaction masks the token in that correction, so it is no correction,
-/// and the record withholds the text: it shows less than it did.
+/// rest, which nothing closes. Redaction masks the token in that correction, so
+/// it is no correction, and the record withholds the text: it shows less than
+/// it did. A quote on the next line closes the value, which then reads as on
+/// one line.
 #[test]
 fn a_record_text_correction_holding_a_token_beside_another_script_is_withheld() {
-    let input = "éBasic configuration\nexport TOKEN='FAKEsix\nFAKEseven'";
+    let input = "éBasic configuration\nexport TOKEN='FAKEsix\nFAKEseven";
     let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
     let record = PrivacySanitizer::try_sanitize_record_text(input, charge).unwrap();
     assert_eq!(record, "");
+    for gap in ["\n", " "] {
+        let closed = format!("éBasic configuration\nexport TOKEN='FAKEsix{gap}FAKEseven'");
+        let record = PrivacySanitizer::try_sanitize_record_text(&closed, charge).unwrap();
+        assert_eq!(
+            record,
+            "é[redacted-secret] export TOKEN='[redacted-secret]'"
+        );
+    }
 }
 
 /// A key in quotes that a marker now stands in reads as a secret's name, so the

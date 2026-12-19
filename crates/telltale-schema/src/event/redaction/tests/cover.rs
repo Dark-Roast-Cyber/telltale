@@ -20,15 +20,20 @@ fn split_excerpt(text: &str, breaks: &[usize], hit: &str) -> (EvidenceExcerpt, V
 }
 
 /// An event is redacted again when it is written. With `"x` covered, its quote no
-/// longer pairs with a later one, and the line break that ended the other secret's
-/// value is gone.
+/// longer pairs with a later one, and the line break in the other secret's value
+/// is gone. That value closes on its second line, so the text reads as it does on
+/// one line, where the open `"x` takes the command after it too (`curl x`).
 #[test]
 fn a_second_redaction_shows_nothing_more_than_the_passes_do() {
     let text = "echo password: str = \"x; export TOKEN='FAKEone\nFAKEtwo'; curl x";
     let mut redacted = redact_sensitive_text(text);
+    assert_eq!(redacted, redact_sensitive_text(&text.replace('\n', " ")));
     for _ in 0..3 {
         assert!(!redacted.contains("FAKE"), "{redacted}");
-        assert!(redacted.ends_with("curl x"), "{redacted}");
+        assert_eq!(
+            redacted,
+            "echo password: [redacted-secret] = [redacted-secret]"
+        );
         redacted = redact_sensitive_text(&redacted);
     }
 }

@@ -57,10 +57,6 @@ const FIXED_LENGTH: Cause = Cause {
     why: "the AKIA grammar is a fixed 20 characters: word characters glued after it stay text, where default output covers the whole word",
 };
 /// Category 10, not 11.
-const WITHHELD_EVIDENCE: Cause = Cause {
-    name: "withheld_evidence",
-    why: "default output withholds the whole evidence text (`Authorization: Basic` and a value on the next line); tokenized output emits it",
-};
 const SLOT_IN_KEY_BODY: Cause = Cause {
     name: "slot_in_key_body",
     why: "a credential glued into a private key body leaves a slot character there, and the native private key gate no longer matches a tool result",
@@ -147,10 +143,6 @@ pub(super) const SECRET_SHOWN_CASES: &[(&str, Cause)] = &[
     ("slash/2482.random", TAKES_KEY),
     ("slash/2552.random", TAKES_KEY),
     ("slash/2562.random", TAKES_BLOCK),
-    ("slash/1184.random", WITHHELD_EVIDENCE),
-    ("slash/1187.random", WITHHELD_EVIDENCE),
-    ("slash/2264.random", WITHHELD_EVIDENCE),
-    ("slash/2471.random", WITHHELD_EVIDENCE),
 ];
 
 /// Shapes whose action decision differs from raw's in a built-in
@@ -161,26 +153,11 @@ pub(super) const ACTION_DECISION_DIFFERS: &[(&str, Cause)] =
 /// The wrappings a pinned shape shows its value or decides differently in:
 /// all of `run::WRAPPINGS`, except the shapes listed here, with the
 /// wrappings they do and why. A full run compares the sets per shape.
-pub(super) const PARTIAL_WRAPPINGS: &[(&str, &[&str], &str)] = &[
-    ("slash/1184.random", NOT_SEARCH_RESULT, SEARCH_RESULT_EQUAL),
-    ("slash/1187.random", NOT_SEARCH_RESULT, SEARCH_RESULT_EQUAL),
-    ("slash/2264.random", NOT_SEARCH_RESULT, SEARCH_RESULT_EQUAL),
-    ("slash/2471.random", NOT_SEARCH_RESULT, SEARCH_RESULT_EQUAL),
-    (
-        "akia.private_key.value_start",
-        &["codex_search_result", "tool_result"],
-        "the private key gate decides on tool results only",
-    ),
-];
-const NOT_SEARCH_RESULT: &[&str] = &[
-    "assistant_message",
-    "shell_command",
-    "structured_argument",
-    "tool_result",
-    "user_message",
-];
-const SEARCH_RESULT_EQUAL: &str =
-    "in a Codex search result the two outputs differ only in identities (category 6)";
+pub(super) const PARTIAL_WRAPPINGS: &[(&str, &[&str], &str)] = &[(
+    "akia.private_key.value_start",
+    &["codex_search_result", "tool_result"],
+    "the private key gate decides on tool results only",
+)];
 
 /// The wrappings `shape` is pinned to show its value or decide differently
 /// in.
@@ -212,10 +189,10 @@ pub(super) fn secret_shown_cause(shape: &str) -> Option<&'static Cause> {
 /// Category 11 per configuration and segment: `(configuration, slash,
 /// earlier_pass, glued)`. Configurations not listed expect none.
 pub(super) const SECRET_SHOWN_BY_SEGMENT_FULL: &[(&str, u64, u64, u64)] = &[
-    ("builtin_all", 88, 78, 444),
-    ("builtin_all_pass_raw", 88, 78, 444),
-    ("builtin_message", 29, 26, 148),
-    ("builtin_tool_arguments", 29, 26, 148),
+    ("builtin_all", 90, 78, 444),
+    ("builtin_all_pass_raw", 90, 78, 444),
+    ("builtin_message", 30, 26, 148),
+    ("builtin_tool_arguments", 30, 26, 148),
     ("builtin_tool_result", 30, 26, 148),
 ];
 pub(super) const SECRET_SHOWN_BY_SEGMENT_SUBSET: &[(&str, u64, u64, u64)] = &[

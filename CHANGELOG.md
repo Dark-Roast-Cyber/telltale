@@ -21,6 +21,29 @@
   use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
   Embedding: `canonical_runtime::SourceContext` gains a `tokenization` field;
   pass `None` to keep today's behavior.
+- Security: a secret's quoted value that spans lines
+  (`password="…` with its closing `"` on a later line) could leave its later
+  lines readable in Event 3.0 evidence, action records, hooks records,
+  excerpts and session-record text. Such a value now ends at the first later
+  quote of its kind within eight line breaks, unless that quote looks like it
+  opens a string or lies in or after a later secret's assignment or
+  declaration.
+  This holds in
+  plain and escaped quotes, for an authorization value in quotes, with a `//`
+  in a value in plain quotes, behind a prefix or in a call (`b"…"`,
+  `SecretStr("…")`, `$'…'`), at the 4096-byte input bound, and across the
+  pieces session text is read in. A value nothing closes ends at its line
+  break as before. An authorization value in quotes that nothing closes
+  before the end of the text keeps its opening quote before the marker.
+  Limits: the reading is not a shell's, so a stray quote in a later command,
+  heredoc, comment, prose or JSON-escaped string can close the value, and the
+  marker then hides up to seven whole lines and the start of the eighth,
+  commands included; a command on a value's closing line can be hidden where a
+  one-line spelling of the same text hides it; a URL with a scheme in the
+  value, and a `//` where escapes are decoded (`\"…//…\"`), still end it, so
+  the lines after it show; at the input bound, a closing quote more than 256
+  bytes into a value and behind a secret's name in it drops the text after
+  it. Finding such a value at the input bound is charged to the work budget. See the [privacy model](docs/privacy-model.md).
 - Security: more forms of a secret's value are now redacted where they stayed
   readable in Event 3.0 evidence, action records, hooks records and
   session-record text: a credential after `Basic` or `Bearer` behind a secret's
