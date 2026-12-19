@@ -226,28 +226,36 @@ fn characterization_digests(seed: u64, cases: u64, target: usize, long_runs: usi
 /// In one a `Basic` value directly follows `é` (`éBasic x`), and is masked too.
 /// The output digest is the one these inputs had before the encoded-URL search
 /// was charged in proportion to a text, not to its square; only the charges
-/// digest changed with that.
+/// digest changed with that. Since quoted values close on a later line, three
+/// more differ. In one a decoded quote (`\u0022`) opens a value that an escaped
+/// quote on a later line closes: the word before that quote (`Password`) is
+/// masked with it, one bounded output ends a fragment earlier, and the scan
+/// visits fewer bytes. In the other two, session text in 300-byte chunks is
+/// withheld earlier, from a cut inside a quoted value whose closing quote may
+/// lie past what the chunker reads.
 #[test]
 fn seeded_assignment_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0xA551_6E00, 400, 1_200, 120),
         [
-            "46582af628caae701434222e95432598c820330b1b4d543c3fd2cdadd55cd912",
-            "63cf13187c04488ab57fd5ca03a206de5ed311ac41864d801c88abd563c31415",
+            "a72c2ccfe14aad26de632429a28f9d0a388ee5ba139c1ef12ff073f7c55f0c2c",
+            "a4d29abd2a7cea7825827ac41bc6625bc6614108589c636622e2ca3556339a3a",
         ]
     );
 }
 
 /// Longer inputs with key-character runs up to six kilobytes, past the
 /// single-call bound so the multiline modes cut them into chunks. As for the
-/// shorter inputs, only the charges digest changed with the encoded-URL search.
+/// shorter inputs, only the charges digest changed with the encoded-URL search,
+/// and again with the charged search for a quoted value the input bound leaves
+/// open.
 #[test]
 fn seeded_long_run_inputs_redact_exactly_as_before() {
     assert_eq!(
         characterization_digests(0x10C6_2A55, 24, 12_000, 6_000),
         [
             "af9f1cdbe0bc5d2faa6052cafbace8e32f872b2fb16ba71c8fdd1b5a0250c175",
-            "0b0eae7fdc7a08bafe3a16f8a516a5094072adc2b8e40c58ccefa7b7969383b9",
+            "5e2a5100984f8b8104fd6549b177e0cbe4d38532a7f07a25d22e76fe0e6936e5",
         ]
     );
 }

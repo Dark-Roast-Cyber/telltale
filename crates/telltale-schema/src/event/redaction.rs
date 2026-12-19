@@ -16,7 +16,9 @@ mod declared_values;
 mod record_text;
 mod shown_words;
 use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};
-use declared_values::{Source, quoted_value_end, uncovered_values};
+use declared_values::{
+    Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
+};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -494,7 +496,7 @@ impl PrivacySanitizer {
         let bounded = bounded_input(text);
         charge(bounded.text.len())?;
         let redacted = if bounded.was_truncated {
-            neutralize_truncated_tail(&bounded.text)
+            neutralize_truncated_tail(&bounded.text, charge)?
         } else {
             bounded.text
         };
@@ -985,15 +987,19 @@ fn without_cut(text: &str, truncated: bool) -> &str {
 /// - Assignment values: an authorization value runs to the end of its line
 ///   or a `;`, a quoted value to its closing quote, and a quoted key may hold
 ///   spaces. The assignment scanner reads only the text after the offset it
-///   tries. A key and a value each end on the line they start on (a quoted
-///   one closes there or not at all), but the whitespace between a key, its
-///   separator and its value may hold newlines. So the scanner is run over
-///   the URL-passed text from the chunk start to the end of the line that
-///   holds the chunk bound, then over any blank lines to the end of the next
-///   line with text, and a cut is refused inside any assignment it finds; an
-///   assignment that reaches the end of that scan (a value on a later line
-///   still, or a block value) counts as open. Without one spanning the cut,
-///   both sides scan as they do joined.
+///   tries. A key ends on the line it starts on (a quoted one closes there
+///   or not at all), and so does a value, except a quoted one that closes up
+///   to [`MAX_QUOTED_VALUE_BREAKS`] lines later; the whitespace between a
+///   key, its separator and its value may hold newlines. So the scanner is
+///   run over the URL-passed text from the chunk start to the end of the
+///   line that holds the chunk bound, then over any blank lines to the end
+///   of the next line with text and that many lines more, and a cut is
+///   refused inside any assignment it finds; an assignment that reaches the
+///   end of that scan (a value on a later line still, or a block value)
+///   counts as open. Without one spanning the cut, both sides scan as they
+///   do joined. A newline cut is refused inside a quoted value the same way
+///   (`quoted_values`), and a chunk that fails closed drops a quoted value
+///   that is still open at its end and may close after it.
 /// - Paths: a Windows path's last component extends across spaces to a word
 ///   with an extension, and directories hold spaces. Every path starts with
 ///   `/` or `\`, and no component holds a path stop, so a cut is refused
@@ -1458,6 +1464,10 @@ fn word_boundary_at_or_before(text: &str, limit: usize) -> usize {
 /// the cut therefore never shows a component.
 fn fail_closed_prefix(window: &str) -> &str {
     let mut end = truncated_fragment_start(window, window.len()).unwrap_or(window.len());
+    let unbudgeted = &mut |_| Ok::<_, std::convert::Infallible>(());
+    if let Ok(Some(open)) = open_value_start(&window[..end], unbudgeted) {
+        end = open;
+    }
     let run_start = window[..end]
         .char_indices()
         .rev()
@@ -1626,8 +1636,14 @@ impl<'a> MultilineSource<'a> {
             }
             left_ends.push(left.len());
         }
+        let quoted = self.quoted_values(base, last_fitting, &left);
         for line in (first..=last_fitting).rev().take(MAX_CUT_PROBES) {
-            if self.cut_is_safe(&left[..left_ends[line - first]], line + 1) {
+            let at = left_ends[line - first];
+            let inside = |(from, to): &(usize, usize)| *from < at && at + 1 < *to;
+            if quoted.as_ref().is_none_or(|spans| spans.iter().any(inside)) {
+                continue;
+            }
+            if self.cut_is_safe(&left[..at], line + 1) {
                 return Some(MultilineChunk::Cut {
                     end: self.lines[line].1,
                     resume: self.lines[line + 1].0,
@@ -1636,6 +1652,47 @@ impl<'a> MultilineSource<'a> {
             }
         }
         None
+    }
+
+    /// The assignments that a newline cut between `base` and the end of line
+    /// `last_fitting` may split, in offsets of `left`, the URL-passed text up
+    /// to that end: a quoted value closes up to [`MAX_QUOTED_VALUE_BREAKS`]
+    /// lines on. The scan reads as far as [`Self::assignment_reach`] from that
+    /// end, but no more than a chunk past it; one that reaches the end of the
+    /// scan short of the text counts as open. Empty where `left` holds no
+    /// quote and no escape that may decode to one, and `None` where the scan
+    /// does not read `left` as it is, which refuses every cut.
+    fn quoted_values(
+        &self,
+        base: usize,
+        last_fitting: usize,
+        left: &str,
+    ) -> Option<Vec<(usize, usize)>> {
+        if !left.contains(['"', '\'', '\\']) {
+            return Some(Vec::new());
+        }
+        let cut = self.lines[last_fitting].1;
+        let mut end = self.assignment_reach(cut);
+        let most = floor_char_boundary(self.text, cut + self.chunk_limit);
+        if end > most {
+            end = self.text[cut..most].rfind('\n').map_or(cut, |at| cut + at);
+        }
+        let scanned = self.passed_range(base, end);
+        if !scanned.starts_with(left) {
+            return None;
+        }
+        let open = end < self.text.len();
+        let spans = assignment_spans(&scanned).into_iter().map(|(from, to)| {
+            (
+                from,
+                if open && to >= scanned.len() {
+                    usize::MAX
+                } else {
+                    to
+                },
+            )
+        });
+        Some(spans.collect())
     }
 
     /// The latest safe run of spaces inside a line within the first `window`
@@ -1696,10 +1753,12 @@ impl<'a> MultilineSource<'a> {
     /// whitespace including newlines, before any separator. So the scan
     /// runs past the end of the line that holds `from` over blank lines, as
     /// the scanner reads them (URL-passed and escape-decoded), to the end of
-    /// the next line with anything on it. A value ends on the line it
-    /// starts on; one that starts on a later line still, after a separator,
-    /// leaves the assignment running to the end of the scan, so it counts
-    /// as open.
+    /// the next line with anything on it, and then over the
+    /// [`MAX_QUOTED_VALUE_BREAKS`] lines a quoted value opened there may run
+    /// over to its closing quote. Any other value ends on the line it starts
+    /// on; one that starts later still, after a separator, or a quoted one
+    /// that may close past the scan, leaves the assignment running to the
+    /// end of the scan, so it counts as open.
     fn assignment_reach(&self, from: usize) -> usize {
         let text = self.text;
         let line_end = |at: usize| {
@@ -1717,8 +1776,14 @@ impl<'a> MultilineSource<'a> {
                 .as_ref()
                 .map_or(passed.as_str(), |decoded| decoded.text.as_str());
             if !line.trim().is_empty() {
-                return end;
+                break;
             }
+        }
+        for _ in 0..MAX_QUOTED_VALUE_BREAKS {
+            if end >= text.len() {
+                break;
+            }
+            end = line_end(end + 1);
         }
         end
     }
@@ -2987,7 +3052,9 @@ fn redact_assignments<E>(
 
 /// The byte ranges of `text` that [`redact_assignments`] replaces (with flags
 /// allowed): the same URL segments, decoded or literal scan and assignment
-/// ends, from key to value end.
+/// ends, from key to value end, and on to the end of a quoted value or a
+/// literal behind a prefix or in a call there that does not close on its line
+/// ([`open_value_end`]): the end of `text` where it may close after it.
 fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut segment_start = 0;
@@ -3007,7 +3074,9 @@ fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
         let mut offset = 0;
         while offset < scanned.len() {
             if let Some(assignment) = scanner.scan(offset, true) {
-                spans.push((source(offset), source(offset + assignment.end)));
+                let value_end = open_value_end(scanned, offset + assignment.value_start);
+                let end = value_end.unwrap_or(0).max(offset + assignment.end);
+                spans.push((source(offset), source(end)));
                 offset += assignment.end;
             } else {
                 offset += scanned[offset..].chars().next().map_or(1, char::len_utf8);
@@ -3020,6 +3089,120 @@ fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
     }
     segment(segment_start, text.len(), &mut spans);
     spans
+}
+
+/// How far before a quote [`open_value_start`] reads for an assignment whose
+/// value opens at it.
+const MAX_NAME_LOOKBACK_BYTES: usize = 256;
+
+/// Reads per byte, at most, of a scan of assignments read as on one line
+/// ([`opens_value_at`], [`in_later_value`]): the offset; a key's run, forward
+/// and back; a quoted key's search, forward and back; the whitespace after
+/// either; a literal's prefix; a value's end. Each key is analysed once
+/// ([`AssignmentScanner`]), a byte at most in one run and one quoted key.
+const SCAN_READS_PER_BYTE: usize = 12;
+
+/// Where the first value of a secret's assignment in `text` starts that opens
+/// with a quote (or a literal behind a prefix or in a call) and may close after
+/// the end of `text`: its search for a closing quote ([`continued_search`])
+/// reaches that end within [`MAX_QUOTED_VALUE_BREAKS`] line breaks. A cut
+/// there leaves none of its lines readable. Such a value's quote is the last
+/// of its kind, plain or escaped, so only those four are read, each where an
+/// assignment's value opens at it ([`opens_value_at`]). Escapes are not
+/// decoded. Every read is charged before it is done: the text read back for
+/// the quotes, then for each the bytes before it and the search on from it.
+fn open_value_start<E>(
+    text: &str,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<usize>, E> {
+    let bytes = text.as_bytes();
+    // The last plain and escaped quote of each kind, read back from the end.
+    let mut last = [None; 4];
+    let mut end = bytes.len();
+    while end > 1 && last.iter().any(Option::is_none) {
+        let start = end.saturating_sub(MAX_NAME_LOOKBACK_BYTES).max(1);
+        charge(end - start)?;
+        for at in (start..end).rev() {
+            let kind = match bytes[at] {
+                b'"' => 0,
+                b'\'' => 2,
+                _ => continue,
+            } + usize::from(bytes[at - 1] == b'\\');
+            last[kind].get_or_insert(at - kind % 2);
+        }
+        end = start;
+    }
+    let mut open = None;
+    for quote in last.into_iter().flatten() {
+        let from = floor_char_boundary(text, quote.saturating_sub(MAX_NAME_LOOKBACK_BYTES));
+        // The search on from the quote reads its line and later ones once:
+        // the quote is the last of its kind, so it meets none that could close
+        // the value, and checks for no later value ([`in_later_value`]).
+        charge((quote + 1 - from) * SCAN_READS_PER_BYTE + (text.len() - quote))?;
+        let Some(value) = opens_value_at(text, from, quote) else {
+            continue;
+        };
+        if open_value_end(text, value) == Some(text.len()) {
+            open = Some(open.map_or(value, |open: usize| open.min(value)));
+        }
+    }
+    Ok(open)
+}
+
+/// Where the value of a secret's assignment starts that opens at the quote at
+/// `quote` (plain, or the `\` of an escaped one), reading the assignments in
+/// `from..=quote` in order as on one line ([`one_line_value_end`]). `None`
+/// where the quote lies in an assignment's key or value, or none opens at it.
+fn opens_value_at(text: &str, from: usize, quote: usize) -> Option<usize> {
+    let text = &text[..=quote];
+    let mut scanner = AssignmentScanner::new(text);
+    let mut offset = from;
+    while offset <= quote {
+        let Some((value, authorization)) = scanner.scan_value(offset, true) else {
+            offset += text[offset..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let value = offset + value;
+        if value > quote {
+            return None;
+        }
+        if value + literal_quote(&text[value..]) == quote {
+            return Some(value);
+        }
+        offset = one_line_value_end(text, value, authorization);
+        if offset > quote {
+            return None;
+        }
+    }
+    None
+}
+
+/// Where a value at `value` that opens with a quote, plain or escaped, or with
+/// a literal behind a prefix or in a call, ends if it does not close on its
+/// line: past its closing quote on a later line, or the end of `text` where
+/// the search for one runs there ([`Search::Ran`]). `None` for any other value.
+fn open_value_end(text: &str, value: usize) -> Option<usize> {
+    let quote_at = value + literal_quote(&text[value..]);
+    let (search, width) = match text.as_bytes().get(quote_at..)? {
+        [b'\\', quote @ (b'"' | b'\''), ..] => {
+            find_escaped_quote(text, quote_at + 2, *quote)
+                .is_none()
+                .then_some(())?;
+            (continued_search(text, quote_at + 2, *quote, true), 2)
+        }
+        [quote @ (b'"' | b'\''), ..] => {
+            find_quote(text, quote_at + 1, *quote)
+                .is_none()
+                .then_some(())?;
+            (continued_search(text, quote_at + 1, *quote, false), 1)
+        }
+        _ => return None,
+    };
+    match search {
+        Search::Closed(closing) => Some(closing + width),
+        Search::Ran => Some(text.len()),
+        Search::Stopped => None,
+    }
 }
 
 fn redact_sensitive_labels(text: &str) -> String {
@@ -3305,10 +3488,16 @@ struct SecretAssignment {
 /// key-character run, so every offset in one run reads a key with the same
 /// end and the same text after it. The run is analysed once ([`KeySuffixes`])
 /// and the whitespace after it skipped once, which keeps a scan of every
-/// offset linear in the text instead of quadratic in each run's length.
+/// offset linear in the text instead of quadratic in each run's length. A
+/// quoted key likewise: every quote of one kind before the quote that closes
+/// it (`\"\"\"key"`) reads a key with that end, so its search and analysis
+/// are done once ([`QuotedRun`]).
 struct AssignmentScanner<'a> {
     text: &'a str,
     run: Option<KeyRun>,
+    /// One run for each kind of quote, so keys of both kinds in turn are
+    /// each searched once.
+    quoted: [Option<QuotedRun>; 2],
 }
 
 /// The cached unquoted key-character run `origin..end`.
@@ -3318,35 +3507,79 @@ struct KeyRun {
     gap_end: Option<usize>,
 }
 
+/// The cached quoted keys that open at a `quote` from `origin` on: each
+/// closes at `close`, the first such quote after `origin` that no `\`
+/// escapes, on the same line; up to `stop` (that quote, or the line's end
+/// where there is none) every quote of the kind opens a key that ends there.
+struct QuotedRun {
+    origin: usize,
+    stop: usize,
+    close: Option<(KeySuffixes, usize)>,
+}
+
 impl<'a> AssignmentScanner<'a> {
     fn new(text: &'a str) -> Self {
-        Self { text, run: None }
+        Self {
+            text,
+            run: None,
+            quoted: [None, None],
+        }
     }
 
     /// The assignment that starts at `offset`, in offsets of `text[offset..]`.
     fn scan(&mut self, offset: usize, allow_flags: bool) -> Option<SecretAssignment> {
-        let text = &self.text[offset..];
-        let bytes = text.as_bytes();
-        if let Some(quote @ (b'\"' | b'\'')) = bytes.first().copied() {
-            let key_end = find_quote(text, 1, quote)?;
-            let key = &text[1..key_end];
-            if key.is_empty() || !is_secret_key(key) {
+        let (value_start, authorization) = self.scan_value(offset, allow_flags)?;
+        let (end, _) = redact_assignment_value(&self.text[offset..], value_start, authorization);
+        Some(SecretAssignment {
+            end,
+            value_start,
+            authorization,
+        })
+    }
+
+    /// Where the value of the assignment that starts at `offset` starts, in
+    /// offsets of `text[offset..]`, and whether its key names authorization:
+    /// [`Self::scan`] without reading the value.
+    fn scan_value(&mut self, offset: usize, allow_flags: bool) -> Option<(usize, bool)> {
+        let whole = self.text;
+        let text = &whole[offset..];
+        if let Some(quote @ (b'\"' | b'\'')) = text.bytes().next() {
+            let slot = &mut self.quoted[usize::from(quote == b'\'')];
+            let cached = slot
+                .as_ref()
+                .is_some_and(|run| run.origin <= offset && offset < run.stop);
+            if !cached {
+                let close = find_quote(text, 1, quote).map(|end| offset + end);
+                let stop = close.unwrap_or_else(|| line_end(whole, offset + 1));
+                #[cfg(test)]
+                tests::QUOTED_KEY_READS.with(|reads| reads.set(reads.get() + stop - offset));
+                *slot = Some(QuotedRun {
+                    origin: offset,
+                    stop,
+                    close: close.map(|end| {
+                        let mut gap = end + 1;
+                        skip_assignment_whitespace(whole, &mut gap);
+                        (KeySuffixes::new(whole, offset + 1, end), gap)
+                    }),
+                });
+            }
+            let run = slot.as_ref().expect("quoted run is cached");
+            let (keys, gap_end) = run.close.as_ref()?;
+            let key_end = run.stop;
+            if offset + 1 == key_end || !keys.is_secret_from(offset + 1) {
                 return None;
             }
-            let mut cursor = key_end + 1;
-            skip_assignment_whitespace(text, &mut cursor);
-            return finish_assignment(
+            return assignment_value_start(
                 text,
-                key_end + 1,
-                cursor,
+                key_end + 1 - offset,
+                gap_end - offset,
                 false,
                 allow_flags,
-                is_authorization_key(key),
-            );
+            )
+            .map(|value| (value, keys.is_authorization_from(offset + 1)));
         }
         let flag = text.starts_with("--");
         let key_start = offset + if flag { 2 } else { 0 };
-        let whole = self.text;
         let run = self.run_at(key_start)?;
         if !run.keys.is_secret_from(key_start) {
             return None;
@@ -3358,14 +3591,8 @@ impl<'a> AssignmentScanner<'a> {
             skip_assignment_whitespace(whole, &mut cursor);
             cursor
         });
-        finish_assignment(
-            text,
-            key_end - offset,
-            gap_end - offset,
-            flag,
-            allow_flags,
-            authorization,
-        )
+        assignment_value_start(text, key_end - offset, gap_end - offset, flag, allow_flags)
+            .map(|value| (value, authorization))
     }
 
     /// Reserve the work a scan at `offset` is charged for: one visit per byte
@@ -3449,15 +3676,14 @@ fn is_key_byte(byte: u8) -> bool {
 
 /// The scan after a secret key: `key_end` is where the key (and its closing
 /// quote) ends and `cursor` where the whitespace after it ends, both in
-/// offsets of `text`.
-fn finish_assignment(
+/// offsets of `text`. Returns where the value starts.
+fn assignment_value_start(
     text: &str,
     key_end: usize,
     mut cursor: usize,
     flag: bool,
     allow_flags: bool,
-    authorization: bool,
-) -> Option<SecretAssignment> {
+) -> Option<usize> {
     let has_separator = matches!(text.as_bytes().get(cursor), Some(b'=' | b':'));
     if has_separator {
         cursor += 1;
@@ -3465,14 +3691,7 @@ fn finish_assignment(
     } else if !flag || !allow_flags || cursor == key_end {
         return None;
     }
-
-    let prefix_end = cursor;
-    let (end, _) = redact_assignment_value(text, prefix_end, authorization);
-    Some(SecretAssignment {
-        end,
-        value_start: prefix_end,
-        authorization,
-    })
+    Some(cursor)
 }
 
 fn skip_assignment_whitespace(text: &str, cursor: &mut usize) {
@@ -3526,6 +3745,7 @@ fn is_secret_key(key: &str) -> bool {
 
 /// Whether a key's letters and digits, lowercased, name an authorization
 /// header, whose value runs to the end of its line.
+#[cfg(test)]
 fn is_authorization_key(key: &str) -> bool {
     KeySuffixes::new(key, 0, key.len()).is_authorization_from(0)
 }
@@ -3659,8 +3879,13 @@ fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) 
         return (end, text[..end].to_string());
     }
     if authorization {
-        let end = authorization_value_end(text, value_start);
-        return (end, format!("{}{}", &text[..value_start], REDACTED_SECRET));
+        let end = later_closing_quote(text, value_start)
+            .unwrap_or_else(|| authorization_value_end(text, value_start));
+        let kept = open_quote_at_end(&text[value_start..end], end == text.len());
+        return (
+            end,
+            format!("{}{kept}{}", &text[..value_start], REDACTED_SECRET),
+        );
     }
 
     if matches!(bytes.get(value_start), Some(b'|' | b'>')) {
@@ -3672,7 +3897,8 @@ fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) 
         (Some(b'\\'), Some(b'\"' | b'\''))
     ) {
         let quote = bytes[value_start + 1];
-        let closing = find_escaped_quote(text, value_start + 2, quote);
+        let closing = find_escaped_quote(text, value_start + 2, quote)
+            .or_else(|| continued_quote(text, value_start + 2, quote, true));
         let end = closing.map_or_else(|| line_end(text, value_start), |index| index + 2);
         let closing_text = closing.map_or("", |index| &text[index..index + 2]);
         return (
@@ -3688,7 +3914,7 @@ fn redact_assignment_value(text: &str, value_start: usize, authorization: bool) 
     }
 
     if let Some(quote @ (b'\"' | b'\'')) = bytes.get(value_start).copied() {
-        let closing = find_quote(text, value_start + 1, quote);
+        let closing = value_closing_quote(text, value_start + 1, quote);
         let end = closing.map_or_else(|| line_end(text, value_start), |index| index + 1);
         let closing_text = closing.map_or("", |index| &text[index..index + 1]);
         return (
@@ -3722,6 +3948,37 @@ fn line_end(text: &str, start: usize) -> usize {
     text[start..]
         .find(['\r', '\n'])
         .map_or(text.len(), |offset| start + offset)
+}
+
+/// The end of a value at `start` in quotes, plain or escaped, that close on a
+/// later line ([`continued_quote`]), past its closing quote.
+fn later_closing_quote(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    match bytes.get(start..)? {
+        [b'\\', quote @ (b'"' | b'\''), ..] => find_escaped_quote(text, start + 2, *quote)
+            .is_none()
+            .then(|| continued_quote(text, start + 2, *quote, true))?
+            .map(|at| at + 2),
+        [quote @ (b'"' | b'\''), ..] => find_quote(text, start + 1, *quote)
+            .is_none()
+            .then(|| continued_quote(text, start + 1, *quote, false))?
+            .map(|at| at + 1),
+        _ => None,
+    }
+}
+
+/// The quote that opens `value`, plain or escaped, where nothing in it closes
+/// it and it runs to the end of the text (`at_end`), as where a URL in it ends
+/// what the passes read: kept, so that what follows the URL is read as part
+/// of it. Empty otherwise.
+fn open_quote_at_end(value: &str, at_end: bool) -> &str {
+    let opening = match value.as_bytes() {
+        [b'\\', b'"' | b'\'', ..] => &value[..2],
+        [b'"' | b'\'', ..] => &value[..1],
+        _ => return "",
+    };
+    let closed = value[opening.len()..].contains(&opening[opening.len() - 1..]);
+    if at_end && !closed { opening } else { "" }
 }
 
 fn authorization_value_end(text: &str, start: usize) -> usize {
@@ -3808,6 +4065,191 @@ fn find_escaped_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
         cursor += 1;
     }
     None
+}
+
+/// Line breaks a quoted value may run over to its closing quote.
+const MAX_QUOTED_VALUE_BREAKS: usize = 8;
+
+/// The quote that closes a value whose text starts at `start`: on its line as
+/// [`find_quote`] finds it, or else [`continued_quote`].
+fn value_closing_quote(text: &str, start: usize, quote: u8) -> Option<usize> {
+    find_quote(text, start, quote).or_else(|| continued_quote(text, start, quote, false))
+}
+
+/// The quote on a later line that closes a value opened before `start` and
+/// not closed on its line: the first quote of the same kind (with `escaped`,
+/// a `\` and the quote) after the line break, within
+/// [`MAX_QUOTED_VALUE_BREAKS`] line breaks (`\r\n` is one), and only if it
+/// does not look like one that opens a string. Such a quote stands after a
+/// blank, `=`, `(`, `,`, `:`, `[`, `{` or at a line's start, and before a
+/// character that is no blank and does not end a value
+/// (`password="a` then `printf "b"`), or before blanks and a line break
+/// (`tool --key "` at a line's end). Reads at most those lines, so a scan
+/// costs no more than the bytes after its key that
+/// [`AssignmentScanner::reserve`] already charges.
+fn continued_quote(text: &str, start: usize, quote: u8, escaped: bool) -> Option<usize> {
+    match continued_search(text, start, quote, escaped) {
+        Search::Closed(at) => Some(at),
+        Search::Stopped | Search::Ran => None,
+    }
+}
+
+/// How [`continued_quote`]'s search ends.
+#[derive(Debug, PartialEq, Eq)]
+enum Search {
+    /// At the quote that closes the value.
+    Closed(usize),
+    /// At a quote that opens a string, or past the bound.
+    Stopped,
+    /// At the end of the text, within the bound: what follows could close it.
+    Ran,
+}
+
+fn continued_search(text: &str, start: usize, quote: u8, escaped: bool) -> Search {
+    let bytes = text.as_bytes();
+    let Some(first_break) = bytes
+        .get(start..)
+        .and_then(|rest| rest.iter().position(|b| matches!(b, b'\n' | b'\r')))
+    else {
+        return Search::Ran;
+    };
+    let mut cursor = start + first_break;
+    let mut breaks = 0;
+    while let Some(&byte) = bytes.get(cursor) {
+        if matches!(byte, b'\n' | b'\r') {
+            if !(byte == b'\n' && cursor > 0 && bytes[cursor - 1] == b'\r') {
+                breaks += 1;
+                if breaks > MAX_QUOTED_VALUE_BREAKS {
+                    return Search::Stopped;
+                }
+            }
+            cursor += 1;
+            continue;
+        }
+        let (at, after) = if escaped {
+            if byte != b'\\' || bytes.get(cursor + 1) != Some(&quote) {
+                cursor += 1;
+                continue;
+            }
+            (cursor, cursor + 2)
+        } else {
+            if byte != quote || bytes[cursor - 1] == b'\\' {
+                cursor += 1;
+                continue;
+            }
+            (cursor, cursor + 1)
+        };
+        let before = bytes[at - 1];
+        let opens_after = before.is_ascii_whitespace() || b"=(,:[{".contains(&before);
+        let rest = &bytes[after..];
+        let blanks = rest
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let opens_before = match rest.get(blanks) {
+            Some(b'\n' | b'\r') => true,
+            Some(next) => blanks == 0 && !b";,)]}&|<>\"'`".contains(next),
+            None => false,
+        };
+        return if opens_after && opens_before
+            || in_later_value(text, start + first_break, at, after)
+        {
+            Search::Stopped
+        } else {
+            Search::Closed(at)
+        };
+    }
+    Search::Ran
+}
+
+/// Whether `at` lies in a secret's assignment that starts between `from` and
+/// `at`, read as on one line ([`one_line_value_end`]): in its key, at the
+/// quote that opens its value, or in a value that does not end before `at`
+/// (`password="a` then `TOKEN='b"c'`). A value that closed there would take
+/// the start of that one, and leave its rest readable. So does one that
+/// closed after a declaration the last pass reads ([`declares_secret`],
+/// [`declares_type`]), even where that declaration ends before `at`. One scan
+/// of `from..after` (`after` follows the quote at `at`) and of the key there;
+/// the value is read no further than `at`.
+fn in_later_value(text: &str, from: usize, at: usize, after: usize) -> bool {
+    if declares_secret(&text[from..after]) {
+        return true;
+    }
+    let mut scanner = AssignmentScanner::new(text);
+    let mut offset = from;
+    while offset <= at {
+        let Some((value, authorization)) = scanner.scan_value(offset, true) else {
+            offset += text[offset..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let value = offset + value;
+        if value >= at {
+            return true;
+        }
+        offset = one_line_value_end(&text[..=at], value, authorization);
+        if offset > at || declares_type(text, value, offset) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` holds the start of a secret's declaration with a string type
+/// or as a subscript ([`declared_starts`]), as the last pass reads it: decoded
+/// where it holds a `\\`. A declaration's own quotes end it, so one that a
+/// quote of the search would cut into lies within the search's text.
+fn declares_secret(text: &str) -> bool {
+    let decoded = text
+        .contains('\\')
+        .then(|| decode_assignment_syntax(text))
+        .flatten();
+    let scan = decoded.as_ref().map_or(text, |decoded| &decoded.text);
+    declared_starts(scan).next().is_some()
+}
+
+/// Whether the value from `value` to `end` follows a colon and is a type that
+/// a declared value follows (`api_key: str =`), as the last pass reads it
+/// behind the marker that takes the type's first word ([`type_end`]): within a
+/// bounded window. Or `:=`, also once a marker took its `=` (`password :`
+/// directly before the value).
+fn declares_type(text: &str, value: usize, end: usize) -> bool {
+    let before = &text[..value];
+    before.trim_end().ends_with(':')
+        && (text[value..].starts_with('=')
+            || before
+                .strip_suffix(':')
+                .is_some_and(|name| name.ends_with(char::is_whitespace))
+            || type_end(&text[end..]).is_some())
+}
+
+/// Where a secret's value at `value` ends as [`redact_assignment_value`] reads
+/// it on one line, also behind a literal's prefix, in a call or behind the
+/// marker that took one ([`literal_quote`]), but a block (`|`, `>`) runs to
+/// the end of `text`. Reads
+/// nothing past `text`, so a caller bounds it by cutting `text`.
+fn one_line_value_end(text: &str, value: usize, authorization: bool) -> usize {
+    let rest = &text[value..];
+    if authorization {
+        return authorization_value_end(text, value);
+    }
+    let quote_at = value + literal_quote(rest);
+    if quote_at == value && rest.starts_with(REDACTED_SECRET) {
+        return value + REDACTED_SECRET.len();
+    }
+    match text.as_bytes()[quote_at..] {
+        [b'|' | b'>', ..] => text.len(),
+        [b'\\', quote @ (b'"' | b'\''), ..] => find_escaped_quote(text, quote_at + 2, quote)
+            .map_or_else(|| line_end(text, value), |at| at + 2),
+        [quote @ (b'"' | b'\''), ..] => {
+            find_quote(text, quote_at + 1, quote).map_or_else(|| line_end(text, value), |at| at + 1)
+        }
+        _ => {
+            let end = rest.find(|character: char| {
+                character.is_whitespace() || ",;}])\"'&#".contains(character)
+            });
+            end.map_or(text.len(), |end| value + end)
+        }
+    }
 }
 
 /// Rounds [`mask_after_escapes`] reads a text again. Ordinary text needs three.
@@ -4980,12 +5422,25 @@ fn bounded_input(text: &str) -> BoundedInput {
 
 /// If the bound cuts through a lexical fragment, discard that fragment rather
 /// than letting compaction promote an unclassified prefix into emitted text.
-fn neutralize_truncated_tail(bounded: &str) -> String {
+/// A quoted value the bound leaves open is dropped from its start, even when
+/// the bound falls in blanks; the search for one is charged.
+fn neutralize_truncated_tail<E>(
+    bounded: &str,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<String, E> {
     let prefix_limit = MAX_INPUT_BYTES - TRUNCATED_TAIL_MARKER.len();
-    let Some(end) = truncated_fragment_start(bounded, prefix_limit) else {
-        return bounded.to_string();
+    let open = open_value_start(bounded, charge)?.map(|open| {
+        if open <= prefix_limit {
+            open
+        } else {
+            fragment_boundary(bounded, prefix_limit)
+        }
+    });
+    let cut = truncated_fragment_start(bounded, prefix_limit);
+    let Some(end) = cut.into_iter().chain(open).min() else {
+        return Ok(bounded.to_string());
     };
-    format!("{}{TRUNCATED_TAIL_MARKER}", &bounded[..end])
+    Ok(format!("{}{TRUNCATED_TAIL_MARKER}", &bounded[..end]))
 }
 
 /// For a truncated fragment, return the last whole-fragment boundary up to
@@ -4996,7 +5451,11 @@ fn truncated_fragment_start(text: &str, limit: usize) -> Option<usize> {
     if text.is_empty() || text.chars().next_back().is_some_and(char::is_whitespace) {
         return None;
     }
+    Some(fragment_boundary(text, limit))
+}
 
+/// The last whole-fragment boundary in `text` up to `limit`.
+fn fragment_boundary(text: &str, limit: usize) -> usize {
     let mut fragment_start = 0;
     let mut scanner = FragmentScanner::default();
     for (offset, character) in text.char_indices() {
@@ -5008,7 +5467,7 @@ fn truncated_fragment_start(text: &str, limit: usize) -> Option<usize> {
             fragment_start = end;
         }
     }
-    Some(fragment_start)
+    fragment_start
 }
 
 /// The fragment rule shared by every cut: whitespace ends a fragment only

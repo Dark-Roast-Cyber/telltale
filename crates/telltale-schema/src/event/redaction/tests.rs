@@ -7,6 +7,12 @@ use super::{
     contains_high_confidence_credential_marker, redact_error_message, redact_sensitive_text,
 };
 
+thread_local! {
+    /// Bytes that quoted keys' searches read on this thread, cached runs not
+    /// counted again (`AssignmentScanner::scan_value`).
+    pub(super) static QUOTED_KEY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn excerpt(text: &str, hit: Option<&str>) -> EvidenceExcerpt {
     let range = hit.map(|hit| {
         let start = text.find(hit).expect("hit in text");
@@ -348,6 +354,10 @@ mod marker_checker;
 mod multiline;
 mod multiline_full;
 mod multiline_full_cover;
+mod multiline_quote_gaps;
+mod multiline_quote_limits;
+mod multiline_quote_review;
+mod multiline_quotes;
 mod record_text;
 mod secrets;
 mod spellings;

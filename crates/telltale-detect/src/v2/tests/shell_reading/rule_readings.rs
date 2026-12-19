@@ -135,9 +135,10 @@ fn the_unquoted_reading_stays_out_of_evidence() {
     assert_eq!(found.redacted_value().matches("rm").count(), 1);
 }
 
-/// The reader splits a command after a quote nothing closes. Redaction ends a
-/// value at a line break, so evidence masks the first word behind it too, with
-/// every match where it was. What redaction hides there it still hides, and no
+/// The reader splits a command after a quote nothing closes on its line.
+/// Redaction ends such a value at the line break, unless a quote on a later
+/// line closes it, so evidence masks the first word behind it too, with every
+/// match where it was. What redaction hides there it still hides, and no
 /// more of the command.
 #[test]
 fn a_quote_nothing_closes_shows_no_secret_in_evidence() {
@@ -157,8 +158,12 @@ fn a_quote_nothing_closes_shows_no_secret_in_evidence() {
             "echo \"don't\"; tool --token=\"{V} two; ",
             "echo \"don't\"; tool --token={S} two; ",
         ),
-        // An escape behind it changes how the text before it is redacted.
-        ("tool --token=\"{V}\\\" two; ", "tool --token={S} two; "),
+        // The escaped quote behind it, decoded, closes the value on the line
+        // after the reader's break, so evidence reads as the command does.
+        (
+            "tool --token=\"{V}\\\" two; ",
+            "tool --token=\"{S}\\\" two; ",
+        ),
         // Behind a type.
         ("echo token: str = \"{V}; ", "echo token: {S} = {S}; "),
         (
