@@ -7,10 +7,13 @@ use serde_json::Value;
 use telltale_schema::event::{Event3Record, PrivacySanitizer, SanitizationContext};
 use telltale_schema::tokenization::{REDACTED_MARKER, is_slot_char};
 
-use super::Input;
 use super::classify::{self, Category, Context};
-use super::corpus::{PLAIN, PRIOR_FRAGMENT, known_token_at_end, known_token_at_start};
+use super::corpus::{
+    PLAIN, PLANTED_SECRET_VALUES, PLANTED_URL_PASSWORD, PRIOR_FRAGMENT, known_token_at_end,
+    known_token_at_start,
+};
 use super::run::{self, EXCLUDED_RULE, Engine};
+use super::{Input, known_limits};
 
 /// One configuration's result for one input.
 pub(super) struct Mode {
@@ -36,6 +39,10 @@ pub(super) struct Outcome {
     /// Per configuration, words the tokenized evidence shows and raw's does
     /// not (see `classify::words_only_in`), whatever the category.
     pub(super) revealed: BTreeMap<&'static str, Vec<String>>,
+    /// Whether some configuration showed a planted secret value raw does
+    /// not, and whether a built-in one changed the action decision.
+    pub(super) secret_shown: bool,
+    pub(super) action_differs: bool,
 }
 
 /// Every string a record emits, for substring checks.
@@ -180,6 +187,8 @@ pub(super) fn compare(
     let mut modes = Vec::new();
     let mut revealed = BTreeMap::new();
     let raw_evidence = evidence_texts(&raw).join("\n");
+    let shape = known_limits::shape(input);
+    let (mut secret_shown, mut action_differs) = (false, false);
     for config in &engine.configs {
         let at = format!("{label}/{}", config.name);
         let (mut record, tokens) = run::record(&source, engine, Some(&config.compiled));
@@ -215,7 +224,12 @@ pub(super) fn compare(
                     }
                     continue;
                 }
-                let strict = config.strict || operator;
+                // A glued credential's body: the built-in class does not
+                // recognize one glued after a word character (its left
+                // boundary), so only its exposure is checked, against
+                // default output.
+                let strict = (config.strict || operator)
+                    && !matches!(input.segment, "earlier_pass" | "glued");
                 if strict && output.contains(fragment.as_str()) {
                     violations.push(format!("{at}: token fragment {fragment} in output"));
                 }
@@ -290,6 +304,22 @@ pub(super) fn compare(
                 .into_iter()
                 .map(|run| format!("{at}: {run}")),
         );
+        let content = [
+            tokens.content.as_str(),
+            input.text.as_deref().unwrap_or_default(),
+        ]
+        .join(" ");
+        let (password_form, password) = PLANTED_URL_PASSWORD;
+        let secret_values: BTreeSet<String> = PLANTED_SECRET_VALUES
+            .iter()
+            .filter(|value| content.contains(**value))
+            .copied()
+            .chain(content.contains(password_form).then_some(password))
+            .map(str::to_owned)
+            .collect();
+        let other_text = secret_values.iter().fold(content.clone(), |text, value| {
+            text.replace(value.as_str(), " ")
+        });
         let context = Context {
             bound: config.bound.clone(),
             bound_with_exclusion: if operator {
@@ -300,20 +330,44 @@ pub(super) fn compare(
             classified: tokens.classified,
             family_withheld: tokens.family_withheld,
             glued: glued(&tokens.content),
-            stand_ins: [
-                tokens.content.as_str(),
-                input.text.as_deref().unwrap_or_default(),
-            ]
-            .join(" ")
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|word| word.starts_with("FAKE"))
-            .map(str::to_owned)
-            .collect(),
+            secret_values,
+            other_text,
             keyword_absorbed: absorbing
                 .as_ref()
                 .is_some_and(|(raw_text, tokenized)| absorbs_keyword(raw_text, tokenized)),
         };
         let category = classify::classify(&raw, &record, &context);
+        // Glued shapes: the built-in class must not change what the
+        // native action gate decides (it counts or excludes the same tokens).
+        if matches!(input.segment, "earlier_pass" | "glued") && config.name.starts_with("builtin") {
+            let actions = |record: &Value| -> BTreeSet<String> {
+                classify::rules(record)
+                    .into_iter()
+                    .filter(|rule| rule.starts_with("action:"))
+                    .collect()
+            };
+            let (before, after) = (actions(&raw), actions(&record));
+            if before != after {
+                action_differs = true;
+                if !known_limits::action_decision_shapes().contains(&shape) {
+                    violations.push(format!(
+                        "{at}: action decision differs ({shape}, not pinned): raw {before:?}, tokenized {after:?}"
+                    ));
+                }
+            }
+        }
+        // Independent of the category: any text leaf the classifier reads
+        // showing a planted secret value raw does not.
+        let secrets = classify::shown_by_leaf(&record, &raw, &context);
+        if !secrets.is_empty() {
+            secret_shown = true;
+            if !known_limits::secret_shown_shapes().contains(&shape) {
+                violations.push(format!(
+                    "{at}: tokenized output shows secret values default redacts ({shape}, not pinned): {secrets:?} (category {})",
+                    category.number()
+                ));
+            }
+        }
         let substituted_shows_them = match &category {
             Category::DefaultWithheld => match absorbing.or_else(tokenized_text) {
                 Some((text, tokenized)) => Some(substituted_shows(text, &tokenized, &shown)),
@@ -348,6 +402,8 @@ pub(super) fn compare(
         work,
         token_after_marker,
         revealed,
+        secret_shown,
+        action_differs,
     }
 }
 

@@ -3,6 +3,11 @@
 
 use super::pyrandom::PyRandom;
 
+mod earlier_pass;
+#[cfg(test)]
+mod planted;
+pub(super) use earlier_pass::{earlier_pass_cases, family_tokens, glued_matrix_cases};
+
 /// One generated input string and where it came from.
 #[derive(Clone, Debug)]
 pub(super) struct Case {
@@ -58,6 +63,53 @@ fn prior_tokens() -> Vec<String> {
     tokens
 }
 
+/// What the corpus plants as private values begins with this; each value
+/// is one word of ASCII letters.
+pub(super) const STAND_IN_PREFIX: &str = "FAKE";
+
+/// The planted values that stand for a high-value secret: an assignment's
+/// or header's credential value, URL credentials, a private key body.
+/// Default output redacts each wherever it is recognized, so tokenized
+/// output must not show one that default output does not (category 11).
+pub(super) const PLANTED_SECRET_VALUES: &[&str] = &[
+    "FAKEpw",
+    "FAKEdecl",
+    "FAKEcall",
+    "FAKEquote",
+    "FAKEstart",
+    "FAKEend",
+    "FAKEvalue",
+    "FAKEexport",
+    "FAKEjson",
+    "FAKEyaml",
+    "FAKEauth",
+    "FAKEcred",
+    "FAKEline",
+    "FAKEother",
+    "FAKEurl",
+    "FAKEquery",
+    "FAKEpem",
+];
+
+/// The other planted values: paths, URL tails, text after a literal marker
+/// and a JSON value under an ordinary key. Context, not secrets; showing
+/// one is category 12 at most, except as [`PLANTED_URL_PASSWORD`] names.
+pub(super) const PLANTED_CONTEXT_VALUES: &[&str] = &[
+    "FAKEtail",
+    "FAKEliteral",
+    "FAKEkey",
+    "FAKEuser",
+    "FAKEwin",
+    "FAKEprofile",
+    "FAKEmac",
+    "FAKEhome",
+];
+
+/// A context value that is also planted as a URL password: in content that
+/// holds the first form (`//user:FAKEuser@`), the value counts as a secret
+/// value. No corpus input holds it in both roles.
+pub(super) const PLANTED_URL_PASSWORD: (&str, &str) = (":FAKEuser@", "FAKEuser");
+
 const PARTS: &[&str] = &[
     "password=FAKEpw",
     "password: str = \"FAKEdecl\"",
@@ -109,6 +161,49 @@ fn parts() -> Vec<String> {
         .collect()
 }
 
+/// The slash generator's suffixes after each prior token.
+const FAMILY_SUFFIXES: [&str; 6] = [
+    "//",
+    "//example.com/x",
+    "//FAKEtail; password=FAKEother",
+    "//tail tail tail",
+    "。",
+    "",
+];
+
+/// The slash generator's texts before and after the main token.
+const SLASH_LEFTS: [&str; 16] = [
+    "",
+    "https://example.invalid/",
+    "https://example.invalid/?q=",
+    "éBasic abcdefgh ",
+    "令牌[redacted-secret]//FAKEliteral; ",
+    "x\u{2003}",
+    "éBearer abcdefg.Bearer Synth3ticValue01 ",
+    "\"",
+    "'",
+    "{\"name\":\"",
+    "{\"",
+    "echo ",
+    "password: str = \"",
+    "X-Token: Bearer ",
+    "éBasic configuration; ",
+    "password = SecretStr(\"",
+];
+const SLASH_RIGHTS: [&str; 11] = [
+    "//FAKEtail",
+    "//user:FAKEuser@example.invalid/x?token=FAKEquery",
+    "//example.com/x; password=FAKEother",
+    "//tail tail tail",
+    "//example.com/x\"}",
+    "//example.com/x\":\"FAKEkey\"}",
+    "//tail\\\" continued\"",
+    "//tail https://example.invalid/path",
+    "//",
+    "/word",
+    "",
+];
+
 /// The 2,620 prior slash cases, as `(group, text)` in generation order.
 pub(super) fn slash_cases() -> Vec<(&'static str, String)> {
     let mut r = PyRandom::new(481_641);
@@ -118,56 +213,16 @@ pub(super) fn slash_cases() -> Vec<(&'static str, String)> {
     let mut lines: Vec<(&'static str, String)> = Vec::new();
     lines.push(("rationale", format!("{}{slash}", "word ".repeat(40))));
     for token in &tokens {
-        for suffix in [
-            "//",
-            "//example.com/x",
-            "//FAKEtail; password=FAKEother",
-            "//tail tail tail",
-            "。",
-            "",
-        ] {
+        for suffix in FAMILY_SUFFIXES {
             lines.push(("family", format!("令牌{token}{suffix}")));
         }
     }
-    let lefts = [
-        "",
-        "https://example.invalid/",
-        "https://example.invalid/?q=",
-        "éBasic abcdefgh ",
-        "令牌[redacted-secret]//FAKEliteral; ",
-        "x\u{2003}",
-        "éBearer abcdefg.Bearer Synth3ticValue01 ",
-        "\"",
-        "'",
-        "{\"name\":\"",
-        "{\"",
-        "echo ",
-        "password: str = \"",
-        "X-Token: Bearer ",
-        "éBasic configuration; ",
-        "password = SecretStr(\"",
-    ];
     let mut rights: Vec<String> = ",;}])\"'&#"
         .chars()
         .map(|stop| format!("//FAKEtail{stop} safe"))
         .collect();
-    rights.extend(
-        [
-            "//FAKEtail",
-            "//user:FAKEuser@example.invalid/x?token=FAKEquery",
-            "//example.com/x; password=FAKEother",
-            "//tail tail tail",
-            "//example.com/x\"}",
-            "//example.com/x\":\"FAKEkey\"}",
-            "//tail\\\" continued\"",
-            "//tail https://example.invalid/path",
-            "//",
-            "/word",
-            "",
-        ]
-        .map(String::from),
-    );
-    for left in lefts {
+    rights.extend(SLASH_RIGHTS.map(String::from));
+    for left in SLASH_LEFTS {
         for right in &rights {
             lines.push(("edge", format!("{left}{main}{right}")));
         }
@@ -354,8 +409,18 @@ pub(super) const MULTILINE_BYTES: &[(&str, usize)] = &[
     ("full.closedCmd", 238),
 ];
 
+/// The glued matrix's credentials as a classified span holds them (a
+/// `Bearer` value without the word).
+static MATRIX_TOKENS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    family_tokens()
+        .into_iter()
+        .map(|(_, token)| token.trim_start_matches("Bearer ").to_owned())
+        .collect()
+});
+
 /// The length of the generated token `span` starts with, if any: a prior-set
-/// token, or a self-built one of [`token`]'s shape.
+/// token, a glued-matrix credential, or a self-built one of [`token`]'s
+/// shape.
 pub(super) fn known_token_at_start(span: &str) -> Option<usize> {
     let built = span.len() >= 30
         && span.starts_with("ghp_Zq")
@@ -363,7 +428,8 @@ pub(super) fn known_token_at_start(span: &str) -> Option<usize> {
         && span[8..12].bytes().all(|b| b.is_ascii_digit())
         && &span[12..30] == "SynthBodyValue0000";
     prior_tokens()
-        .into_iter()
+        .iter()
+        .chain(MATRIX_TOKENS.iter())
         .filter(|token| span.starts_with(token.as_str()))
         .map(|token| token.len())
         .chain(built.then_some(30))

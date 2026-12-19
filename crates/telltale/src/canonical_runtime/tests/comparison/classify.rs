@@ -5,8 +5,6 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
 use telltale_schema::tokenization::{REDACTED_MARKER, is_slot_char};
 
 /// `text` as neutralization writes it: every slot character as U+FFFD.
@@ -33,13 +31,20 @@ pub(super) enum Category {
     /// Raw evidence is empty (the sanitizer withheld it as unstable) and
     /// tokenized evidence is not.
     DefaultWithheld,
-    /// Tokenized evidence shows a word raw evidence does not, and a
-    /// classified span took a context keyword glued to the token with it
-    /// (see `checks::absorbs_keyword`).
-    KeywordAbsorbed,
-    /// Tokenized evidence shows words raw evidence does not, none of them a
-    /// synthetic stand-in value or part of one, and category 11 does not
-    /// apply: default's marker covered more surrounding context.
+    /// Tokenized output shows a planted secret value, or part of one, that
+    /// default output redacts (see [`secret_words`]), whatever else differs:
+    /// the one difference no other category may absorb. Default withholding
+    /// the whole text (category 10) is the only case it yields to.
+    /// `keyword_absorbed` records the mechanism found most often: a
+    /// classified span took the assignment keyword before the value (see
+    /// `checks::absorbs_keyword`).
+    SecretValueShown {
+        words: Vec<String>,
+        keyword_absorbed: bool,
+    },
+    /// Tokenized evidence shows words raw evidence does not, none of them
+    /// part of a planted secret value: default's marker covered more
+    /// surrounding context.
     WiderContext,
     Unclassified(String),
 }
@@ -57,7 +62,7 @@ impl Category {
             Self::CostOnly => 8,
             Self::Neutralized => 9,
             Self::DefaultWithheld => 10,
-            Self::KeywordAbsorbed => 11,
+            Self::SecretValueShown { .. } => 11,
             Self::WiderContext => 12,
             Self::Unclassified(_) => 0,
         }
@@ -75,7 +80,7 @@ impl Category {
             Self::CostOnly => "cost_only",
             Self::Neutralized => "literal_slot_neutralized",
             Self::DefaultWithheld => "default_withheld_tokenized_emits",
-            Self::KeywordAbsorbed => "context_keyword_absorbed",
+            Self::SecretValueShown { .. } => "redacted_secret_value_shown",
             Self::WiderContext => "context_visible_no_value",
             Self::Unclassified(_) => "UNCLASSIFIED",
         }
@@ -98,14 +103,30 @@ pub(super) struct Context {
     pub(super) glued: bool,
     /// Whether a classified span took a glued context keyword with it.
     pub(super) keyword_absorbed: bool,
-    /// The synthetic stand-in values (`FAKE…` words) of the content.
-    pub(super) stand_ins: BTreeSet<String>,
+    /// The planted secret values the content holds (see
+    /// `corpus::PLANTED_SECRET_VALUES`).
+    pub(super) secret_values: BTreeSet<String>,
+    /// The content with every planted secret value cut out: words found
+    /// here have a source other than a secret value.
+    pub(super) other_text: String,
 }
 
-/// Whether `word` is a synthetic stand-in value or part of one: it holds
-/// `FAKE` in any case, or is found inside a stand-in of the content.
-pub(super) fn is_stand_in(word: &str, stand_ins: &BTreeSet<String>) -> bool {
-    word.to_ascii_lowercase().contains("fake") || stand_ins.iter().any(|s| s.contains(word))
+/// The words of `tokenized` that `raw` does not show (see [`words_only_in`])
+/// and that only a planted secret value of the content can have produced:
+/// the word holds a whole value, or is part of one and appears nowhere
+/// else in the content. A keyword such as `auth` inside a value
+/// `…auth` is not counted where the content also holds the keyword.
+pub(super) fn secret_words(tokenized: &str, raw: &str, context: &Context) -> Vec<String> {
+    words_only_in(tokenized, raw)
+        .into_iter()
+        .filter(|word| {
+            context.secret_values.iter().any(|value| {
+                word.contains(value.as_str())
+                    || (value.contains(word.as_str())
+                        && !context.other_text.contains(word.as_str()))
+            })
+        })
+        .collect()
 }
 
 /// Record fields that are not compared: the tokenizer's own report, the
@@ -307,6 +328,85 @@ pub(super) fn marker_or_cut(tokenized: &str, raw: &str) -> bool {
     true
 }
 
+/// The text leaves of a record the per-leaf rules read, neutralized, each
+/// under a key that names it by what it is rather than where it stands: an
+/// array item that is an object is named by its identifying members
+/// (`event_type`, `rule_ids`, `field`, `rule_id`, `kind`, `detector_id`),
+/// with an ordinal among items of the same name. An event a record lost or
+/// gained does not shift the others' keys.
+fn keyed_text_leaves(record: &Value) -> std::collections::BTreeMap<String, String> {
+    fn walk(value: &Value, path: String, out: &mut std::collections::BTreeMap<String, String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, item) in map {
+                    walk(item, format!("{path}/{key}"), out);
+                }
+            }
+            Value::Array(items) => {
+                let mut seen: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                for (index, item) in items.iter().enumerate() {
+                    let name = [
+                        "event_type",
+                        "rule_ids",
+                        "field",
+                        "rule_id",
+                        "kind",
+                        "detector_id",
+                    ]
+                    .iter()
+                    .filter_map(|key| item.get(*key).map(|v| format!("{key}={v}")))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                    let name = if name.is_empty() {
+                        index.to_string()
+                    } else {
+                        let ordinal = seen.entry(name.clone()).or_default();
+                        *ordinal += 1;
+                        format!("{{{name}#{ordinal}}}")
+                    };
+                    walk(item, format!("{path}/{name}"), out);
+                }
+            }
+            Value::String(text) if is_text_leaf(&path) => {
+                out.insert(path, neutralized(text));
+            }
+            _ => {}
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(record, String::new(), &mut out);
+    out
+}
+
+/// The planted secret values `tokenized`'s text leaves show that default
+/// output's corresponding leaf does not (see [`secret_words`]), leaf by
+/// leaf (see [`keyed_text_leaves`]). A leaf only tokenized output has is
+/// compared against nothing, so a value it shows counts; a value default
+/// output shows in some other leaf does not excuse it.
+pub(super) fn shown_by_leaf(tokenized: &Value, raw: &Value, context: &Context) -> Vec<String> {
+    let raw = keyed_text_leaves(raw);
+    let mut words: Vec<String> = keyed_text_leaves(tokenized)
+        .iter()
+        .flat_map(|(key, text)| {
+            secret_words(text, raw.get(key).map_or("", String::as_str), context)
+        })
+        .collect();
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// Category 11 for records whose rule sets differ, so that their leaves do
+/// not pair by path: the secret values [`shown_by_leaf`] finds.
+fn record_secret_value(raw: &Value, tokenized: &Value, context: &Context) -> Option<Category> {
+    let words = shown_by_leaf(tokenized, raw, context);
+    (!words.is_empty()).then_some(Category::SecretValueShown {
+        words,
+        keyword_absorbed: context.keyword_absorbed,
+    })
+}
+
 pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Category {
     let (r, t) = (compared(raw), compared(tokenized));
     if r == t {
@@ -322,6 +422,10 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
             r["failure"], t["failure"]
         ));
     }
+    // A benign category the records' differences would otherwise end on,
+    // unless tokenized text shows a secret value raw does not.
+    let unless_shown =
+        |category: Category| record_secret_value(&r, &t, context).unwrap_or(category);
     let (raw_rules, tokenized_rules) = (rules(&r), rules(&t));
     let lost: Vec<String> = raw_rules.difference(&tokenized_rules).cloned().collect();
     let gained: Vec<String> = tokenized_rules.difference(&raw_rules).cloned().collect();
@@ -341,7 +445,7 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
             || (tokenized_limits.is_superset(&raw_limits) && tokenized_limits != raw_limits));
     if !lost.is_empty() || !gained.is_empty() {
         if gained.is_empty() && context.family_withheld && limited {
-            return Category::NotEvaluated;
+            return unless_shown(Category::NotEvaluated);
         }
         if !lost.is_empty() && !gained.is_empty() {
             return Category::Unclassified(format!("lost {lost:?} and gained {gained:?}"));
@@ -356,7 +460,13 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
             {
                 return Category::Unclassified(format!("lost bound rule {bound}"));
             }
+            if let Some(shown) = record_secret_value(&r, &t, context) {
+                return shown;
+            }
             return Category::Lost(lost);
+        }
+        if let Some(shown) = record_secret_value(&r, &t, context) {
+            return shown;
         }
         let causes = gained
             .iter()
@@ -378,7 +488,7 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
     }
     if r["completion"] != t["completion"] || r["limits"] != t["limits"] {
         return if context.family_withheld && limited {
-            Category::NotEvaluated
+            unless_shown(Category::NotEvaluated)
         } else {
             Category::Unclassified(format!(
                 "completion {} -> {}",
@@ -389,31 +499,36 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
     let (mut a, mut b) = (Vec::new(), Vec::new());
     flatten(&r, String::new(), &mut a);
     flatten(&t, String::new(), &mut b);
-    let paths =
-        |leaves: &[(String, Value)]| leaves.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
-    if paths(&a) != paths(&b) {
-        if context.family_withheld {
-            return Category::NotEvaluated;
-        }
-        let (left, right) = (paths(&a), paths(&b));
-        let differing = left
-            .iter()
-            .filter(|p| !right.contains(p))
-            .chain(right.iter().filter(|p| !left.contains(p)));
-        if context.classified && differing.clone().all(|p| p.contains("/highlight")) {
-            // A highlight the raw evidence could not place (its value was
-            // redacted) now marks the placeholder, or the reverse.
-            return Category::HitMoved;
-        }
-        let only_raw: Vec<&String> = left.iter().filter(|p| !right.contains(p)).take(4).collect();
-        let only_tokenized: Vec<&String> =
-            right.iter().filter(|p| !left.contains(p)).take(4).collect();
-        return Category::Unclassified(format!(
-            "evidence structure differs: raw only {only_raw:?}, tokenized only {only_tokenized:?}"
-        ));
-    }
     let mut found = BTreeSet::new();
-    for ((path, left), (_, right)) in a.iter().zip(&b) {
+    let (left_paths, right_paths): (BTreeSet<&str>, BTreeSet<&str>) = (
+        a.iter().map(|(p, _)| p.as_str()).collect(),
+        b.iter().map(|(p, _)| p.as_str()).collect(),
+    );
+    if left_paths != right_paths {
+        if context.family_withheld {
+            return unless_shown(Category::NotEvaluated);
+        }
+        let mut differing = left_paths.symmetric_difference(&right_paths);
+        if context.classified && differing.all(|p| p.contains("/highlight")) {
+            // A highlight the raw evidence could not place (its value was
+            // redacted) now marks the placeholder, or the reverse. The
+            // leaves both records hold are still compared below.
+            found.insert(2u8);
+        } else {
+            let only_raw: Vec<&&str> = left_paths.difference(&right_paths).take(4).collect();
+            let only_tokenized: Vec<&&str> = right_paths.difference(&left_paths).take(4).collect();
+            return Category::Unclassified(format!(
+                "evidence structure differs: raw only {only_raw:?}, tokenized only {only_tokenized:?}"
+            ));
+        }
+    }
+    let tokenized_leaves: std::collections::BTreeMap<&str, &Value> =
+        b.iter().map(|(p, v)| (p.as_str(), v)).collect();
+    let mut secrets = BTreeSet::new();
+    for (path, left) in &a {
+        let Some(right) = tokenized_leaves.get(path.as_str()).copied() else {
+            continue;
+        };
         if left == right {
             continue;
         }
@@ -431,6 +546,16 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
                 continue;
             }
             return Category::Unclassified(format!("decision {path}: {left} -> {right}"));
+        }
+        let raw_text = left.as_str().map(neutralized).unwrap_or_default();
+        let shown = right
+            .as_str()
+            .map(|tokenized| secret_words(tokenized, &raw_text, context))
+            .unwrap_or_default();
+        let withheld = left.as_str().is_some_and(str::is_empty) && !path.contains("/highlight");
+        if !shown.is_empty() && !withheld {
+            secrets.extend(shown);
+            continue;
         }
         let category = if left.as_str().map(neutralized).as_deref() == right.as_str() {
             9
@@ -472,14 +597,9 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
                         2
                     }
                 }
-                (Some(_), Some(_)) if context.keyword_absorbed => 11,
-                (Some(raw_text), Some(tokenized_text))
-                    if !words_only_in(tokenized_text, &raw_text)
-                        .iter()
-                        .any(|word| is_stand_in(word, &context.stand_ins)) =>
-                {
-                    12
-                }
+                // Shows words raw does not, none of them part of a secret
+                // value (checked above).
+                (Some(_), Some(_)) => 12,
                 (raw_text, tokenized_text) => {
                     let (raw_text, tokenized_text) = (
                         raw_text.unwrap_or_default(),
@@ -495,14 +615,17 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
         };
         found.insert(category);
     }
+    if !secrets.is_empty() {
+        return Category::SecretValueShown {
+            words: secrets.into_iter().collect(),
+            keyword_absorbed: context.keyword_absorbed,
+        };
+    }
     if found.contains(&7) {
         return Category::NotEvaluated;
     }
     if found.contains(&10) {
         return Category::DefaultWithheld;
-    }
-    if found.contains(&11) {
-        return Category::KeywordAbsorbed;
     }
     if found.contains(&12) {
         return Category::WiderContext;
@@ -525,199 +648,5 @@ pub(super) fn classify(raw: &Value, tokenized: &Value, context: &Context) -> Cat
     }
 }
 
-fn record(rules: &[&str], text: &str, hash: &str) -> Value {
-    json!({
-        "ok": true,
-        "completion": "complete",
-        "limits": [],
-        "events": [{"rule_ids": rules, "risk_score": 30, "evidence": [{"field": "command", "redacted_value": text, "hash": hash}]}],
-        "actions": [],
-        "detectors": {},
-    })
-}
-
-fn classified() -> Context {
-    Context {
-        bound: ["credential.api_key.pattern".to_owned()].into(),
-        classified: true,
-        ..Context::default()
-    }
-}
-
-#[test]
-fn equal_records_are_identical_or_cost_only() {
-    let raw = record(&["a"], "x", "h");
-    assert_eq!(classify(&raw, &raw, &classified()), Category::Identical);
-    let mut costly = raw.clone();
-    costly["work"] = json!(10);
-    let mut cheap = raw.clone();
-    cheap["work"] = json!(9);
-    assert_eq!(classify(&cheap, &costly, &classified()), Category::CostOnly);
-}
-
-#[test]
-fn evidence_differences_take_the_narrowest_category() {
-    let raw = record(&["a"], "export T=ghp_Raw[redacted-secret]tail", "h1");
-    let moved = record(&["a"], "export T=[redacted-secret]tail", "h2");
-    assert_eq!(classify(&raw, &moved, &classified()), Category::HitMoved);
-    let hashed = record(&["a"], "export T=ghp_Raw[redacted-secret]tail", "h2");
-    assert_eq!(
-        classify(&raw, &hashed, &classified()),
-        Category::IdentityOnly
-    );
-    let cut = record(&["a"], "port T=[redacted-secret]tail and more", "h2");
-    assert_eq!(classify(&raw, &cut, &classified()), Category::MarkerOrCut);
-    let shown = record(&["a"], "export T=FAKEnewvalue", "h2");
-    assert!(matches!(
-        classify(&raw, &shown, &classified()),
-        Category::Unclassified(_)
-    ));
-    let mut nothing = classified();
-    nothing.classified = false;
-    assert!(matches!(
-        classify(&raw, &moved, &nothing),
-        Category::Unclassified(_)
-    ));
-    // Identities also frame the configuration, so they may differ with
-    // nothing classified.
-    assert_eq!(classify(&raw, &hashed, &nothing), Category::IdentityOnly);
-}
-
-#[test]
-fn rule_set_differences_are_lost_gained_or_withheld() {
-    let raw = record(&["a", "b"], "x", "h");
-    let fewer = record(&["a"], "x", "h");
-    assert_eq!(
-        classify(&raw, &fewer, &classified()),
-        Category::Lost(vec!["event:b".to_owned()])
-    );
-    let lost_bound = record(&["b"], "x", "h");
-    let mut context = classified();
-    context.bound.insert("a".to_owned());
-    assert!(matches!(
-        classify(&raw, &lost_bound, &context),
-        Category::Unclassified(_)
-    ));
-    let more = record(&["a", "b", "c"], "x", "h");
-    assert_eq!(
-        classify(&raw, &more, &classified()),
-        Category::Gained(vec![(
-            "event:c".to_owned(),
-            "boundary created by a placeholder"
-        )])
-    );
-    let mut glued = classified();
-    glued.glued = true;
-    assert_eq!(
-        classify(&raw, &more, &glued),
-        Category::Gained(vec![("event:c".to_owned(), "glued token")])
-    );
-    let mut withheld = fewer.clone();
-    withheld["completion"] = json!("visibility_limited");
-    let mut context = classified();
-    context.family_withheld = true;
-    assert_eq!(classify(&raw, &withheld, &context), Category::NotEvaluated);
-    let swapped = record(&["a", "c"], "x", "h");
-    assert!(matches!(
-        classify(&raw, &swapped, &classified()),
-        Category::Unclassified(_)
-    ));
-}
-
-#[test]
-fn withheld_and_absorbed_differences_have_their_own_categories() {
-    let raw = record(&["a"], "", "h");
-    let shown = record(&["a"], "password=[redacted-secret] FAKEend", "h2");
-    assert_eq!(
-        classify(&raw, &shown, &classified()),
-        Category::DefaultWithheld
-    );
-    let mut nothing = classified();
-    nothing.classified = false;
-    assert!(matches!(
-        classify(&raw, &shown, &nothing),
-        Category::Unclassified(_)
-    ));
-    let raw = record(&["a"], "[redacted-secret] = \"[redacted-secret]\"", "h");
-    let decl = record(&["a"], "[redacted-secret]: str = \"FAKEdecl\"", "h2");
-    assert!(matches!(
-        classify(&raw, &decl, &classified()),
-        Category::Unclassified(_)
-    ));
-    let mut absorbed = classified();
-    absorbed.keyword_absorbed = true;
-    assert_eq!(classify(&raw, &decl, &absorbed), Category::KeywordAbsorbed);
-}
-
-#[test]
-fn wider_context_without_a_value_has_its_own_category() {
-    let raw = record(&["a"], "令牌[redacted-secret]", "h");
-    let keyword = record(&["a"], "令牌Bearer [redacted-secret]", "h2");
-    assert_eq!(
-        classify(&raw, &keyword, &classified()),
-        Category::WiderContext
-    );
-    let value = record(&["a"], "令牌Bearer FAKEauth", "h2");
-    assert!(matches!(
-        classify(&raw, &value, &classified()),
-        Category::Unclassified(_)
-    ));
-    let mut context = classified();
-    context.stand_ins = ["FAKEsecretword".to_owned()].into();
-    let part = record(&["a"], "令牌secret [redacted-secret]", "h2");
-    assert!(matches!(
-        classify(&raw, &part, &context),
-        Category::Unclassified(_)
-    ));
-}
-
-#[test]
-fn a_neutralized_literal_slot_is_its_own_category() {
-    let raw = record(&["a"], "t=\u{FDD0}", "h");
-    let tokenized = record(&["a"], "t=\u{FFFD}", "h");
-    assert_eq!(
-        classify(&raw, &tokenized, &Context::default()),
-        Category::Neutralized
-    );
-    let other = record(&["a"], "t=?", "h");
-    assert!(matches!(
-        classify(&raw, &other, &Context::default()),
-        Category::Unclassified(_)
-    ));
-}
-
-#[test]
-fn text_rules_are_strict() {
-    assert!(marker_glob("a [redacted-secret] b", "a ghp_X b"));
-    assert!(!marker_glob("a [redacted-secret] c", "a ghp_X b"));
-    assert!(marker_glob("x", "x"));
-    assert!(marker_or_cut("tail of text", "start then tail of"));
-    assert!(!marker_or_cut(
-        "completely different",
-        "nothing shared here"
-    ));
-    assert!(marker_or_cut(
-        "earlier start [redacted-secret] x",
-        "start ghp_X x"
-    ));
-    assert!(!marker_or_cut("a [redacted-secret] NEW", "a ghp_X b"));
-    assert!(marker_or_cut(
-        "[redacted-secret]; one two three four",
-        "hf_X//e.com; one two thr[truncated]"
-    ));
-    assert!(
-        words_only_in(
-            "X: 令牌[redacted-secret], safe",
-            "X: [redacted-secret] [redacted-secret], safe"
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        words_only_in(
-            "p: str = \"FAKEdecl\"",
-            "[redacted-secret] = \"[redacted-secret]\""
-        ),
-        ["FAKEdecl"]
-    );
-    assert_eq!(split_any_marker("a[x]b[redacted-url]c"), ["a[x]b", "c"]);
-}
+#[cfg(test)]
+mod tests;

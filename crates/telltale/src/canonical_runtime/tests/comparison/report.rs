@@ -1,16 +1,18 @@
 //! Totals over every outcome, and the machine-readable report and summary.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::Input;
 use super::checks::{Outcome, output_text};
-use super::classify::Category;
+use super::classify::{self, Category};
 use super::run::{Engine, PER_RUN_ACTION_FIELDS, PER_RUN_EVENT_FIELDS};
+use super::{Input, known_limits};
+
+mod markdown;
+use markdown::summary_markdown;
 
 pub(super) struct Totals {
     pub(super) cases: usize,
@@ -30,6 +32,10 @@ fn category_details(category: &Category) -> Value {
         Category::Lost(rules) => json!(rules),
         Category::Gained(causes) => json!(causes),
         Category::Unclassified(why) => json!(why),
+        Category::SecretValueShown {
+            words,
+            keyword_absorbed,
+        } => json!({"words": words, "keyword_absorbed": keyword_absorbed}),
         _ => Value::Null,
     }
 }
@@ -53,8 +59,27 @@ fn example(record: &Value) -> Value {
     json!({"event": event, "action": action})
 }
 
-/// Category 11 per configuration: count, stand-in values and other words shown.
-type Absorbed = (u64, BTreeMap<String, u64>, BTreeMap<String, u64>);
+/// Category 11 per configuration: count, secret values shown, inputs whose
+/// span took the keyword, and the cases (generator ids) it holds.
+#[derive(Default)]
+struct Shown {
+    count: u64,
+    words: BTreeMap<String, u64>,
+    keyword_absorbed: u64,
+    cases: std::collections::BTreeSet<String>,
+}
+
+/// What a run expects: per configuration, the counts of categories 10, 11
+/// and 12, and every lost and gained rule.
+pub(super) struct Pins<'a> {
+    pub(super) categories: &'a [(&'a str, u64, u64, u64)],
+    pub(super) rules: &'a [(&'a str, &'a str, &'a str, u64)],
+    /// Category 11 per configuration and segment (slash, earlier_pass,
+    /// glued).
+    pub(super) secret_shown_by_segment: &'a [(&'a str, u64, u64, u64)],
+    /// A full run: every pinned known limit must occur.
+    pub(super) full: bool,
+}
 
 pub(super) fn totals(
     engine: &Engine,
@@ -63,8 +88,9 @@ pub(super) fn totals(
     nondeterministic: Vec<usize>,
     skipped: Vec<String>,
     elapsed: Duration,
-    pinned: &[(&str, u64, u64, u64)],
+    pins: &Pins,
 ) -> Totals {
+    let (pinned, pinned_rules) = (pins.categories, pins.rules);
     let mut violations: Vec<String> = outcomes.iter().flat_map(|o| o.violations.clone()).collect();
     for index in &nondeterministic {
         let input = &inputs[*index];
@@ -79,6 +105,9 @@ pub(super) fn totals(
     let mut per_wrapping: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let mut per_rule: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
     let mut lost: BTreeMap<String, Value> = BTreeMap::new();
+    // Per configuration, direction and rule: the inputs whose rule set
+    // differs from raw's that way.
+    let mut rule_differences: BTreeMap<(&str, &str, String), u64> = BTreeMap::new();
     let mut gained: BTreeMap<String, Value> = BTreeMap::new();
     let mut not_evaluated: BTreeMap<&str, u64> = BTreeMap::new();
     let mut work: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
@@ -92,7 +121,10 @@ pub(super) fn totals(
     let mut revealed_inputs: BTreeMap<&str, u64> = BTreeMap::new();
     // Categories 10 and 11, per configuration.
     let mut withheld: BTreeMap<&str, (u64, u64, Vec<Value>, u64)> = BTreeMap::new();
-    let mut absorbed: BTreeMap<&str, Absorbed> = BTreeMap::new();
+    let mut secret_shown: BTreeMap<&str, Shown> = BTreeMap::new();
+    let mut secret_by_segment: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
+    // Category 11 per pinned cause (`known_limits`) and configuration.
+    let mut secret_by_cause: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
     let mut wider: BTreeMap<&str, (u64, BTreeMap<String, u64>)> = BTreeMap::new();
     // Strings whose recognition stopped at the re-scan allowance.
     let mut bounded: BTreeMap<&str, u64> = BTreeMap::new();
@@ -103,7 +135,7 @@ pub(super) fn totals(
                     families.values().filter_map(Value::as_u64).sum::<u64>();
             }
             let key = format!("{}/{}/{}", input.segment, input.id, input.wrapping);
-            match mode.category {
+            match &mode.category {
                 Category::DefaultWithheld => {
                     let entry = withheld.entry(mode.config).or_default();
                     entry.0 += 1;
@@ -114,16 +146,32 @@ pub(super) fn totals(
                         entry.2.push(json!({"input": key, "shown": mode.shown}));
                     }
                 }
-                Category::KeywordAbsorbed => {
-                    let entry = absorbed.entry(mode.config).or_default();
-                    entry.0 += 1;
-                    for word in &mode.shown {
-                        let split = if word.starts_with("FAKE") {
-                            &mut entry.1
-                        } else {
-                            &mut entry.2
-                        };
-                        *split.entry(word.clone()).or_default() += 1;
+                Category::SecretValueShown {
+                    words,
+                    keyword_absorbed,
+                } => {
+                    let cause = known_limits::secret_shown_cause(&known_limits::shape(input))
+                        .map_or("not pinned", |cause| cause.name);
+                    *secret_by_cause
+                        .entry(cause)
+                        .or_default()
+                        .entry(mode.config)
+                        .or_default() += 1;
+                    let segments = secret_by_segment.entry(mode.config).or_default();
+                    match input.segment {
+                        "slash" => segments.0 += 1,
+                        "earlier_pass" => segments.1 += 1,
+                        "glued" => segments.2 += 1,
+                        _ => {}
+                    }
+                    let entry = secret_shown.entry(mode.config).or_default();
+                    entry.count += 1;
+                    entry.keyword_absorbed += u64::from(*keyword_absorbed);
+                    entry
+                        .cases
+                        .insert(format!("{}/{}", input.segment, input.id));
+                    for word in words {
+                        *entry.words.entry(word.clone()).or_default() += 1;
                     }
                 }
                 Category::WiderContext => {
@@ -137,21 +185,129 @@ pub(super) fn totals(
             }
         }
     }
+    // Complete maps, so a pinned configuration that is gone, or one present
+    // that the pins do not account for, fails as a changed count does.
     let configs: std::collections::BTreeSet<&str> = engine.configs.iter().map(|c| c.name).collect();
-    for config in configs {
-        let pin = pinned
+    let expected_configs: std::collections::BTreeSet<&str> =
+        super::CONFIGURATIONS.iter().copied().collect();
+    if configs != expected_configs {
+        violations.push(format!(
+            "configurations changed: expected {expected_configs:?}, got {configs:?}"
+        ));
+    }
+    let complete = |pins: &[(&str, u64, u64, u64)]| -> BTreeMap<String, (u64, u64, u64)> {
+        let mut map: BTreeMap<String, (u64, u64, u64)> = expected_configs
             .iter()
-            .find(|(name, ..)| *name == config)
-            .map_or((0, 0, 0), |p| (p.1, p.2, p.3));
-        let got = (
+            .map(|config| ((*config).to_owned(), (0, 0, 0)))
+            .collect();
+        for (config, a, b, c) in pins {
+            map.insert((*config).to_owned(), (*a, *b, *c));
+        }
+        map
+    };
+    let observed = |count: &dyn Fn(&str) -> (u64, u64, u64)| -> BTreeMap<String, (u64, u64, u64)> {
+        configs
+            .iter()
+            .map(|config| ((*config).to_owned(), count(config)))
+            .collect()
+    };
+    let categories = observed(&|config| {
+        (
             withheld.get(config).map_or(0, |entry| entry.0),
-            absorbed.get(config).map_or(0, |entry| entry.0),
+            secret_shown.get(config).map_or(0, |entry| entry.count),
             wider.get(config).map_or(0, |entry| entry.0),
+        )
+    });
+    let segments = observed(&|config| secret_by_segment.get(config).copied().unwrap_or_default());
+    for (what, expected, got) in [
+        (
+            "counts of categories 10, 11 and 12",
+            complete(pinned),
+            &categories,
+        ),
+        (
+            "category 11 by segment (slash, earlier_pass, glued)",
+            complete(pins.secret_shown_by_segment),
+            &segments,
+        ),
+    ] {
+        for config in expected
+            .keys()
+            .chain(got.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let (want, have) = (expected.get(config), got.get(config));
+            if want != have {
+                violations.push(format!(
+                    "{config}: pinned {what} changed: expected {want:?}, got {have:?}"
+                ));
+            }
+        }
+    }
+    let shapes = |flag: fn(&Outcome) -> bool| -> std::collections::BTreeSet<String> {
+        inputs
+            .iter()
+            .zip(outcomes)
+            .filter(|(_, outcome)| flag(outcome))
+            .map(|(input, _)| known_limits::shape(input))
+            .collect()
+    };
+    let (shown_shapes, action_shapes) = (
+        shapes(|outcome| outcome.secret_shown),
+        shapes(|outcome| outcome.action_differs),
+    );
+    // Per shape, the wrappings in which it shows a value or decides
+    // differently.
+    let wrappings = |flag: fn(&Outcome) -> bool| {
+        let mut map: BTreeMap<String, std::collections::BTreeSet<&str>> = BTreeMap::new();
+        for (input, _) in inputs.iter().zip(outcomes).filter(|(_, o)| flag(o)) {
+            map.entry(known_limits::shape(input))
+                .or_default()
+                .insert(input.wrapping);
+        }
+        map
+    };
+    let (shown_wrappings, action_wrappings) = (
+        wrappings(|outcome| outcome.secret_shown),
+        wrappings(|outcome| outcome.action_differs),
+    );
+    // The pinned limits grouped by cause, with the shapes the run found and
+    // the category 11 rows per configuration.
+    let mut by_cause: BTreeMap<&str, Value> = BTreeMap::new();
+    for shape in &shown_shapes {
+        let (name, why) = known_limits::secret_shown_cause(shape)
+            .map_or(("not pinned", ""), |cause| (cause.name, cause.why));
+        let entry = by_cause.entry(name).or_insert_with(
+            || json!({"why": why, "shapes": [], "category_11": secret_by_cause.get(name)}),
         );
-        if got != pin {
-            violations.push(format!(
-                "{config}: pinned counts of categories 10, 11 and 12 changed: expected {pin:?}, got {got:?}"
-            ));
+        entry["shapes"].as_array_mut().unwrap().push(json!(shape));
+    }
+    if pins.full {
+        for (pinned, got, what) in [
+            (
+                known_limits::secret_shown_shapes(),
+                &shown_shapes,
+                "shows no secret value",
+            ),
+            (
+                known_limits::action_decision_shapes(),
+                &action_shapes,
+                "keeps raw's action decision",
+            ),
+        ] {
+            for shape in pinned.difference(got) {
+                violations.push(format!(
+                    "{shape}: pinned as a known limit, but now {what}; update known_limits"
+                ));
+            }
+        }
+        for (shape, got) in shown_wrappings.iter().chain(&action_wrappings) {
+            let pinned = known_limits::pinned_wrappings(shape);
+            if *got != pinned {
+                violations.push(format!(
+                    "{shape}: pinned wrappings changed: expected {pinned:?}, got {got:?}"
+                ));
+            }
         }
     }
     let category_10: BTreeMap<&str, Value> = withheld
@@ -165,12 +321,13 @@ pub(super) fn totals(
             )
         })
         .collect();
-    let category_11: BTreeMap<&str, Value> = absorbed
+    let category_11: BTreeMap<&str, Value> = secret_shown
         .iter()
-        .map(|(config, (count, fake, other))| {
+        .map(|(config, shown)| {
             (
                 *config,
-                json!({"count": count, "stand_in_values_shown": fake, "other_words_shown": other}),
+                json!({"count": shown.count, "secret_values_shown": shown.words,
+                "keyword_absorbed": shown.keyword_absorbed, "cases": shown.cases}),
             )
         })
         .collect();
@@ -214,31 +371,40 @@ pub(super) fn totals(
                 "raw": example(&outcome.raw),
                 "tokenized": example(&mode.record),
             });
-            match &mode.category {
-                Category::Lost(rules) => {
-                    for rule in rules {
-                        *per_rule
-                            .entry(rule.clone())
-                            .or_default()
-                            .entry(format!("{}:lost", mode.config))
-                            .or_default() += 1;
-                        lost.entry(format!("{}: {rule}", mode.config))
-                            .or_insert_with(|| rendered.clone());
-                    }
+            // Every input whose rule set differs, whatever its category: a
+            // shown secret value outranks a lost rule as the category, and
+            // must not hide it here.
+            let (raw_rules, rules) = (classify::rules(&outcome.raw), classify::rules(&mode.record));
+            for (direction, differing) in [
+                ("lost", raw_rules.difference(&rules)),
+                ("gained", rules.difference(&raw_rules)),
+            ] {
+                for rule in differing {
+                    *per_rule
+                        .entry(rule.clone())
+                        .or_default()
+                        .entry(format!("{}:{direction}", mode.config))
+                        .or_default() += 1;
+                    *rule_differences
+                        .entry((mode.config, direction, rule.clone()))
+                        .or_default() += 1;
+                    let cause = match &mode.category {
+                        Category::Gained(causes) => causes
+                            .iter()
+                            .find(|(gained, _)| gained == rule)
+                            .map_or(String::new(), |(_, cause)| format!(" ({cause})")),
+                        Category::Lost(_) | Category::NotEvaluated => String::new(),
+                        other => format!(" (category {})", other.number()),
+                    };
+                    let examples = if direction == "lost" {
+                        &mut lost
+                    } else {
+                        &mut gained
+                    };
+                    examples
+                        .entry(format!("{}: {rule}{cause}", mode.config))
+                        .or_insert_with(|| rendered.clone());
                 }
-                Category::Gained(causes) => {
-                    for (rule, cause) in causes {
-                        *per_rule
-                            .entry(rule.clone())
-                            .or_default()
-                            .entry(format!("{}:gained", mode.config))
-                            .or_default() += 1;
-                        gained
-                            .entry(format!("{}: {rule} ({cause})", mode.config))
-                            .or_insert_with(|| rendered.clone());
-                    }
-                }
-                _ => {}
             }
             if mode.config != MAIN {
                 continue;
@@ -317,6 +483,17 @@ pub(super) fn totals(
         })
         .collect();
     let charge_total: u64 = charges.iter().sum();
+    let expected: BTreeMap<(&str, &str, String), u64> = pinned_rules
+        .iter()
+        .map(|(config, direction, rule, inputs)| {
+            ((*config, *direction, (*rule).to_owned()), *inputs)
+        })
+        .collect();
+    if rule_differences != expected {
+        violations.push(format!(
+            "pinned lost and gained rules changed: expected {expected:?}, got {rule_differences:?}"
+        ));
+    }
     let summary = json!({
         "inputs": inputs.len(),
         "configurations": engine.configs.iter().map(|c| c.name).collect::<Vec<_>>(),
@@ -327,11 +504,39 @@ pub(super) fn totals(
         "per_rule": per_rule,
         "lost": lost,
         "gained": gained,
+        "rule_differences": rule_differences
+            .iter()
+            .map(|((config, direction, rule), inputs)| {
+                json!({"configuration": config, "direction": direction, "rule": rule, "inputs": inputs})
+            })
+            .collect::<Vec<_>>(),
         "not_evaluated": not_evaluated,
         "spoof": spoof,
         "category_10": category_10,
         "category_11": category_11,
         "category_12": category_12,
+        "category_11_by_segment": secret_by_segment
+            .iter()
+            .map(|(config, (slash, earlier, glued))| {
+                (*config, json!({"slash": slash, "earlier_pass": earlier, "glued": glued}))
+            })
+            .collect::<BTreeMap<_, _>>(),
+        "category_11_counts": secret_shown
+            .iter()
+            .map(|(config, shown)| (*config, shown.count))
+            .collect::<BTreeMap<_, _>>(),
+        "known_limits": {
+            "secret_shown_by_cause": by_cause,
+            "category_11_by_cause": secret_by_cause,
+            "action_decision_differs": known_limits::ACTION_DECISION_DIFFERS
+                .iter()
+                .map(|(shape, cause)| json!({"shape": shape, "cause": cause.name, "why": cause.why,
+                    "wrappings": action_wrappings.get(*shape)}))
+                .collect::<Vec<_>>(),
+        },
+        "secret_shown_shapes": shown_shapes,
+        "secret_shown_wrappings": shown_wrappings,
+        "action_decision_shapes": action_shapes,
         "bounded_strings": bounded,
         "tokenized_shows_words_raw_does_not": {"inputs": revealed_inputs, "words": revealed_words},
         "slash": {
@@ -388,6 +593,30 @@ const EXAMPLES_PER_KIND: usize = 3;
 fn digest(value: &Value) -> Value {
     use sha2::{Digest, Sha256};
     json!({"sha256": hex::encode(Sha256::digest(value.to_string()))})
+}
+
+/// `record` without what differs between runs of the same build: the
+/// serialized lines (they keep event ids and times), the work bytes and
+/// every source path hash (each run writes its sources under a new
+/// temporary directory).
+fn without_per_run(record: &Value) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("source_path_hash");
+                map.values_mut().for_each(strip);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut record = record.clone();
+    if let Value::Object(map) = &mut record {
+        map.remove("lines");
+        map.remove("work");
+    }
+    strip(&mut record);
+    record
 }
 
 pub(super) fn write(dir: &Path, inputs: &[Input], outcomes: &[Outcome], totals: &Totals) {
@@ -451,6 +680,7 @@ pub(super) fn write(dir: &Path, inputs: &[Input], outcomes: &[Outcome], totals: 
                 "id": input.id,
                 "wrapping": input.wrapping,
                 "raw": if identical { digest(&outcome.raw) } else { stored(&outcome.raw, detectors) },
+                "default_sha256": digest(&without_per_run(&outcome.raw))["sha256"],
                 "modes": modes,
             })
         })
@@ -458,107 +688,9 @@ pub(super) fn write(dir: &Path, inputs: &[Input], outcomes: &[Outcome], totals: 
     let report = json!({
         "summary": totals.summary,
         "cases": cases,
-        "note": "Per mode: the category number (see category names in summary), the tokenizer charge, and where set the work bytes, details, shown words and substitution control. A tokenized record is stored only where its category is not identical, identity-only or cost-only: in full (with the tokenizer report) for the first three of each configuration, category and detail, otherwise as a SHA-256 digest; raw is stored in full only beside a full tokenized record, otherwise as a digest. Detector aggregates appear in full only where they differ from raw. Serialized lines are omitted (each was parsed by its reader).",
+        "note": "Per mode: the category number (see category names in summary), the tokenizer charge, and where set the work bytes, details, shown words and substitution control. A tokenized record is stored only where its category is not identical, identity-only or cost-only: in full (with the tokenizer report) for the first three of each configuration, category and detail, otherwise as a SHA-256 digest; raw is stored in full only beside a full tokenized record, otherwise as a digest; default_sha256 digests the default-mode record without serialized lines, work bytes and source path hashes, which is the same across runs of one build. Detector aggregates appear in full only where they differ from raw. Serialized lines are omitted (each was parsed by its reader).",
     });
     let mut file = std::io::BufWriter::new(std::fs::File::create(dir.join("report.json")).unwrap());
     serde_json::to_writer(&mut file, &report).unwrap();
     std::fs::write(dir.join("summary.md"), summary_markdown(&totals.summary)).unwrap();
-}
-
-fn table(out: &mut String, title: &str, rows: &Value) {
-    let _ = writeln!(out, "\n### {title}\n");
-    let Some(rows) = rows.as_object() else {
-        return;
-    };
-    for (key, counts) in rows {
-        let _ = writeln!(out, "- `{key}`: {}", counts);
-    }
-}
-
-fn summary_markdown(summary: &Value) -> String {
-    let mut out = String::from("# Raw versus tokenized comparison (generated)\n");
-    let _ = writeln!(
-        out,
-        "\nInputs: {}. Configurations: {}.",
-        summary["inputs"], summary["configurations"]
-    );
-    table(
-        &mut out,
-        "Categories per configuration",
-        &summary["per_configuration"],
-    );
-    table(
-        &mut out,
-        "Categories per segment (builtin_all)",
-        &summary["per_segment_main"],
-    );
-    table(
-        &mut out,
-        "Categories per wrapping (builtin_all)",
-        &summary["per_wrapping_main"],
-    );
-    table(&mut out, "Per rule", &summary["per_rule"]);
-    table(&mut out, "Lost, one example each", &summary["lost"]);
-    table(&mut out, "Gained, one example each", &summary["gained"]);
-    table(
-        &mut out,
-        "Not evaluated (family withheld)",
-        &summary["not_evaluated"],
-    );
-    let _ = writeln!(out, "\n### Spoof\n\n{}", summary["spoof"]);
-    for (title, key) in [
-        (
-            "Category 10: default withheld, tokenized emits",
-            "category_10",
-        ),
-        ("Category 11: context keyword absorbed", "category_11"),
-        ("Category 12: context visible, no value", "category_12"),
-    ] {
-        let _ = writeln!(
-            out,
-            "\n### {title}\n\n{}",
-            serde_json::to_string_pretty(&summary[key]).unwrap()
-        );
-    }
-    let _ = writeln!(
-        out,
-        "\n### Tokenized evidence shows words raw evidence does not\n\n{}",
-        serde_json::to_string_pretty(&summary["tokenized_shows_words_raw_does_not"]).unwrap()
-    );
-    let _ = writeln!(
-        out,
-        "\n### Slash cases\n\n{}",
-        serde_json::to_string_pretty(&summary["slash"]).unwrap()
-    );
-    table(
-        &mut out,
-        "Multiline password text in output",
-        &summary["multiline"],
-    );
-    let _ = writeln!(
-        out,
-        "\n### Cost\n\n{}",
-        serde_json::to_string_pretty(&summary["cost"]).unwrap()
-    );
-    let _ = writeln!(out, "\n### Determinism\n\n{}", summary["determinism"]);
-    let _ = writeln!(
-        out,
-        "\n### Per-run fields removed\n\n{}",
-        summary["per_run_fields_removed"]
-    );
-    let _ = writeln!(
-        out,
-        "\n### Skipped fixtures\n\n{}",
-        summary["skipped_fixtures"]
-    );
-    let _ = writeln!(out, "\n### Violations\n");
-    for violation in summary["violations"].as_array().into_iter().flatten() {
-        let _ = writeln!(out, "- {}", violation.as_str().unwrap_or_default());
-    }
-    let weakened = summary["weakened"].as_array().map_or(0, Vec::len);
-    let _ = writeln!(
-        out,
-        "\n### Weakened assertions\n\n{weakened} entries; see report.json."
-    );
-    out
 }
