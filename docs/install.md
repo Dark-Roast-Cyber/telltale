@@ -956,13 +956,24 @@ value left as text.
 - Errors and `telltale config show` name patterns by `id` and position, never
   by their text. An unknown or disabled rule in `rules` fails the scan
   before it reads any session.
-- Output is not guaranteed to be redacted at least as strictly as with the
-  setting off. A recognized value never reaches output, but the output
-  sanitizer sees a placeholder where the value stood. When a credential is
-  glued to a keyword the sanitizer relies on (`<token>password: <value>`),
-  the credential pattern takes the keyword with it and the value after it
-  can be shown. Where the default cover was wider than the recognized value,
-  more of the surrounding text (a scheme word, part of a URL) stays visible.
+
+**Tokenization can expose secrets that default mode redacts.** It can also
+emit evidence text that default mode withholds entirely. Leave it off if
+you rely on default redaction. The output sanitizer sees placeholders in
+place of the matched text, which can change what it recognizes:
+
+- A credential can absorb all or part of an assignment key or flag, leaving
+  the value visible. Examples include `<token>password: <value>`,
+  `<token>--password <value>` and keys split at punctuation or an escape
+  (`pass-word`, `pass.word`, `pass\u0077ord`).
+- A `Bearer` value that runs into `//user:password@host` can leave the URL
+  password visible. Text immediately after a fixed-length credential such
+  as an AWS access key ID can also remain visible where default mode masks
+  the whole word.
+- A credential immediately before a private key block can absorb the start
+  of its header, exposing the key body and preventing `secret.private_key.read`
+  from matching. Replacing a credential **inside** the key body can also
+  suppress that rule's action match on a tool result.
 
 A pattern is applied to each text value separately, never to a key together
 with its value. One value often appears in several texts: a structured
