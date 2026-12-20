@@ -468,13 +468,7 @@ fn semver_fixture() -> TempDir {
         &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/semver-check")).unwrap(),
     );
     write_semver_baseline(&dir, &format!("rev={SEMVER_BASELINE}\n"));
-    fs::create_dir_all(dir.path().join("tree")).unwrap();
-    fs::write(
-        dir.path().join("tree/Cargo.toml"),
-        "[workspace.package]\nversion = \"0.8.5\"\n\n[workspace.dependencies]\n\
-         telltale-schema = { path = \"crates/telltale-schema\", version = \"=0.8.5\" }\n",
-    )
-    .unwrap();
+    write_semver_manifest(&dir, "0.8.5", "0.9.0");
     let source = dir.path().join("tree/crates/telltale/src");
     fs::create_dir_all(&source).unwrap();
     fs::write(
@@ -514,8 +508,7 @@ done
 if test -n "$baseline"; then
     current=$(dirname "$manifest")
     grep -q -F 'pub(crate) fn scan_sources_detailed(' "$current/crates/telltale/src/lib.rs" || exit 0
-    grep -q -x -F 'version = "0.9.0"' "$current/Cargo.toml" || exit 0
-    grep -q -F 'version = "=0.9.0" }' "$current/Cargo.toml" || exit 0
+    cmp -s "$current/Cargo.toml" "$FIXTURE/expected-manifest" || exit 0
     grep -q -F '    pub fn scan_sources_detailed(' "$baseline/crates/telltale/src/lib.rs" || exit 0
     echo '--- failure inherent_method_missing ---'
     echo '  telltale_core::Pipeline::scan_sources_detailed'
@@ -531,6 +524,7 @@ printf '%s\n' "git $*" >> "$RECORD"
 case "$*" in
     *" archive "*) tar -cf - -C "$FIXTURE/tree" . ;;
     *" rev-parse "*) test "${FAULT:-}" != missing-rev ;;
+    *" merge-base --is-ancestor "*) test "${FAULT:-}" != not-on-main ;;
 esac
 "#,
         ),
@@ -538,6 +532,28 @@ esac
         write_executable(&dir.path().join("bin").join(name), script.as_bytes());
     }
     dir
+}
+
+/// Writes the archived workspace manifest at `version` and the manifest the
+/// self-test must produce: only the workspace version and the workspace's own
+/// exact path requirements move to `next`; look-alike values stay.
+fn write_semver_manifest(dir: &TempDir, version: &str, next: &str) {
+    let manifest = |package: &str, internal: &str| {
+        format!(
+            "[workspace.package]\nversion = \"{package}\"\n\n[workspace.dependencies]\n\
+             regex-syntax = \"{version}\"\npinned = {{ version = \"={version}\" }}\n\
+             telltale-schema = {{ path = \"crates/telltale-schema\", version = \"={internal}\" }}\n\
+             telltale-core = {{ path = \"crates/telltale\", version = \"={internal}\", default-features = false }}\n\n\
+             [dependencies]\nother = \"={version}\"\n"
+        )
+    };
+    fs::create_dir_all(dir.path().join("tree")).unwrap();
+    fs::write(
+        dir.path().join("tree/Cargo.toml"),
+        manifest(version, version),
+    )
+    .unwrap();
+    fs::write(dir.path().join("expected-manifest"), manifest(next, next)).unwrap();
 }
 
 fn write_semver_baseline(dir: &TempDir, contents: &str) {
@@ -574,10 +590,16 @@ fn semver_gate_checks_both_feature_sets_under_patch_rules_and_fails_closed() {
         );
     }
     assert!(comparisons[1].ends_with(" --features opencode-sqlite"));
+    assert!(calls.iter().any(|call| call.ends_with(&format!(
+        " merge-base --is-ancestor {SEMVER_BASELINE}^{{commit}} refs/remotes/origin/main"
+    ))));
 
-    for fault in ["break", "missing-rev", "old-tool"] {
-        let (output, _) = run(&dir, "make", &["--silent", "semver-check"], fault);
+    for fault in ["break", "missing-rev", "not-on-main", "old-tool"] {
+        let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], fault);
         assert!(!output.status.success(), "gate accepted {fault}");
+        if fault != "break" {
+            assert!(semver_comparisons(&calls).is_empty(), "{fault}");
+        }
     }
 
     for baseline in [
@@ -611,6 +633,31 @@ fn semver_self_test_fails_closed_unless_the_removed_method_is_reported() {
         assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
     }
 
+    // A release candidate still moves to the next minor line.
+    write_semver_manifest(&dir, "0.9.0-rc.1", "0.10.0");
+    let (output, _) = run(&dir, "make", &["--silent", "semver-self-test"], "");
+    success(&output);
+
+    // An internal requirement off the workspace version cannot be moved.
+    write_semver_manifest(&dir, "0.8.5", "0.9.0");
+    let manifest = dir.path().join("tree/Cargo.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replace(
+            "\"crates/telltale-schema\", version = \"=0.8.5\"",
+            "\"crates/telltale-schema\", version = \"=0.8.4\"",
+        ),
+    )
+    .unwrap();
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-self-test"], "");
+    assert!(
+        !output.status.success(),
+        "self-test moved a stale requirement"
+    );
+    assert!(semver_comparisons(&calls).is_empty());
+
+    write_semver_manifest(&dir, "0.8.5", "0.9.0");
     fs::write(
         dir.path().join("tree/crates/telltale/src/lib.rs"),
         "impl Pipeline {}\n",

@@ -48,16 +48,37 @@ if test "$mode" = self-test; then
         "$source_file" > "$work/lib.rs"
     mv "$work/lib.rs" "$source_file"
     # Also start the next minor line, which version-derived rules would let break.
+    # Only [workspace.package] version and the exact "=version" requirements of
+    # the workspace's own path dependencies change; strings are compared, not
+    # matched as patterns.
     manifest="$work/current/Cargo.toml"
-    version=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' "$manifest" | head -n 1)
-    test -n "$version" || fail "self-test cannot read the workspace version"
+    version=$(awk '
+        /^\[/ { section = $0 }
+        section == "[workspace.package]" && /^version = "/ { sub(/^version = "/, ""); sub(/"$/, ""); print; exit }
+    ' "$manifest")
+    printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$' ||
+        fail "self-test cannot read the workspace version"
     next=$(printf '%s\n' "$version" | awk -F. '{ print $1 "." $2 + 1 ".0" }')
-    sed -e "s/^version = \"$version\"$/version = \"$next\"/" -e "s/\"=$version\"/\"=$next\"/g" \
-        "$manifest" > "$work/Cargo.toml"
+    awk -v old="$version" -v new="$next" '
+        /^\[/ { section = $0 }
+        section == "[workspace.package]" && $0 == "version = \"" old "\"" {
+            $0 = "version = \"" new "\""
+            versions++
+        }
+        section == "[workspace.dependencies]" && /^telltale-[a-z-]+ = \{ path = "crates\// {
+            internal++
+            from = "version = \"=" old "\""
+            at = index($0, from)
+            if (at) {
+                $0 = substr($0, 1, at - 1) "version = \"=" new "\"" substr($0, at + length(from))
+                requirements++
+            }
+        }
+        { print }
+        END { if (versions != 1 || internal == 0 || requirements != internal) exit 1 }
+    ' "$manifest" > "$work/Cargo.toml" ||
+        fail "self-test could not move the workspace manifest from $version to $next"
     mv "$work/Cargo.toml" "$manifest"
-    if grep -q -x -F "version = \"$version\"" "$manifest" || grep -q -F "\"=$version\"" "$manifest"; then
-        fail "self-test could not move the workspace manifest to $next"
-    fi
     echo "== self-test: $version -> $next with Pipeline::scan_sources_detailed removed =="
     status=0
     semver_checks --manifest-path "$work/current/Cargo.toml" \
@@ -80,6 +101,9 @@ printf '%s\n' "$rev" | grep -Eq '^(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0
     fail "baseline rev must be a stable release tag (vX.Y.Z) or a full commit id"
 git -C "$REPO_ROOT" rev-parse --verify --quiet "$rev^{commit}" > /dev/null ||
     fail "baseline $rev is not available; fetch full history and tags"
+# A reviewed baseline is already on main, so a branch cannot name its own head.
+git -C "$REPO_ROOT" merge-base --is-ancestor "$rev^{commit}" refs/remotes/origin/main ||
+    fail "baseline $rev is not an ancestor of refs/remotes/origin/main; fetch main or pin a reviewed main commit"
 cd "$REPO_ROOT"
 echo "== cargo semver-checks $PACKAGE (default features) =="
 semver_checks --baseline-rev "$rev" --default-features

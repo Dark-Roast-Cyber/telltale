@@ -205,6 +205,10 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-cargo-semver-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-semver-
+      # The reviewed baseline must be an ancestor of main, so a pull request
+      # cannot name its own head.
+      - name: Fetch main for the baseline ancestry check
+        run: git fetch --no-tags --force origin main:refs/remotes/origin/main
       - name: Install pinned cargo-semver-checks
         run: make --silent semver-tools
       - name: Check the API against the reviewed baseline
@@ -507,6 +511,10 @@ jobs:
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" scripts/validate-event-jsonl --help >/dev/null
           printf '%s\n' "${RUNNER_TEMP}/telltale-schema-venv/bin" >> "${GITHUB_PATH}"
+      # The complete preflight on pushes runs the API check and self-test.
+      - name: Install pinned cargo-semver-checks for the complete preflight
+        if: steps.identity.outputs.prospective == 'true' && github.event_name != 'pull_request'
+        run: make --silent semver-tools
       # Pull requests run only the release-specific gates; the fmt, clippy,
       # test and package-verify jobs already cover the rest. Pushes to main
       # keep the complete preflight on the exact source SHA.

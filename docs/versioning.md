@@ -99,15 +99,21 @@ allowance for `0.y.z` versions:
 the `telltale-core` crate API with its default features, then with
 `opencode-sqlite` added. It compares that API with the reviewed baseline in
 `scripts/semver-baseline`, a stable tag or full commit, and always applies
-patch rules: a version bump does not permit a break. CI and the release
-workflow run the same check, and a missing or unavailable baseline fails it.
-An intentional breaking change for a new minor line needs an explicit API
-review that moves the baseline to the reviewed commit.
+patch rules: a version bump does not permit a break. The baseline must be an
+ancestor of `origin/main`, so a branch cannot name its own head; a missing,
+unavailable or unmerged baseline fails the check. An intentional breaking
+change for a new minor line needs an explicit API review that moves the
+baseline to the reviewed commit.
 
-`make semver-self-test` removes
-`Pipeline::scan_sources_detailed` from a copy of the committed tree, moves
-that copy to the next minor version and requires the check to fail on it. CI and the release workflow run the
-self-test too, so a check that cannot detect a removal fails the job.
+`make semver-self-test` removes `Pipeline::scan_sources_detailed` from a copy
+of the committed tree, moves that copy to the next minor version (a release
+candidate such as `0.9.0-rc.1` moves to `0.10.0`) and requires the check to
+fail on it, so a check that cannot detect a removal fails too.
+
+CI and the release workflow run the same check and self-test. In the release
+workflow they run in their own job with read-only repository access, apart from
+the job that can create attestations, and both the build and the GitHub
+Release wait for it.
 
 ## Versioned Surfaces
 
