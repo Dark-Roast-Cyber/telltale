@@ -340,7 +340,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&missing);
     let Err(error) = pipeline.scan_root_detailed(&missing, &DetailedEvaluationOptions::default())
     else {
-        panic!("missing root");
+        panic!("missing root scanned");
     };
     assert!(is_discovery_error(&error));
     let feed_path = missing.join("events.jsonl");

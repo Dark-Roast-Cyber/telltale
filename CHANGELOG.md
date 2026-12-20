@@ -10,20 +10,31 @@
   and every root item is documented and indexed in
   [embedding](docs/embedding.md#supported-item-index). Removed:
   `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
-  `scan_sources_with_occurrences` (use the detailed scans and their `events`),
-  `DetectionOccurrence` and `SourceScan::occurrences` (use
-  `action_findings`), root `assemble_producer_provenance_manifest` (use
-  `Pipeline::producer_provenance_manifest`) and the facade's
-  `collect_install_inventory` (use `collect_install_inventory_with_context`).
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
+  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
+  with failure, coverage, quarantine and bounded units),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
+  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
+  `Pipeline::producer_provenance_manifest`), the facade's
+  `collect_install_inventory` (use `collect_install_inventory_with_context`),
+  `collect_install_inventory_for_platform`, `InstallPlatform`,
+  `install_inventory_due` and `discover_mcp_inventory` (use
+  `collect_mcp_inventory`).
   `OccurrenceId` moved to `investigation`. The `inventory`,
   `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
   `windows_security` modules are no longer public; their supported items are
   at the root. New default-off features gate `LocalEventFeed` and
   `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
   (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
-  for the `telltale` executable only. The root also re-exports the Event 3.0
-  consumer types, `path_hash` and other types its results name. Wire formats
-  are unchanged. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+  for the `telltale` executable only. The root also re-exports
+  `Event3ConsumerError`, `path_hash` and other types its results name; the
+  strict reader's family and field types stay in `telltale_schema::event`. Wire formats
+  are unchanged. A detailed scan can fail a source whose actions exceed
+  per-source capacity while its session events fit;
+  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
+  ones to retry with `scan_sessions`, whose empty `action_findings` mean
+  actions were not requested, not a clean result. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md).
 - Breaking, embedding: pipelines are isolated. Risk thresholds are set per
   pipeline with `PipelineBuilder::risk_thresholds`
   (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
@@ -40,8 +51,8 @@
   holding the synthetic fixture layout anchors trust at that directory
   instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
 - Breaking, embedding: library scan, projection and provenance paths return
-  typed errors instead of panicking. `discover_mcp_inventory` returns
-  `Result`; the bundled rules that decide native action profiles load with
+  typed errors instead of panicking. MCP event projection
+  (`telltale_detect::mcp`) returns `Result`; the bundled rules that decide native action profiles load with
   each plan (only when a plan name is bundled) and fail as
   `bundled_rules_invalid`; a session record that does not encode fails as
   `session_record_encoding_failed` instead of reading as empty text. See the

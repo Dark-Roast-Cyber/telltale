@@ -89,7 +89,10 @@ fn each_failed_processing_stage_names_its_closed_reason() {
             path,
         };
         let scan = pipeline
-            .scan_sources_detailed(&[source], &DetailedEvaluationOptions::default())
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &DetailedEvaluationOptions::default(),
+            )
             .unwrap()
             .remove(0);
         let failure = scan
@@ -100,6 +103,23 @@ fn each_failed_processing_stage_names_its_closed_reason() {
         assert_eq!(failure.acquisition_error(), None, "{case}");
         // Event 3 keeps the stage's code, without the reason.
         assert_eq!(failure.code(), code, "{case}");
+        assert_eq!(
+            failure.capacity_exceeded(),
+            matches!(stage, Evaluation | Projection),
+            "{case}"
+        );
+        // These limits hold for the session projection too: the session-only
+        // scan fails as well, possibly at a later stage, rather than returning
+        // a partial session.
+        let sessions = pipeline.scan_sessions(&[source]).unwrap().remove(0);
+        assert!(sessions.failure().is_some(), "{case}");
+        assert!(
+            sessions
+                .events
+                .iter()
+                .all(|event| event.event_type == "scanner_error"),
+            "{case}"
+        );
         let [event] = scan.events.as_slice() else {
             panic!("{case}: {} events", scan.events.len())
         };
@@ -121,4 +141,78 @@ fn each_failed_processing_stage_names_its_closed_reason() {
             }
         }
     }
+}
+
+/// Codex `shell` calls, each matching the bundled `execution.shell` rule.
+fn shell_calls(count: usize) -> String {
+    let mut text = format!(
+        "{}\n",
+        json!({"type": "session_meta", "payload": {"id": "synthetic-shell"}})
+    );
+    for index in 0..count {
+        let arguments = json!({"command": ["bash", "-lc", "echo ordinary"]}).to_string();
+        let call = json!({"type": "response_item", "payload": {"type": "function_call",
+            "name": "shell", "call_id": format!("call-{index}"), "arguments": arguments}});
+        text.push_str(&format!("{call}\n"));
+    }
+    text
+}
+
+#[test]
+fn action_capacity_falls_back_to_the_session_scan_without_actions() {
+    let pipeline = Pipeline::builder()
+        .without_community_rules()
+        .build()
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("private-marker-shell.jsonl");
+    std::fs::write(&path, shell_calls(4_001)).unwrap();
+    let source = Source {
+        client: ClientId::Codex,
+        kind: SourceKind::Jsonl,
+        source_id: "codex.sessions".into(),
+        path,
+    };
+    // Every call is an action, which the action projection cannot retain.
+    let detailed = pipeline
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &DetailedEvaluationOptions::default(),
+        )
+        .unwrap()
+        .remove(0);
+    let failure = detailed
+        .failure()
+        .expect("action capacity fails the source");
+    assert!(failure.capacity_exceeded(), "{failure:?}");
+    assert!(detailed.action_findings.is_empty());
+
+    let session = pipeline
+        .scan_sessions(std::slice::from_ref(&source))
+        .unwrap()
+        .remove(0);
+    assert!(session.failure().is_none());
+    assert!(session.quarantined().is_empty() && session.bounded_units().is_empty());
+    let detection = session
+        .events
+        .iter()
+        .find(|event| event.event_type == "detection")
+        .expect("session detection");
+    assert!(detection.rule_ids.iter().any(|id| id == "execution.shell"));
+    // Actions were not requested: none are returned, and no position is
+    // offered that a later detailed scan could resume past.
+    assert!(session.action_findings.is_empty());
+    assert!(session.action_records_v2().is_empty());
+    assert!(session.resume_token().is_none());
+
+    // A failure that is not over capacity is not a fallback case.
+    let missing = Source {
+        path: root.path().join("private-marker-missing.jsonl"),
+        ..source
+    };
+    let scan = pipeline
+        .scan_sources_detailed(&[missing], &DetailedEvaluationOptions::default())
+        .unwrap()
+        .remove(0);
+    assert!(!scan.failure().unwrap().capacity_exceeded());
 }

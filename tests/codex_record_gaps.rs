@@ -50,6 +50,16 @@ telltale:
     tags: [synthetic]
 "#;
 
+/// The session detection's occurrences: one per timeline anchor, with the
+/// anchor's rule IDs (triggered modifiers included).
+fn occurrences(scan: &telltale_core::SourceScan) -> Vec<&telltale_core::TimelineAnchor> {
+    scan.events
+        .iter()
+        .filter(|event| event.event_type == "detection")
+        .flat_map(|event| &event.timeline_anchors)
+        .collect()
+}
+
 fn write(source: &Source, values: &[Value]) {
     fs::write(
         &source.path,
@@ -201,7 +211,7 @@ fn record_gaps_reach_production_detection_once_with_privacy_and_atomic_failure()
                 &telltale_core::DetailedEvaluationOptions::default(),
             )
             .unwrap();
-        assert!(benign[0].action_findings.is_empty());
+        assert!(occurrences(&benign[0]).is_empty());
         write(&source, &transcript(true));
         let batch = acquire(&source);
         assert_eq!(batch.observations.len(), 6);
@@ -230,8 +240,8 @@ fn record_gaps_reach_production_detection_once_with_privacy_and_atomic_failure()
             .remove(0);
         assert!(scan.failure().is_none());
         let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-        for finding in &scan.action_findings {
-            for rule in finding.rule_ids() {
+        for occurrence in occurrences(&scan) {
+            for rule in &occurrence.rule_ids {
                 *counts.entry(rule).or_default() += 1;
             }
         }

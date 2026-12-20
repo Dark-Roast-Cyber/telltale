@@ -18,9 +18,8 @@ use crate::{Event, RiskThresholds, Source};
 
 pub use telltale_sources::install_inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
-    InstallPlatform, InstallSignal, collect_install_inventory_for_platform,
-    collect_install_inventory_with_context, collect_install_inventory_with_sources,
-    install_inventory_due, snapshot_to_event,
+    InstallSignal, collect_install_inventory_with_context, collect_install_inventory_with_sources,
+    snapshot_to_event,
 };
 
 pub use telltale_sources::mcp::{
@@ -28,24 +27,7 @@ pub use telltale_sources::mcp::{
     McpServerInventory, collect_mcp_inventory,
 };
 
-/// Read supported static MCP configurations under `root` and return the existing
-/// privacy-projected Event 3 inventory activity (or inventory error activity).
-/// No server connection, command execution, or rule compilation occurs.
-/// `Source.path` retains the local config path for caller correlation; only the
-/// returned `Event` is the telemetry projection. No raw MCP inventory is exposed.
-/// `risk_thresholds` sets the events' severity bands, normally
-/// [`crate::Pipeline::risk_thresholds`].
-///
-/// Fails with [`crate::RiskAccountingError`] only where an event's own
-/// validation rejects a projected field; no partial list is returned.
-pub fn discover_mcp_inventory(
-    root: &Path,
-    risk_thresholds: RiskThresholds,
-) -> Result<Vec<(Source, Event)>, crate::RiskAccountingError> {
-    Ok(discover_mcp_scan(root, risk_thresholds)?.events)
-}
-
-/// The same bounded static discovery as [`discover_mcp_inventory`], returned as
+/// Read supported static MCP configurations under `root`, returned as
 /// structured servers for a host that builds its own inventory view. `path` is
 /// the local config path, host data like `Source.path`: hash it before it
 /// leaves the host. No server connection or command execution occurs.
