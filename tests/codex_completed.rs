@@ -215,7 +215,7 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
                 )
                 .unwrap()
                 .remove(0);
-            assert_eq!(scan.action_findings.len(), 1);
+            assert_eq!(occurrences(&scan).len(), 1);
             assert_eq!(
                 scan.events
                     .iter()
@@ -233,18 +233,14 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
         values[2]["payload"]["item"]["changes"] =
             json!({"/synthetic/notes.txt":{"type":"add","content":"ordinary note"}});
         write(&values);
-        assert!(
-            pipeline
-                .scan_sources_detailed(
-                    std::slice::from_ref(&source),
-                    &telltale_core::DetailedEvaluationOptions::default()
-                )
-                .unwrap()
-                .remove(0)
-                .action_findings
-                .is_empty(),
-            "benign counterpart"
-        );
+        let benign = pipeline
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap()
+            .remove(0);
+        assert!(occurrences(&benign).is_empty(), "benign counterpart");
         values[2]["payload"]["item"]["changes"] = json!({"/synthetic/notes.txt":{"type":"add","content":"patch-visibility-needle api_key=SYNTHETIC-FILECHANGE-PRIVATE"}});
         write(&values);
         sources.push(source);
@@ -617,6 +613,16 @@ fn completed_command(argv: &[&str], status: &str) -> Value {
     json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"CommandExecution","id":"call-id","command":argv,"status":status,"aggregated_output":null,"exit_code":null}}})
 }
 
+/// The session detection's occurrences: one per timeline anchor, with the
+/// anchor's rule IDs (triggered modifiers included).
+fn occurrences(scan: &telltale_core::SourceScan) -> Vec<&telltale_core::TimelineAnchor> {
+    scan.events
+        .iter()
+        .filter(|event| event.event_type == "detection")
+        .flat_map(|event| &event.timeline_anchors)
+        .collect()
+}
+
 fn detections(scan: &telltale_core::SourceScan) -> Vec<Value> {
     serde_json::to_value(&scan.events)
         .unwrap()
@@ -647,7 +653,7 @@ fn completed_argv_command_view_is_counted_once_and_kept_private() {
     let request = json!({"type":"response_item","payload":{"type":"function_call","id":"response-not-call","call_id":"call-id","name":"exec","arguments":{"command":"printf synthetic"}}});
     // The request and its result are distinct facts that both carry the
     // command; the rule still counts once per session.
-    for (values, findings) in [(vec![request, completed.clone()], 2), (vec![completed], 1)] {
+    for (values, expected) in [(vec![request, completed.clone()], 2), (vec![completed], 1)] {
         let temp = tempfile::tempdir().unwrap();
         command_session(temp.path(), &values);
         let scans = pipeline
@@ -661,7 +667,7 @@ fn completed_argv_command_view_is_counted_once_and_kept_private() {
         assert_eq!(detections.len(), 1);
         assert_eq!(detections[0]["rule_ids"], json!(["synthetic.command"]));
         assert_eq!(detections[0]["risk_score"], 3);
-        assert_eq!(scans[0].action_findings.len(), findings);
+        assert_eq!(occurrences(&scans[0]).len(), expected);
         assert!(
             !serde_json::to_string(&scans[0].events)
                 .unwrap()
@@ -759,8 +765,8 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
         // counts. The command request and its completed result are distinct
         // facts that both carry the command.
         let mut per_rule = std::collections::BTreeMap::<&str, usize>::new();
-        for finding in &scan.action_findings {
-            for rule in finding.rule_ids() {
+        for occurrence in occurrences(scan) {
+            for rule in &occurrence.rule_ids {
                 *per_rule.entry(rule.as_str()).or_default() += 1;
             }
         }
@@ -876,7 +882,7 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
         .scan_root_detailed(&root, &telltale_core::DetailedEvaluationOptions::default())
         .unwrap();
     for scan in failed {
-        assert!(scan.action_findings.is_empty());
+        assert!(occurrences(&scan).is_empty());
         assert!(scan.events.iter().all(|e| e.event_type == "scanner_error"));
     }
     assert_eq!(scan()["activity_count"], 0);
@@ -989,7 +995,7 @@ fn a_direct_web_search_keeps_one_linked_result_and_a_script_search_keeps_its_ite
         )
         .unwrap();
     assert_eq!(scans.len(), 1);
-    assert_eq!(scans[0].action_findings.len(), 1);
+    assert_eq!(occurrences(&scans[0]).len(), 1);
     let found = detections(&scans[0]);
     assert_eq!(found.len(), 1);
     assert_eq!(
@@ -1038,7 +1044,7 @@ fn a_direct_web_search_keeps_one_linked_result_and_a_script_search_keeps_its_ite
             &telltale_core::DetailedEvaluationOptions::default(),
         )
         .unwrap();
-    assert_eq!(scans[0].action_findings.len(), 1);
+    assert_eq!(occurrences(&scans[0]).len(), 1);
     assert_eq!(detections(&scans[0]).len(), 1);
 }
 
@@ -1176,9 +1182,9 @@ fn mcp_item(text: &str, structured: Value) -> Value {
 fn token_findings(scan: &telltale_core::SourceScan) -> (usize, Vec<u64>) {
     const RULE: &str = "credential.api_key.pattern";
     (
-        scan.action_findings
+        occurrences(scan)
             .iter()
-            .filter(|finding| finding.rule_ids().iter().any(|id| id == RULE))
+            .filter(|occurrence| occurrence.rule_ids.iter().any(|id| id == RULE))
             .count(),
         detections(scan)
             .iter()
