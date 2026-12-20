@@ -196,8 +196,6 @@ use telltale_sources::acquisition::{
     RESUMABLE_SOURCES, ResumeDescriptor, ResumePosition, resume_descriptor,
 };
 
-type BoxError = Box<dyn std::error::Error>;
-
 pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, CanonicalActionFinding, ContextOptions,
@@ -243,21 +241,21 @@ fn current_rfc3339() -> Result<String, time::error::Format> {
 
 /// Returned failures of pipeline construction and batch scanning.
 ///
-/// Display and Debug render closed codes and never include paths, configuration,
-/// or source text. `Error::source()` retains the original cause for inspection.
+/// `Send + Sync`. Display and Debug render closed codes and never include
+/// paths, configuration, or source text. Every cause is a typed, closed value:
+/// `Error::source()` returns it ([`RuleContentError`] or [`RuleCompileError`]
+/// directly for a compilation failure).
 /// Source-processing failures instead become per-source `scanner_error` events.
 #[non_exhaustive]
 pub enum PipelineError {
     /// Checked discovery could not complete; no partial listing is scanned.
     Discovery(DiscoveryError),
     /// The batch UTC clock could not be formatted as an observation time.
-    Clock(BoxError),
+    Clock(ClockError),
     /// The batch observation time failed canonical validation, not a source failure.
     Observation(ObservationError),
     /// Rule documents, policy, or canonical compilation were rejected.
-    /// The boxed source is diagnostic only; its concrete type is not a supported
-    /// error taxonomy.
-    Compilation(BoxError),
+    Compilation(CompilationError),
     /// No rule documents were supplied after disabling bundled defaults.
     InvalidConfiguration,
     /// Accepted rule content and policy left no effective rule, so the
@@ -303,7 +301,8 @@ impl std::error::Error for PipelineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Discovery(error) => Some(error),
-            Self::Clock(error) | Self::Compilation(error) => Some(error.as_ref()),
+            Self::Clock(error) => Some(error),
+            Self::Compilation(error) => Some(error.cause()),
             Self::SessionRecords(error) => Some(error),
             Self::Observation(error) => Some(error),
             Self::InvalidConfiguration
@@ -329,15 +328,124 @@ impl From<ObservationError> for PipelineError {
 
 impl From<time::error::Format> for PipelineError {
     fn from(source: time::error::Format) -> Self {
-        Self::Clock(Box::new(source))
+        Self::Clock(ClockError(source))
     }
 }
 
 impl From<RuleCompileError> for PipelineError {
     fn from(source: RuleCompileError) -> Self {
-        Self::Compilation(Box::new(source))
+        Self::Compilation(CompilationError::RuleCompile(source))
     }
 }
+
+impl From<RuleContentError> for PipelineError {
+    fn from(source: RuleContentError) -> Self {
+        Self::Compilation(CompilationError::RuleContent(source))
+    }
+}
+
+impl From<EffectiveConfigurationError> for PipelineError {
+    fn from(source: EffectiveConfigurationError) -> Self {
+        Self::Compilation(CompilationError::EffectiveConfiguration(source))
+    }
+}
+
+impl From<BundledContentError> for PipelineError {
+    fn from(source: BundledContentError) -> Self {
+        Self::Compilation(CompilationError::BundledContent(source))
+    }
+}
+
+/// The batch clock could not be formatted as an RFC 3339 observation time.
+/// Displays the closed code `clock_format_failed`; the formatter's error is
+/// its `source()`.
+pub struct ClockError(time::error::Format);
+
+impl std::fmt::Display for ClockError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("clock_format_failed")
+    }
+}
+
+impl std::fmt::Debug for ClockError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl std::error::Error for ClockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Why compilation was rejected. Closed and content-free: no variant carries
+/// host text, rule text or a path beyond the input labels of
+/// [`RuleContentError`]. Displays the cause's closed code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompilationError {
+    /// Supplied rule content, packages, overrides or policy were rejected.
+    RuleContent(RuleContentError),
+    /// Canonical compilation rejected the loaded rule content.
+    RuleCompile(RuleCompileError),
+    /// Content shipped with this build failed to load or encode.
+    BundledContent(BundledContentError),
+    /// The effective configuration document failed its own schema.
+    EffectiveConfiguration(EffectiveConfigurationError),
+}
+
+impl CompilationError {
+    fn cause(&self) -> &(dyn std::error::Error + 'static) {
+        match self {
+            Self::RuleContent(error) => error,
+            Self::RuleCompile(error) => error,
+            Self::BundledContent(error) => error,
+            Self::EffectiveConfiguration(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for CompilationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.cause(), formatter)
+    }
+}
+
+impl std::error::Error for CompilationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause())
+    }
+}
+
+/// Content shipped with this build that failed to load or encode. A
+/// release defect, never caused by host input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BundledContentError {
+    /// The bundled process-chain rules did not load (`bundled_process_chain_invalid`).
+    ProcessChainRules,
+    /// A rule catalog would exceed its entry bound (`catalog_exceeds_bounds`).
+    CatalogExceedsBounds,
+}
+
+impl BundledContentError {
+    /// Stable text for the code, for logs and metrics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessChainRules => "bundled_process_chain_invalid",
+            Self::CatalogExceedsBounds => "catalog_exceeds_bounds",
+        }
+    }
+}
+
+impl std::fmt::Display for BundledContentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for BundledContentError {}
 
 /// One source's detailed scan: canonical action findings beside its
 /// session-scoped Event 3 events, with a typed outcome.
@@ -795,7 +903,7 @@ impl Pipeline {
         }
         // A failed load is not cached; the bundled pack is static content.
         let rules = telltale_rules::process_chain::load_default_process_chain_rules()
-            .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+            .map_err(|_| BundledContentError::ProcessChainRules)?;
         Ok(self.process_rules.get_or_init(|| rules))
     }
 
@@ -1167,10 +1275,11 @@ impl PipelineBuilder {
             .collect::<Vec<_>>();
         // The effective configuration lists every supplied document.
         if let Some((_, name, _)) = supplied.get(MAX_SUPPLIED_DOCUMENTS) {
-            return Err(PipelineError::Compilation(Box::new(RuleContentError::new(
+            return Err(RuleContentError::new(
                 RuleContentErrorCode::ExceedsBounds,
                 Some(name.source.clone()),
-            ))));
+            )
+            .into());
         }
         let supplied_documents = supplied
             .into_iter()
@@ -1216,9 +1325,11 @@ impl PipelineBuilder {
             if error.is::<NoRuleDocuments>() {
                 PipelineError::InvalidConfiguration
             } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
-                PipelineError::Compilation(Box::new(failure.without_message()))
+                failure.without_message().into()
             } else {
-                PipelineError::Compilation(error)
+                // Resolution reports every builder failure as a content
+                // failure; any other cause is not carried, being untyped text.
+                RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
             }
         })?;
         resolution
@@ -1276,10 +1387,10 @@ fn labeled_sources(
     inputs: Vec<(Option<String>, String)>,
 ) -> Result<Vec<(InputName, String)>, PipelineError> {
     let invalid = || {
-        PipelineError::Compilation(Box::new(RuleContentError::new(
+        PipelineError::from(RuleContentError::new(
             RuleContentErrorCode::InvalidLabel,
             None,
-        )))
+        ))
     };
     let mut named = Vec::<(InputName, String)>::with_capacity(inputs.len());
     for (index, (label, raw)) in inputs.into_iter().enumerate() {
@@ -1319,8 +1430,7 @@ impl Pipeline {
         if rule_set.rule_count() == 0 {
             return Err(PipelineError::EmptyRuleSet);
         }
-        let canonical = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())
-            .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+        let canonical = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?;
         Ok(Pipeline {
             content,
             rule_set,

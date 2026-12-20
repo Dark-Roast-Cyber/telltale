@@ -130,6 +130,10 @@ fn expand_fragments(template: &str) -> String {
 pub enum EngineError {
     Content(PathBuf, std::io::Error),
     Build(PipelineError),
+    /// Rule content the hooks engine assembles did not resolve or would drop
+    /// or change a self-protection rule. The cause names a file or rule ID:
+    /// for an operator's terminal, never for telemetry.
+    Rules(RuleBuildFailure),
     Provenance(PipelineError),
     Window(std::io::Error),
     Scan(PipelineError),
@@ -141,7 +145,7 @@ impl EngineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Content(..) => "rule_content_unreadable",
-            Self::Build(_) => "pipeline_build_failed",
+            Self::Build(_) | Self::Rules(_) => "pipeline_build_failed",
             Self::Provenance(_) => "semantic_provenance_failed",
             Self::Window(_) => "window_write_failed",
             Self::Scan(_) => "scan_failed",
@@ -158,6 +162,7 @@ impl std::fmt::Display for EngineError {
                 write!(f, "{}: {error}", self.code())
             }
             Self::Window(error) => write!(f, "{}: {error}", self.code()),
+            Self::Rules(_) => write!(f, "{}: pipeline_compilation_failed", self.code()),
             Self::NoResult => f.write_str(self.code()),
         }
     }
@@ -172,10 +177,30 @@ impl std::error::Error for EngineError {
             Self::Build(error) | Self::Provenance(error) | Self::Scan(error) => {
                 std::error::Error::source(error)
             }
+            Self::Rules(failure) => Some(failure),
             Self::Content(..) | Self::Window(_) | Self::NoResult => None,
         }
     }
 }
+
+/// Why the hooks engine's own rule assembly failed, with the operator-facing
+/// detail. Never written to telemetry.
+#[derive(Debug)]
+pub struct RuleBuildFailure(String);
+
+impl RuleBuildFailure {
+    fn new(message: impl std::fmt::Display) -> Self {
+        Self(message.to_string())
+    }
+}
+
+impl std::fmt::Display for RuleBuildFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RuleBuildFailure {}
 
 pub struct Engine {
     pipeline: Pipeline,
@@ -356,7 +381,7 @@ impl Engine {
         if rules.test_signatures {
             let (name, document) = test_signature_document();
             let parsed = LoadedRules::parse(document)
-                .map_err(|error| EngineError::Build(PipelineError::Compilation(error)))?;
+                .map_err(|error| EngineError::Rules(RuleBuildFailure::new(error)))?;
             test_signatures = parsed
                 .definitions()
                 .iter()
@@ -374,18 +399,16 @@ impl Engine {
             &rules.overrides,
             &replacements,
         )
-        .map_err(|error| {
-            EngineError::Build(PipelineError::Compilation(error.to_string().into()))
-        })?;
+        .map_err(|error| EngineError::Rules(RuleBuildFailure::new(error)))?;
         if locked && let Some(id) = altered_host_rule(&host_rules, &resolution.content) {
-            return Err(EngineError::Build(PipelineError::Compilation(
-                format!("user rule content changes the self-protection rule {id}").into(),
-            )));
+            return Err(EngineError::Rules(RuleBuildFailure::new(format_args!(
+                "user rule content changes the self-protection rule {id}"
+            ))));
         }
         if locked && let Some(id) = dropped_host_rule(&host_rules, &resolution.rule_set) {
-            return Err(EngineError::Build(PipelineError::Compilation(
-                format!("the policy removes the self-protection rule {id}").into(),
-            )));
+            return Err(EngineError::Rules(RuleBuildFailure::new(format_args!(
+                "the policy removes the self-protection rule {id}"
+            ))));
         }
         // Verdicts read action findings, never Event 3 severity bands.
         let pipeline = resolution
@@ -1877,7 +1900,7 @@ fn self_protection_documents(
         .map(|(source, document)| {
             LoadedRules::parse(document)
                 .map(|rules| (source, rules))
-                .map_err(|error| EngineError::Build(PipelineError::Compilation(error)))
+                .map_err(|error| EngineError::Rules(RuleBuildFailure::new(error)))
         })
         .collect()
 }

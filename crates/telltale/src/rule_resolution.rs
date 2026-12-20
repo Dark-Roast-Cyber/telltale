@@ -747,7 +747,10 @@ fn load_package_documents(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let resolved = resolve_rule_packages(community, installed)?;
+    // Two packages share an ID or a rule namespace.
+    let resolved = resolve_rule_packages(community, installed).map_err(|error| {
+        ContentFailure::new(RuleContentErrorCode::DuplicateId, None, error.to_string())
+    })?;
     if let Some(extra) = resolved.get(MAX_RULE_PACKAGES) {
         let source = match extra.origin {
             PackageOrigin::Supplied(index) => Some(package_input(index)),

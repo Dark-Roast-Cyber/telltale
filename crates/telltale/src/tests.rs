@@ -137,10 +137,10 @@ fn rule_v1_documents_and_packages_fail_as_invalid_documents() {
         "defaults: {case_insensitive: true, enabled: true}\nrules: []\nmodifiers: []\n",
     );
     let content_error = |error: PipelineError| {
-        let PipelineError::Compilation(cause) = error else {
-            panic!("compilation error, got {error:?}");
+        let PipelineError::Compilation(CompilationError::RuleContent(cause)) = error else {
+            panic!("rule content error, got {error:?}");
         };
-        cause.downcast_ref::<RuleContentError>().cloned().unwrap()
+        cause
     };
     let document = content_error(
         Pipeline::builder()

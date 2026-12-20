@@ -35,6 +35,12 @@
   CLI. CLI behavior is unchanged, except that `--root .` in a directory
   holding the synthetic fixture layout anchors trust at that directory
   instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+- Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
+  typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
+  boxed errors; `Error::source()` still returns the same inner error and
+  codes. Conflicting rule packages now fail with `rule_content_duplicate_id`
+  instead of a message naming the packages. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#pipeline-errors-carry-typed-causes).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from

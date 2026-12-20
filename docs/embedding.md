@@ -1340,7 +1340,7 @@ outbox guarantees do not transfer to an embedding host.
 
 | Operation | Returned categories |
 | --- | --- |
-| `build` | `InvalidConfiguration`, `EmptyRuleSet`, `Compilation` |
+| `build` | `InvalidConfiguration`, `EmptyRuleSet`, `InvalidRiskThresholds`, `Compilation` |
 | `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
 | `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
 | `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
@@ -1355,13 +1355,25 @@ Display and Debug render closed codes (`pipeline_discovery_failed`,
 `pipeline_clock_failed`, `pipeline_observation_failed`,
 `pipeline_compilation_failed`, `pipeline_no_rule_documents`,
 `pipeline_empty_rule_set`, `pipeline_invalid_options`,
-`pipeline_invalid_resume_token`, `pipeline_session_records_failed`) without
-paths, configuration, or source text. `SessionRecords` holds a
-`SessionRecordReadError` whose `code()` is the closed reason.
-`Error::source()` keeps the original cause except for `InvalidConfiguration`,
-`EmptyRuleSet`, `InvalidOptions`, and `InvalidResumeToken`. `DiscoveryError`, `RuleCompileError`, and `ObservationError`
-are re-exported from core. `Compilation`'s boxed cause is not a supported subtype
-taxonomy; do not parse strings to classify failures.
+`pipeline_invalid_resume_token`, `pipeline_session_records_failed`,
+`pipeline_invalid_risk_thresholds`) without paths, configuration, or source
+text. `PipelineError` is `Send + Sync`, and every cause is a typed, closed
+value:
+
+- `Clock(ClockError)`: displays `clock_format_failed`.
+- `Compilation(CompilationError)`: `RuleContent(RuleContentError)` for
+  supplied content, packages, overrides and policy (`code()` and the input
+  label in `document()`), `RuleCompile(RuleCompileError)` for canonical
+  compilation, `BundledContent(BundledContentError)` for content shipped
+  with the build, and `EffectiveConfiguration(EffectiveConfigurationError)`.
+- `SessionRecords(SessionRecordReadError)`, `Discovery(DiscoveryError)` and
+  `Observation(ObservationError)`.
+
+`Error::source()` returns the cause, except for `InvalidConfiguration`,
+`EmptyRuleSet`, `InvalidOptions`, `InvalidResumeToken` and
+`InvalidRiskThresholds`; for `Compilation` it returns the inner error
+(for example the `RuleContentError`), as before. Match the variants; do not
+parse strings to classify failures.
 
 ```rust,no_run
 use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
@@ -1646,6 +1658,9 @@ Items behind optional features are classified in
 | `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the scans and `read_session_records`. `Send + Sync`; build once. |
 | `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
+| `CompilationError` | Why compilation was rejected: rule content, canonical compilation, bundled content or effective configuration. |
+| `BundledContentError` | Content shipped with the build failed to load. |
+| `ClockError` | The batch clock could not be formatted. |
 | `RuleContentError` | Rule content `build` rejected: a closed code and the input it concerns. |
 | `RuleContentErrorCode` | The closed reasons of `RuleContentError`. |
 | `RuleCompileError` | Why canonical compilation rejected loaded rule content. |
