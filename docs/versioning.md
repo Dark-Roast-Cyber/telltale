@@ -92,6 +92,24 @@ allowance for `0.y.z` versions:
 | Breaking change | Next planned minor line | Removed or changed public API, incompatible CLI/config behavior, or incompatible event/rule contract |
 | Stable compatibility commitment | Major (`1.0.0`) | Public interfaces are sufficiently settled for documented compatibility guarantees |
 
+### API compatibility check
+
+`make semver-check` runs [`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks)
+(the version pinned in the `Makefile`; `make semver-tools` installs it) on
+the `telltale-core` crate API with its default features, then with
+`opencode-sqlite` added. It compares that API with the reviewed baseline in
+`scripts/semver-baseline`, a stable tag or full commit. The tool takes the
+allowed change from the version difference: before `1.0.0`, a new minor line
+may break the API and a patch may not.
+
+The baseline is empty until the 0.9 API is reviewed after that line's
+intentional breaking changes. Until then CI reports the check as pending, and
+`make semver-release-check`, which the release workflow runs, fails a release
+with a nonzero patch version. `make semver-self-test` removes
+`Pipeline::scan_sources_detailed` from a copy of the committed tree and
+requires the check to fail on it. CI and the release workflow run the
+self-test too, so a check that cannot detect a removal fails the job.
+
 ## Versioned Surfaces
 
 The Cargo/package version is not the version of every data contract:
@@ -203,6 +221,13 @@ authoritative graph-derived order with
 `telltale-sources` depends on `telltale-discover`, so `telltale-discover` must be
 published before it. `make package-manifest` checks its own package order
 against the same dependency graph. `telltale-inference` is not published.
+
+`make package-publish-dry-run`, which full CI runs and the release workflow
+requires, packages all seven crates in that order with
+`cargo package`. Cargo verifies each one against the others through a
+temporary local staging registry. It then runs `cargo publish --dry-run`,
+which uploads nothing. Neither step checks crates.io name availability or
+ownership, and neither publishes; those remain separate gates.
 
 A first crates.io version must equal the current workspace version, and a
 published version cannot be republished. Recheck registry ownership and name

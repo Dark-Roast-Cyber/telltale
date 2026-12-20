@@ -1,0 +1,8 @@
+# Reviewed public-API baseline for `make semver-check` (cargo-semver-checks).
+#
+# rev is a stable release tag (vX.Y.Z) or a full 40-character commit whose
+# telltale-core API was reviewed. It stays empty until the 0.9 API is reviewed
+# after that line's intentional breaking changes. While it is empty, the CI check
+# reports the missing baseline, a release with a nonzero patch version fails,
+# and `make semver-self-test` still proves that the check rejects a removed method.
+rev=

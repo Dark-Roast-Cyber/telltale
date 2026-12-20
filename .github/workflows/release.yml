@@ -113,6 +113,15 @@ jobs:
         run: make --silent CARGO_LOCKED=--locked release-crate-manifest
       - name: Verify normalized packages and packaged CLI
         run: make --silent CARGO_LOCKED=--locked package-verify
+      # No registry credential is present; this never uploads.
+      - name: Package together and dry-run crate publication
+        run: make --silent CARGO_LOCKED=--locked package-publish-dry-run
+      - name: Install pinned cargo-semver-checks
+        run: make --silent semver-tools
+      - name: Check the API against the reviewed baseline
+        run: make --silent semver-release-check
+      - name: Prove a removed supported method fails the API check
+        run: make --silent semver-self-test
       - name: Validate bundled rules and fixture-safe smoke
         run: make --silent CARGO_LOCKED=--locked release-fixture-smoke
 

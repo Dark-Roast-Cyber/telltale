@@ -1,0 +1,104 @@
+#!/bin/sh
+# Checks telltale-core's public API with cargo-semver-checks.
+#
+#   (no argument)  Compare with the reviewed baseline in scripts/semver-baseline;
+#                  report and pass while no baseline has been reviewed.
+#   --release      The same, but a release with a nonzero patch version needs a
+#                  reviewed baseline.
+#   --self-test    Prove the check fails when a supported method is removed from
+#                  a copy of the committed HEAD.
+#
+# Run it through make, which pins the tool version.
+set -eu
+
+usage() {
+    echo "usage: scripts/semver-check [--release | --self-test]" >&2
+    exit 2
+}
+
+mode=ci
+case $# in
+    0) ;;
+    1)
+        case $1 in
+            --release) mode=release ;;
+            --self-test) mode=self-test ;;
+            *) usage ;;
+        esac
+        ;;
+    *) usage ;;
+esac
+
+fail() {
+    echo "semver-check: $*" >&2
+    exit 1
+}
+
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+PACKAGE=telltale-core
+EXPECTED=${CARGO_SEMVER_CHECKS_VERSION:-}
+test -n "$EXPECTED" || fail "CARGO_SEMVER_CHECKS_VERSION is unset; run make semver-check"
+installed=$(cargo semver-checks --version 2>/dev/null) || installed=
+test "$installed" = "cargo-semver-checks $EXPECTED" ||
+    fail "expected cargo-semver-checks $EXPECTED; run make semver-tools"
+
+# Default features, then each supported optional feature on top of them.
+check_supported_features() {
+    echo "== cargo semver-checks $PACKAGE (default features) =="
+    cargo semver-checks --package "$PACKAGE" "$@" --default-features
+    echo "== cargo semver-checks $PACKAGE (default features + opencode-sqlite) =="
+    cargo semver-checks --package "$PACKAGE" "$@" --default-features --features opencode-sqlite
+}
+
+if test "$mode" = self-test; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/telltale-semver-self-test.XXXXXX")
+    trap 'rm -rf "$work"' 0 HUP INT TERM
+    mkdir "$work/baseline" "$work/current"
+    for tree in baseline current; do
+        git -C "$REPO_ROOT" archive --format=tar HEAD | tar -xf - -C "$work/$tree"
+    done
+    source_file="$work/current/crates/telltale/src/lib.rs"
+    method='    pub fn scan_sources_detailed('
+    test "$(grep -c -x -F "$method" "$source_file" || true)" = 1 ||
+        fail "self-test needs exactly one '$method' in crates/telltale/src/lib.rs"
+    sed 's/^    pub fn scan_sources_detailed(/    pub(crate) fn scan_sources_detailed(/' \
+        "$source_file" > "$work/lib.rs"
+    mv "$work/lib.rs" "$source_file"
+    echo "== self-test: Pipeline::scan_sources_detailed removed from the public API =="
+    status=0
+    cargo semver-checks --manifest-path "$work/current/Cargo.toml" \
+        --package "$PACKAGE" --baseline-root "$work/baseline" --default-features \
+        > "$work/output" 2>&1 || status=$?
+    cat "$work/output"
+    test "$status" -ne 0 || fail "self-test: the check accepted a removed public method"
+    if ! grep -q 'inherent_method_missing' "$work/output" ||
+        ! grep -q 'Pipeline::scan_sources_detailed' "$work/output"; then
+        fail "self-test: the check failed without reporting the removed method"
+    fi
+    echo "Self-test passed: removing Pipeline::scan_sources_detailed fails the check."
+    exit 0
+fi
+
+baseline_file="$REPO_ROOT/scripts/semver-baseline"
+test "$(grep -c '^rev=' "$baseline_file" || true)" = 1 ||
+    fail "scripts/semver-baseline must contain exactly one rev= line"
+rev=$(sed -n 's/^rev=//p' "$baseline_file")
+
+if test -z "$rev"; then
+    if test "$mode" = release; then
+        version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "$REPO_ROOT/Cargo.toml")
+        printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0(-rc\.(0|[1-9][0-9]*))?$' ||
+            fail "release $version keeps an existing minor line's API but scripts/semver-baseline has no reviewed baseline"
+        echo "No reviewed API baseline; $version starts a new minor line, which may break the API."
+    else
+        echo "No reviewed API baseline in scripts/semver-baseline; the API check is pending (run make semver-self-test for the negative proof)."
+    fi
+    exit 0
+fi
+
+printf '%s\n' "$rev" | grep -Eq '^(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|[0-9a-f]{40})$' ||
+    fail "rev must be a stable release tag (vX.Y.Z) or a full commit id"
+git -C "$REPO_ROOT" rev-parse --verify --quiet "$rev^{commit}" > /dev/null ||
+    fail "baseline $rev is not available; fetch full history and tags"
+(cd "$REPO_ROOT" && check_supported_features --baseline-rev "$rev")
+echo "$PACKAGE keeps the API of $rev as its version requires."

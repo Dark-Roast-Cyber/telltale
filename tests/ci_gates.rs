@@ -454,3 +454,234 @@ fn checks_only_rejects_unknown_arguments_before_work_and_keeps_fail_closed_check
     assert!(!output.status.success());
     assert!(calls.is_empty());
 }
+
+const SEMVER_PROBE: &str = "    pub fn scan_sources_detailed(";
+
+/// The fake `cargo semver-checks` reports the removed method only when the
+/// current tree lost it and the baseline still has it, so the self-test must
+/// really make the change it claims to detect.
+fn semver_fixture(version: &str) -> TempDir {
+    let dir = fixture();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    write_executable(
+        &dir.path().join("scripts/semver-check"),
+        &fs::read(root.join("scripts/semver-check")).unwrap(),
+    );
+    fs::copy(
+        root.join("scripts/semver-baseline"),
+        dir.path().join("scripts/semver-baseline"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        format!("[workspace.package]\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
+    let source = dir.path().join("tree/crates/telltale/src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("lib.rs"),
+        format!("impl Pipeline {{\n{SEMVER_PROBE}\n        &self,\n    ) {{}}\n}}\n"),
+    )
+    .unwrap();
+    for (name, script) in [
+        (
+            "cargo",
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$RECORD"
+test "$1" = semver-checks
+if test "$2" = --version; then
+    if test "${FAULT:-}" = old-tool; then
+        echo 'cargo-semver-checks 0.1.0'
+    else
+        echo 'cargo-semver-checks 0.52.0'
+    fi
+    exit 0
+fi
+case "${FAULT:-}" in
+    inert) exit 0 ;;
+    build) echo 'error: could not compile'; exit 1 ;;
+    break) echo '--- failure enum_variant_added ---'; exit 1 ;;
+esac
+if test "$6" = --baseline-root; then
+    current=$(dirname "$3")
+    grep -q -F 'pub(crate) fn scan_sources_detailed(' "$current/crates/telltale/src/lib.rs" || exit 0
+    grep -q -F '    pub fn scan_sources_detailed(' "$7/crates/telltale/src/lib.rs" || exit 0
+    echo '--- failure inherent_method_missing ---'
+    echo '  telltale_core::Pipeline::scan_sources_detailed'
+    exit 1
+fi
+"#,
+        ),
+        (
+            "git",
+            r#"#!/bin/sh
+set -eu
+printf '%s\n' "git $*" >> "$RECORD"
+case "$*" in
+    *" archive "*) tar -cf - -C "$FIXTURE/tree" . ;;
+    *" rev-parse "*) test "${FAULT:-}" != missing-rev ;;
+esac
+"#,
+        ),
+    ] {
+        write_executable(&dir.path().join("bin").join(name), script.as_bytes());
+    }
+    dir
+}
+
+fn set_semver_baseline(dir: &TempDir, rev: &str) {
+    let path = dir.path().join("scripts/semver-baseline");
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\nrev=\n").count(), 1);
+    fs::write(&path, text.replace("\nrev=\n", &format!("\nrev={rev}\n"))).unwrap();
+}
+
+fn semver_comparisons(calls: &[String]) -> Vec<&str> {
+    calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("semver-checks ") && *call != "semver-checks --version")
+        .collect()
+}
+
+#[test]
+fn semver_gate_checks_supported_features_against_the_reviewed_baseline() {
+    for target in ["semver-check", "semver-release-check"] {
+        let dir = semver_fixture("0.9.3");
+        set_semver_baseline(&dir, "v0.9.0");
+        let (output, calls) = run(&dir, "make", &["--silent", target], "");
+        success(&output);
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.ends_with(" rev-parse --verify --quiet v0.9.0^{commit}"))
+        );
+        assert_eq!(
+            semver_comparisons(&calls),
+            [
+                "semver-checks --package telltale-core --baseline-rev v0.9.0 --default-features",
+                "semver-checks --package telltale-core --baseline-rev v0.9.0 --default-features --features opencode-sqlite",
+            ]
+        );
+    }
+
+    let dir = semver_fixture("0.9.3");
+    set_semver_baseline(&dir, "v0.9.0");
+    let (output, _) = run(&dir, "make", &["--silent", "semver-check"], "break");
+    assert!(!output.status.success(), "a reported break passed the gate");
+
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "missing-rev");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fetch full history and tags"));
+    assert!(semver_comparisons(&calls).is_empty());
+
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "old-tool");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("make semver-tools"));
+    assert_eq!(calls, ["semver-checks --version"]);
+
+    for invalid in ["main", "v0.9", "v0.9.0-rc.1", "abc123", "HEAD~1"] {
+        let dir = semver_fixture("0.9.3");
+        set_semver_baseline(&dir, invalid);
+        let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "");
+        assert!(!output.status.success(), "accepted baseline {invalid}");
+        assert_eq!(calls, ["semver-checks --version"], "{invalid}");
+    }
+}
+
+#[test]
+fn semver_gate_without_a_reviewed_baseline_passes_ci_but_blocks_patch_releases() {
+    let dir = semver_fixture("0.8.5");
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "");
+    success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("pending"));
+    assert_eq!(calls, ["semver-checks --version"]);
+
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-release-check"], "");
+    assert!(
+        !output.status.success(),
+        "a patch release passed without a baseline"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no reviewed baseline"));
+    assert_eq!(calls, ["semver-checks --version"]);
+
+    for new_minor in ["0.9.0", "0.9.0-rc.2", "1.0.0"] {
+        let dir = semver_fixture(new_minor);
+        let (output, calls) = run(&dir, "make", &["--silent", "semver-release-check"], "");
+        success(&output);
+        assert_eq!(calls, ["semver-checks --version"], "{new_minor}");
+    }
+}
+
+#[test]
+fn semver_self_test_fails_closed_unless_the_removed_method_is_reported() {
+    let dir = semver_fixture("0.8.5");
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-self-test"], "");
+    success(&output);
+    let comparisons = semver_comparisons(&calls);
+    assert_eq!(comparisons.len(), 1);
+    assert!(comparisons[0].contains(" --package telltale-core --baseline-root "));
+    assert!(comparisons[0].ends_with(" --default-features"));
+    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+
+    for fault in ["inert", "build", "break"] {
+        let (output, _) = run(&dir, "make", &["--silent", "semver-self-test"], fault);
+        assert!(!output.status.success(), "self-test accepted {fault}");
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
+
+    fs::write(
+        dir.path().join("tree/crates/telltale/src/lib.rs"),
+        "impl Pipeline {}\n",
+    )
+    .unwrap();
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-self-test"], "");
+    assert!(
+        !output.status.success(),
+        "self-test ran without its probe method"
+    );
+    assert!(semver_comparisons(&calls).is_empty());
+
+    for args in [
+        ["scripts/semver-check", "--unknown"].as_slice(),
+        ["scripts/semver-check", "--self-test", "--release"].as_slice(),
+    ] {
+        let (output, calls) = run(&dir, "sh", args, "");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(calls.is_empty());
+    }
+}
+
+#[test]
+fn publish_dry_run_packages_in_graph_order_and_never_uploads() {
+    let dir = fixture();
+    let output = Command::new("make")
+        .args([
+            "--dry-run",
+            "CARGO_LOCKED=--locked",
+            "package-publish-dry-run",
+        ])
+        .current_dir(dir.path())
+        .env("MAKEFLAGS", "")
+        .output()
+        .unwrap();
+    success(&output);
+    let order = "telltale-schema telltale-rules telltale-discover telltale-sources telltale-detect telltale-core telltale-cli";
+    let packages = order
+        .split(' ')
+        .map(|package| format!("-p {package}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            format!("python3 scripts/version-consistency-check --check-publication-order {order}"),
+            format!("cargo package --locked {packages}"),
+            format!("cargo publish --locked --dry-run --no-verify {packages}"),
+        ]
+    );
+}

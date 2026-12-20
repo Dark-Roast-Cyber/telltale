@@ -168,7 +168,9 @@ migration: `telltale = { package = "telltale-core", git = "…", rev = "<commit>
 Gates: `make embedding-contract-check` tests six feature combinations and is
 part of `ci-local`. `make embedding-msrv-check` runs the same combinations on the
 embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
-macOS and Windows; it is not a CLI MSRV promise. External coverage lives in
+macOS and Windows; it is not a CLI MSRV promise. `make semver-check` compares
+the `telltale-core` API with a reviewed baseline (see
+[API compatibility check](versioning.md#api-compatibility-check)). External coverage lives in
 [`tests/embedding-consumer`](../tests/embedding-consumer/tests).
 
 ## Quick start
