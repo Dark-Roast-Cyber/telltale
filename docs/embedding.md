@@ -34,7 +34,7 @@ The last 0.7 stable, v0.7.5, has a smaller surface; see
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, `session_record_link()` with `SessionRecordLink` (see [from an action to its record](#from-an-action-to-its-record)), and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
+| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `scan_sources_controlled`, `scan_root_controlled`, `scan_source_resuming_controlled` with `ScanControl`, `ScanStop` and `ControlledScan` (see [bounded work](#bounded-work)), `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `interruption()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, `session_record_link()` with `SessionRecordLink` (see [from an action to its record](#from-an-action-to-its-record)), and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
 | Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
 | Unstable | `investigation`, `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
 | Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `TranscriptPositions`, `TranscriptOrderBudget` and what asks for and reports them, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
@@ -276,6 +276,67 @@ second detector or an Event 3 conversion loop.
   is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
+### Bounded work
+
+Scheduling stays with the host. To bound one call in time or stop it, pass a
+`ScanControl` to `scan_sources_controlled(&sources, &options, &control)`,
+`scan_root_controlled(root, &options, &control)` or
+`scan_source_resuming_controlled(&source, resume, &options, &control)`.
+`ScanControl::new()` sets nothing and behaves exactly like the detailed scan;
+`with_deadline(Instant)` adds a monotonic deadline and
+`with_cancellation(Arc<AtomicBool>)` a flag the host keeps and sets from any
+thread. Cancellation wins when both apply.
+
+```rust
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError, ScanControl, Source};
+
+fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let control = ScanControl::new()
+        .with_deadline(Instant::now() + Duration::from_secs(5))
+        .with_cancellation(Arc::clone(&cancel));
+    let batch = pipeline.scan_sources_controlled(
+        sources,
+        &DetailedEvaluationOptions::default(),
+        &control,
+    )?;
+    for scan in &batch.scans {
+        if let Some(stop) = scan.interruption() {
+            eprintln!("{} stopped: {}", scan.source.source_id, stop.code());
+        }
+    }
+    if let Some(stop) = batch.stopped {
+        eprintln!("{stop}: {} sources not started", batch.not_started.len());
+    }
+    Ok(())
+}
+```
+
+- Control is cooperative. It is checked before each source, between evaluated
+  sessions, and while evaluation charges its work budget. One bounded read (a
+  session file, or one OpenCode window), discovery, and the projection of
+  finished sessions always complete, and a blocked OS read can outlast a
+  deadline.
+- A stop is not an error. `ControlledScan` holds `scans` (finished sources,
+  then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
+  batch stopped early, even before its first source) and `not_started`
+  (sources nothing was read from, in input order). Option, clock and
+  discovery errors are returned before control is checked, and genuine source
+  failures are reported as usual.
+- `SourceScan::interruption()` marks an interrupted source. It reports only
+  finalized work: sessions evaluated before the stop keep their findings and
+  events, unfinished sessions report nothing, `coverage()` is `Partial`,
+  `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
+  (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
+  action finding keeps a replay identity, since its uniqueness across the
+  source is unproven. Use coordinates to deduplicate the replayed work.
+- An interrupted scan never advances a resume token: it returns the token it
+  resumed from, or none after a bootstrap read, so the next scan replays the
+  interrupted work.
+- Library scan paths write nothing to stderr, on success or failure.
+
 ### Source outcome
 
 `SourceScan` has public fields `source`, `events`, `occurrences`,
@@ -304,7 +365,8 @@ second detector or an Event 3 conversion loop.
   `Complete`: the Rule v1 `url` target reads URL-keyed tool arguments (see
   [Rule v1 URL target](#rule-v1-url-target)). Limits come from the source or
   options, such as missing session identity, a detector that could not evaluate
-  an input, or process-chain evaluation over tool calls without source time.
+  an input, or process-chain evaluation over tool calls without source time,
+  or a stop under [scan control](#bounded-work).
   Limited evaluation still returns its successful findings.
 - `resume_token()` is a position to resume a resumable source from; see
   [resuming OpenCode scans](#resuming-opencode-scans).
@@ -1286,7 +1348,8 @@ outbox guarantees do not transfer to an embedding host.
 | `scan_root`, `scan_root_with_occurrences` | `Discovery`, `Clock`, `Observation` |
 | `scan_sources`, `scan_sources_with_occurrences` | `Clock`, `Observation` |
 | detailed scans and `semantic_provenance` | the matching scan categories, plus `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
-| `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_source_detailed_resuming`, `scan_source_resuming_controlled` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_sources_controlled`, `scan_root_controlled` | as the matching detailed scan; a [scan control](#bounded-work) stop is a result, not an error |
 | `read_session_records` | `InvalidOptions`, `SessionRecords` |
 
 `Observation` is batch observation-time validation, not per-source canonical

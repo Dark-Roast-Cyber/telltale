@@ -44,6 +44,9 @@ pub struct SourceResult {
     /// Where a next window may start re-reading this cut window;
     /// see [`AcquisitionBatch::message_overlap_from`].
     pub message_overlap_from: Option<i64>,
+    /// Set when scan control stopped evaluation: only finished sessions are
+    /// reported, coverage is partial, and progress is not a safe resume point.
+    pub interruption: Option<telltale_detect::v2::ScanStop>,
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated without
@@ -182,7 +185,7 @@ pub fn process_source(
     read: Option<SourceRead>,
     context: SourceContext<'_>,
 ) -> Result<SourceResult, SourceFailure> {
-    process_source_inner(source, observed_at, read, context, None)
+    process_source_inner(source, observed_at, read, context, None, None)
 }
 
 pub fn process_source_detailed(
@@ -192,7 +195,28 @@ pub fn process_source_detailed(
     context: SourceContext<'_>,
     options: &telltale_detect::v2::DetailedEvaluationOptions,
 ) -> Result<SourceResult, SourceFailure> {
-    process_source_inner(source, observed_at, read, context, Some(options))
+    process_source_inner(source, observed_at, read, context, Some(options), None)
+}
+
+/// [`process_source_detailed`] under cooperative scan control. Control is
+/// checked between evaluated sessions and work-budget charges; a bounded read
+/// and projection of the finished sessions always complete.
+pub fn process_source_detailed_controlled(
+    source: &Source,
+    observed_at: ObservedAt,
+    read: Option<SourceRead>,
+    context: SourceContext<'_>,
+    options: &telltale_detect::v2::DetailedEvaluationOptions,
+    control: &telltale_detect::v2::ScanControl,
+) -> Result<SourceResult, SourceFailure> {
+    process_source_inner(
+        source,
+        observed_at,
+        read,
+        context,
+        Some(options),
+        Some(control),
+    )
 }
 
 fn process_source_inner(
@@ -201,6 +225,7 @@ fn process_source_inner(
     read: Option<SourceRead>,
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+    control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
     let (resolved, instance) = verified_source(source).map_err(|error| SourceFailure {
         stage: FailureStage::SourceScope,
@@ -216,11 +241,16 @@ fn process_source_inner(
         read,
         context,
         detailed,
+        control,
     )
 }
 
 /// Everything after `verified_source`, which is a seam for tests that change
 /// the filesystem between resolving a coordinate and reading it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test seam mirroring process_source_inner's inputs"
+)]
 fn process_verified(
     source: &Source,
     resolved: &Source,
@@ -229,6 +259,7 @@ fn process_verified(
     read: Option<SourceRead>,
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+    control: Option<&telltale_detect::v2::ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
     let mut read = read;
     let mut previous_window = None;
@@ -258,14 +289,21 @@ fn process_verified(
         });
         // The rows of this window, should even its smallest size not fit.
         let units = window.map(|_| window_units(&batch.observations));
-        let work = EvaluationWorkBudget::for_source(batch.source_scale);
+        let work = match control {
+            Some(control) => {
+                EvaluationWorkBudget::for_source(batch.source_scale).with_control(control.clone())
+            }
+            None => EvaluationWorkBudget::for_source(batch.source_scale),
+        };
         let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
-        let over_capacity = result.as_ref().is_err_and(|failure| {
-            matches!(
-                failure.stage,
-                FailureStage::Evaluation | FailureStage::Projection
-            ) && (work.is_exhausted() || failure.processing == Some(ProcessingError::Bounds))
-        });
+        // A stopped scan reads no smaller window.
+        let over_capacity = work.interruption().is_none()
+            && result.as_ref().is_err_and(|failure| {
+                matches!(
+                    failure.stage,
+                    FailureStage::Evaluation | FailureStage::Projection
+                ) && (work.is_exhausted() || failure.processing == Some(ProcessingError::Bounds))
+            });
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
         // evaluate a smaller one. Every attempt must shrink the window, so
@@ -364,7 +402,7 @@ fn finish_batch(
 fn finish_batch_with_work(
     source: &Source,
     instance: &CorrelationId,
-    batch: AcquisitionBatch,
+    mut batch: AcquisitionBatch,
     context: SourceContext<'_>,
     detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
     work: &EvaluationWorkBudget,
@@ -424,6 +462,20 @@ fn finish_batch_with_work(
         },
     }
     .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let interruption = evaluation.interruption();
+    if interruption.is_some() {
+        // Unevaluated sessions leave evidence unevaluated, and an incomplete
+        // evaluation must not establish or replace a baseline.
+        batch.accounting.coverage =
+            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        // Activity and MCP usage report finished sessions only.
+        batch.accounting.sessions.retain(|attestation| {
+            evaluation
+                .sessions()
+                .iter()
+                .any(|session| session.session_id() == Some(&attestation.session_id))
+        });
+    }
     let sessions = batch
         .accounting
         .sessions
@@ -562,6 +614,7 @@ fn finish_batch_with_work(
         bounded: batch.bounded,
         window_bytes: None,
         message_overlap_from: batch.message_overlap_from,
+        interruption,
     })
 }
 
