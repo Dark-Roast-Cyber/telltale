@@ -288,7 +288,7 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-telltale-core = "=$VERSION"
+telltale-core = { version = "=$VERSION", features = ["local-event-feed"] }
 EOF
 
 cat > "$CORE_CONSUMER_DIR/src/main.rs" <<'EOF'
@@ -338,7 +338,10 @@ fn main() {
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&missing);
-    let error = pipeline.scan_root(&missing).expect_err("missing root");
+    let Err(error) = pipeline.scan_root_detailed(&missing, &DetailedEvaluationOptions::default())
+    else {
+        panic!("missing root");
+    };
     assert!(is_discovery_error(&error));
     let feed_path = missing.join("events.jsonl");
     let mut feed = LocalEventFeed::new(LocalEventFeedConfig::new(
