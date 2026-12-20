@@ -28,9 +28,11 @@
   pipeline with `PipelineBuilder::risk_thresholds`
   (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
   are removed). Regex caches belong to one rule build. The library crates
-  read no environment variable, print nothing and never exit the process:
-  discovery takes a directory or a caller-resolved `ProfileRoots`, and `.` is
-  just the current directory. `hooks` is no longer a default feature of
+  read no environment variable or temporary directory, print nothing, install
+  no signal handler, change no working directory and never exit or abort the
+  process: discovery takes a directory or a caller-resolved `ProfileRoots`
+  (only an absolute profile home anchors trust), and `.` is just the current
+  directory. `hooks` is no longer a default feature of
   `telltale-core`: like every feature it is off by default, and it serves the
   CLI. CLI behavior is unchanged, except that `--root .` in a directory
   holding the synthetic fixture layout anchors trust at that directory

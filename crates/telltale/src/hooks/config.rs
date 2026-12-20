@@ -429,6 +429,7 @@ pub struct Config {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HooksEnvironment {
     variables: std::collections::BTreeMap<&'static str, std::ffi::OsString>,
+    temp_dir: Option<PathBuf>,
 }
 
 impl HooksEnvironment {
@@ -466,7 +467,23 @@ impl HooksEnvironment {
                         .map(|value| (name, value))
                 })
                 .collect(),
+            temp_dir: None,
         }
+    }
+
+    /// The same values with the system temporary directory, where a hook
+    /// with no resolvable state directory makes its scratch directory.
+    pub fn with_temp_dir(self, temp_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            temp_dir: Some(temp_dir.into()),
+            ..self
+        }
+    }
+
+    /// The temporary directory the caller supplied, if any. Without one, no
+    /// scratch directory is made and such a hook fails closed.
+    pub fn temp_dir(&self) -> Option<&Path> {
+        self.temp_dir.as_deref()
     }
 
     /// A non-empty variable as a path.

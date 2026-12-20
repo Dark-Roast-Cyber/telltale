@@ -33,6 +33,27 @@ pub struct ServeHost {
     pub exit: fn() -> !,
     /// Where the evaluator's runtime reports telemetry failures.
     pub diagnostics: Option<super::telemetry::Diagnostics>,
+    /// Ends the process at once when serving on could break a security
+    /// property: on Windows, a thread that cannot stop impersonating a
+    /// client. The CLI aborts.
+    pub fatal: fn() -> !,
+    /// Called once with what a stopped evaluator should remove, before it
+    /// serves. On Unix the CLI removes them on `SIGTERM` and `SIGINT`; the
+    /// library installs no signal handler. Never called on Windows, where
+    /// the pipe goes with the process.
+    pub on_termination: fn(&TerminationTargets),
+}
+
+/// The evaluator's own files to remove when it is stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminationTargets {
+    /// The socket, removed only while it is still the one bound here.
+    pub socket: PathBuf,
+    /// The bound socket's inode, which identifies it; `None` when it could
+    /// not be read, and then the socket is left in place.
+    pub socket_inode: Option<u64>,
+    /// The pid file.
+    pub pid_file: PathBuf,
 }
 #[cfg(unix)]
 pub use unix::{peer_uid, request, serve, spawn_detached, trusted};
@@ -190,6 +211,8 @@ mod unsupported {
                     ServeHost {
                         exit: || std::process::abort(),
                         diagnostics: None,
+                        fatal: || std::process::abort(),
+                        on_termination: |_| {},
                     }
                 ),
                 Err(ServeError::UnsupportedPlatform)

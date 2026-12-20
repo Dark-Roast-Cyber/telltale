@@ -1320,10 +1320,12 @@ pub fn check_sqlite_store(
 /// `/var`, a linked profile) are accepted; nothing below it is followed.
 /// Relocation settings (`CODEX_HOME`, `XDG_DATA_HOME`, ...) are not anchors: a
 /// link at or above a relocated store stays refused, inside home or outside it.
-/// An empty profile home is no anchor, so every path is walked strictly.
+/// A profile home that is empty or relative (an unset or relative `HOME`) is
+/// no anchor, so every path is walked strictly: only an absolute home the
+/// caller resolved is trusted.
 fn trust_anchors(root: &DiscoveryRoot) -> Vec<PathBuf> {
     let path = root.path();
-    if root.is_profile() && path.as_os_str().is_empty() {
+    if root.is_profile() && !path.is_absolute() {
         return Vec::new();
     }
     vec![path.to_path_buf()]

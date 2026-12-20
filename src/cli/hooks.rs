@@ -39,6 +39,8 @@ use telltale_core::hooks::runtime::{Context, Event, Runtime};
 
 mod grants;
 mod status;
+#[cfg(unix)]
+mod termination;
 
 /// Hook payloads larger than this are refused rather than buffered.
 const MAX_PAYLOAD_BYTES: u64 = 32 * 1024 * 1024;
@@ -1760,9 +1762,24 @@ fn serve(config_dirs: &[PathBuf]) -> i32 {
         .resolved_state_dir()
         .ok()
         .map(|dir| dir.join("evaluator.log"));
+    // Every configured path is absolute (`load_config`): leave the hook's
+    // working directory (usually a project), which a running Windows process
+    // keeps from being removed.
+    #[cfg(windows)]
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
     let host = evaluator::ServeHost {
         exit: || std::process::exit(0),
         diagnostics: Some(stderr_diagnostics()),
+        fatal: || std::process::abort(),
+        #[cfg(unix)]
+        on_termination: termination::install,
+        #[cfg(not(unix))]
+        on_termination: |_| {},
     };
     match evaluator::serve(config, host) {
         Ok(()) => 0,

@@ -1610,9 +1610,10 @@ impl Runtime {
         // outlives the session, whose files are closed before it is removed.
         let scratch = match self.config.resolved_state_dir() {
             Ok(_) => None,
-            Err(_) => {
-                Some(crate::hooks::state::ScratchDir::create().map_err(|_| STATE_DIR_UNRESOLVED)?)
-            }
+            Err(_) => Some(
+                crate::hooks::state::ScratchDir::create(self.config.environment.temp_dir())
+                    .map_err(|_| STATE_DIR_UNRESOLVED)?,
+            ),
         };
         let mut session = match &scratch {
             Some(scratch) => self.open_in(ctx, scratch.path())?,

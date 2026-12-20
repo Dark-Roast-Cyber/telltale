@@ -69,7 +69,7 @@ impl Server {
         fingerprint: &str,
         serve: impl Fn(&Arc<Shared>, Pipe) + Send + 'static,
     ) -> Self {
-        let mut listener = bind(&endpoint(dir), dir).unwrap();
+        let mut listener = bind(&endpoint(dir), dir, abort).unwrap();
         let shared = Arc::new(shared(dir, fingerprint));
         let accepting = {
             let shared = Arc::clone(&shared);
@@ -175,7 +175,7 @@ fn foreign_pipe(dir: &Path, sddl: &str) -> Pipe {
     // SAFETY: allocated by the conversion, freed once.
     unsafe { windows_sys::Win32::Foundation::LocalFree(descriptor) };
     assert_ne!(handle, INVALID_HANDLE_VALUE, "{error}");
-    Pipe::new(handle, true).unwrap()
+    Pipe::new(handle, Role::Server { fatal: abort }).unwrap()
 }
 
 /// What a pipe another user created looks like from here: owned by this
@@ -210,7 +210,7 @@ fn a_hook_payload_round_trips_and_is_recorded_once() {
 #[test]
 fn the_pipe_is_owned_by_and_open_to_this_user_only() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let server_end = listener.listening.as_ref().unwrap();
     assert_eq!(
         user_only_object(server_end.handle.as_handle()).unwrap(),
@@ -236,7 +236,7 @@ fn the_pipe_is_owned_by_and_open_to_this_user_only() {
 fn a_read_completing_while_cancelled_keeps_its_bytes() {
     const BYTES: u8 = 200;
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let mut server_end = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let mut client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -270,7 +270,7 @@ fn a_read_completing_while_cancelled_keeps_its_bytes() {
 #[test]
 fn a_reply_outlives_the_server_closing_before_the_request() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let mut server_end = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let mut client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -326,7 +326,7 @@ fn a_trickling_client_hits_the_read_deadline_without_stalling_others() {
 #[test]
 fn a_timed_out_read_is_cancelled_and_the_pipe_still_works() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let mut server_end = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let mut client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -410,7 +410,7 @@ fn a_request_taken_without_an_answer_is_delivered_no_answer() {
 fn a_second_evaluator_finds_the_first_running() {
     let dir = tempfile::tempdir().unwrap();
     let _server = Server::start(dir.path(), "fp");
-    match bind(&endpoint(dir.path()), dir.path()) {
+    match bind(&endpoint(dir.path()), dir.path(), abort) {
         Err(ServeError::AlreadyRunning(name)) => {
             assert_eq!(name, pipe_name(&endpoint(dir.path())).unwrap());
         }
@@ -429,7 +429,7 @@ fn an_evaluator_does_not_bind_over_a_pipe_it_does_not_trust() {
     let dir = tempfile::tempdir().unwrap();
     let _squatter = shared_pipe(dir.path());
     assert!(matches!(
-        bind(&endpoint(dir.path()), dir.path()),
+        bind(&endpoint(dir.path()), dir.path(), abort),
         Err(ServeError::Bind(_))
     ));
 }
@@ -507,7 +507,7 @@ fn the_server_identity_is_the_server_process_token() {
 #[test]
 fn the_server_identifies_its_client_without_losing_the_request() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let mut server_end = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let mut client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -526,7 +526,7 @@ fn a_server_gets_only_an_identification_token() {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let mut server_end = listener.listening.unwrap();
     let mut client = connect(
         &pipe_name(&endpoint(dir.path())).unwrap(),
@@ -616,7 +616,7 @@ fn pipe_names_ignore_how_the_endpoint_is_spelled() {
 /// error after the wait, never an evaluator reported running.
 fn assert_stays_busy(dir: &Path) {
     let start = Instant::now();
-    match bind_or_back_off(&endpoint(dir), dir) {
+    match bind_or_back_off(&endpoint(dir), dir, abort) {
         Err(ServeError::Bind(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "{error}");
         }
@@ -632,7 +632,7 @@ fn assert_stays_busy(dir: &Path) {
 fn a_busy_name_keeps_the_backoff_unless_an_evaluator_here_retires() {
     let dir = tempfile::tempdir().unwrap();
     // A trusted pipe whose only instance is taken: every probe sees busy.
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let held = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let _client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -692,7 +692,7 @@ fn a_retiring_evaluator_lets_the_next_hook_start_one_at_once() {
     assert!(!spawned.exists(), "the backoff goes");
     drop(in_flight);
     held.lock().unwrap().clear();
-    assert!(bind(&endpoint(dir.path()), dir.path()).is_ok());
+    assert!(bind(&endpoint(dir.path()), dir.path(), abort).is_ok());
 }
 
 /// A retiring evaluator lets go of the name while a new one waits: the new
@@ -700,7 +700,7 @@ fn a_retiring_evaluator_lets_the_next_hook_start_one_at_once() {
 #[test]
 fn a_bind_waits_for_a_busy_name_to_be_released() {
     let dir = tempfile::tempdir().unwrap();
-    let listener = bind(&endpoint(dir.path()), dir.path()).unwrap();
+    let listener = bind(&endpoint(dir.path()), dir.path(), abort).unwrap();
     let held = listener.listening.unwrap();
     let name = pipe_name(&endpoint(dir.path())).unwrap();
     let client = connect(&name, Duration::from_secs(10)).unwrap();
@@ -709,7 +709,7 @@ fn a_bind_waits_for_a_busy_name_to_be_released() {
         std::thread::sleep(Duration::from_millis(500));
         drop((held, client));
     });
-    assert!(bind(&endpoint(dir.path()), dir.path()).is_ok());
+    assert!(bind(&endpoint(dir.path()), dir.path(), abort).is_ok());
     release.join().unwrap();
 }
 
@@ -734,3 +734,8 @@ fn command_lines_quote_as_the_c_runtime_reads_them() {
 }
 
 mod integrity;
+
+/// The tests' `ServeHost::fatal`.
+fn abort() -> ! {
+    std::process::abort()
+}

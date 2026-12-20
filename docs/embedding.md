@@ -173,8 +173,10 @@ Optional features:
   acquisition reports `CapabilityNotCompiled`. It serves the `telltale` CLI
   and is not a supported embedding API. With it on, the library still reads
   no environment and prints nothing: the caller fills `Config::environment`
-  (`HooksEnvironment`) and supplies diagnostics and the evaluator's process
-  exit.
+  (`HooksEnvironment`, including the temporary directory) and supplies
+  diagnostics and the evaluator's process handling (exit, abort and Unix
+  termination cleanup); the library installs no signal handler and changes
+  no working directory.
 
 Cargo features are additive, so another consumer in the same build can enable
 them through feature unification.
@@ -263,7 +265,9 @@ What an embedder inherits:
 - **Explicit roots.** Discovery takes a `DiscoveryRoot`: a directory (any
   `&Path`; `.` is the current directory) or a `ProfileRoots` with the home
   directory and the relocation and override settings the host chooses to
-  honor (`profile_setting_names()` lists them). Default log and state paths
+  honor (`profile_setting_names()` lists them). Only an absolute profile home
+  anchors trust; with an empty or relative home, every link on a source path
+  is refused. Default log and state paths
   take `PathDefaults`, install inventory an `InstallInventoryContext`, and
   project configuration explicit paths and a home.
 

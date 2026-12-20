@@ -338,6 +338,70 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn only_an_absolute_profile_home_is_a_trust_anchor() {
+    use super::{DiscoveryRoot, ProfileRoots, trust_anchors};
+    let temp = tempdir().unwrap();
+    let absolute = temp.path().join("home");
+    let profile = |home: &Path| DiscoveryRoot::Profile(ProfileRoots::new(home));
+    assert_eq!(trust_anchors(&profile(&absolute)), [absolute]);
+    for untrusted in ["", ".", "relative/home"] {
+        assert!(
+            trust_anchors(&profile(Path::new(untrusted))).is_empty(),
+            "{untrusted:?}"
+        );
+    }
+    // A directory root is the caller's explicit choice, relative or not.
+    assert_eq!(
+        trust_anchors(&DiscoveryRoot::Directory("relative".into())),
+        [PathBuf::from("relative")]
+    );
+}
+
+/// In a child whose working directory holds `alias -> real`: a relative
+/// profile home naming the alias is no anchor, so the linked component is
+/// refused, while the same relative directory root is the caller's anchor.
+#[cfg(unix)]
+#[test]
+fn a_relative_profile_home_does_not_accept_a_linked_store() {
+    use super::{DiscoveryRoot, ProfileRoots, open_source_file};
+    const CHILD: &str = "TELLTALE_DISCOVER_RELATIVE_HOME_CHILD";
+    let linked = Path::new("alias/store/source.jsonl");
+    if std::env::var_os(CHILD).is_some() {
+        assert!(
+            open_source_file(ProfileRoots::new("alias"), linked).is_err(),
+            "a relative home must not anchor"
+        );
+        assert!(
+            open_source_file(DiscoveryRoot::Directory("alias".into()), linked)
+                .unwrap()
+                .is_some(),
+            "a relative directory root is the caller's anchor"
+        );
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir_all(real.join("store")).unwrap();
+    fs::write(real.join("store/source.jsonl"), b"{}\n").unwrap();
+    std::os::unix::fs::symlink(&real, temp.path().join("alias")).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(temp.path())
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "discovery::tests::a_relative_profile_home_does_not_accept_a_linked_store",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}
+
 mod dedup;
 mod failure_reporting;
 mod opencode_roots;

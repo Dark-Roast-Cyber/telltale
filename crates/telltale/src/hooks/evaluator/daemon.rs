@@ -139,7 +139,9 @@ pub(super) fn start(prepared: Prepared, endpoint: Endpoint, host: super::ServeHo
     let pid_file = state_dir.join("evaluator.pid");
     let _ = crate::hooks::state::create_fresh(&pid_file)
         .and_then(|mut file| file.write_all(std::process::id().to_string().as_bytes()));
-    endpoint.on_termination(&pid_file);
+    if let Some(targets) = endpoint.termination_targets(&pid_file) {
+        (host.on_termination)(&targets);
+    }
     let mut runtime = Runtime::with_engine(config, engine);
     if let Some(diagnostics) = host.diagnostics {
         runtime = runtime.with_diagnostics(diagnostics);

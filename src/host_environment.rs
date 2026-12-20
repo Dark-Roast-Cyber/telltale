@@ -88,4 +88,5 @@ pub(crate) fn project_config_paths() -> Vec<PathBuf> {
 #[cfg(feature = "hooks")]
 pub(crate) fn hooks_environment() -> telltale_core::hooks::config::HooksEnvironment {
     telltale_core::hooks::config::HooksEnvironment::from_lookup(|name| std::env::var_os(name))
+        .with_temp_dir(std::env::temp_dir())
 }
