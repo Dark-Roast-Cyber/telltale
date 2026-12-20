@@ -17,7 +17,7 @@ fn emits_static_mcp_inventory_for_json_configs() {
             }}"#,
     )
     .unwrap();
-    let events = discover_mcp_inventory(temp.path());
+    let events = discover_mcp_scan(temp.path()).events;
     assert_eq!(events.len(), 2);
     assert!(events.iter().any(|(_, event)| {
         event.event_type == "activity"
@@ -592,7 +592,7 @@ fn inventory_mcp_events_are_private_and_separate_from_pipeline_scans() {
     )
     .unwrap();
 
-    let inventory = discover_mcp_inventory(root.path());
+    let inventory = discover_mcp_scan(root.path()).events;
     assert_eq!(inventory.len(), 1);
     let (source, event) = &inventory[0];
     assert_eq!(source.path, config);

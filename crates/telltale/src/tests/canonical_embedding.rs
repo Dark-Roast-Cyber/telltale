@@ -178,9 +178,10 @@ fn canonical_embedding_root_and_selected_scans_share_the_session_projection_with
         richer_root[0].action_findings[0].observation_id(),
         scan.action_findings[0].observation_id()
     );
-    // The session-only runtime the CLI shares projects the same Event 3.
+    // The session-only scan, on the runtime the CLI shares, projects the same
+    // Event 3.
     let session_only = pipeline
-        .scan_sources_with_time(std::slice::from_ref(&source), current_rfc3339)
+        .scan_sessions(std::slice::from_ref(&source))
         .unwrap();
     for events in [&richer_root[0].events, &session_only[0].events] {
         assert_eq!(events.len(), scan.events.len());

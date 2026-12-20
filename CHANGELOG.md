@@ -10,20 +10,31 @@
   and every root item is documented and indexed in
   [embedding](docs/embedding.md#supported-item-index). Removed:
   `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
-  `scan_sources_with_occurrences` (use the detailed scans and their `events`),
-  `DetectionOccurrence` and `SourceScan::occurrences` (use
-  `action_findings`), root `assemble_producer_provenance_manifest` (use
-  `Pipeline::producer_provenance_manifest`) and the facade's
-  `collect_install_inventory` (use `collect_install_inventory_with_context`).
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
+  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
+  with failure, coverage, quarantine and bounded units),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
+  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
+  `Pipeline::producer_provenance_manifest`), the facade's
+  `collect_install_inventory` (use `collect_install_inventory_with_context`),
+  `collect_install_inventory_for_platform`, `InstallPlatform`,
+  `install_inventory_due` and `discover_mcp_inventory` (use
+  `collect_mcp_inventory`).
   `OccurrenceId` moved to `investigation`. The `inventory`,
   `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
   `windows_security` modules are no longer public; their supported items are
   at the root. New default-off features gate `LocalEventFeed` and
   `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
   (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
-  for the `telltale` executable only. The root also re-exports the Event 3.0
-  consumer types, `path_hash` and other types its results name. Wire formats
-  are unchanged. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+  for the `telltale` executable only. The root also re-exports
+  `Event3ConsumerError`, `path_hash` and other types its results name; the
+  strict reader's family and field types stay in `telltale_schema::event`. Wire formats
+  are unchanged. A detailed scan can fail a source whose actions exceed
+  per-source capacity while its session events fit;
+  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
+  ones to retry with `scan_sessions`, whose empty `action_findings` mean
+  actions were not requested, not a clean result. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from
@@ -31,6 +42,24 @@
   every page's cursor after its handoff, keeps the cursor on an empty final
   page, and explains restarting after `session_record_cursor_changed` and
   keeping one cursor per source and SQLite session. The library is unchanged.
+- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
+  an optional monotonic deadline and an optional cancellation flag the host
+  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
+  `scan_source_resuming_controlled` check it before each source, between
+  evaluated sessions and during evaluation work, so one large store can be
+  stopped. A stop is a result, not an error: `ControlledScan` returns the
+  finished scans, at most one interrupted scan, the `ScanStop` reason and the
+  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
+  only sessions finished before the stop, has `Partial` coverage, the new
+  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
+  and the resume token it started from; when its finished sessions cannot be
+  finalized within capacity it reports the stop with no findings, not a
+  failure. The next scan replays interrupted work, so deduplicate by
+  coordinates, and increase a deadline that keeps stopping the same source.
+  Control is cooperative: a bounded read and a blocked OS read finish first.
+  The detailed scan methods are unchanged. A test checks that every public
+  scan path writes nothing to stderr. See
+  [bounded work](docs/embedding.md#bounded-work).
 
 - Experimental, off by default: a `tokenization:` settings section lets `scan`
   and `watch` replace recognized sensitive values with a placeholder before

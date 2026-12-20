@@ -97,10 +97,13 @@ test:
 fmt:
 	cargo fmt --all --check
 
-## Lint, with the default `hooks` feature and without it
+## Lint, with the default `hooks` feature and without it; the embedding
+## library also alone without defaults and with every feature
 clippy:
 	cargo clippy $(CARGO_LOCKED) --all-targets -- -D warnings
 	cargo clippy $(CARGO_LOCKED) --all-targets --no-default-features -- -D warnings
+	cargo clippy $(CARGO_LOCKED) -p telltale-core --all-targets --no-default-features -- -D warnings
+	cargo clippy $(CARGO_LOCKED) -p telltale-core --all-targets --all-features -- -D warnings
 
 ## Fast local feedback: format, strict Clippy, CLI and embedding library tests
 check-fast: fmt clippy

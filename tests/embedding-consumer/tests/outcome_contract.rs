@@ -342,3 +342,122 @@ fn message_only_opencode_stores_issue_no_resume_token() {
     assert_eq!(scan.coverage(), Some(SourceCoverage::Partial));
     assert!(scan.resume_token().is_none());
 }
+
+fn needle_source(root: &std::path::Path, name: &str) -> Source {
+    let path = root.join(name);
+    let row = serde_json::json!({"type":"assistant","uuid":"call","sessionId":"session","timestamp":"2026-09-17T00:00:00Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"echo needle"}}]}});
+    std::fs::write(&path, format!("{row}\n")).unwrap();
+    claude_source(path)
+}
+
+/// What a host does with a stop: a closed reason, never Debug text.
+fn stop_reason(stop: ScanStop) -> &'static str {
+    match stop {
+        ScanStop::Cancelled => "cancelled",
+        ScanStop::DeadlineExceeded => "deadline",
+        _ => "other",
+    }
+}
+
+#[test]
+fn a_scan_control_stop_is_a_result_with_closed_codes() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let root = tempfile::tempdir().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    // A missing source would fail if it were read.
+    let sources = [
+        needle_source(root.path(), "first.jsonl"),
+        claude_source(root.path().join("missing.jsonl")),
+    ];
+    for (control, stop, code, limit) in [
+        (
+            ScanControl::new().with_cancellation(Arc::new(AtomicBool::new(true))),
+            ScanStop::Cancelled,
+            "scan_cancelled",
+            VisibilityLimit::Cancelled,
+        ),
+        (
+            ScanControl::new().with_deadline(std::time::Instant::now()),
+            ScanStop::DeadlineExceeded,
+            "scan_deadline_exceeded",
+            VisibilityLimit::DeadlineExceeded,
+        ),
+    ] {
+        assert_eq!(stop.code(), code);
+        assert_eq!(stop.to_string(), code);
+        assert_eq!(stop.visibility_limit(), limit);
+        assert_eq!(limit.as_str(), code);
+        assert_ne!(stop_reason(stop), "other");
+
+        let batch = pipeline()
+            .scan_sources_controlled(&sources, &options, &control)
+            .unwrap();
+        assert_eq!(batch.stopped, Some(stop));
+        assert!(batch.scans.is_empty());
+        assert_eq!(batch.not_started, sources, "nothing was read");
+
+        let single = pipeline()
+            .scan_source_resuming_controlled(&sources[0], None, &options, &control)
+            .unwrap();
+        assert_eq!(single.interruption(), Some(stop));
+        assert!(single.failure().is_none(), "a stop is not a failure");
+        assert_eq!(single.coverage(), Some(SourceCoverage::Partial));
+        assert_eq!(
+            single.completion,
+            Some(EvaluationCompletion::VisibilityLimited)
+        );
+        assert_eq!(single.visibility_limits(), [limit]);
+        assert!(single.action_findings.is_empty() && single.events.is_empty());
+        assert!(single.resume_token().is_none());
+        assert_eq!(no_findings_verdict(&single), "partial");
+    }
+}
+
+#[test]
+fn an_unset_scan_control_matches_the_detailed_scan() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let root = tempfile::tempdir().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    let sources = [
+        needle_source(root.path(), "first.jsonl"),
+        claude_source(root.path().join("missing.jsonl")),
+    ];
+    let detailed = pipeline()
+        .scan_sources_detailed(&sources, &options)
+        .unwrap();
+    for control in [
+        ScanControl::new(),
+        ScanControl::new()
+            .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(3600)),
+        ScanControl::new().with_cancellation(Arc::new(AtomicBool::new(false))),
+    ] {
+        let batch = pipeline()
+            .scan_sources_controlled(&sources, &options, &control)
+            .unwrap();
+        assert_eq!(batch.stopped, None);
+        assert!(batch.not_started.is_empty());
+        assert_eq!(batch.scans.len(), detailed.len());
+        for (controlled, detailed) in batch.scans.iter().zip(&detailed) {
+            assert_eq!(controlled.interruption(), None);
+            assert_eq!(controlled.source, detailed.source);
+            assert_eq!(controlled.failure(), detailed.failure());
+            assert_eq!(controlled.coverage(), detailed.coverage());
+            assert_eq!(controlled.completion, detailed.completion);
+            assert_eq!(controlled.visibility_limits(), detailed.visibility_limits());
+            let coordinates = |scan: &SourceScan| {
+                scan.action_findings
+                    .iter()
+                    .map(|finding| {
+                        (
+                            finding.coordinate().clone(),
+                            finding.replay_identity().cloned(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(coordinates(controlled), coordinates(detailed));
+        }
+        assert!(!batch.scans[0].action_findings.is_empty());
+        assert!(batch.scans[1].failure().is_some(), "failures are kept");
+    }
+}

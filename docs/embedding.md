@@ -180,8 +180,11 @@ them through feature unification.
 Consumers that already import `telltale::Pipeline` can alias the package during
 migration: `telltale = { package = "telltale-core", git = "…", rev = "<commit>" }`.
 
-Gates: `make embedding-contract-check` tests seven feature combinations, fails
-if a consumer resolves `cli-seams`, and is part of `ci-local`. `make embedding-msrv-check` runs the same combinations on the
+Gates: `make embedding-contract-check` tests eight feature combinations
+(each optional feature, including `local-event-feed` alone and
+`hooks-record-feed` with `investigation`), fails if a consumer resolves
+`cli-seams`, and is part of `ci-local`. `make clippy` also lints
+`telltale-core` alone with no default features and with all features. `make embedding-msrv-check` runs the same combinations on the
 embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
 macOS and Windows; it is not a CLI MSRV promise. `make semver-check` compares
 the `telltale-core` API with a reviewed baseline (see
@@ -284,7 +287,9 @@ second detector or an Event 3 conversion loop.
 - Each `SourceScan` also carries the session-scoped Event 3 projection in
   `events`. With default options it is what the event-only `scan_sources` and
   `scan_root` returned before 0.9 removed them.
-- Both return one `SourceScan` per source. Scans are stateless: they do not
+- `scan_sessions(&sources)` returns that session projection without action
+  evaluation; see [session-only scans](#session-only-scans).
+- Each returns one `SourceScan` per source. Scans are stateless: they do not
   watch, debounce, backfill, persist seen state, cursors, or baselines, or deliver
   anything. One observation clock covers the batch.
 - `build()` compiles canonical semantics once; keep one long-lived `Pipeline`.
@@ -295,6 +300,84 @@ second detector or an Event 3 conversion loop.
   bundled process pack in the same pass, never a second pass or a replay. There
   is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
+
+### Bounded work
+
+Scheduling stays with the host. To bound one call in time or stop it, pass a
+`ScanControl` to `scan_sources_controlled(&sources, &options, &control)`,
+`scan_root_controlled(root, &options, &control)` or
+`scan_source_resuming_controlled(&source, resume, &options, &control)`.
+`ScanControl::new()` sets nothing and behaves exactly like the detailed scan;
+`with_deadline(Instant)` adds a monotonic deadline and
+`with_cancellation(Arc<AtomicBool>)` a flag the host keeps and sets from any
+thread. Cancellation wins when both apply.
+
+```rust
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError, ScanControl, Source};
+
+fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let control = ScanControl::new()
+        .with_deadline(Instant::now() + Duration::from_secs(5))
+        .with_cancellation(Arc::clone(&cancel));
+    let batch = pipeline.scan_sources_controlled(
+        sources,
+        &DetailedEvaluationOptions::default(),
+        &control,
+    )?;
+    for scan in &batch.scans {
+        if let Some(stop) = scan.interruption() {
+            eprintln!("{} stopped: {}", scan.source.source_id, stop.code());
+        }
+    }
+    if let Some(stop) = batch.stopped {
+        eprintln!("{stop}: {} sources not started", batch.not_started.len());
+    }
+    Ok(())
+}
+```
+
+- Control is cooperative. It is checked before each source, between evaluated
+  sessions, and while evaluation charges its work budget. One bounded read (a
+  session file, or one OpenCode window), discovery, and the projection of
+  finished sessions always complete, and a blocked OS read can outlast a
+  deadline.
+- A stop is not an error. `ControlledScan` holds `scans` (finished sources,
+  then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
+  batch stopped early, even before its first source) and `not_started`
+  (sources nothing was read from, in input order). Option, clock and
+  discovery errors are returned before control is checked, and genuine source
+  failures are reported as usual.
+- `SourceScan::interruption()` marks an interrupted source. It reports only
+  finalized work: sessions evaluated before the stop keep their findings and
+  events, unfinished sessions report nothing, `coverage()` is `Partial`,
+  `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
+  (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
+  action finding keeps a replay identity, since its uniqueness across the
+  source is unproven. Use coordinates to deduplicate the replayed work.
+- If the finished sessions of an interrupted source cannot be finalized (their
+  projection exceeds retained capacity, or the work budget ran out), the
+  source still reports the stop, with no findings or events, rather than a
+  failure, and no smaller window is read or row quarantined. Failures that do
+  not depend on the stop, such as an unreadable source, are reported as
+  failures. A controlled scan that was not stopped fails over capacity
+  exactly as the detailed scan does, with
+  `SourceScanFailure::capacity_exceeded()`, so `scan_sessions` remains its
+  fallback; a stopped source is not a capacity failure, so retry it with
+  more time instead.
+- An interrupted scan never advances a resume token: it returns the token it
+  resumed from, or none after a bootstrap read, so the next scan re-reads and
+  re-evaluates the interrupted work. Findings from sessions that finished
+  before the stop come back again: deduplicate them by coordinates (replay
+  identities are absent on interrupted scans).
+- A deadline too short for one source makes no progress: every retry stops at
+  the same place with the same token. When a source is interrupted again
+  without new findings or a new token, increase its deadline (for example,
+  double it up to a host limit) or scan it without control. Nothing in the
+  library retries or extends a deadline.
+- Library scan paths write nothing to stderr, on success or failure.
 
 ### Source outcome
 
@@ -311,6 +394,9 @@ second detector or an Event 3 conversion loop.
   event, no findings, and `None` for
   `completion`, `coverage()`, and `semantic_provenance`. There is no partial
   success. Match on `failure()`, not on `event_type` strings.
+  `capacity_exceeded()` is true when evaluation or projection exceeded a
+  per-source capacity (`canonical_processing_bounds` at the `Evaluation` or
+  `Projection` stage); see [session-only scans](#session-only-scans).
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence
   unevaluated. No findings is not a clean bill of health for excluded evidence;
@@ -324,7 +410,8 @@ second detector or an Event 3 conversion loop.
   `Complete`: the Rule v1 `url` target reads URL-keyed tool arguments (see
   [Rule v1 URL target](#rule-v1-url-target)). Limits come from the source or
   options, such as missing session identity, a detector that could not evaluate
-  an input, or process-chain evaluation over tool calls without source time.
+  an input, or process-chain evaluation over tool calls without source time,
+  or a stop under [scan control](#bounded-work).
   Limited evaluation still returns its successful findings.
 - `resume_token()` is a position to resume a resumable source from; see
   [resuming OpenCode scans](#resuming-opencode-scans).
@@ -399,6 +486,37 @@ Copilot process logs keep the floors.
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
   occurrences in one session, at about 170 bytes per anchor), the source fails
   at projection (`canonical_projection_failed`).
+
+### Session-only scans
+
+Action evaluation uses the same per-source bounds as the session projection
+but spends more of them. Every action keeps its findings, evidence and context,
+which count against the retained items and compatibility text, and redacting
+each action's evidence excerpt charges the evaluation work budget with a
+conservative model that can approach the square of a long quoted or escaped
+run's length. The session projection keeps one detection event per session
+and spends far less of either. So a source can fail a detailed scan while its session
+Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
+whose evidence holds a 4,054-byte path.
+
+Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
+exactly when the failed stage is `Evaluation` or `Projection` and the reason is
+`canonical_processing_bounds`. For those sources, and only those, a host can
+call `Pipeline::scan_sessions(&sources)`:
+
+- It returns one `SourceScan` per source with `events`, `failure()`,
+  `coverage()`, `completion`, `quarantined()` and `bounded_units()`, from a
+  second, independent read of the source; the store may have changed between
+  the reads.
+- `action_findings` and the action records are always empty because actions
+  were not requested. An empty list is not a clean result, and the session
+  events do not stand in for the actions. Record the source as evaluated
+  without actions.
+- `resume_token()` is always `None`, so a resumed detailed scan cannot skip
+  actions this call never evaluated.
+- The session projection has its own limits (see [source size](#source-size)):
+  a source over them fails here too, with no partial session. Other failures,
+  such as acquisition, are not capacity failures and are not retried this way.
 
 ### Rule v1 URL target
 
@@ -1334,7 +1452,9 @@ outbox guarantees do not transfer to an embedding host.
 | `build` | `InvalidConfiguration`, `EmptyRuleSet`, `Compilation` |
 | `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
 | `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
-| `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_sessions` | `Clock`, `Observation` |
+| `scan_source_detailed_resuming`, `scan_source_resuming_controlled` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_sources_controlled`, `scan_root_controlled` | as `scan_sources_detailed` and `scan_root_detailed`; a [scan control](#bounded-work) stop is a result, not an error |
 | `read_session_records` | `InvalidOptions`, `SessionRecords` |
 
 `Observation` is batch observation-time validation, not per-source canonical
@@ -1511,10 +1631,10 @@ emitted by scans or CLI watch. 0.9 moved them from `telltale_core::inventory` to
 the root.
 
 - API: install snapshots and signal types,
-  `collect_install_inventory_with_context`, `collect_install_inventory_for_platform`,
-  `collect_install_inventory_with_sources`, `install_inventory_due`,
-  `snapshot_to_event`, `collect_mcp_inventory`, and `discover_mcp_inventory(root)`
-  (Event 3 inventory events).
+  `collect_install_inventory_with_context`,
+  `collect_install_inventory_with_sources`, `snapshot_to_event` (one Event 3
+  inventory event) and `collect_mcp_inventory`. The host schedules passes;
+  `DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS` is the CLI's interval.
 - MCP configuration: `collect_mcp_inventory` reads the files a host names
   (`McpInventoryInput::Configs`) or the known fixed paths under one root
   (`McpInventoryInput::FixedRoot`), without a workspace walk. It returns
@@ -1552,7 +1672,8 @@ the root.
   is a bounded single-line subset (quoted sections, environment keys, arrays);
   unsupported MCP syntax yields an explicit unsupported outcome, and only
   unrelated multiline strings are skipped.
-- `InstallPlatform::Windows` matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`.
+- Executables are named for the host platform: on Windows a bare name also
+  matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`. Files are never run.
   `collect_install_inventory_with_sources` marks agents present from exact
   supported sources as `InstallConfidence::Partial`, without reading contents.
 
@@ -1597,7 +1718,8 @@ separate from same-pass context; `investigate` stays content-free, and neither
 
 ## Removed surfaces
 
-- 0.9 removed the event-only `scan_sources` and `scan_root`, the
+- 0.9 removed the event-only `scan_sources` and `scan_root` (session Event 3
+  without actions is `scan_sessions`), the
   `scan_*_with_occurrences` scans with `DetectionOccurrence` and
   `SourceScan::occurrences`, and the public `inventory`, `provenance`,
   `rule_resolution`, `canonical_runtime` and `session_records` modules. The
@@ -1632,7 +1754,7 @@ Items behind optional features are classified in
 
 | Item | Use |
 | --- | --- |
-| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the scans and `read_session_records`. `Send + Sync`; build once. |
+| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
 | `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
 | `RuleContentError` | Rule content `build` rejected: a closed code and the input it concerns. |
@@ -1697,12 +1819,9 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `collect_install_inventory_with_context` | Install inventory under an explicit context; see [inventory](#inventory). |
-| `collect_install_inventory_for_platform` | The same with a selected platform's executable names. |
 | `collect_install_inventory_with_sources` | The same, adding discovered session stores. |
-| `install_inventory_due` | Whether a new pass is due. |
 | `snapshot_to_event` | The Event 3 inventory event for a snapshot. |
 | `InstallInventoryContext` | Where install inventory looks. |
-| `InstallPlatform` | Unix or Windows executable naming. |
 | `InstallInventorySnapshot` | One inventory pass. |
 | `AgentInstallObservation` | One agent's evidence. |
 | `InstallConfidence` | Confirmed, partial or absent. |
@@ -1712,7 +1831,6 @@ Items behind optional features are classified in
 | `McpConfigInput` | One explicit configuration file. |
 | `McpInventoryObservation` | One sanitized server or failure. |
 | `McpInventoryState` | Supported, unsupported or error. |
-| `discover_mcp_inventory` | MCP inventory under a root as Event 3 inventory events. |
 | `discover_mcp_inventory_servers` | Compatibility: raw server values, including workspace configurations. |
 | `McpServerInventory` | Compatibility: one raw server; `path` is host data. |
 
@@ -1725,8 +1843,11 @@ Items behind optional features are classified in
 | `DEFAULT_ACTION_DOWNLOAD_LINK_SCORE` | The canonical linked download score, 50. |
 | `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
 | `ResumeTokenError` | A persisted token that does not parse. |
+| `ScanControl` | Optional deadline and cancellation flag for the `*_controlled` scans; see [bounded work](#bounded-work). |
+| `ScanStop` | Why a controlled scan stopped: cancelled or deadline exceeded. |
+| `ControlledScan` | A controlled batch: finished and interrupted scans, the stop and the sources not started. |
 | `SourceScan` | One source's result; see [source outcome](#source-outcome). |
-| `SourceScanFailure` | Why a source failed. |
+| `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
 | `SourceFailureStage` | The stage a source failed at. |
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
@@ -1803,8 +1924,6 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `Event` | Native Event 3.0 as built; serialization applies the privacy policy. |
-| `EmittableEvent` | `Event::emittable`, the terminal wire view. |
-| `HistoricalDerivedEvent` | `Event::historical_derived`, for re-serializing historical input. |
 | `Evidence` | Native event evidence. |
 | `TimelineAnchor` | Native timeline anchor. |
 | `ResponseMetadata` | Native response guidance. |
@@ -1814,34 +1933,8 @@ Items behind optional features are classified in
 | `RiskAccountingError` | Risk validation error. |
 | `RiskThresholds` | Severity bands. |
 | `OperationalAlertConfig` | Operational alert limits. |
-| `Event3Record` | Strict reader of one terminal Event 3.0 object. |
-| `Event3Common` | Fields every family shares. |
-| `Event3Family` | The family-specific fields. |
-| `Event3Detection` | `detection`. |
-| `Event3Activity` | `activity`, standard or install inventory. |
-| `Event3StandardActivity` | Standard activity. |
-| `Event3InstallInventoryActivity` | Install inventory activity. |
-| `Event3SessionRiskSummary` | `session_risk_summary`. |
-| `Event3Health` | `health`. |
-| `Event3Thresholds` | Health thresholds. |
-| `Event3ScannerError` | `scanner_error`. |
-| `Event3OperationalAlert` | `operational_alert`. |
-| `Event3ProcessChain` | `process_chain`. |
-| `Event3ProcessContext` | Terminal process context. |
-| `Event3Correlation` | `correlation`. |
-| `Event3Evidence` | Terminal evidence. |
-| `Event3TimelineAnchor` | Terminal timeline anchor. |
-| `Event3Response` | Terminal response guidance. |
-| `Event3Severity` | Terminal severity. |
-| `Event3TimeSource` | Terminal time source. |
-| `Event3TimeConfidence` | Terminal time confidence. |
-| `Event3DetectionClass` | Detection class. |
-| `Event3SignalType` | Signal type. |
-| `Event3AnalyticIntent` | Analytic intent. |
-| `Event3Confidence` | Process-chain confidence. |
-| `Event3RiskEntityType` | Risk entity. |
-| `Event3ConsumerError` | Strict reader error. |
-| `Event3ErrorCategory` | Its category. |
+| `Event3Record` | Strict reader of one terminal Event 3.0 object; its family and field types are in `telltale_schema::event`. |
+| `Event3ConsumerError` | Strict reader error; `category()` is a `telltale_schema::event::Event3ErrorCategory`. |
 
 ### Consume Hooks records
 

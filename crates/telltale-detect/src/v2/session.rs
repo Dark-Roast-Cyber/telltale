@@ -17,6 +17,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::DetectionError;
 use super::RuleV1CompatibilityPlan;
+use super::control::{ControlProbe, ScanControl, ScanStop};
 use super::process_chain::{ProcessChainSessionEvaluation, evaluate_tool_process_chain_views};
 use super::rule_v1::{
     RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_tokens,
@@ -64,6 +65,7 @@ impl SourceBounds {
 pub struct EvaluationWorkBudget {
     used: Arc<AtomicUsize>,
     scale: SourceScale,
+    probe: ControlProbe,
 }
 
 impl EvaluationWorkBudget {
@@ -72,7 +74,40 @@ impl EvaluationWorkBudget {
         Self {
             used: Arc::default(),
             scale,
+            probe: ControlProbe::default(),
         }
+    }
+
+    /// Let evaluation under this budget stop cooperatively when `control`
+    /// says so. An interrupted evaluation keeps only the sessions it finished
+    /// and reports the stop (see [`CanonicalSourceEvaluation::interruption`]).
+    /// Charges made through [`Self::charge`] are not interrupted.
+    pub fn with_control(mut self, control: ScanControl) -> Self {
+        self.probe = ControlProbe::new(control);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tripping_at(at: u32) -> Self {
+        Self {
+            probe: ControlProbe::tripping_at(at),
+            ..Self::default()
+        }
+    }
+
+    /// The same shared allowance without scan control, for a diagnostic pass
+    /// whose stop must not mark the authoritative evaluation as interrupted.
+    pub fn without_control(&self) -> Self {
+        Self {
+            used: Arc::clone(&self.used),
+            scale: self.scale,
+            probe: ControlProbe::default(),
+        }
+    }
+
+    /// The stop this budget's evaluation observed, if any.
+    pub fn interruption(&self) -> Option<ScanStop> {
+        self.probe.stopped()
     }
 
     /// Charge `bytes` of the caller's own work over this source (such as
@@ -87,6 +122,7 @@ impl EvaluationWorkBudget {
         Self {
             used: Arc::new(AtomicUsize::new(bytes)),
             scale: SourceScale::FLOOR,
+            probe: ControlProbe::default(),
         }
     }
 
@@ -112,6 +148,9 @@ pub(crate) struct RetentionBudget {
     /// Whether the evaluated observations are tokenized: output text is then
     /// sanitized, rendered and sanitized again (`super::tokenization::sanitized`).
     pub(crate) tokenized: bool,
+    /// Cooperative scan control; a stop fails the next charge.
+    probe: ControlProbe,
+    charges: u32,
 }
 
 impl RetentionBudget {
@@ -126,6 +165,8 @@ impl RetentionBudget {
             work_bytes,
             bounds: SourceBounds::new(scale),
             tokenized: false,
+            probe: ControlProbe::default(),
+            charges: 0,
         }
     }
 
@@ -139,11 +180,19 @@ impl RetentionBudget {
             work_bytes: Arc::default(),
             bounds: self.bounds,
             tokenized: self.tokenized,
+            probe: self.probe.clone(),
+            charges: 0,
         }
     }
 
+    /// Fails with [`ProcessingError::Bounds`] once scan control stops, without
+    /// spending work: the evaluation loop recognizes the sticky stop and keeps
+    /// only finished sessions, whatever error the interrupted work returned.
     #[allow(deprecated, reason = "try_update is unavailable on the embedding MSRV")]
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), ProcessingError> {
+        if self.probe.check_charge(&mut self.charges).is_some() {
+            return Err(ProcessingError::Bounds);
+        }
         if self
             .work_bytes
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
@@ -248,6 +297,12 @@ pub enum VisibilityLimit {
     DetectorNotEvaluated,
     /// Process-chain evaluation lacked tool time or tool-call capability.
     ProcessCapabilityUnavailable,
+    /// Scan control's cancellation flag stopped evaluation; sessions it had
+    /// not finished were not evaluated.
+    Cancelled,
+    /// Scan control's deadline stopped evaluation; sessions it had not
+    /// finished were not evaluated.
+    DeadlineExceeded,
 }
 impl VisibilityLimit {
     /// The limit's snake_case name.
@@ -257,6 +312,8 @@ impl VisibilityLimit {
             Self::MissingSessionIdentity => "missing_session_identity",
             Self::DetectorNotEvaluated => "detector_not_evaluated",
             Self::ProcessCapabilityUnavailable => "process_capability_unavailable",
+            Self::Cancelled => "scan_cancelled",
+            Self::DeadlineExceeded => "scan_deadline_exceeded",
         }
     }
 }
@@ -328,8 +385,16 @@ pub struct CanonicalSourceEvaluation {
     completion: EvaluationCompletion,
     visibility_limits: BTreeSet<VisibilityLimit>,
     pub(crate) tokenized: bool,
+    interruption: Option<ScanStop>,
 }
 impl CanonicalSourceEvaluation {
+    /// Set when scan control stopped this evaluation. `sessions` then holds
+    /// only sessions evaluated before the stop, completion is
+    /// `VisibilityLimited` with the stop's limit, and no action finding keeps
+    /// a replay identity: its uniqueness across the source is unproven.
+    pub fn interruption(&self) -> Option<ScanStop> {
+        self.interruption
+    }
     pub fn source_instance(&self) -> Option<&CorrelationId> {
         self.source_instance.as_ref()
     }
@@ -349,7 +414,8 @@ impl CanonicalSourceEvaluation {
 
 /// Evaluates both rule families over exactly the same source-scoped ordering.
 /// Errors discard the entire source result. No I/O, persistence, allowlisting,
-/// clock reads, or production routing occur here.
+/// or production routing occur here, and no clock is read unless a work budget
+/// carries a [`ScanControl`] deadline.
 pub fn evaluate_source(
     input: CanonicalSourceInput<'_>,
     rules: &RuleV1CompatibilityPlan,
@@ -414,6 +480,13 @@ pub fn evaluate_source_tokenized(
     evaluate_source_inner(input, rules, process, options, work, Some(tokens))
 }
 
+/// One evaluated session, its replay candidate counts and its limits.
+type SessionOutcome = (
+    CanonicalSessionEvaluation,
+    BTreeMap<String, usize>,
+    Vec<VisibilityLimit>,
+);
+
 fn evaluate_source_inner(
     input: CanonicalSourceInput<'_>,
     rules: &RuleV1CompatibilityPlan,
@@ -467,17 +540,14 @@ fn evaluate_source_inner(
     if let Some(instance) = input.source_instance {
         budget.retain_text(instance.value())?;
     }
-    let mut completion = EvaluationCompletion::Complete;
-    let mut visibility_limits = BTreeSet::new();
-    let mut replay_counts = BTreeMap::new();
-    for observations in group_sessions(input.observations, input.source_instance.is_some()) {
-        let rule_result = evaluate_rule_v1_session_with_tokens(
-            rules,
-            &observations,
-            &mut budget,
-            tokens.as_ref(),
-        )
-        .map_err(|error| error.processing_error())?;
+    // Evaluates one session as a unit; the caller keeps it only when scan
+    // control did not stop during it.
+    let evaluate_session = |observations: Vec<&CanonicalObservationV2>,
+                            budget: &mut RetentionBudget|
+     -> Result<SessionOutcome, ProcessingError> {
+        let rule_result =
+            evaluate_rule_v1_session_with_tokens(rules, &observations, budget, tokens.as_ref())
+                .map_err(|error| error.processing_error())?;
         let (mut action_findings, candidate_counts) = detailed
             .map(|options| {
                 super::actions::evaluate_with_tokens(
@@ -485,15 +555,12 @@ fn evaluate_source_inner(
                     &rules.action_rules,
                     &observations,
                     options,
-                    &mut budget,
+                    budget,
                     tokens.as_ref(),
                 )
             })
             .transpose()?
             .unwrap_or_default();
-        for (identity, count) in candidate_counts {
-            *replay_counts.entry(identity).or_insert(0usize) += count;
-        }
         // Match precedence is presentation only: it cannot erase an error.
         if rule_result
             .detectors()
@@ -513,7 +580,7 @@ fn evaluate_source_inner(
                         max_correlations_per_rule_entity: config.max_correlations_per_rule_entity,
                         max_correlation_risk_per_entity: config.max_correlation_risk_per_entity,
                     },
-                    &mut budget,
+                    budget,
                     detailed.is_some(),
                 )
             })
@@ -527,7 +594,7 @@ fn evaluate_source_inner(
                 processes.detailed_results(),
                 &observations,
                 options,
-                &mut budget,
+                budget,
             )?);
         }
         let session_limits = [
@@ -558,21 +625,15 @@ fn evaluate_source_inner(
                 VisibilityLimit::ProcessCapabilityUnavailable,
             ),
         ];
-        let mut limited = false;
-        for (applies, limit) in session_limits {
-            if applies {
-                limited = true;
-                visibility_limits.insert(limit);
-            }
-        }
-        let session_completion = if limited {
-            EvaluationCompletion::VisibilityLimited
-        } else {
+        let session_limits = session_limits
+            .into_iter()
+            .filter_map(|(applies, limit)| applies.then_some(limit))
+            .collect::<Vec<_>>();
+        let session_completion = if session_limits.is_empty() {
             EvaluationCompletion::Complete
+        } else {
+            EvaluationCompletion::VisibilityLimited
         };
-        if limited {
-            completion = EvaluationCompletion::VisibilityLimited;
-        }
         let mut activity = CanonicalActivity::default();
         let mut tools = BTreeSet::new();
         for observation in &observations {
@@ -613,7 +674,7 @@ fn evaluate_source_inner(
         if let Some(value) = tool_name {
             budget.retain_text(value)?;
         }
-        sessions.push(CanonicalSessionEvaluation {
+        let session = CanonicalSessionEvaluation {
             session_id: observations[0].session_id().cloned(),
             event_time: event_time.map(str::to_owned),
             tool_name: tool_name.map(str::to_owned),
@@ -622,14 +683,50 @@ fn evaluate_source_inner(
             processes,
             completion: session_completion,
             action_findings,
-        });
+        };
+        Ok((session, candidate_counts, session_limits))
+    };
+    let mut completion = EvaluationCompletion::Complete;
+    let mut visibility_limits = BTreeSet::new();
+    let mut replay_counts = BTreeMap::new();
+    let mut interruption = None;
+    // Control applies from here, so a stop never fails the source-wide charges above.
+    budget.probe = work.probe.clone();
+    for observations in group_sessions(input.observations, input.source_instance.is_some()) {
+        if let Some(stop) = budget.probe.check() {
+            interruption = Some(stop);
+            break;
+        }
+        let evaluated = evaluate_session(observations, &mut budget);
+        // Work interrupted inside the session may have failed or been absorbed
+        // as unevaluated; either way the session is unfinished and discarded.
+        if let Some(stop) = budget.probe.stopped() {
+            interruption = Some(stop);
+            break;
+        }
+        let (session, candidate_counts, session_limits) = evaluated?;
+        for (identity, count) in candidate_counts {
+            *replay_counts.entry(identity).or_insert(0usize) += count;
+        }
+        if !session_limits.is_empty() {
+            completion = EvaluationCompletion::VisibilityLimited;
+            visibility_limits.extend(session_limits);
+        }
+        sessions.push(session);
+    }
+    if let Some(stop) = interruption {
+        completion = EvaluationCompletion::VisibilityLimited;
+        visibility_limits.insert(stop.visibility_limit());
     }
     // These clones are safe because their byte capacity was consumed above.
     if detailed.is_some() {
         for finding in sessions.iter_mut().flat_map(|s| &mut s.action_findings) {
-            if finding
-                .replay_identity()
-                .is_some_and(|identity| replay_counts.get(identity.as_str()) != Some(&1))
+            // An unevaluated session could repeat any candidate, so no replay
+            // identity of an interrupted source is proven unique.
+            if interruption.is_some()
+                || finding
+                    .replay_identity()
+                    .is_some_and(|identity| replay_counts.get(identity.as_str()) != Some(&1))
             {
                 finding.clear_replay_identity();
             }
@@ -645,6 +742,7 @@ fn evaluate_source_inner(
         completion,
         visibility_limits,
         tokenized: budget.tokenized,
+        interruption,
     })
 }
 
