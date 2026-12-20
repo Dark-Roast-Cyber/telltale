@@ -579,12 +579,12 @@ fn semver_comparisons(calls: &[String]) -> Vec<&str> {
 }
 
 #[test]
-fn semver_gate_checks_both_feature_sets_under_patch_rules_and_fails_closed() {
+fn semver_gate_checks_supported_feature_sets_under_patch_rules_and_fails_closed() {
     let dir = semver_fixture();
     let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "");
     success(&output);
     let comparisons = semver_comparisons(&calls);
-    assert_eq!(comparisons.len(), 2);
+    assert_eq!(comparisons.len(), 3);
     for comparison in &comparisons {
         assert!(
             comparison.contains(" --release-type patch "),
@@ -595,7 +595,9 @@ fn semver_gate_checks_both_feature_sets_under_patch_rules_and_fails_closed() {
             "{comparison}"
         );
     }
-    assert!(comparisons[1].ends_with(" --features opencode-sqlite"));
+    assert!(comparisons[0].ends_with(" --default-features"));
+    assert!(comparisons[1].ends_with(" --default-features --features opencode-sqlite"));
+    assert!(comparisons[2].ends_with(" --default-features --features local-event-feed"));
     assert!(calls.iter().any(|call| call.ends_with(&format!(
         " merge-base --is-ancestor {SEMVER_BASELINE}^{{commit}} refs/remotes/origin/main"
     ))));

@@ -96,8 +96,9 @@ allowance for `0.y.z` versions:
 
 `make semver-check` runs [`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks)
 (the version pinned in the `Makefile`; `make semver-tools` installs it) on
-the `telltale-core` crate API with its default features, then with
-`opencode-sqlite` added. It compares that API with the reviewed baseline in
+the `telltale-core` crate API with its default features, then with each
+supported optional feature added: `opencode-sqlite` and `local-event-feed`.
+Unstable and not-an-API features are not checked. It compares that API with the reviewed baseline in
 `scripts/semver-baseline`, a stable tag or full commit, and always applies
 patch rules: a version bump does not permit a break. The baseline must be an
 ancestor of `origin/main`, so a branch cannot name its own head; a missing,

@@ -107,6 +107,9 @@ git -C "$REPO_ROOT" merge-base --is-ancestor "$rev^{commit}" refs/remotes/origin
 cd "$REPO_ROOT"
 echo "== cargo semver-checks $PACKAGE (default features) =="
 semver_checks --baseline-rev "$rev" --default-features
+# Default features, then each supported optional feature on top of them.
 echo "== cargo semver-checks $PACKAGE (default features + opencode-sqlite) =="
 semver_checks --baseline-rev "$rev" --default-features --features opencode-sqlite
+echo "== cargo semver-checks $PACKAGE (default features + local-event-feed) =="
+semver_checks --baseline-rev "$rev" --default-features --features local-event-feed
 echo "$PACKAGE keeps the API of $rev."
