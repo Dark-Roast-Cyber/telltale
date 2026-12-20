@@ -1,6 +1,5 @@
 use serde_json::json;
-use telltale_core::inventory::*;
-use telltale_core::{ClientId, Event3Record, Source, SourceKind};
+use telltale_core::*;
 
 #[test]
 fn launcher_platform_and_session_posture_are_metadata_only_and_private() {

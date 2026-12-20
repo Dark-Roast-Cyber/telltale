@@ -208,7 +208,12 @@ fn suffix_and_quarantine_survive_acquisition_embedding_cli_and_replay() {
     for source in &sources {
         write(&source.path, &transcript(true));
     }
-    let evaluations = pipeline.scan_sources_with_occurrences(&sources).unwrap();
+    let evaluations = pipeline
+        .scan_sources_detailed(
+            &sources,
+            &telltale_core::DetailedEvaluationOptions::default(),
+        )
+        .unwrap();
     for evaluation in &evaluations {
         assert!(evaluation.failure().is_none());
         assert_eq!(evaluation.coverage(), Some(SourceCoverage::Partial));

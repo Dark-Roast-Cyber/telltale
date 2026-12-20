@@ -1,4 +1,4 @@
-#![cfg(feature = "hooks")]
+#![cfg(all(feature = "hooks", feature = "hooks-record-feed"))]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

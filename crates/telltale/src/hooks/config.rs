@@ -203,7 +203,7 @@ impl Default for Window {
 }
 
 /// The rule content hooks evaluate with: the same packages, rule folders,
-/// overrides and policy as `scan`, resolved by [`crate::rule_resolution`],
+/// overrides and policy as `scan`, resolved by `crate::rule_resolution`,
 /// plus the bundled host self-protection rules.
 #[derive(Debug, Clone)]
 pub struct RuleContent {
@@ -767,7 +767,7 @@ fn short_socket_path(state: &Path, default: PathBuf) -> PathBuf {
 }
 
 /// The real user ID, which keys the evaluator's socket and its peer checks.
-/// Unix only: Windows identifies a user by SID ([`crate::windows_security`]).
+/// Unix only: Windows identifies a user by SID (`crate::windows_security`).
 #[cfg(unix)]
 pub fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.

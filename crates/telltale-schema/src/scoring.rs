@@ -56,14 +56,19 @@ pub fn normalize_risk_rationale(raw: &str) -> String {
     }
 }
 
+/// What kind of rule produced a risk contribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskContributionType {
+    /// A deterministic detection rule.
     DeterministicRule,
+    /// A chain modifier over other contributions.
     ChainModifier,
+    /// A baseline deviation.
     BaselineDeviation,
 }
 
+/// One validated contribution to an event's risk score.
 #[derive(Debug, Clone, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "RiskContributionWire")]
 pub struct RiskContribution {
@@ -74,44 +79,56 @@ pub struct RiskContribution {
     rationale: String,
 }
 
+/// Why risk contributions or an event's risk fields are not valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RiskAccountingError {
+    /// A contribution has zero points.
     NonPositiveContribution(String),
+    /// A contribution ID is empty.
     EmptyContributionId,
+    /// A rationale exceeds its bound.
     RationaleTooLong(String),
+    /// A rationale contains a control character.
     RationaleContainsControlCharacter(String),
+    /// A rationale is not valid.
     InvalidRationale(String),
+    /// A contribution ID is not canonical.
     InvalidContributionId(String),
+    /// A rationale contains a credential marker.
     UnsafeRationale(String),
+    /// The score sum overflows.
     Overflow,
-    ScoreMismatch {
-        declared: u64,
-        computed: u64,
-    },
+    /// The declared score is not the sum of the contributions.
+    ScoreMismatch { declared: u64, computed: u64 },
+    /// One ID has two different contributions.
     ConflictingContribution(String),
+    /// Contributions are not in canonical order.
     NonCanonicalContributions,
+    /// A rule ID is not canonical.
     InvalidRuleId(String),
+    /// The event type does not allow the contribution's type.
     ContributionTypeNotAllowed {
         event_type: String,
         id: String,
         contribution_type: RiskContributionType,
     },
+    /// A contribution's rule is not among the event's rule IDs.
     ContributionRuleIdMissing(String),
+    /// A required event field is empty.
     EmptyEventField {
         event_type: &'static str,
         field: &'static str,
     },
+    /// An event field has a value its type does not allow.
     InvalidEventValue {
         event_type: &'static str,
         field: &'static str,
     },
-    InvalidCorrelationCardinality {
-        actual: usize,
-    },
-    DuplicateCorrelationValue {
-        field: &'static str,
-    },
+    /// A correlation event spans fewer than two distinct sessions.
+    InvalidCorrelationCardinality { actual: usize },
+    /// A correlation event repeats a member value.
+    DuplicateCorrelationValue { field: &'static str },
 }
 
 impl std::fmt::Display for RiskAccountingError {
@@ -193,18 +210,22 @@ impl std::fmt::Display for RiskAccountingError {
 impl std::error::Error for RiskAccountingError {}
 
 impl RiskContribution {
+    /// The contribution's ID.
     pub fn id(&self) -> &str {
         &self.id
     }
 
+    /// What kind of rule produced it.
     pub fn contribution_type(&self) -> RiskContributionType {
         self.contribution_type
     }
 
+    /// The points contributed; never zero.
     pub fn points(&self) -> u64 {
         self.points
     }
 
+    /// A redaction-safe rationale.
     pub fn rationale(&self) -> &str {
         &self.rationale
     }
@@ -237,6 +258,7 @@ impl RiskContribution {
         normalize_risk_rationale(&sanitized)
     }
 
+    /// A validated contribution.
     pub fn new(
         id: impl Into<String>,
         contribution_type: RiskContributionType,
@@ -260,6 +282,7 @@ impl RiskContribution {
         Ok(contribution)
     }
 
+    /// Checks the ID, points and rationale.
     pub fn validate(&self) -> Result<(), RiskAccountingError> {
         self.validate_with_rule_id(crate::event::is_native_rule_identifier)
     }
@@ -449,11 +472,16 @@ fn canonicalize_contributions_with(
     Ok(canonical)
 }
 
+/// The lowest risk score of each severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RiskThresholds {
+    /// Lowest score of `low` severity.
     pub low: u32,
+    /// Lowest score of `medium` severity.
     pub medium: u32,
+    /// Lowest score of `high` severity.
     pub high: u32,
+    /// Lowest score of `critical` severity.
     pub critical: u32,
 }
 

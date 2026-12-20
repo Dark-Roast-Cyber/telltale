@@ -8,7 +8,7 @@ this repository owns versioned product contracts.
 | --- | --- |
 | Install, configure, schedule, or verify? | [Install](install.md) |
 | What works on Linux, macOS and Windows, and how is it verified? | [Platform support](platform-support.md) |
-| Upgrade or roll back? | [Controlled deployment](controlled-deployment.md), [migration contract](migration-contract.md), [0.7 migration](migrations/0.7.0.md), [0.8 migration](migrations/0.8.0.md) |
+| Upgrade or roll back? | [Controlled deployment](controlled-deployment.md), [migration contract](migration-contract.md), [0.7 migration](migrations/0.7.0.md), [0.8 migration](migrations/0.8.0.md), [0.9 migration (unreleased)](migrations/0.9.0.md) |
 | Source identities and validation depth? | [Source validation matrix](source-validation-matrix.md) |
 | Discovery paths and per-source visibility? | [Session sources](session-sources.md), [agent capability profiles](agent-capability-profiles.md) |
 | Inventory tools outside detection support, without token collection? | [Independent tool inventory](../crates/telltale-discover/README.md) (experimental) |

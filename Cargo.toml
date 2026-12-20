@@ -99,7 +99,7 @@ telltale-rules.workspace = true
 telltale-discover.workspace = true
 telltale-sources = { workspace = true, features = ["opencode-sqlite"] }
 telltale-detect.workspace = true
-telltale-core = { workspace = true, features = ["opencode-sqlite"] }
+telltale-core = { workspace = true, features = ["opencode-sqlite", "cli-seams"] }
 clap = { version = "4.5", features = ["derive"] }
 notify = "8.0"
 serde.workspace = true
@@ -119,7 +119,9 @@ jsonschema.workspace = true
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
 tempfile = "3.14"
-telltale-core.workspace = true
+# Workspace test runs also build telltale-core's optional surfaces and their
+# integration tests.
+telltale-core = { workspace = true, features = ["local-event-feed", "hooks-record-feed", "investigation"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

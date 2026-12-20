@@ -171,7 +171,10 @@ fn assert_credit(pipeline: &Pipeline, source: Source) {
     assert!(batch.quarantined.is_empty());
     assert!(!batch.observations.is_empty());
     let scan = pipeline
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &telltale_core::DetailedEvaluationOptions::default(),
+        )
         .unwrap()
         .remove(0);
     let detection = scan

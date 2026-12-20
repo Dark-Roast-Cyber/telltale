@@ -714,3 +714,4 @@ harness's entry.
 - 2026-12-16: `tests/hooks_qualification_test.py`, which had failed in CI since the guard's first change because it could not import `capture_common.py`, imports the harness modules as the scripts do and now also tests the guard's owner without a harness: run names that lead outside their root, the stub on `PATH` and its refusal log, a `..` after a symlink, directories the guard cannot hold, the offline proxies and the version probe. It runs in CI on Linux and macOS. No harness stages changed.
 - 2026-12-17: documented the limit on outcome correlation when switching builds mid-session. Docs only; no harness stage changed.
 - 2026-12-17: capped session ledgers at 16 MiB on read and save. Synthetic Linux tests only; no harness stage changed.
+- 2026-12-19: `HooksRecordFeed` is behind the `hooks-record-feed` embedding feature. Docs only; no harness stage changed.

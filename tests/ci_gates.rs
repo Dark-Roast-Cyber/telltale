@@ -147,6 +147,9 @@ printf '%s\n' "${TMPDIR-platform-default}" >> "$TEMP_RECORD"
 if test "$1" = tree; then
     case "$*" in
         *"--features hooks"*) printf 'telltale-core v0.0.0 features=default,hooks\n' ;;
+        *"--features local-event-feed,hooks-record-feed"*)
+            printf 'telltale-core v0.0.0 features=hooks-record-feed,local-event-feed\n'
+            ;;
         *) printf 'telltale-core v0.0.0 features=\n' ;;
     esac
     case "$*" in
@@ -218,7 +221,7 @@ fi
                 .lines()
                 .filter(|line| line.starts_with("test "))
                 .count(),
-            6
+            7
         );
     }
 }
@@ -242,6 +245,9 @@ printf '%s %s\n' "${RUSTUP_TOOLCHAIN-unset}" "$1" >> "$RECORD"
 if test "$1" = tree; then
     case "$*" in
         *"--features hooks"*) printf 'telltale-core v0.0.0 features=default,hooks\n' ;;
+        *"--features local-event-feed,hooks-record-feed"*)
+            printf 'telltale-core v0.0.0 features=hooks-record-feed,local-event-feed\n'
+            ;;
         *) printf 'telltale-core v0.0.0 features=\n' ;;
     esac
     case "$*" in
@@ -288,7 +294,7 @@ fi
     assert!(cargo.iter().all(|call| call.starts_with("1.85.0 ")));
     assert_eq!(
         cargo.iter().filter(|call| call.ends_with(" test")).count(),
-        6
+        7
     );
 
     let (output, calls) = run(&dir, "sh", &[script, "--msrv"], "missing");

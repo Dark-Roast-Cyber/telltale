@@ -64,15 +64,14 @@ session-store reader, or action executor.
 ### Runtime-neutral local journal polling
 
 Embedding hosts that need a typed local journal view can opt into
-`telltale_core::LocalEventFeed`. It is below the CLI and uses the same public
+`telltale_core::LocalEventFeed` with the `local-event-feed` feature. It is below the CLI and uses the same public
 path-profile resolution semantics through `LocalEventFeedConfig::for_profile`.
 The host calls `poll` on its own timer or event loop; no background runtime,
 watcher, busy-loop, sidecar lock, persistent cursor, database, or outbox access
 is involved.
 
 ```rust,no_run
-use telltale_core::{LocalEventFeed, LocalEventFeedConfig, StartupMode};
-use telltale_sources::paths::PathProfile;
+use telltale_core::{LocalEventFeed, LocalEventFeedConfig, PathProfile, StartupMode};
 
 let config = LocalEventFeedConfig::for_profile(
     PathProfile::User,
@@ -117,11 +116,11 @@ Rule v1 output semantics, its active rule count and separately represented opaqu
 policy label, the exact Event 3.0 contract, risk and operational-alert thresholds,
 allowlist suppression semantics, and the audited activity, session-summary,
 baseline, process-chain, and install-inventory switches. The CLI uses the same
-`resolve_scan_config` and rule resolver as scan. The public Rust assembler is
-`assemble_producer_provenance_manifest` (also available through
-`Pipeline::producer_provenance_manifest`) in `telltale-core`; it takes an
-already effective `CompiledRuleSet` and resolved values and does not resolve
-filesystem paths, managed tiers, policy files, or allowlist paths.
+`resolve_scan_config` and rule resolver as scan. The public Rust entry point is
+`Pipeline::producer_provenance_manifest` in `telltale-core`; it uses the
+pipeline's effective compiled rules and resolved `ProducerProvenanceOptions` and
+does not resolve filesystem paths, managed tiers, policy files, or allowlist
+paths.
 
 `PipelineBuilder` is an in-memory convenience for bundled/explicit rule and
 policy documents, not a replacement for the CLI path resolver. `LocalEventFeed`
