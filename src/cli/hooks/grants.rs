@@ -318,10 +318,12 @@ pub(super) fn allow(
         created_at: String::new(),
         from_record: record_id.to_owned(),
     };
-    let sink = Sink::with_rotation(records.to_owned(), config.telemetry_rotation.clone());
+    let sink = Sink::with_rotation(records.to_owned(), config.telemetry_rotation.clone())
+        .with_diagnostics(Some(super::stderr_diagnostics()));
     // The assigned ID replaces a same-width ASCII ID in this exact record,
     // so the size cannot change after the grant has been stored.
     let mut telemetry = Runtime::new(config.clone())
+        .with_diagnostics(super::stderr_diagnostics())
         .terminal_record(harness, grant_lifecycle(&grant, "g-000000000000"));
     Sink::check_record_size(&telemetry).map_err(|error| {
         if is_record_too_large(&error) {
@@ -538,6 +540,7 @@ pub(super) fn run_revoke(config_dirs: &[PathBuf], id: &str) -> i32 {
         Ok(()) => {
             println!("revoked: {id}");
             Runtime::new(config)
+                .with_diagnostics(super::stderr_diagnostics())
                 .record_terminal(harness, json!({"event": "grant_revoked", "grant_id": id}));
             0
         }

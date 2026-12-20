@@ -311,10 +311,13 @@ impl Engine {
     /// Custom harness homes and this binary's own path get generated rules too.
     /// With `grants` on, the self-protection rules include
     /// [`grant_protection_document`].
+    /// `environment` supplies the user home and custom harness homes the
+    /// generated rules cover; nothing is read from this process's environment.
     pub fn new(
         rules: &RuleContent,
         grants: &Grants,
         protected_paths: &[PathBuf],
+        environment: &crate::hooks::config::HooksEnvironment,
     ) -> Result<Self, EngineError> {
         let started = Instant::now();
         // The operator's files are read once, here, as operator input (a
@@ -332,7 +335,7 @@ impl Engine {
             .collect::<Vec<_>>();
         let mut generated = GeneratedCoverage::default();
         let documents = if rules.self_protection {
-            self_protection_documents(protected_paths, grants.enabled, &mut generated)?
+            self_protection_documents(protected_paths, grants.enabled, environment, &mut generated)?
         } else {
             Vec::new()
         };
@@ -1400,7 +1403,12 @@ fn path_pieces(text: &str) -> Vec<String> {
 /// if that does not fit one rule, and its spelling from the user's home, reduced
 /// the same way. Nothing for a path with nothing in it to match: that would match
 /// everything.
-fn path_fragments(path: &Path, suffix: &str, coverage: &mut GeneratedCoverage) -> Vec<String> {
+fn path_fragments(
+    path: &Path,
+    suffix: &str,
+    home: Option<&Path>,
+    coverage: &mut GeneratedCoverage,
+) -> Vec<String> {
     let Some(text) = path.to_str() else {
         let path = path.display().to_string();
         if !coverage.unrepresentable.contains(&path) {
@@ -1420,9 +1428,7 @@ fn path_fragments(path: &Path, suffix: &str, coverage: &mut GeneratedCoverage) -
         coverage.report_reduced(text);
     }
     let mut fragments = vec![literal + suffix];
-    let home = crate::hooks::config::user_home();
     let rest = home
-        .as_deref()
         .and_then(Path::to_str)
         .and_then(|home| text.strip_prefix(home.trim_end_matches(is_separator)))
         .filter(|rest| rest.is_empty() || rest.starts_with(is_separator));
@@ -1463,7 +1469,11 @@ fn last_bytes(pieces: &[String], limit: usize) -> (String, bool) {
 }
 
 /// Paths inside another listed directory are dropped; the directory covers them.
-fn own_state_family(paths: &[PathBuf], coverage: &mut GeneratedCoverage) -> Family {
+fn own_state_family(
+    paths: &[PathBuf],
+    home: Option<&Path>,
+    coverage: &mut GeneratedCoverage,
+) -> Family {
     let mut roots: Vec<&Path> = Vec::new();
     for path in paths {
         if crate::hooks::config::names_below_root(path)
@@ -1479,7 +1489,7 @@ fn own_state_family(paths: &[PathBuf], coverage: &mut GeneratedCoverage) -> Fami
         subject: "this installation's state, telemetry, configuration, socket or rule files",
         fragments: roots
             .iter()
-            .flat_map(|path| path_fragments(path, "", coverage))
+            .flat_map(|path| path_fragments(path, "", home, coverage))
             .collect(),
         reversible: true,
         reference: true,
@@ -1493,6 +1503,7 @@ fn own_state_family(paths: &[PathBuf], coverage: &mut GeneratedCoverage) -> Fami
 /// only know the variable and the default directory), then the home itself.
 fn harness_home_families(
     homes: &[crate::hooks::config::HarnessHome],
+    user_home: Option<&Path>,
     coverage: &mut GeneratedCoverage,
 ) -> [Family; 2] {
     coverage.paths += homes.len();
@@ -1503,7 +1514,7 @@ fn harness_home_families(
                      coverage: &mut GeneratedCoverage| {
         homes
             .iter()
-            .flat_map(|home| path_fragments(&home.path, &suffix(home), coverage))
+            .flat_map(|home| path_fragments(&home.path, &suffix(home), user_home, coverage))
             .collect()
     };
     let whole = |_: &crate::hooks::config::HarnessHome| {
@@ -1540,11 +1551,15 @@ fn harness_home_families(
 }
 
 /// The running binary: replacing it keeps a harness's trust in the hook.
-fn installed_binary_family(binary: Option<&Path>, coverage: &mut GeneratedCoverage) -> Family {
+fn installed_binary_family(
+    binary: Option<&Path>,
+    home: Option<&Path>,
+    coverage: &mut GeneratedCoverage,
+) -> Family {
     coverage.paths += usize::from(binary.is_some());
     let fragments: Vec<String> = binary
         .into_iter()
-        .flat_map(|path| path_fragments(path, NAME_END, coverage))
+        .flat_map(|path| path_fragments(path, NAME_END, home, coverage))
         .collect();
     Family {
         prefix: "installed_binary_path",
@@ -1801,15 +1816,20 @@ fn failsafe_rules(family: &Family) -> Vec<GeneratedRule> {
     rules
 }
 
-fn generated_documents(paths: &[PathBuf], coverage: &mut GeneratedCoverage) -> Vec<String> {
+fn generated_documents(
+    paths: &[PathBuf],
+    environment: &crate::hooks::config::HooksEnvironment,
+    coverage: &mut GeneratedCoverage,
+) -> Vec<String> {
     let binary = std::env::current_exe().ok();
-    let [home_files, homes] =
-        harness_home_families(&crate::hooks::config::harness_homes(), coverage);
+    let home = environment.user_home();
+    let home = home.as_deref();
+    let [home_files, homes] = harness_home_families(&environment.harness_homes(), home, coverage);
     [
-        own_state_family(paths, coverage),
+        own_state_family(paths, home, coverage),
         home_files,
         homes,
-        installed_binary_family(binary.as_deref(), coverage),
+        installed_binary_family(binary.as_deref(), home, coverage),
     ]
     .iter()
     .filter_map(|family| family_document(family, coverage))
@@ -1841,13 +1861,14 @@ fn same_instant(a: &str, b: &str) -> bool {
 fn self_protection_documents(
     protected_paths: &[PathBuf],
     grants: bool,
+    environment: &crate::hooks::config::HooksEnvironment,
     generated: &mut GeneratedCoverage,
 ) -> Result<Vec<(String, LoadedRules)>, EngineError> {
     let host = host_rule_documents()
         .iter()
         .chain(grants.then(grant_protection_document))
         .map(|(name, document)| (format!("hooks:{name}"), document.as_str()));
-    let own = generated_documents(protected_paths, generated);
+    let own = generated_documents(protected_paths, environment, generated);
     let own = own
         .iter()
         .enumerate()
@@ -1865,16 +1886,24 @@ fn self_protection_documents(
 /// alone, leaves any of them out. Decided by effect, so it follows whatever
 /// the policy can select by. A policy that does not parse is not reported
 /// here: building the rules fails on it.
-pub fn policy_drops_host_rule(path: &Path, grants: bool, protected_paths: &[PathBuf]) -> bool {
+pub fn policy_drops_host_rule(
+    path: &Path,
+    grants: bool,
+    protected_paths: &[PathBuf],
+    environment: &crate::hooks::config::HooksEnvironment,
+) -> bool {
     let Some(policy) = read(path)
         .ok()
         .and_then(|text| serde_yaml::from_str::<telltale_rules::RulePolicy>(&text).ok())
     else {
         return false;
     };
-    let Ok(documents) =
-        self_protection_documents(protected_paths, grants, &mut GeneratedCoverage::default())
-    else {
+    let Ok(documents) = self_protection_documents(
+        protected_paths,
+        grants,
+        environment,
+        &mut GeneratedCoverage::default(),
+    ) else {
         return false;
     };
     let host = host_rule_definitions(&documents);

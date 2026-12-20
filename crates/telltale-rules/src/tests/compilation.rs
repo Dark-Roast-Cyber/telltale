@@ -38,7 +38,11 @@ fn regex_caches_are_independent_values() {
     let rule = &export.rules()[0];
     let mut plan_cache = seeded.clone();
     rule.compile_content_matcher(&mut plan_cache).unwrap();
-    assert_eq!(plan_cache.len(), seeded.len(), "a plan reuses the load's patterns");
+    assert_eq!(
+        plan_cache.len(),
+        seeded.len(),
+        "a plan reuses the load's patterns"
+    );
 }
 
 #[test]
@@ -94,7 +98,9 @@ fn rule_yaml_preserves_aliases_and_rejects_ambiguous_documents() {
         .expect("offline rules support YAML anchors and aliases");
     let export = compiled.compatibility_export();
     assert_eq!(export.rules()[0].explanation, "^needle$");
-    let matcher = export.rules()[0].compile_content_matcher(&mut Default::default()).unwrap();
+    let matcher = export.rules()[0]
+        .compile_content_matcher(&mut Default::default())
+        .unwrap();
     assert_eq!(
         matcher.matching_fields(&[("command", "needle"), ("command", "not needle")]),
         [("command", "needle")]

@@ -422,14 +422,14 @@ impl Endpoint {
 /// Run the evaluator until it has been idle for `idle_timeout_secs`, a client
 /// with a different fingerprint asks (it retires so the next hook starts an
 /// evaluator with the new configuration or build), or it is orphaned.
-pub fn serve(config: Config) -> Result<(), ServeError> {
+pub fn serve(config: Config, host: super::ServeHost) -> Result<(), ServeError> {
     let prepared = daemon::prepare(config)?;
     let listener = bind(&prepared.socket, &prepared.state_dir)?;
     let endpoint = Endpoint {
         ino: inode(&prepared.socket),
         socket: prepared.socket.clone(),
     };
-    let shared = daemon::start(prepared, endpoint);
+    let shared = daemon::start(prepared, endpoint, host);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         daemon::dispatch(&shared, without_sigpipe(stream));

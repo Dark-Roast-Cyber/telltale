@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn discovers_codex_and_opencode_fixture_sources() {
     let sources = discover_sources(
-        &crate::test_fixture_path("session_stores"),
+        crate::test_fixture_path("session_stores"),
         supported_clients(),
     )
     .expect("discovery");
@@ -67,7 +67,7 @@ fn discovers_all_nested_project_local_watch_roots() {
 #[test]
 fn discovers_existing_fixture_watch_roots() {
     let roots = discover_watch_roots(
-        &crate::test_fixture_path("session_stores"),
+        crate::test_fixture_path("session_stores"),
         supported_clients(),
     );
     let fixture_root = Path::new("tests").join("fixtures").join("session_stores");
@@ -87,7 +87,7 @@ fn discovers_existing_fixture_watch_roots() {
 #[test]
 fn filters_fixture_watch_roots_by_client() {
     let roots = discover_watch_roots_for_clients(
-        &crate::test_fixture_path("session_stores"),
+        crate::test_fixture_path("session_stores"),
         &[ClientId::Claude],
         supported_clients(),
     );

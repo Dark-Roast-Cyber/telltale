@@ -17,8 +17,9 @@ use crate::{Event, RiskThresholds, Source};
 
 pub use telltale_sources::install_inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
-    InstallPlatform, InstallSignal, collect_install_inventory_for_platform, collect_install_inventory_with_context,
-    collect_install_inventory_with_sources, install_inventory_due, snapshot_to_event,
+    InstallPlatform, InstallSignal, collect_install_inventory_for_platform,
+    collect_install_inventory_with_context, collect_install_inventory_with_sources,
+    install_inventory_due, snapshot_to_event,
 };
 
 pub use telltale_sources::mcp::{
@@ -33,7 +34,10 @@ pub use telltale_sources::mcp::{
 /// returned `Event` is the telemetry projection. No raw MCP inventory is exposed.
 /// `risk_thresholds` sets the events' severity bands, normally
 /// [`crate::Pipeline::risk_thresholds`].
-pub fn discover_mcp_inventory(root: &Path, risk_thresholds: RiskThresholds) -> Vec<(Source, Event)> {
+pub fn discover_mcp_inventory(
+    root: &Path,
+    risk_thresholds: RiskThresholds,
+) -> Vec<(Source, Event)> {
     discover_mcp_scan(root, risk_thresholds).events
 }
 
@@ -80,16 +84,12 @@ pub fn discover_mcp_scan_with_workspaces(
     {
         match config.servers {
             Ok(servers) => {
-                scan.events.extend(
-                    servers
-                        .iter()
-                        .map(|server| {
-                            (
-                                config.source.clone(),
-                                project_mcp_inventory(server, risk_thresholds),
-                            )
-                        }),
-                );
+                scan.events.extend(servers.iter().map(|server| {
+                    (
+                        config.source.clone(),
+                        project_mcp_inventory(server, risk_thresholds),
+                    )
+                }));
                 scan.servers.extend(servers);
             }
             Err(reason) => {

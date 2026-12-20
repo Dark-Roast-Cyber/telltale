@@ -24,6 +24,16 @@ mod windows;
 
 #[cfg(any(unix, windows))]
 pub use protocol::PROTOCOL_VERSION;
+
+/// What the executable running the long-lived evaluator ([`serve`]) owns.
+pub struct ServeHost {
+    /// Ends the process once the evaluator has retired or gone idle with no
+    /// connection in flight; its endpoint is already released. The library
+    /// never exits the process itself.
+    pub exit: fn() -> !,
+    /// Where the evaluator's runtime reports telemetry failures.
+    pub diagnostics: Option<super::telemetry::Diagnostics>,
+}
 #[cfg(unix)]
 pub use unix::{peer_uid, request, serve, spawn_detached, trusted};
 #[cfg(not(any(unix, windows)))]
@@ -35,7 +45,7 @@ pub use windows::{pipe_name, request, serve, spawn_detached};
 /// process whose environment names `site` in this variable (comma-separated)
 /// panics there, so the binary tests can drive the panic handling of the hook
 /// and of the evaluator through the real executable. Release builds compile
-/// the check out and never read the variable.
+/// the check out. The CLI captures the variable in [`crate::hooks::config::HooksEnvironment`].
 pub const FORCE_PANIC_ENV: &str = "TELLTALE_HOOKS_TEST_PANIC";
 
 /// Read-only reachability of the configured local evaluator transport.
@@ -71,19 +81,6 @@ pub fn probe(config: &crate::hooks::config::Config) -> Probe {
     {
         Probe::UnsupportedPlatform
     }
-}
-
-/// Panic if [`FORCE_PANIC_ENV`] names `site` (debug builds only).
-#[doc(hidden)]
-pub fn panic_if_forced(site: &str) {
-    #[cfg(debug_assertions)]
-    if std::env::var(FORCE_PANIC_ENV)
-        .is_ok_and(|sites| sites.split(',').any(|forced| forced == site))
-    {
-        panic!("{FORCE_PANIC_ENV}: forced panic at {site}");
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = site;
 }
 
 /// What a hook learned from trying the evaluator.
@@ -163,7 +160,7 @@ mod unsupported {
         Ok(false)
     }
 
-    pub fn serve(_config: Config) -> Result<(), ServeError> {
+    pub fn serve(_config: Config, _host: super::ServeHost) -> Result<(), ServeError> {
         Err(ServeError::UnsupportedPlatform)
     }
 
@@ -188,7 +185,13 @@ mod unsupported {
             assert!(!spawn_detached(&state, &[]).unwrap());
             assert!(!state.exists(), "nothing created");
             assert!(matches!(
-                serve(Config::default()),
+                serve(
+                    Config::default(),
+                    ServeHost {
+                        exit: || std::process::abort(),
+                        diagnostics: None,
+                    }
+                ),
                 Err(ServeError::UnsupportedPlatform)
             ));
         }

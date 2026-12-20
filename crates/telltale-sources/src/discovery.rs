@@ -23,8 +23,7 @@ pub fn profile_setting_names() -> std::collections::BTreeSet<&'static str> {
 #[cfg(test)]
 mod tests;
 
-pub fn discover_sources(
-    root: impl Into<DiscoveryRoot>) -> Result<Vec<Source>, DiscoveryError> {
+pub fn discover_sources(root: impl Into<DiscoveryRoot>) -> Result<Vec<Source>, DiscoveryError> {
     shared::discover_sources(root, supported_clients())
 }
 
@@ -36,8 +35,7 @@ pub fn discover_sources_bounded(
     shared::discover_sources_bounded(root, client, max_entries, supported_clients())
 }
 
-pub fn discover_sources_best_effort(
-    root: impl Into<DiscoveryRoot>) -> Vec<Source> {
+pub fn discover_sources_best_effort(root: impl Into<DiscoveryRoot>) -> Vec<Source> {
     shared::discover_sources_best_effort(root, supported_clients())
 }
 
@@ -55,13 +53,14 @@ pub fn discover_sources_with_projects_best_effort(
     shared::discover_sources_with_projects_best_effort(root, projects, supported_clients())
 }
 
-pub fn discover_watch_roots(
-    root: impl Into<DiscoveryRoot>) -> Vec<PathBuf> {
+pub fn discover_watch_roots(root: impl Into<DiscoveryRoot>) -> Vec<PathBuf> {
     shared::discover_watch_roots(root, supported_clients())
 }
 
 pub fn discover_watch_roots_for_clients(
-    root: impl Into<DiscoveryRoot>, clients: &[ClientId]) -> Vec<PathBuf> {
+    root: impl Into<DiscoveryRoot>,
+    clients: &[ClientId],
+) -> Vec<PathBuf> {
     shared::discover_watch_roots_for_clients(root, clients, supported_clients())
 }
 
@@ -73,8 +72,7 @@ pub fn discover_watch_roots_with_projects(
     shared::discover_watch_roots_with_projects(root, clients, projects, supported_clients())
 }
 
-pub fn source_search_root(
-    root: impl Into<DiscoveryRoot>, source_def: ClientSourceDef) -> PathBuf {
+pub fn source_search_root(root: impl Into<DiscoveryRoot>, source_def: ClientSourceDef) -> PathBuf {
     shared::source_search_root(root, source_def, supported_clients())
 }
 
@@ -82,13 +80,13 @@ pub fn is_fixture_root(root: &Path) -> bool {
     shared::is_fixture_root(root, supported_clients())
 }
 
-pub fn opencode_data_directories(
-    root: impl Into<DiscoveryRoot>) -> Vec<PathBuf> {
+pub fn opencode_data_directories(root: impl Into<DiscoveryRoot>) -> Vec<PathBuf> {
     shared::opencode_data_directories(root, supported_clients())
 }
 
 pub fn opencode_database_override(
-    root: impl Into<DiscoveryRoot>) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
+    root: impl Into<DiscoveryRoot>,
+) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
     shared::opencode_database_override(root)
 }
 

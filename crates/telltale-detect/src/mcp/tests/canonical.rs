@@ -40,7 +40,8 @@ fn project(
     accounting: &SourceAccounting,
     servers: &[McpServerInventory],
 ) -> Vec<telltale_schema::event::Event> {
-    project_mcp_usage(source, accounting, servers, Default::default()).expect("synthetic MCP usage projection")
+    project_mcp_usage(source, accounting, servers, Default::default())
+        .expect("synthetic MCP usage projection")
 }
 
 fn summary(event: &telltale_schema::event::Event) -> serde_json::Value {

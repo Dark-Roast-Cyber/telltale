@@ -38,7 +38,7 @@ fn external_consumer_reads_redacted_records_with_cursor_resume() {
             let mut value = SessionRecordOptions::default();
             value.max_records = 1;
             value.content = SessionRecordContent::transcript_without_results();
-            value.root = Some(dir.path().to_path_buf());
+            value.root = Some(dir.path().into());
             value
         })
         .unwrap();
@@ -53,7 +53,7 @@ fn external_consumer_reads_redacted_records_with_cursor_resume() {
             value.after_ordinal = page1.next_after_ordinal();
             value.after_record_key = page1.next_after_record_key().map(str::to_owned);
             value.content = SessionRecordContent::transcript_without_results();
-            value.root = Some(dir.path().to_path_buf());
+            value.root = Some(dir.path().into());
             value
         })
         .unwrap();
@@ -86,7 +86,7 @@ fn external_consumer_reads_a_full_transcript() {
     };
 
     let mut options = SessionRecordOptions::full_transcript();
-    options.root = Some(dir.path().to_path_buf());
+    options.root = Some(dir.path().into());
     assert_eq!(options.text, SessionRecordText::Full);
     let page = Pipeline::builder()
         .build()

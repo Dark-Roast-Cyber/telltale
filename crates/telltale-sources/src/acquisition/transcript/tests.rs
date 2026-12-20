@@ -18,22 +18,40 @@ fn only_the_root_is_resolved_in_the_path_to_open() {
     let (temp, real) = tree();
     let root = temp.path().join("alias");
     assert_eq!(
-        path_to_open(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("agents/store.sqlite")).unwrap(),
+        path_to_open(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &root.join("agents/store.sqlite")
+        )
+        .unwrap(),
         real.join("agents/store.sqlite")
     );
     // A link below the root stays in the path, for SQLite to refuse.
     assert_eq!(
-        path_to_open(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("linked/store.sqlite")).unwrap(),
+        path_to_open(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &root.join("linked/store.sqlite")
+        )
+        .unwrap(),
         real.join("linked/store.sqlite")
     );
     assert_eq!(
-        path_to_open(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("agents/../linked/store.sqlite")),
+        path_to_open(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &root.join("agents/../linked/store.sqlite")
+        ),
         Err(AcquisitionError::BoundedSourceRead(
             BoundedReadError::NonRegularSource
         ))
     );
     let elsewhere = temp.path().join("outside/store.sqlite");
-    assert_eq!(path_to_open(&telltale_discover::discovery::DiscoveryRoot::from(&root), &elsewhere).unwrap(), elsewhere);
+    assert_eq!(
+        path_to_open(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &elsewhere
+        )
+        .unwrap(),
+        elsewhere
+    );
 }
 
 /// What the open sees if a directory below the root is replaced by a link
@@ -50,7 +68,11 @@ fn a_link_below_the_root_at_open_time_is_refused() {
         )
         .unwrap();
     let root = temp.path().join("alias");
-    let opened = path_to_open(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("linked/openclaw-agent.sqlite")).unwrap();
+    let opened = path_to_open(
+        &telltale_discover::discovery::DiscoveryRoot::from(&root),
+        &root.join("linked/openclaw-agent.sqlite"),
+    )
+    .unwrap();
     assert_eq!(opened, real.join("linked/openclaw-agent.sqlite"));
     let source = Source {
         client: ClientId::OpenClaw,

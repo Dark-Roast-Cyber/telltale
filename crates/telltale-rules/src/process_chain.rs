@@ -587,8 +587,16 @@ fn compile_pack(pack: ProcessChainPack) -> Result<CompiledProcessChainRules, Pro
             )
         });
         chain_rules.push(CompiledChainRule {
-            command_line_any: compile_all(&definition.id, &definition.child_command_line_any, &mut regexes)?,
-            command_line_none: compile_all(&definition.id, &definition.child_command_line_none, &mut regexes)?,
+            command_line_any: compile_all(
+                &definition.id,
+                &definition.child_command_line_any,
+                &mut regexes,
+            )?,
+            command_line_none: compile_all(
+                &definition.id,
+                &definition.child_command_line_none,
+                &mut regexes,
+            )?,
             path_any: compile_all(&definition.id, &definition.child_path_any, &mut regexes)?,
             path_none: compile_all(&definition.id, &definition.child_path_none, &mut regexes)?,
             detection_class: metadata.detection_class.clone(),
@@ -763,12 +771,12 @@ fn compile_all(
     patterns
         .iter()
         .map(|pattern| {
-            regexes.compile(&format!("(?i:{pattern})")).map_err(|error| {
-                ProcessChainError::InvalidRegex {
+            regexes
+                .compile(&format!("(?i:{pattern})"))
+                .map_err(|error| ProcessChainError::InvalidRegex {
                     rule_id: rule_id.to_string(),
                     message: error.to_string(),
-                }
-            })
+                })
         })
         .collect()
 }

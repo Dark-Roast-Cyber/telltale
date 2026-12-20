@@ -33,21 +33,45 @@ fn confined_read_refuses_every_link_below_the_root_and_keeps_bounds() {
     // Even a link that stays inside the root is not followed.
     std::os::unix::fs::symlink(root.join("store"), root.join("linked")).unwrap();
     let linked = root.join("linked/source.jsonl");
-    assert_eq!(confined_file_bytes(&telltale_discover::discovery::DiscoveryRoot::from(&root), &source, 4).unwrap(), b"1234");
     assert_eq!(
-        confined_file_bytes(&telltale_discover::discovery::DiscoveryRoot::from(&root), &source, 3),
+        confined_file_bytes(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &source,
+            4
+        )
+        .unwrap(),
+        b"1234"
+    );
+    assert_eq!(
+        confined_file_bytes(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &source,
+            3
+        ),
         Err(BoundedReadError::LimitExceeded)
     );
     assert_eq!(
-        confined_file_bytes(&telltale_discover::discovery::DiscoveryRoot::from(&root), &linked, 4),
+        confined_file_bytes(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &linked,
+            4
+        ),
         Err(BoundedReadError::NonRegularSource)
     );
     assert_eq!(
-        confined_file_bytes(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("store/missing.jsonl"), 4),
+        confined_file_bytes(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &root.join("store/missing.jsonl"),
+            4
+        ),
         Err(BoundedReadError::Missing)
     );
     assert_eq!(
-        confined_file_bytes(&telltale_discover::discovery::DiscoveryRoot::from(&root), &root.join("store"), 4),
+        confined_file_bytes(
+            &telltale_discover::discovery::DiscoveryRoot::from(&root),
+            &root.join("store"),
+            4
+        ),
         Err(BoundedReadError::NonRegularSource)
     );
     // The unconfined reader (MCP configuration, Copilot) is unchanged: it

@@ -189,7 +189,8 @@ fn windows_project_profile_worker() {
 
     let config = profile.join("projects.yaml");
     fs::write(&config, "projects:\n  - name: custom\n    path: ~/github\n").expect("write config");
-    let projects = load_project_config(&config, Some(&profile)).expect("expand configured project path");
+    let projects =
+        load_project_config(&config, Some(&profile)).expect("expand configured project path");
     assert_eq!(projects[0].path, project);
 }
 

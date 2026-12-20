@@ -275,8 +275,9 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
         .collect()
     }
     fn built_summary(activities: &[(Source, Event)], detections: &[(Source, Event)]) -> Event {
-        let mut summaries = summarize_session_risk_events(activities, detections, Default::default())
-            .expect("summary");
+        let mut summaries =
+            summarize_session_risk_events(activities, detections, Default::default())
+                .expect("summary");
         assert_eq!(summaries.len(), 1);
         summaries.pop().expect("summary").1
     }

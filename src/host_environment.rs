@@ -82,3 +82,10 @@ pub(crate) fn project_config_paths() -> Vec<PathBuf> {
         std::env::var_os(PROJECT_CONFIG_ENV).as_deref(),
     )
 }
+
+/// The environment values the hooks runtime consults, captured from this
+/// process.
+#[cfg(feature = "hooks")]
+pub(crate) fn hooks_environment() -> telltale_core::hooks::config::HooksEnvironment {
+    telltale_core::hooks::config::HooksEnvironment::from_lookup(|name| std::env::var_os(name))
+}

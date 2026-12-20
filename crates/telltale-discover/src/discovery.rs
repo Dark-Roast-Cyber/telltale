@@ -88,9 +88,18 @@ impl ProfileRoots {
     /// caller can resolve exactly those values.
     pub fn setting_names(registry: &[ClientDef]) -> BTreeSet<&'static str> {
         let mut names = BTreeSet::from(PLATFORM_DATA_HOME_SETTINGS);
-        names.extend(layout::HOME_REPLACEMENTS.iter().map(|(_, replacement)| replacement.variable));
+        names.extend(
+            layout::HOME_REPLACEMENTS
+                .iter()
+                .map(|(_, replacement)| replacement.variable),
+        );
         for source in registry.iter().flat_map(|client| client.sources) {
-            names.extend(source.relocations.iter().map(|relocation| relocation.variable));
+            names.extend(
+                source
+                    .relocations
+                    .iter()
+                    .map(|relocation| relocation.variable),
+            );
             if let Some(store) = layout::store_files(source) {
                 names.insert(store.data_home_variable);
                 names.insert(store.override_variable);
@@ -423,7 +432,10 @@ fn bounded_node(
     Ok(())
 }
 
-pub fn discover_sources_best_effort(root: impl Into<DiscoveryRoot>, registry: &[ClientDef]) -> Vec<Source> {
+pub fn discover_sources_best_effort(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<Source> {
     discover_sources_with_projects_best_effort(root, &[], registry)
 }
 
@@ -450,7 +462,13 @@ pub fn discover_sources_with_projects_for_clients(
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
-    discover_sources_with_projects_impl(&root.into(), clients, projects, DiscoveryMode::Checked, registry)
+    discover_sources_with_projects_impl(
+        &root.into(),
+        clients,
+        projects,
+        DiscoveryMode::Checked,
+        registry,
+    )
 }
 
 /// Collect readable sources for the same client selection after checked discovery fails.
@@ -578,7 +596,10 @@ fn validate_root(root: &Path) -> Result<(), DiscoveryError> {
     }
 }
 
-pub fn discover_watch_roots(root: impl Into<DiscoveryRoot>, registry: &[ClientDef]) -> Vec<PathBuf> {
+pub fn discover_watch_roots(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
     discover_watch_roots_for_clients(root, &[], registry)
 }
 
@@ -1042,7 +1063,10 @@ fn store_data_directories(
 /// Fixed OpenCode directory candidates, excluding the arbitrary override's parent.
 /// This namespace list does not enumerate directories or read source bytes. It
 /// distinguishes channel directories from an arbitrary configured file's parent.
-pub fn opencode_data_directories(root: impl Into<DiscoveryRoot>, registry: &[ClientDef]) -> Vec<PathBuf> {
+pub fn opencode_data_directories(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
     let root = &root.into();
     registry
         .iter()
@@ -1420,10 +1444,7 @@ pub fn environment_configures_sources(
 /// A variable value names something: it is neither empty nor one of the
 /// values the harness treats as unset.
 fn names_value(value: &OsStr, unset: &[&str]) -> bool {
-    !value.is_empty()
-        && !unset
-            .iter()
-            .any(|unset| value == OsStr::new(unset))
+    !value.is_empty() && !unset.iter().any(|unset| value == OsStr::new(unset))
 }
 
 /// The default search root plus one root per set relocation variable, in
@@ -1468,11 +1489,7 @@ fn relocated_search_roots(
 /// The absolute directory a relocation value names, or `None` for a value
 /// that stays relative. `~`, `~/` and `~\` expand to `home` when the harness
 /// expands them.
-fn relocation_directory(
-    value: OsString,
-    expands_home: bool,
-    home: &Path,
-) -> Option<PathBuf> {
+fn relocation_directory(value: OsString, expands_home: bool, home: &Path) -> Option<PathBuf> {
     let path = match value.to_str() {
         Some("~") if expands_home => home.to_path_buf(),
         Some(text) if expands_home && (text.starts_with("~/") || text.starts_with("~\\")) => {

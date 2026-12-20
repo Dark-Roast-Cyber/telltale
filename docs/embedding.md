@@ -98,13 +98,15 @@ New in 0.8 (published v0.8.0, v0.8.1, v0.8.3, v0.8.4 and v0.8.5), and not in v0.
   `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, and
   `PipelineBuilder::skip_unknown_override_rules` with
   `Pipeline::skipped_overrides`.
-- The default `hooks` feature (`telltale_core::hooks`), Hooks record readback
+- The `hooks` feature (`telltale_core::hooks`), Hooks record readback
   (`HooksRecordV1`) and the unstable `HooksRecordFeed`, and the unstable
   `rule_resolution` module.
 - The `telltale-discover` crate.
 
 The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes of
-0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md).
+0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md). The
+[0.9.0 migration guide](migrations/0.9.0.md) lists the unreleased breaking
+changes.
 Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
 their records are historical (see the [changelog](../CHANGELOG.md) and the
 [v0.7.3 native verification record](release-verification-v0.7.3.md)). This
@@ -148,8 +150,11 @@ Default features:
   `telltale-sources` and `telltale-detect`, which compiles the host-fed
   hook-journal identity of every client (`<client name>.hooks`, for example
   `claude.hooks`); they are never discovered or listed, and without them acquisition reports
-  `CapabilityNotCompiled`. A host that only reads sessions opts out:
-  `telltale-core = { ..., default-features = false }`.
+  `CapabilityNotCompiled`. It is off by default (`default = []`) and serves
+  the `telltale` CLI; it is not a supported embedding API. With it on, the
+  library still reads no environment and prints nothing: the caller fills
+  `Config::environment` (`HooksEnvironment`) and supplies diagnostics and
+  the evaluator's process exit.
 
 Default-off feature:
 
@@ -231,15 +236,21 @@ reporting. Package validation lives in `telltale_rules::package`
 
 What an embedder inherits:
 
-- **No ambient operational settings.** Telltale libraries do not read
-  `settings.d` or the [operational settings](install.md#operational-settings)
-  variables; the CLI resolves those. Event 3 severity bands use
-  `RiskThresholds::default()` (20/50/70/90) unless the host calls
-  `telltale_schema::scoring::configure_thresholds` once before scanning, and
-  `ProducerProvenanceOptions::default()` holds compiled defaults. Default path
-  and source discovery in `telltale-sources` still reads host variables such as
-  `HOME`, `TELLTALE_LOG_PATH`, `TELLTALE_STATE_PATH`, and
-  `TELLTALE_PROJECT_CONFIG`.
+- **No ambient process state.** Telltale libraries read no environment
+  variable, `settings.d` or [operational settings](install.md#operational-settings),
+  print nothing and never exit the process; the CLI resolves its settings and
+  environment and passes values in. Event 3 severity bands are per pipeline:
+  `RiskThresholds::default()` (20/50/70/90) unless the host sets
+  `PipelineBuilder::risk_thresholds`, validated at build time
+  (`PipelineError::InvalidRiskThresholds`). Pipelines with different bands
+  or roots can run concurrently in one process. Regex caches belong to one
+  rule build. `ProducerProvenanceOptions::default()` holds compiled defaults.
+- **Explicit roots.** Discovery takes a `DiscoveryRoot`: a directory (any
+  `&Path`; `.` is the current directory) or a `ProfileRoots` with the home
+  directory and the relocation and override settings the host chooses to
+  honor (`profile_setting_names()` lists them). Default log and state paths
+  take `PathDefaults`, install inventory an `InstallInventoryContext`, and
+  project configuration explicit paths and a home.
 
 - **Redaction stays on.** Evidence carries redacted excerpts and hashes; raw
   transcripts never appear. Do not log raw session content around the pipeline;
@@ -1463,8 +1474,8 @@ emitted by scans or CLI watch.
 - API: install snapshots and signal types,
   `collect_install_inventory_with_context`, `collect_install_inventory_for_platform`,
   `collect_install_inventory_with_sources`, `snapshot_to_event`,
-  `collect_mcp_inventory`, and `discover_mcp_inventory(root)` (Event 3
-  inventory events).
+  `collect_mcp_inventory`, and `discover_mcp_inventory(root, risk_thresholds)`
+  (Event 3 inventory events).
 - MCP configuration: `collect_mcp_inventory` reads the files a host names
   (`McpInventoryInput::Configs`) or the known fixed paths under one root
   (`McpInventoryInput::FixedRoot`), without a workspace walk. It returns
@@ -1479,9 +1490,9 @@ emitted by scans or CLI watch.
   configurations and returns raw `McpServerInventory` values whose `path` is
   host-local. A config it cannot read contributes no servers, so an empty list
   does not mean no configuration. Prefer `collect_mcp_inventory`.
-- Prefer an explicit `InstallInventoryContext`; `current()` and
-  `collect_install_inventory` read the process environment (home, PATH, extension
-  roots), which may not describe the intended host roots.
+- Build the `InstallInventoryContext` from host values, for example
+  `InstallInventoryContext::for_profile(home, path_list, extra_extension_root)`;
+  nothing is read from the process environment.
 - `InstallInventorySnapshot` is exhaustive and directly constructible, unlike the
   `#[non_exhaustive]` signal and observation structs.
 - Projections are privacy-safe: local paths are hashed (`path_hash`), URL

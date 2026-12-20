@@ -86,8 +86,16 @@ impl RuleResolution {
     /// its rule catalog.
     /// Compile into a [`Pipeline`] projecting Event 3 with `risk_thresholds`.
     /// Decreasing bands return [`PipelineError::InvalidRiskThresholds`].
-    pub fn into_pipeline(self, risk_thresholds: crate::RiskThresholds) -> Result<Pipeline, PipelineError> {
-        Pipeline::from_compiled(self.content, self.rule_set, self.diagnostics, risk_thresholds)
+    pub fn into_pipeline(
+        self,
+        risk_thresholds: crate::RiskThresholds,
+    ) -> Result<Pipeline, PipelineError> {
+        Pipeline::from_compiled(
+            self.content,
+            self.rule_set,
+            self.diagnostics,
+            risk_thresholds,
+        )
     }
 
     /// Every definition as it takes effect, in content order: the view the

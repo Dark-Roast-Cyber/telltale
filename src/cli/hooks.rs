@@ -436,8 +436,12 @@ fn state_dir_to_pin(loaded: &Result<Config, String>) -> Option<PathBuf> {
     let dir = match loaded {
         Ok(config) => config.resolved_state_dir(),
         // What a hook whose configuration did not load uses.
-        Err(_) => Config::detect_only_fallback(env_path(crate::settings::STATE_DIR_ENV), None)
-            .resolved_state_dir(),
+        Err(_) => Config::detect_only_fallback(
+            env_path(crate::settings::STATE_DIR_ENV),
+            None,
+            crate::host_environment::hooks_environment(),
+        )
+        .resolved_state_dir(),
     };
     std::path::absolute(dir.ok()?).ok()
 }
@@ -641,7 +645,7 @@ fn load_config_observing_files(
     config_dirs: &[PathBuf],
     observe: impl FnMut(&std::path::Path, &[u8]),
 ) -> Result<Config, String> {
-    evaluator::panic_if_forced("config");
+    crate::host_environment::hooks_environment().panic_if_forced("config");
     let settings = crate::settings::load_observing_files(
         config_dirs,
         false,
@@ -658,6 +662,7 @@ fn load_config_observing_files(
     .and_then(|discovered| discovered.rule_inputs(community, None))
     .map_err(|error| error.to_string())?;
     let mut config = settings.hooks.config();
+    config.environment = crate::host_environment::hooks_environment();
     config.rules = RuleContent {
         packs: rules.packs,
         overrides: rules.overrides,
@@ -741,7 +746,7 @@ fn pinned_over(hooks: &crate::settings::HooksSettings) -> Vec<String> {
     if let Some(state) = pinned_state_dir()
         && let Some((name, dir)) = hooks
             .state_dir_source()
-            .or_else(telltale_core::hooks::config::default_state_dir_source)
+            .or_else(|| crate::host_environment::hooks_environment().default_state_dir_source())
         && absolute(&dir) != state
     {
         names.insert(name);
@@ -770,7 +775,7 @@ fn pinned_over(hooks: &crate::settings::HooksSettings) -> Vec<String> {
 /// when a file is not YAML. One such file is enough, so a broken file next to
 /// one that enforces cannot turn enforcement off.
 fn settings_declare_enforce(config_dirs: &[PathBuf]) -> bool {
-    evaluator::panic_if_forced("declare");
+    crate::host_environment::hooks_environment().panic_if_forced("declare");
     crate::config::config_roots(config_dirs).iter().any(|root| {
         let Ok(entries) = std::fs::read_dir(root.join(crate::config::SETTINGS_FOLDER)) else {
             return false;
@@ -1045,8 +1050,13 @@ fn check_rules_json(config_dirs: &[PathBuf]) -> i32 {
             return 1;
         }
     };
-    let effective = Engine::new(&config.rules, &config.grants, &config.protected_paths())
-        .and_then(|engine| engine.effective_configuration());
+    let effective = Engine::new(
+        &config.rules,
+        &config.grants,
+        &config.protected_paths(),
+        &config.environment,
+    )
+    .and_then(|engine| engine.effective_configuration());
     match effective.map(|effective| serde_json::to_string(&effective)) {
         Ok(Ok(document)) => {
             println!("{document}");
@@ -1433,7 +1443,7 @@ fn read_payload() -> Option<Vec<u8>> {
     if bytes.len() as u64 > MAX_PAYLOAD_BYTES {
         let _ = std::io::copy(&mut stdin, &mut std::io::sink());
     }
-    evaluator::panic_if_forced("read");
+    crate::host_environment::hooks_environment().panic_if_forced("read");
     Some(bytes)
 }
 
@@ -1451,8 +1461,10 @@ fn caught<T>(f: impl FnOnce() -> T) -> Option<T> {
 /// caught here, so it cannot change an answer already decided.
 fn record_unhandled(config: &Config, harness: Harness, hook_event: &str, code: &str) {
     let recorded = caught(|| {
-        evaluator::panic_if_forced("record");
-        Runtime::new(config.clone()).record_unhandled(harness.name(), hook_event, code);
+        crate::host_environment::hooks_environment().panic_if_forced("record");
+        Runtime::new(config.clone())
+            .with_diagnostics(stderr_diagnostics())
+            .record_unhandled(harness.name(), hook_event, code);
     });
     if recorded.is_none() {
         eprintln!("telltale hooks: recording {code} panicked");
@@ -1547,10 +1559,15 @@ fn resolve_config(
 /// pinned state directory holds the records file.
 fn fallback_config() -> Config {
     match pinned_state_dir() {
-        Some(state) => Config::detect_only_fallback(Some(state), None),
+        Some(state) => Config::detect_only_fallback(
+            Some(state),
+            None,
+            crate::host_environment::hooks_environment(),
+        ),
         None => Config::detect_only_fallback(
             env_path(crate::settings::STATE_DIR_ENV),
             env_path(crate::settings::TELEMETRY_ENV),
+            crate::host_environment::hooks_environment(),
         ),
     }
 }
@@ -1640,7 +1657,11 @@ fn answer_from_runtime(
 ) -> Answer {
     // The runtime's waits are cut to what is left of the hook's deadline, and
     // so is the wait for the evaluator.
-    let runtime = |config: Config| Runtime::new(config).started_at(started);
+    let runtime = |config: Config| {
+        Runtime::new(config)
+            .with_diagnostics(stderr_diagnostics())
+            .started_at(started)
+    };
     // No evaluator transport here: skip the endpoint and the fingerprint
     // (which hashes rule files) and record why.
     #[cfg(not(any(unix, windows)))]
@@ -1690,7 +1711,7 @@ fn answer_from_runtime(
     }
     let mut runtime = runtime(config);
     runtime.set_evaluator("in_process", fallback);
-    evaluator::panic_if_forced("evaluate");
+    crate::host_environment::hooks_environment().panic_if_forced("evaluate");
     let response = runtime.handle(&ctx, event);
     Answer::output(harness.render_event(&ctx, &response))
 }
@@ -1739,7 +1760,11 @@ fn serve(config_dirs: &[PathBuf]) -> i32 {
         .resolved_state_dir()
         .ok()
         .map(|dir| dir.join("evaluator.log"));
-    match evaluator::serve(config) {
+    let host = evaluator::ServeHost {
+        exit: || std::process::exit(0),
+        diagnostics: Some(stderr_diagnostics()),
+    };
+    match evaluator::serve(config, host) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("telltale hooks serve: {error}");
@@ -1759,6 +1784,11 @@ fn serve(config_dirs: &[PathBuf]) -> i32 {
             1
         }
     }
+}
+
+/// Hooks diagnostics go to this process's stderr, as one line each.
+pub(crate) fn stderr_diagnostics() -> telltale_core::hooks::telemetry::Diagnostics {
+    std::sync::Arc::new(|message: &str| eprintln!("{message}"))
 }
 
 #[cfg(test)]

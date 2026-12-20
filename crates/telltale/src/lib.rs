@@ -15,10 +15,14 @@
 //! classification live in `docs/embedding.md`; re-exports are not a lower-level
 //! plugin ABI.
 //!
-//! The default `hooks` feature adds [`hooks`], the pre-execution enforcement
-//! runtime behind `telltale hooks`. It writes per-session journals and
-//! telemetry JSONL and can run a long-lived local evaluator. A host that only
-//! reads sessions can omit it with `default-features = false`.
+//! The `hooks` feature (off by default) adds `hooks`, the pre-execution
+//! enforcement runtime behind `telltale hooks`. It writes per-session journals
+//! and telemetry JSONL and can run a long-lived local evaluator. It serves the
+//! CLI and is not a supported embedding API.
+//!
+//! No library path reads the process environment, prints or exits: hosts pass
+//! roots ([`DiscoveryRoot`], [`ProfileRoots`]), [`PathDefaults`] and per-pipeline
+//! [`RiskThresholds`] explicitly.
 //!
 //! ```no_run
 //! use telltale_core::{Pipeline, PipelineError};
@@ -98,13 +102,12 @@ pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
 };
 pub use telltale_sources::discovery::{
-    DiscoveryError, discover_sources, discover_sources_best_effort,
-    discover_watch_roots_for_clients,
+    DiscoveryError, DiscoveryRoot, ProfileRoots, discover_sources, discover_sources_best_effort,
+    discover_watch_roots_for_clients, profile_setting_names,
 };
 pub use telltale_sources::paths::{PathDefaults, PathProfile};
 
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use telltale_sources::acquisition::{
     RESUMABLE_SOURCES, ResumeDescriptor, ResumePosition, resume_descriptor,
 };
@@ -745,11 +748,16 @@ impl Pipeline {
         Ok(self.process_rules.get_or_init(|| rules))
     }
 
-    /// Discover session stores under `root` and run canonical detection and activity.
+    /// Discover session stores under `root` (a directory, or a caller-resolved
+    /// [`ProfileRoots`]) and run canonical detection and activity.
     /// Source processing failures surface as `scanner_error` events; discovery
     /// and batch clock/observation-time or rule compilation failures return
-    /// [`PipelineError`]. No baseline or cursor is persisted.
-    pub fn scan_root(&self, root: &Path) -> Result<Vec<(Source, Event)>, PipelineError> {
+    /// [`PipelineError`]. No baseline or cursor is persisted, and nothing is
+    /// read from the process environment.
+    pub fn scan_root(
+        &self,
+        root: impl Into<DiscoveryRoot>,
+    ) -> Result<Vec<(Source, Event)>, PipelineError> {
         let sources = telltale_sources::discovery::discover_sources(root)?;
         self.scan_sources(&sources)
     }
@@ -776,7 +784,7 @@ impl Pipeline {
     /// Returned failures match [`Self::scan_root`], including checked discovery.
     pub fn scan_root_with_occurrences(
         &self,
-        root: &Path,
+        root: impl Into<DiscoveryRoot>,
     ) -> Result<Vec<SourceScan>, PipelineError> {
         let sources = telltale_sources::discovery::discover_sources(root)?;
         self.scan_sources_with_occurrences(&sources)
@@ -810,7 +818,7 @@ impl Pipeline {
     /// context is opt-in and same-pass, not an investigation reread.
     pub fn scan_root_detailed(
         &self,
-        root: &Path,
+        root: impl Into<DiscoveryRoot>,
         options: &DetailedEvaluationOptions,
     ) -> Result<Vec<SourceScan>, PipelineError> {
         let sources = telltale_sources::discovery::discover_sources(root)?;
@@ -1211,14 +1219,16 @@ impl PipelineBuilder {
                 PipelineError::Compilation(error)
             }
         })?;
-        resolution.into_pipeline(self.risk_thresholds).map(|pipeline| Pipeline {
-            documents: supplied_documents,
-            skipped_overrides: skipped_overrides
-                .into_iter()
-                .map(|entry| entry.into_diagnostic())
-                .collect(),
-            ..pipeline
-        })
+        resolution
+            .into_pipeline(self.risk_thresholds)
+            .map(|pipeline| Pipeline {
+                documents: supplied_documents,
+                skipped_overrides: skipped_overrides
+                    .into_iter()
+                    .map(|entry| entry.into_diagnostic())
+                    .collect(),
+                ..pipeline
+            })
     }
 }
 

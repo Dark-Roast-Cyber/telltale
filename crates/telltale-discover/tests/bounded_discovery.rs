@@ -101,7 +101,7 @@ fn explicit_root_and_its_ancestors_are_trusted_but_nothing_below_it() {
     fs::create_dir_all(&planted).unwrap();
     link(&real.join("home").join(".codex"), &planted.join(".codex"));
     assert_eq!(
-        discover_sources_bounded(&alias.join("planted"), ClientId::Codex, 1024, &registry()),
+        discover_sources_bounded(alias.join("planted"), ClientId::Codex, 1024, &registry()),
         Err(BoundedDiscoveryError::SymlinkRoot)
     );
 }
@@ -129,7 +129,8 @@ fn environment_home_is_the_only_trust_anchor() {
             .fold(ProfileRoots::new(var("HOME")), |profile, (name, value)| {
                 profile.with_setting(name, value)
             });
-        let result = discover_sources_bounded(&profile, ClientId::Codex, 1024, &codex_home_registry);
+        let result =
+            discover_sources_bounded(&profile, ClientId::Codex, 1024, &codex_home_registry);
         let expected = match mode.to_str().unwrap() {
             "home" => var("HOME").join(".codex/sessions/home.jsonl"),
             "relocated" => var("CODEX_HOME").join("sessions/relocated.jsonl"),

@@ -127,7 +127,8 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
     });
     let source = source("synthetic".into());
     let projected =
-        telltale_detect::mcp::project_mcp_usage(&source, &accounting, &servers, Default::default()).unwrap();
+        telltale_detect::mcp::project_mcp_usage(&source, &accounting, &servers, Default::default())
+            .unwrap();
     assert_eq!(projected.len(), 1);
     assert!(projected[0].evidence.iter().any(|e| {
         e.redacted_value

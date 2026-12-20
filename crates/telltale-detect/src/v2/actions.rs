@@ -611,9 +611,7 @@ struct NativePredicates {
 }
 
 impl NativePredicates {
-    fn compile(
-        regexes: &mut telltale_rules::RegexCache,
-    ) -> Result<Self, super::RuleCompileError> {
+    fn compile(regexes: &mut telltale_rules::RegexCache) -> Result<Self, super::RuleCompileError> {
         let mut compile = |pattern: &str| {
             regexes
                 .compile(pattern)

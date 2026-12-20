@@ -217,7 +217,10 @@ impl McpServerUsage {
     }
 }
 
-pub fn project_mcp_inventory(server: &McpServerInventory, risk_thresholds: RiskThresholds) -> Event {
+pub fn project_mcp_inventory(
+    server: &McpServerInventory,
+    risk_thresholds: RiskThresholds,
+) -> Event {
     let mut tags = vec![
         "activity".to_string(),
         "mcp".to_string(),

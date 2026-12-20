@@ -164,9 +164,19 @@ fn a_rule_with_an_unknown_target_does_not_compile() {
 
 #[test]
 fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
-    assert!(compile_rule(&rule(&["command"; MAX_RULE_MATCHERS]), &mut Default::default()).is_ok());
+    assert!(
+        compile_rule(
+            &rule(&["command"; MAX_RULE_MATCHERS]),
+            &mut Default::default()
+        )
+        .is_ok()
+    );
     assert_eq!(
-        compile_rule(&rule(&["command"; MAX_RULE_MATCHERS + 1]), &mut Default::default()).unwrap_err(),
+        compile_rule(
+            &rule(&["command"; MAX_RULE_MATCHERS + 1]),
+            &mut Default::default()
+        )
+        .unwrap_err(),
         RuleCompileError::InvalidMetadata
     );
     // An unknown target is still reported first.

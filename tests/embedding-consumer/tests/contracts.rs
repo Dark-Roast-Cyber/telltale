@@ -263,7 +263,7 @@ fn errors_retain_typed_causes_without_rendering_host_input() {
     let root = tempfile::tempdir().unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     let error = pipeline
-        .scan_root(&root.path().join("missing"))
+        .scan_root(root.path().join("missing"))
         .err()
         .unwrap();
     assert!(matches!(error, PipelineError::Discovery(_)));
@@ -356,9 +356,10 @@ fn detailed_scanning_is_source_selected_session_scoped_and_source_atomic() {
 
 #[test]
 fn explicit_roots_ignore_relocation_variables() {
-    // Discovery under an explicit root reads that root's default layout; the
-    // relocation variables only steer discovery of the environment's own
-    // stores. The child process sees only the variables set here.
+    // Discovery under an explicit root reads that root's default layout, and
+    // `.` is just the current directory: the library reads no environment.
+    // Only a caller-supplied profile setting relocates a store. The child
+    // process sees only the variables set here.
     const CHILD: &str = "TELLTALE_EMBEDDING_RELOCATION_CHILD";
     if let Some(root) = std::env::var_os(CHILD) {
         let root = std::path::PathBuf::from(root);
@@ -366,10 +367,20 @@ fn explicit_roots_ignore_relocation_variables() {
         let explicit = discover_sources(&root).unwrap();
         assert!(explicit.iter().any(|s| s.path.starts_with(&root)));
         assert!(!explicit.iter().any(|s| s.path.starts_with(&relocated)));
-        // The environment-resolved root does follow the relocation.
-        let environment = discover_sources(Path::new(".")).unwrap();
+        let current = discover_sources(Path::new(".")).unwrap();
+        assert!(!current.iter().any(|s| s.path.starts_with(&relocated)));
+        // A profile follows the relocation it is given, not the environment's.
+        let home = std::env::current_dir().unwrap();
         assert!(
-            environment
+            discover_sources(ProfileRoots::new(&home))
+                .unwrap()
+                .iter()
+                .all(|s| !s.path.starts_with(&relocated))
+        );
+        let profile = ProfileRoots::new(&home).with_setting("CLAUDE_CONFIG_DIR", &relocated);
+        assert!(
+            discover_sources(&profile)
+                .unwrap()
                 .iter()
                 .any(|s| s.path.starts_with(relocated.join("projects")))
         );

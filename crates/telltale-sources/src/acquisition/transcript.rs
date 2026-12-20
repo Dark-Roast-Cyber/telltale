@@ -622,7 +622,10 @@ fn store_path_under_root(
 /// appears there after the check is refused at the open. A path that does
 /// not lie under the root is opened as given, resolving nothing.
 #[cfg(feature = "opencode-sqlite")]
-fn path_to_open(root: &telltale_discover::discovery::DiscoveryRoot, path: &Path) -> Result<std::path::PathBuf, AcquisitionError> {
+fn path_to_open(
+    root: &telltale_discover::discovery::DiscoveryRoot,
+    path: &Path,
+) -> Result<std::path::PathBuf, AcquisitionError> {
     // A profile's anchor is its home; its stores are opened as given.
     let root = match root {
         telltale_discover::discovery::DiscoveryRoot::Directory(root) => root.as_path(),

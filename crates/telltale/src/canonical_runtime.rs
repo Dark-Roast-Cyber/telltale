@@ -535,14 +535,13 @@ fn finish_batch_with_work(
         }
         Ok(total)
     });
-    let mcp =
-        telltale_detect::mcp::project_mcp_usage(
-            source,
-            &batch.accounting,
-            context.mcp_servers,
-            context.risk_thresholds,
-        )
-            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
+    let mcp = telltale_detect::mcp::project_mcp_usage(
+        source,
+        &batch.accounting,
+        context.mcp_servers,
+        context.risk_thresholds,
+    )
+    .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
     if detailed.is_some() {

@@ -88,11 +88,7 @@ fn resolve_state_path_with_env(
         .unwrap_or_else(|| default_state_path(profile, platform, env))
 }
 
-fn default_log_path(
-    profile: PathProfile,
-    platform: HostPlatform,
-    env: &PathDefaults,
-) -> PathBuf {
+fn default_log_path(profile: PathProfile, platform: HostPlatform, env: &PathDefaults) -> PathBuf {
     match profile {
         PathProfile::Project => PathBuf::from("logs/telltale-events.jsonl"),
         PathProfile::System => match platform {
@@ -112,11 +108,7 @@ fn default_log_path(
     }
 }
 
-fn default_state_path(
-    profile: PathProfile,
-    platform: HostPlatform,
-    env: &PathDefaults,
-) -> PathBuf {
+fn default_state_path(profile: PathProfile, platform: HostPlatform, env: &PathDefaults) -> PathBuf {
     match profile {
         PathProfile::Project => PathBuf::from("state/telltale-state.json"),
         PathProfile::System => match platform {

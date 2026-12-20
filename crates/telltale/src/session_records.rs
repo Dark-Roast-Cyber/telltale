@@ -11,7 +11,6 @@
 //! the whole redacted text for a full transcript. Both modes share cursors,
 //! keys and paging; only `text` and `truncated` differ.
 
-
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{
     parse_event_timestamp, redact_multiline_bounded, redact_multiline_full,

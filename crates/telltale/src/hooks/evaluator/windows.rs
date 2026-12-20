@@ -825,7 +825,7 @@ impl Endpoint {
 /// Run the evaluator until it has been idle for `idle_timeout_secs`, a client
 /// with a different fingerprint asks (it retires so the next hook starts an
 /// evaluator with the new configuration or build), or its state dir goes.
-pub fn serve(config: Config) -> Result<(), ServeError> {
+pub fn serve(config: Config, host: super::ServeHost) -> Result<(), ServeError> {
     let prepared = daemon::prepare(config)?;
     // Built, with every configured path already absolute: leave the hook's
     // working directory (usually a project), which a running process keeps
@@ -837,7 +837,7 @@ pub fn serve(config: Config) -> Result<(), ServeError> {
         let _ = std::env::set_current_dir(dir);
     }
     let mut listener = bind_or_back_off(&prepared.socket, &prepared.state_dir)?;
-    let shared = daemon::start(prepared, Endpoint);
+    let shared = daemon::start(prepared, Endpoint, host);
     while let Some(pipe) = listener.accept(|| shared.is_retiring()) {
         daemon::dispatch(&shared, pipe);
     }

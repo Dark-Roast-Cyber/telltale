@@ -242,8 +242,11 @@ pub(crate) fn validate_watch_roots(
 ) -> Result<WatchRoots, Box<dyn std::error::Error>> {
     let (project_configs, project_configuration) =
         load_project_configuration(execution.root, execution.project_config_paths);
-    let watch_roots =
-        discover_watch_roots_with_projects(execution.discovery_root, execution.clients, &project_configs);
+    let watch_roots = discover_watch_roots_with_projects(
+        execution.discovery_root,
+        execution.clients,
+        &project_configs,
+    );
     if watch_roots.is_empty() {
         return Err("no existing Telltale session-store roots found".into());
     }
@@ -266,10 +269,14 @@ pub(crate) fn validate_watch_roots(
     let recursive_roots = if other_clients.is_empty() {
         Vec::new()
     } else {
-        discover_watch_roots_with_projects(execution.discovery_root, &other_clients, &project_configs)
-            .iter()
-            .map(|path| normalized_path(path))
-            .collect::<Result<Vec<_>, _>>()?
+        discover_watch_roots_with_projects(
+            execution.discovery_root,
+            &other_clients,
+            &project_configs,
+        )
+        .iter()
+        .map(|path| normalized_path(path))
+        .collect::<Result<Vec<_>, _>>()?
     };
     // SQLite candidates are direct children. In particular, an arbitrary override
     // authorizes its file and sidecars, not recursively watching its parent's tree.

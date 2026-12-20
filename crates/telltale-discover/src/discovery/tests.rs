@@ -29,12 +29,13 @@ pub(super) fn env_profile() -> super::ProfileRoots {
         .unwrap_or_else(|| PathBuf::from("."));
     super::ProfileRoots::setting_names(supported_clients())
         .into_iter()
-        .fold(super::ProfileRoots::new(home), |profile, name| {
-            match std::env::var_os(name) {
+        .fold(
+            super::ProfileRoots::new(home),
+            |profile, name| match std::env::var_os(name) {
                 Some(value) => profile.with_setting(name, value),
                 None => profile,
-            }
-        })
+            },
+        )
 }
 
 fn lookup_source(id: &str) -> (ClientId, ClientSourceDef) {
@@ -95,7 +96,7 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
     const CHILD: &str = "TELLTALE_RELOCATION_DISCOVERY_CHILD";
     if let Some(mode) = std::env::var_os(CHILD) {
         let bounded = super::discover_sources_bounded(
-            &env_profile(),
+            env_profile(),
             ClientId::OpenCode,
             16384,
             supported_clients(),
@@ -108,20 +109,20 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
             };
             assert_eq!(bounded, Err(expected));
             assert_eq!(
-                super::opencode_database_override(&env_profile()),
+                super::opencode_database_override(env_profile()),
                 Err(expected)
             );
-            assert!(discover_sources(&env_profile(), supported_clients()).is_err());
+            assert!(discover_sources(env_profile(), supported_clients()).is_err());
             assert_eq!(
-                discover_sources_best_effort(&env_profile(), supported_clients()).len(),
+                discover_sources_best_effort(env_profile(), supported_clients()).len(),
                 2
             );
         } else {
-            let checked = discover_sources(&env_profile(), supported_clients()).unwrap();
+            let checked = discover_sources(env_profile(), supported_clients()).unwrap();
             assert_eq!(checked.len(), if mode == "duplicate" { 2 } else { 3 });
             assert_eq!(bounded.unwrap(), checked);
             assert_eq!(
-                discover_sources_best_effort(&env_profile(), supported_clients()),
+                discover_sources_best_effort(env_profile(), supported_clients()),
                 checked
             );
             assert!(
@@ -132,24 +133,23 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
             );
             assert_eq!(
                 super::discover_sources_bounded(
-                    &env_profile(),
+                    env_profile(),
                     ClientId::OpenCode,
                     1,
                     supported_clients()
                 ),
                 Err(super::BoundedDiscoveryError::LimitExceeded)
             );
-            let override_path =
-                super::opencode_database_override(&env_profile())
-                    .unwrap()
-                    .unwrap();
+            let override_path = super::opencode_database_override(env_profile())
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 super::inspect_path(&override_path, &[], &mut 1, false),
                 Err(super::BoundedDiscoveryError::LimitExceeded)
             );
             assert!(
                 super::discover_sources_bounded(
-                    &env_profile(),
+                    env_profile(),
                     ClientId::Qwen,
                     16384,
                     supported_clients()
@@ -235,12 +235,12 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         let root = home.parent().unwrap();
         let data = home.join("data/opencode");
         let bounded = super::discover_sources_bounded(
-            &env_profile(),
+            env_profile(),
             ClientId::OpenCode,
             16384,
             supported_clients(),
         );
-        let checked = discover_sources(&env_profile(), supported_clients());
+        let checked = discover_sources(env_profile(), supported_clients());
         assert_eq!(bounded, Err(super::BoundedDiscoveryError::SymlinkRoot));
         assert!(
             matches!(&checked, Err(DiscoveryError::Traversal { source_id, .. }) if source_id == "opencode.sqlite"),
@@ -257,7 +257,7 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         }
         expected.sort();
         expected_roots.sort();
-        let sources = discover_sources_best_effort(&env_profile(), supported_clients());
+        let sources = discover_sources_best_effort(env_profile(), supported_clients());
         let mut actual = sources
             .iter()
             .map(|source| source.path.clone())
@@ -266,7 +266,7 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         assert_eq!(actual, expected);
         assert_eq!(
             discover_watch_roots_for_clients(
-                &env_profile(),
+                env_profile(),
                 &[ClientId::OpenCode],
                 supported_clients()
             ),

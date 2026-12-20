@@ -277,9 +277,21 @@ pub fn new_record_id() -> String {
     format!("tth:{}", &digest[..32])
 }
 
+/// Where a hooks component reports a failure it recovers from, such as a
+/// telemetry rotation that did not happen. Without one, such failures are
+/// not reported; the library never prints.
+pub type Diagnostics = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+
+pub(crate) fn report(diagnostics: Option<&Diagnostics>, message: std::fmt::Arguments<'_>) {
+    if let Some(diagnostics) = diagnostics {
+        diagnostics(&message.to_string());
+    }
+}
+
 pub struct Sink {
     path: PathBuf,
     rotation: RotationConfig,
+    diagnostics: Option<Diagnostics>,
     #[cfg(test)]
     max_line_bytes: usize,
 }
@@ -297,8 +309,17 @@ impl Sink {
         Self {
             path,
             rotation,
+            diagnostics: None,
             #[cfg(test)]
             max_line_bytes: HOOKS_RECORD_MAX_INPUT_BYTES,
+        }
+    }
+
+    /// The same sink, reporting rotation and cleanup failures to `diagnostics`.
+    pub fn with_diagnostics(self, diagnostics: Option<Diagnostics>) -> Self {
+        Self {
+            diagnostics,
+            ..self
         }
     }
 
@@ -314,8 +335,8 @@ impl Sink {
         &self.path
     }
 
-    /// Append one complete record. Rotation and cleanup failures are reported
-    /// separately from the result of the append.
+    /// Append one complete record. Rotation and cleanup failures go to the
+    /// sink's diagnostics, separately from the result of the append.
     pub fn write(&self, record: &Record) -> io::Result<()> {
         #[cfg(not(test))]
         let limit = HOOKS_RECORD_MAX_INPUT_BYTES;
@@ -342,10 +363,18 @@ impl Sink {
             match self.prepare_rotation(&active, line.len() + usize::from(torn)) {
                 Ok(Some((mut fresh, archives))) => {
                     let torn = ends_mid_line(&mut fresh);
-                    return append_and_prune(&mut fresh, &frame(line, torn), archives);
+                    return append_and_prune(
+                        &mut fresh,
+                        &frame(line, torn),
+                        archives,
+                        self.diagnostics.as_ref(),
+                    );
                 }
                 Ok(None) => {}
-                Err(error) => eprintln!("telltale hooks: telemetry rotation failed: {error}"),
+                Err(error) => report(
+                    self.diagnostics.as_ref(),
+                    format_args!("telltale hooks: telemetry rotation failed: {error}"),
+                ),
             }
         }
         active.write_all(&frame(line, torn))
@@ -434,11 +463,19 @@ fn frame(mut line: Vec<u8>, torn: bool) -> Vec<u8> {
     line
 }
 
-fn append_and_prune(active: &mut File, line: &[u8], archives: Vec<PathBuf>) -> io::Result<()> {
+fn append_and_prune(
+    active: &mut File,
+    line: &[u8],
+    archives: Vec<PathBuf>,
+    diagnostics: Option<&Diagnostics>,
+) -> io::Result<()> {
     active.write_all(line)?;
     for path in archives {
         if let Err(error) = fs::remove_file(path) {
-            eprintln!("telltale hooks: telemetry cleanup failed: {error}");
+            report(
+                diagnostics,
+                format_args!("telltale hooks: telemetry cleanup failed: {error}"),
+            );
         }
     }
     Ok(())

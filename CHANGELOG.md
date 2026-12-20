@@ -6,6 +6,16 @@
 
 ## Unreleased
 
+- Breaking, embedding: pipelines are isolated. Risk thresholds are set per
+  pipeline with `PipelineBuilder::risk_thresholds`
+  (`configure_thresholds` and `load_thresholds` are removed). Regex caches
+  belong to one rule build. The library crates read no environment variable,
+  print nothing and never exit the process: discovery takes a directory or a
+  caller-resolved `ProfileRoots`, and `.` is just the current directory.
+  `telltale-core` enables no feature by default; the `hooks` feature serves
+  the CLI. CLI behavior is unchanged, except that `--root .` in a directory
+  holding the synthetic fixture layout anchors trust at that directory
+  instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
 - Experimental, off by default: a `tokenization:` settings section lets `scan`
   and `watch` replace recognized sensitive values with a placeholder before
   detection runs, so rules and evidence do not hold the values it recognizes.
