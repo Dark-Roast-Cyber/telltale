@@ -6,6 +6,24 @@
 
 ## Unreleased
 
+- Breaking, embedding: the `telltale_core` crate root is the supported API,
+  and every root item is documented and indexed in
+  [embedding](docs/embedding.md#supported-item-index). Removed:
+  `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use
+  `action_findings`), root `assemble_producer_provenance_manifest` (use
+  `Pipeline::producer_provenance_manifest`) and the facade's
+  `collect_install_inventory` (use `collect_install_inventory_with_context`).
+  `OccurrenceId` moved to `investigation`. The `inventory`,
+  `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
+  `windows_security` modules are no longer public; their supported items are
+  at the root. New default-off features gate `LocalEventFeed` and
+  `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
+  (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
+  for the `telltale` executable only. The root also re-exports the Event 3.0
+  consumer types, `path_hash` and other types its results name. Wire formats
+  are unchanged. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
 - Experimental, off by default: a `tokenization:` settings section lets `scan`
   and `watch` replace recognized sensitive values with a placeholder before
   detection runs, so rules and evidence do not hold the values it recognizes.
@@ -19,8 +37,8 @@
   them, and output is not guaranteed to be redacted as strictly as the
   default in every case. Hooks, session records and the embedding API do not
   use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
-  Embedding: `canonical_runtime::SourceContext` gains a `tokenization` field;
-  pass `None` to keep today's behavior.
+  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
+  API) gains a `tokenization` field; `None` keeps today's behavior.
 - Security: a secret's quoted value that spans lines
   (`password="…` with its closing `"` on a later line) could leave its later
   lines readable in Event 3.0 evidence, action records, hooks records,

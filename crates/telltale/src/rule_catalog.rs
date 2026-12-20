@@ -31,9 +31,11 @@ const SIGMA_STATUSES: &[&str] = &[
     "unsupported",
 ];
 
+/// The kind of one catalog definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RuleCatalogKind {
+    /// A Rule v2 rule.
     Rule,
     /// A chain modifier (a Rule v2 chain).
     Modifier,
@@ -88,39 +90,52 @@ impl RuleCatalogEntry {
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// The definition kind.
     pub fn kind(&self) -> RuleCatalogKind {
         self.kind
     }
+    /// The display title, if the definition has one.
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }
+    /// Why the rule fires: a Rule v2 `explanation`, or a process-chain rule's reason.
     pub fn explanation(&self) -> &str {
         &self.explanation
     }
+    /// Known false-positive guidance.
     pub fn falsepositives(&self) -> &[String] {
         &self.falsepositives
     }
+    /// The detection category.
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref()
     }
+    /// The declared severity level.
     pub fn severity(&self) -> Option<&str> {
         self.severity.as_deref()
     }
+    /// The frozen Event 3 session score contribution.
     pub fn session_score(&self) -> u64 {
         self.session_score
     }
+    /// The individual native action contribution; `None` when the
+    /// definition is disabled or contributes no action score.
     pub fn action_score(&self) -> Option<u64> {
         self.action_score
     }
+    /// Whether a chain's steps must match in order.
     pub fn action_ordered(&self) -> bool {
         self.action_ordered
     }
+    /// A chain's source-time window in seconds; `None` when it has none.
     pub fn action_within_seconds(&self) -> Option<u64> {
         self.action_within_seconds
     }
+    /// A chain's declared call-distance link, such as `within_calls:3`.
     pub fn action_link(&self) -> Option<&str> {
         self.action_link.as_deref()
     }
+    /// MITRE ATLAS tags.
     pub fn atlas_tags(&self) -> &[String] {
         &self.atlas_tags
     }
@@ -129,18 +144,23 @@ impl RuleCatalogEntry {
     pub fn attack_techniques(&self) -> &[String] {
         &self.attack_techniques
     }
+    /// The signal type: `atomic`, `chain` or `correlation`.
     pub fn signal_type(&self) -> &str {
         &self.signal_type
     }
+    /// Free-form rule tags.
     pub fn tags(&self) -> &[String] {
         &self.tags
     }
+    /// Whether the definition is enabled in the described pipeline.
     pub fn enabled(&self) -> bool {
         self.enabled
     }
+    /// Categories a modifier requires together.
     pub fn when_all_categories(&self) -> &[String] {
         &self.when_all_categories
     }
+    /// Rule IDs a modifier requires together.
     pub fn when_all_rule_ids(&self) -> &[String] {
         &self.when_all_rule_ids
     }
@@ -156,27 +176,35 @@ impl RuleCatalogEntry {
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }
+    /// The Sigma description, if the definition has one.
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
     }
+    /// Reference links.
     pub fn references(&self) -> &[String] {
         &self.references
     }
+    /// The declared author.
     pub fn author(&self) -> Option<&str> {
         self.author.as_deref()
     }
+    /// The declared license.
     pub fn license(&self) -> Option<&str> {
         self.license.as_deref()
     }
+    /// The Sigma creation date.
     pub fn date(&self) -> Option<&str> {
         self.date.as_deref()
     }
+    /// The Sigma modification date.
     pub fn modified(&self) -> Option<&str> {
         self.modified.as_deref()
     }
+    /// Related Sigma rules.
     pub fn related(&self) -> &[RuleCatalogRelatedV2] {
         &self.related
     }
+    /// The Sigma log source.
     pub fn logsource(&self) -> Option<&RuleCatalogLogSourceV2> {
         self.logsource.as_ref()
     }

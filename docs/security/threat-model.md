@@ -22,9 +22,8 @@ The cooperating local process and its OS principal own the configured source
 roots, configuration, rules, canonical JSONL, state, and outbox. A source file,
 session record, rule/config value, sink response, downloaded release, and
 dependency source are untrusted inputs unless a separate integrity check says
-otherwise. `Pipeline::scan_root` performs discovery and source I/O. The caller-provided
-record evaluation APIs remain in-memory, and the host owns event delivery and
-network I/O.
+otherwise. `Pipeline::scan_root_detailed` performs discovery and source I/O, and
+the host owns event delivery and network I/O.
 
 The public release path is a separate boundary:
 

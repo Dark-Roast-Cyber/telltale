@@ -17,6 +17,8 @@ pub use shared::{
 #[cfg(test)]
 mod tests;
 
+/// Discovers every supported source under `root`. Fails when the root or a
+/// source directory cannot be read.
 pub fn discover_sources(root: &Path) -> Result<Vec<Source>, DiscoveryError> {
     shared::discover_sources(root, supported_clients())
 }
@@ -29,6 +31,8 @@ pub fn discover_sources_bounded(
     shared::discover_sources_bounded(root, client, max_entries, supported_clients())
 }
 
+/// Discovers every supported source under `root`, skipping what cannot be
+/// read.
 pub fn discover_sources_best_effort(root: &Path) -> Vec<Source> {
     shared::discover_sources_best_effort(root, supported_clients())
 }
@@ -51,6 +55,7 @@ pub fn discover_watch_roots(root: &Path) -> Vec<PathBuf> {
     shared::discover_watch_roots(root, supported_clients())
 }
 
+/// The directories to watch under `root` for `clients`' sources.
 pub fn discover_watch_roots_for_clients(root: &Path, clients: &[ClientId]) -> Vec<PathBuf> {
     shared::discover_watch_roots_for_clients(root, clients, supported_clients())
 }

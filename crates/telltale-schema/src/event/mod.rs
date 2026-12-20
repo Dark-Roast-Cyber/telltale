@@ -147,49 +147,97 @@ pub const NATIVE_EVENT_CONSTRUCTOR_FAMILIES: &[NativeEventConstructorFamily] = &
     CONSTRUCTOR_FAMILY_CORRELATION,
 ];
 
+/// One Event 3.0 record as Telltale built it. Fields keep observed values;
+/// serialization, [`Event::emittable`] and [`serialize_event_for_emission`]
+/// apply the terminal privacy policy. See `docs/telemetry-output.md` for field
+/// semantics.
+///
+/// [`serialize_event_for_emission`]: crate::event::serialize_event_for_emission
 #[derive(Debug, Clone)]
 pub struct Event {
+    /// The event's primary time (RFC 3339).
     pub timestamp: String,
+    /// The source-reported or derived event time, when known.
     pub event_time: Option<String>,
+    /// When the scan observed the activity.
     pub observed_at: String,
+    /// When Telltale built the event.
     pub ingested_at: String,
+    /// Where `timestamp` came from: `observed`, `source` or `override`.
     pub time_source: String,
+    /// How far `timestamp` can be trusted.
     pub time_confidence: String,
+    /// Why `timestamp` was overridden, when it was.
     pub time_override_reason: Option<String>,
+    /// Always `3.0`.
     pub schema_version: String,
+    /// The event's stable identity.
     pub event_id: String,
+    /// The Telltale version that built the event.
     pub telltale_version: String,
+    /// The event family's wire name.
     pub event_type: String,
+    /// The threshold-derived severity.
     pub severity: String,
+    /// The event's risk points.
     pub risk_score: u64,
+    /// The rule contributions that make up `risk_score`.
     pub risk_contributions: Vec<RiskContribution>,
+    /// The agent client name.
     pub client: String,
+    /// The agent name, when reported.
     pub agent: Option<String>,
+    /// The model name, when reported.
     pub model: Option<String>,
+    /// The model provider, when reported.
     pub provider: Option<String>,
+    /// The agent session ID.
     pub session_id: String,
+    /// The source path hash; see [`path_hash`].
     pub source_path_hash: Option<String>,
+    /// The tool name, when the event concerns one tool.
     pub tool_name: Option<String>,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<String>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<String>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<String>,
+    /// MITRE ATLAS context tags from the matched rules.
     pub atlas_tags: Vec<String>,
+    /// Free-form classification tags.
     pub tags: Vec<String>,
+    /// Redacted evidence for the matched rules.
     pub evidence: Vec<Evidence>,
+    /// Session entries the detection points at.
     pub timeline_anchors: Vec<TimelineAnchor>,
+    /// Deterministic response guidance.
     pub response: Option<ResponseMetadata>,
+    /// Sources read per `<client>.<source-kind>`, for health events.
     pub source_counts: Option<BTreeMap<String, u32>>,
+    /// The reporting component, for health and error events.
     pub component: Option<String>,
+    /// The health or alert check name.
     pub check_name: Option<String>,
+    /// The health status.
     pub status: Option<String>,
+    /// The scan's duration.
     pub scan_duration_ms: Option<u64>,
+    /// Rules loaded for the scan.
     pub rule_count: Option<usize>,
+    /// The thresholds the scan used.
     pub threshold_config: Option<RiskThresholds>,
+    /// The active policy name.
     pub active_policy_name: Option<String>,
+    /// Events the scan emitted.
     pub emitted_count: Option<u64>,
+    /// Events the scan suppressed.
     pub suppressed_count: Option<u64>,
+    /// Scanner errors the scan recorded.
     pub scanner_error_count: Option<u64>,
     /// Present on detections that scored `0`. An informational event still
     /// carries full rule context; it simply contributes no risk.
@@ -198,11 +246,14 @@ pub struct Event {
     pub confidence: Option<String>,
     /// Redaction-safe sentence explaining why the rule fired.
     pub detection_reason: Option<String>,
+    /// MITRE ATT&CK technique IDs from the matched rules.
     pub mitre_attack_techniques: Vec<String>,
     /// Entity that should accumulate this event's risk (`host`, `user`, or
     /// `session`). Informational events name the entity but add no risk.
     pub risk_entity_type: Option<String>,
+    /// The entity named by `risk_entity_type`.
     pub risk_entity_value: Option<String>,
+    /// Process-chain context, for `process_chain` detections.
     pub process: Option<ProcessContext>,
 }
 
@@ -371,10 +422,14 @@ pub struct HistoricalDerivedEvent<'a> {
 }
 
 impl Event {
+    /// The event with the terminal privacy policy applied, for persistence
+    /// or transport.
     pub fn emittable(&self) -> EmittableEvent<'_> {
         EmittableEvent { event: self }
     }
 
+    /// The event as derived from historical Event 3.0 input, for
+    /// re-serialization.
     pub fn historical_derived(&self) -> HistoricalDerivedEvent<'_> {
         HistoricalDerivedEvent { event: self }
     }
@@ -1426,11 +1481,16 @@ fn sanitize_response_text(field: &str, value: &str) -> String {
     }
 }
 
+/// One session entry a detection points at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TimelineAnchor {
+    /// The entry's index in the normalized session.
     pub entry_index: usize,
+    /// The rules that matched the entry.
     pub rule_ids: Vec<String>,
+    /// Those rules' categories.
     pub categories: Vec<String>,
+    /// The evidence fields drawn from the entry.
     pub evidence_fields: Vec<String>,
 }
 
@@ -1447,42 +1507,60 @@ pub fn canonicalize_timeline_anchors(mut anchors: Vec<TimelineAnchor>) -> Vec<Ti
 /// command lines are preserved as observed, after redaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProcessContext {
+    /// The host, when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The user, when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// The parent process name.
     pub source_process_name: String,
+    /// The parent process path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_process_path: Option<String>,
+    /// The parent process ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_process_id: Option<u64>,
+    /// The parent command line, redacted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_process_command_line: Option<String>,
+    /// The child process name.
     pub target_process_name: String,
+    /// The child process path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_process_path: Option<String>,
+    /// The child process ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_process_id: Option<u64>,
+    /// The child command line, redacted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_process_command_line: Option<String>,
+    /// The grandparent process name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_process_name: Option<String>,
+    /// The grandparent process path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_process_path: Option<String>,
+    /// The source's event ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_event_id: Option<String>,
     /// True when the parent was derived from command-line shape rather than
     /// reported by the source.
     pub source_process_inferred: bool,
+    /// The process-chain rule's name.
     pub rule_name: String,
     /// Rules that described the same behaviour and lost deduplication.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secondary_rule_ids: Vec<String>,
+    /// Fields the rule suggests investigating.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub investigation_fields: Vec<String>,
+    /// The rule's known false positives.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub falsepositives: Vec<String>,
+    /// The deduplication grouping key; not an event identity.
     pub dedup_key: String,
+    /// The rule's suppression window.
     pub suppression_window_seconds: u64,
     /// Severity declared by the rule. The top-level `severity` stays
     /// threshold-derived so that process-chain events band identically to every
@@ -1498,21 +1576,31 @@ pub struct ProcessContext {
 /// its `rule_id`, in decimal, and it carries no hash.
 pub const EVIDENCE_OMITTED_FIELD: &str = "evidence_omitted";
 
+/// One redacted evidence item.
 #[derive(Debug, Clone, Serialize)]
 pub struct Evidence {
+    /// The evidence field name.
     pub field: String,
+    /// The redacted value.
     pub redacted_value: String,
+    /// SHA-256 of the unredacted value, when kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// The rule the evidence supports.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<String>,
 }
 
+/// Deterministic response guidance for an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResponseMetadata {
+    /// The recommended action.
     pub recommended_action: String,
+    /// The response playbook name.
     pub response_playbook: String,
+    /// A redaction-safe summary for investigation.
     pub investigation_summary: String,
+    /// `routine_review` or `security_review_required`.
     pub escalation: String,
 }
 
@@ -2344,9 +2432,12 @@ pub struct OperationalAlertInput {
     pub scanner_error_count: Option<u32>,
 }
 
+/// Limits that raise operational alerts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperationalAlertConfig {
+    /// Scanner errors per scan before an alert.
     pub max_scanner_errors: u32,
+    /// Scan duration before an alert.
     pub max_scan_duration_ms: u64,
 }
 

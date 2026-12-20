@@ -44,7 +44,9 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 pub struct EffectiveConfigurationV1 {
     /// Always [`EFFECTIVE_CONFIGURATION_V1_ID`].
     pub schema: String,
+    /// The Telltale version that wrote the document.
     pub telltale_version: String,
+    /// The pipeline's semantic identity.
     pub semantic_identity: String,
     /// Rule packages compiled into the pipeline, by `id`.
     pub packages: Vec<EffectivePackageV1>,
@@ -56,16 +58,21 @@ pub struct EffectiveConfigurationV1 {
     pub definitions: Vec<EffectiveDefinitionV1>,
 }
 
+/// One rule package compiled into the pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectivePackageV1 {
+    /// The package ID.
     pub id: String,
+    /// The package version.
     pub version: String,
     /// Lowercase hex SHA-256 of the package text.
     pub content_sha256: String,
+    /// Whether the package is embedded or supplied.
     pub origin: PackageOriginV1,
 }
 
+/// Where a rule package came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageOriginV1 {
@@ -79,6 +86,7 @@ pub enum PackageOriginV1 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectiveDocumentV1 {
+    /// The document's kind.
     pub kind: DocumentKindV1,
     /// The host's label, or the document's 1-based position among its kind.
     pub label: String,
@@ -86,6 +94,7 @@ pub struct EffectiveDocumentV1 {
     pub content_sha256: String,
 }
 
+/// The kind of a supplied document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentKindV1 {
@@ -99,11 +108,14 @@ pub enum DocumentKindV1 {
     Policy,
 }
 
+/// One loaded rule, modifier or process-chain rule, and why it is or is not
+/// in effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectiveDefinitionV1 {
     /// The compiled id: a Rule v2 `name` or a process-chain rule `id`.
     pub id: String,
+    /// What the definition is.
     pub kind: DefinitionKindV1,
     /// Whether it takes part in detection, policy and overrides included.
     pub enabled: bool,
@@ -131,9 +143,11 @@ pub struct EffectiveDefinitionV1 {
     pub overrides: Vec<AppliedOverrideV1>,
 }
 
+/// The kind of a loaded definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefinitionKindV1 {
+    /// A rule.
     Rule,
     /// A chain modifier (a Rule v2 chain).
     Modifier,
@@ -159,11 +173,17 @@ pub enum DisabledByV1 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleTierV1 {
+    /// Bundled rules.
     Builtin,
+    /// Rule packages.
     Package,
+    /// Organization rules.
     Organization,
+    /// Deployment rules.
     Deployment,
+    /// Local rules.
     Local,
+    /// Explicitly supplied rules.
     Explicit,
 }
 
@@ -177,7 +197,9 @@ pub struct AppliedOverrideV1 {
     /// The operator's reason: one to 256 characters, without control or
     /// invisible formatting characters other than tab and newline.
     pub reason: String,
+    /// The `enabled` value it sets, if any.
     pub enabled: Option<bool>,
+    /// The score it sets, if any.
     pub score: Option<u64>,
 }
 
@@ -186,6 +208,7 @@ pub struct AppliedOverrideV1 {
 pub struct EffectiveConfigurationError(&'static str);
 
 impl EffectiveConfigurationError {
+    /// The closed failure code.
     pub const fn code(self) -> &'static str {
         self.0
     }

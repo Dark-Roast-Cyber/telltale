@@ -68,9 +68,7 @@ fn offline_session_scoring_links_a_download_beside_a_comment_or_here_document() 
             "shell-session",
             &[call("shell", "2026-09-17T00:00:00Z", text)],
         );
-        pipeline
-            .scan_sources(&[source])
-            .unwrap()
+        crate::tests::source_events(&pipeline, &[source])
             .into_iter()
             .any(|(_, event)| {
                 event

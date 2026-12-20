@@ -111,7 +111,7 @@ fn each_failed_processing_stage_names_its_closed_reason() {
             "{case}"
         );
         // Nothing of the source is returned, and there is no position to resume.
-        assert!(scan.action_findings.is_empty() && scan.occurrences.is_empty());
+        assert!(scan.action_findings.is_empty());
         assert_eq!((scan.completion, scan.coverage()), (None, None), "{case}");
         assert!(scan.resume_token().is_none(), "{case}");
         let events = serde_json::to_string(&scan.events).unwrap();
