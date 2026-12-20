@@ -27,8 +27,9 @@ selection=
 for package in "$@"; do
     # Exact crate names, so the unquoted selection below splits only on spaces.
     # A whole-value pattern: a newline or any other character is rejected.
+    # Letters are listed, not a range, which may match uppercase in some locales.
     case $package in
-        telltale-*[!a-z]*) usage ;;
+        telltale-*[!abcdefghijklmnopqrstuvwxyz]*) usage ;;
         telltale-?*) ;;
         *) usage ;;
     esac

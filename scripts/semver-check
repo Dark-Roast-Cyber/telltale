@@ -11,6 +11,9 @@
 #
 # Run it through make, which pins the tool version.
 set -eu
+# Byte-wise character ranges in awk and one collation for sort and comm.
+LC_ALL=C
+export LC_ALL
 
 case $# in
     0) mode=check ;;
