@@ -20,14 +20,15 @@ fn mcp_inventory_summaries_and_errors_cross_the_privacy_boundary() {
         unsupported_reason: None,
     };
     let events = [
-        project_mcp_inventory(&inventory, Default::default()),
+        project_mcp_inventory(&inventory, Default::default()).unwrap(),
         project_mcp_inventory_error(
             ClientId::Codex,
             &format!(
                 "config at /home/{marker}/.codex/config.toml failed for https://user:{marker}@example.invalid/?token={marker}"
             ),
             Default::default(),
-        ),
+        )
+        .unwrap(),
     ];
     let markers = [ControlledMarker {
         id: "mcp-marker",
@@ -105,7 +106,8 @@ fn mcp_inventory_errors_use_the_shared_diagnostic_policy_before_emission() {
         ClientId::Codex,
         &format!("config at /home/{marker}/.codex/config.toml failed with token={marker}"),
         Default::default(),
-    );
+    )
+    .unwrap();
     let error = event
         .evidence
         .iter()

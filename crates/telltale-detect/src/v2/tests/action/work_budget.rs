@@ -7,8 +7,13 @@ const UNESCAPED: &str = "%zz";
 #[test]
 fn action_evidence_sanitizer_reservation_uses_shared_budget() {
     let export = sanitizer_budget_rules();
-    let compiled =
-        super::super::super::actions::compile(&export, &mut export.regex_cache()).unwrap();
+    let compiled = super::super::super::actions::compile(
+        &export,
+        crate::v2::actions::BundledProfiles::load(&export, &mut export.regex_cache()).unwrap(),
+        crate::v2::actions::NativePredicates::compile(&mut export.regex_cache()).unwrap(),
+        &mut export.regex_cache(),
+    )
+    .unwrap();
     let observation = |unit: &str| {
         tool(
             "encoded-evidence",
@@ -109,8 +114,13 @@ fn action_nonmatches_exhaust_the_shared_work_budget() {
     let export = telltale_rules::load_default_rule_set()
         .unwrap()
         .compatibility_export();
-    let compiled =
-        super::super::super::actions::compile(&export, &mut export.regex_cache()).unwrap();
+    let compiled = super::super::super::actions::compile(
+        &export,
+        crate::v2::actions::BundledProfiles::load(&export, &mut export.regex_cache()).unwrap(),
+        crate::v2::actions::NativePredicates::compile(&mut export.regex_cache()).unwrap(),
+        &mut export.regex_cache(),
+    )
+    .unwrap();
     let observation = tool("nonmatch", &"x".repeat(4096), None);
     let mut budget = super::super::super::session::RetentionBudget::new();
     budget
@@ -145,7 +155,13 @@ fn each_reached_nonmatching_action_matcher_charges_work() {
     assert!(
         super::super::super::actions::evaluate(
             &one,
-            &super::super::super::actions::compile(&one, &mut one.regex_cache()).unwrap(),
+            &super::super::super::actions::compile(
+                &one,
+                crate::v2::actions::BundledProfiles::load(&one, &mut one.regex_cache()).unwrap(),
+                crate::v2::actions::NativePredicates::compile(&mut one.regex_cache()).unwrap(),
+                &mut one.regex_cache()
+            )
+            .unwrap(),
             &[&observation],
             &DetailedEvaluationOptions::default(),
             &mut measured
@@ -165,7 +181,13 @@ fn each_reached_nonmatching_action_matcher_charges_work() {
     assert!(matches!(
         super::super::super::actions::evaluate(
             &two,
-            &super::super::super::actions::compile(&two, &mut two.regex_cache()).unwrap(),
+            &super::super::super::actions::compile(
+                &two,
+                crate::v2::actions::BundledProfiles::load(&two, &mut two.regex_cache()).unwrap(),
+                crate::v2::actions::NativePredicates::compile(&mut two.regex_cache()).unwrap(),
+                &mut two.regex_cache()
+            )
+            .unwrap(),
             &[&observation],
             &DetailedEvaluationOptions::default(),
             &mut budget

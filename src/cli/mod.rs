@@ -945,20 +945,22 @@ struct RuleNotice {
 
 /// Load notices of the content, then the native-profile notices of the
 /// effective set, each in rule order.
-fn rule_notices(rule_set: &crate::rules::CompiledRuleSet) -> Vec<RuleNotice> {
+fn rule_notices(
+    rule_set: &crate::rules::CompiledRuleSet,
+) -> Result<Vec<RuleNotice>, telltale_detect::v2::RuleCompileError> {
     let load = rule_set.notices().iter().map(|notice| RuleNotice {
         rule_id: notice.rule_id.clone(),
         kind: notice.kind,
         message: notice.message.clone(),
     });
-    let native = telltale_detect::v2::native_profile_notices(&rule_set.compatibility_export())
+    let native = telltale_detect::v2::native_profile_notices(&rule_set.compatibility_export())?
         .into_iter()
         .map(|notice| RuleNotice {
             message: notice.to_string(),
             rule_id: notice.rule_id,
             kind: "native_profile_not_applied",
         });
-    load.chain(native).collect()
+    Ok(load.chain(native).collect())
 }
 
 /// The text of a pipeline error and its cause, since the error alone is a
@@ -1161,7 +1163,7 @@ fn show_rule(
             );
         }
     }
-    let notices = rule_notices(&resolution.rule_set)
+    let notices = rule_notices(&resolution.rule_set)?
         .into_iter()
         .filter(|notice| notice.rule_id == name)
         .map(|notice| format!("{}: {}", notice.kind, notice.message))
@@ -1925,7 +1927,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "sources": diagnostics["sources"],
                         "provenance": diagnostics["provenance"],
                         "packages": diagnostics["packages"],
-                        "notices": rule_notices(&resolution.rule_set)
+                        "notices": rule_notices(&resolution.rule_set)?
                             .into_iter()
                             .map(|notice| serde_json::json!({
                                 "rule_id": terminal_rule_identifier(&notice.rule_id),

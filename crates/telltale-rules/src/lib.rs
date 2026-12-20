@@ -766,6 +766,21 @@ pub fn bundled_default_rules() -> Result<LoadedRules, Box<dyn std::error::Error>
     bundled_default_rules_with(&mut RegexCache::default())
 }
 
+/// The names of the bundled core rules and chains, read without compiling
+/// their patterns: whether any loaded definition shares a bundled name.
+pub fn bundled_default_definition_names() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+    serde_yaml::Deserializer::from_str(bundled_default_rule_yaml())
+        .map(|document| {
+            let value = serde_yaml::Value::deserialize(document)?;
+            value
+                .get("name")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "bundled definition has no name".into())
+        })
+        .collect()
+}
+
 /// [`bundled_default_rules`], compiling patterns through `regexes`.
 pub fn bundled_default_rules_with(
     regexes: &mut RegexCache,

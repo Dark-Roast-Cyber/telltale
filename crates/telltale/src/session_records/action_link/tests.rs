@@ -83,6 +83,7 @@ fn the_text_bound_takes_only_keys_and_counts_a_call_once() {
     // Each action's ordinal, and whether its link has a key.
     let linked = |text_bytes| {
         links(&batch, &findings, text_bytes)
+            .unwrap()
             .iter()
             .map(|link| {
                 let link = link.as_ref()?;
@@ -103,7 +104,7 @@ fn the_text_bound_takes_only_keys_and_counts_a_call_once() {
         .observations
         .iter()
         .filter(|observation| observation.stage() == ObservationStage::ToolRequested)
-        .find_map(|request| record_parts(request, false))
+        .find_map(|request| record_parts(request, false).unwrap())
         .unwrap()
         .text
         .len();
@@ -119,7 +120,7 @@ fn the_text_bound_takes_only_keys_and_counts_a_call_once() {
 fn positions_not_asked_for_link_nothing() {
     let (mut batch, findings) = scanned();
     let linked = |batch: &AcquisitionBatch| {
-        let links = links(batch, &findings, MAX_KEY_TEXT_BYTES);
+        let links = links(batch, &findings, MAX_KEY_TEXT_BYTES).unwrap();
         links.iter().filter(|link| link.is_some()).count()
     };
     assert_eq!(linked(&batch), 3, "positions asked for");
@@ -156,7 +157,7 @@ fn a_stage_without_a_position_is_not_linked() {
         path,
     });
     let linked = |batch: &AcquisitionBatch| {
-        let links = links(batch, &findings, MAX_KEY_TEXT_BYTES);
+        let links = links(batch, &findings, MAX_KEY_TEXT_BYTES).unwrap();
         links.iter().map(Option::is_some).collect::<Vec<_>>()
     };
     let requested = findings

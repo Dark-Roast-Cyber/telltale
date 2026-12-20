@@ -373,7 +373,7 @@ fn rule_v1_content_on_an_omitted_searchable_text_is_not_evaluated() {
         super::super::rule_v1::evaluate_content_matcher(
             &matcher,
             &targets,
-            Default::default(),
+            &Default::default(),
             &omitted_text_call(omitted, token),
             &mut super::super::session::RetentionBudget::new(),
             false,
@@ -598,7 +598,7 @@ fn rule_v1_content_over_replaced_values_is_not_evaluated() {
         super::super::rule_v1::evaluate_content_matcher(
             &matcher,
             &targets,
-            Default::default(),
+            &Default::default(),
             observation,
             &mut super::super::session::RetentionBudget::new(),
             false,

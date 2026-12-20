@@ -1368,8 +1368,10 @@ value:
 - `Compilation(CompilationError)`: `RuleContent(RuleContentError)` for
   supplied content, packages, overrides and policy (`code()` and the input
   label in `document()`), `RuleCompile(RuleCompileError)` for canonical
-  compilation, `BundledContent(BundledContentError)` for content shipped
-  with the build, and `EffectiveConfiguration(EffectiveConfigurationError)`.
+  compilation (including `bundled_rules_invalid` when the bundled rules that
+  decide native action profiles do not load),
+  `BundledContent(BundledContentError)` for content shipped with the build,
+  and `EffectiveConfiguration(EffectiveConfigurationError)`.
 - `SessionRecords(SessionRecordReadError)`, `Discovery(DiscoveryError)` and
   `Observation(ObservationError)`.
 
@@ -1540,7 +1542,8 @@ the root.
   `collect_install_inventory_with_sources`, `install_inventory_due`,
   `snapshot_to_event`, `collect_mcp_inventory`, and
   `discover_mcp_inventory(root, risk_thresholds)`
-  (Event 3 inventory events).
+  (Event 3 inventory events; it fails with `RiskAccountingError`, and no
+  partial list, only where an event's own validation rejects a field).
 - MCP configuration: `collect_mcp_inventory` reads the files a host names
   (`McpInventoryInput::Configs`) or the known fixed paths under one root
   (`McpInventoryInput::FixedRoot`), without a workspace walk. It returns

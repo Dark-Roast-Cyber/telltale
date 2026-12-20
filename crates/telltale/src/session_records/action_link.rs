@@ -1,14 +1,17 @@
 //! Links each action on a tool request to the record of that call, with the
 //! reader's own position, record text and key. Every other action keeps no
-//! link, and nothing here can fail a scan.
+//! link. Only a record key that does not encode fails the scan, as a typed
+//! projection failure; a call over the key budget is linked by ordinal.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use telltale_detect::v2::{ActionFinding, SessionRecordLink};
 use telltale_schema::observation::{ObservationBody, ObservationStage};
 use telltale_sources::acquisition::{AcquisitionBatch, TranscriptPositions};
 
 use super::{record_parts, redacted_record};
+use crate::PipelineError;
 
 /// Argument text one scan redacts for keys, at most, serving findings in order.
 /// A call that does not fit what is left is linked by its ordinal alone, which
@@ -22,13 +25,17 @@ use super::{record_parts, redacted_record};
 const MAX_KEY_TEXT_BYTES: usize = 64 * 1024;
 
 /// Sets the link of every finding of `batch` that has one.
-pub(crate) fn link_actions(batch: &AcquisitionBatch, findings: &mut [ActionFinding]) {
-    let links = links(batch, findings, MAX_KEY_TEXT_BYTES);
+pub(crate) fn link_actions(
+    batch: &AcquisitionBatch,
+    findings: &mut [ActionFinding],
+) -> Result<(), PipelineError> {
+    let links = links(batch, findings, MAX_KEY_TEXT_BYTES)?;
     for (finding, link) in findings.iter_mut().zip(links) {
         if let Some(link) = link {
             finding.set_session_record_link(link);
         }
     }
+    Ok(())
 }
 
 /// Each finding's link, in order; nothing for a source without a transcript.
@@ -36,9 +43,9 @@ fn links(
     batch: &AcquisitionBatch,
     findings: &[ActionFinding],
     mut text_left: usize,
-) -> Vec<Option<SessionRecordLink>> {
+) -> Result<Vec<Option<SessionRecordLink>>, PipelineError> {
     if batch.transcript_positions == TranscriptPositions::Unknown {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut anchors: BTreeMap<&str, Option<usize>> = findings
         .iter()
@@ -50,23 +57,31 @@ fn links(
         }
     }
     // Several findings can name one call; its record is keyed once.
-    let mut links = BTreeMap::new();
-    findings
-        .iter()
-        .map(|finding| {
-            let anchor = anchors.get(finding.observation_id()).copied().flatten()?;
-            let request = request(batch, anchor)?;
-            let link = links
-                .entry(request)
-                .or_insert_with_key(|request| record_link(batch, *request, &mut text_left))
-                .clone();
-            // Only after its key was paid for, so no other link changes.
-            link.filter(|_| {
-                let observation = &batch.observations[request];
-                batch.transcript_positions.reaches(observation)
-            })
-        })
-        .collect()
+    let mut links = BTreeMap::<usize, Option<SessionRecordLink>>::new();
+    let mut linked = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let Some(request) = anchors
+            .get(finding.observation_id())
+            .copied()
+            .flatten()
+            .and_then(|anchor| request(batch, anchor))
+        else {
+            linked.push(None);
+            continue;
+        };
+        let link: Option<SessionRecordLink> = match links.entry(request) {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => entry
+                .insert(record_link(batch, request, &mut text_left)?)
+                .clone(),
+        };
+        // Only after its key was paid for, so no other link changes.
+        linked.push(link.filter(|_| {
+            let observation = &batch.observations[request];
+            batch.transcript_positions.reaches(observation)
+        }));
+    }
+    Ok(linked)
 }
 
 /// The record of the tool request at `index`, as the reader returns it;
@@ -75,15 +90,22 @@ fn record_link(
     batch: &AcquisitionBatch,
     index: usize,
     text_left: &mut usize,
-) -> Option<SessionRecordLink> {
-    let ordinal = batch.transcript_positions.get(index)?;
+) -> Result<Option<SessionRecordLink>, PipelineError> {
+    let Some(ordinal) = batch.transcript_positions.get(index) else {
+        return Ok(None);
+    };
     let observation = &batch.observations[index];
-    let parts = record_parts(observation, false)?;
-    let record_key = text_left.checked_sub(parts.text.len()).map(|rest| {
-        *text_left = rest;
-        redacted_record(observation, parts).1
-    });
-    Some(SessionRecordLink::new(ordinal, record_key))
+    let Some(parts) = record_parts(observation, false)? else {
+        return Ok(None);
+    };
+    let record_key = match text_left.checked_sub(parts.text.len()) {
+        Some(rest) => {
+            *text_left = rest;
+            Some(redacted_record(observation, parts)?.1)
+        }
+        None => None,
+    };
+    Ok(Some(SessionRecordLink::new(ordinal, record_key)))
 }
 
 /// The tool request the observation at `anchor` is, or is a later stage of. A

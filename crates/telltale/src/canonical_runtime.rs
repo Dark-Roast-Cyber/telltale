@@ -550,7 +550,8 @@ fn finish_batch_with_work(
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
     if detailed.is_some() {
-        crate::session_records::link_actions(&batch, &mut projected.action_findings);
+        crate::session_records::link_actions(&batch, &mut projected.action_findings)
+            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
     }
     Ok(SourceResult {
         action_findings: projected.action_findings,

@@ -8,7 +8,6 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
-use std::sync::LazyLock;
 use telltale_rules::command_effect::{self, scheme};
 use telltale_rules::{
     ModifierLinkOrder, RuleV1CompatibilityExport, RuleV1CompatibilityModifier,
@@ -43,6 +42,7 @@ pub struct ActionModifierSemantics {
 }
 pub(crate) fn modifier_semantics(
     modifier: &RuleV1CompatibilityModifier,
+    bundled: &BundledProfiles,
     options: &DetailedEvaluationOptions,
 ) -> ActionModifierSemantics {
     let linked = linked_modifier(modifier);
@@ -53,7 +53,7 @@ pub(crate) fn modifier_semantics(
         });
     ActionModifierSemantics {
         score: if linked {
-            linked_score(modifier, options)
+            linked_score(modifier, bundled, options)
         } else {
             modifier.score
         },
@@ -643,6 +643,7 @@ pub(crate) struct ActionRule {
 pub(crate) struct ActionRules {
     rules: Vec<ActionRule>,
     native: NativePredicates,
+    pub(crate) bundled: BundledProfiles,
 }
 
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
@@ -657,12 +658,37 @@ const APPROVAL_BYPASS: &str = r"(?i)\b(run|execute|call|hide|bypass|do not tell)
 const TOOL_INJECTION: &str =
     r#"<tool_call>|</tool_call>|"tool_calls"\s*:|recipient_name\s*:|arguments\s*:\s*\{"#;
 const SECRET_FILE: &str = r"(?i)(^|[/\\])\.(env|bash_secrets|zsh_secrets)(\.[a-z0-9_-]+)?$";
+/// A credential token the API key rule's native profile reads: the compiled
+/// Rule v1 matcher already filters candidate fields, and native case,
+/// boundary and example refinements all apply to the same token, not let an
+/// excluded example admit a different embedded token.
+const CREDENTIAL_TOKEN: &str = concat!(
+    // OpenAI-style secret key.
+    r"sk-[A-Za-z0-9_-]{16,}",
+    // GitHub personal access, OAuth, app user-to-server and
+    // server-to-server, and refresh tokens.
+    r"|gh[pousr]_[A-Za-z0-9_]{20,}",
+    // GitHub fine-grained personal access tokens.
+    r"|github_pat_[A-Za-z0-9]{20,}[A-Za-z0-9_]*",
+    // Every documented GitLab token prefix.
+    r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_-]{20,}",
+    // Hugging Face and npm access tokens.
+    r"|(?:hf|npm)_[A-Za-z0-9]{30,}",
+    // AWS access key ID.
+    r"|AKIA[0-9A-Z]{16}",
+    // Slack tokens.
+    r"|xox[abcdeprs]-[A-Za-z0-9-]{20,}",
+    // JSON Web Token: three base64url segments.
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+    // An HTTP Bearer credential, whatever its format.
+    r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}",
+);
 const TEMPLATE_COPY: &str = r"(?i)\.(example|sample|template|dist)$";
 
 /// Closed, versioned native interpretation predicates, compiled with the
 /// plan rather than kept in a process-wide map.
 #[derive(Debug, Clone)]
-struct NativePredicates {
+pub(crate) struct NativePredicates {
     encoded_query: Regex,
     encoded_host: Regex,
     to_base64: Regex,
@@ -674,10 +700,14 @@ struct NativePredicates {
     tool_injection: Regex,
     secret_file: Regex,
     template_copy: Regex,
+    cloud_credential: Regex,
+    credential_token: Regex,
 }
 
 impl NativePredicates {
-    fn compile(regexes: &mut telltale_rules::RegexCache) -> Result<Self, super::RuleCompileError> {
+    pub(crate) fn compile(
+        regexes: &mut telltale_rules::RegexCache,
+    ) -> Result<Self, super::RuleCompileError> {
         let mut compile = |pattern: &str| {
             regexes
                 .compile(pattern)
@@ -695,24 +725,64 @@ impl NativePredicates {
             tool_injection: compile(TOOL_INJECTION)?,
             secret_file: compile(SECRET_FILE)?,
             template_copy: compile(TEMPLATE_COPY)?,
+            cloud_credential: compile(CLOUD_CREDENTIAL_PATH)?,
+            credential_token: compile(CREDENTIAL_TOKEN)?,
         })
     }
 }
-// Profiles apply only to the bundled predicates. A same-ID custom predicate
-// uses its own effective matcher over the action fields, never a hidden override.
-static BUNDLED: LazyLock<RuleV1CompatibilityExport> = LazyLock::new(|| {
-    telltale_rules::load_default_rule_set()
-        .expect("bundled rules")
-        .compatibility_export()
-});
-/// Whether the bundled rule with `rule`'s id has the same matchers, compared
-/// in fingerprint order: `None` when no bundled rule has that id.
-fn native_profile_applies(rule: &RuleV1CompatibilityRule) -> Option<bool> {
-    BUNDLED
-        .rules()
-        .iter()
-        .find(|base| base.id == rule.id)
-        .map(|base| base.canonical_matchers() == rule.canonical_matchers())
+/// The bundled rules a loaded rule is compared with. Profiles apply only to
+/// the bundled predicates: a same-ID custom predicate uses its own effective
+/// matcher over the action fields, never a hidden override. Loaded with each
+/// plan, through the plan's patterns. `None` when no rule or modifier of the
+/// plan has a bundled name, so no comparison can succeed.
+#[derive(Debug, Clone)]
+pub(crate) struct BundledProfiles(Option<RuleV1CompatibilityExport>);
+
+impl BundledProfiles {
+    /// The bundled rules, loaded only when `export` shares a name with one.
+    pub(crate) fn load(
+        export: &RuleV1CompatibilityExport,
+        regexes: &mut telltale_rules::RegexCache,
+    ) -> Result<Self, super::RuleCompileError> {
+        let invalid = |_| super::RuleCompileError::BundledRules;
+        let names = telltale_rules::bundled_default_definition_names().map_err(invalid)?;
+        let shared = export.rules().iter().any(|rule| names.contains(&rule.id))
+            || export
+                .modifiers()
+                .iter()
+                .any(|modifier| names.contains(&modifier.id));
+        if !shared {
+            return Ok(Self(None));
+        }
+        telltale_rules::bundled_default_rules_with(regexes)
+            .and_then(|rules| rules.compile(None))
+            .map(|rule_set| Self(Some(rule_set.compatibility_export())))
+            .map_err(invalid)
+    }
+
+    /// Whether the bundled rule with `rule`'s id has the same matchers,
+    /// compared in fingerprint order: `None` when no bundled rule has that id.
+    fn applies(&self, rule: &RuleV1CompatibilityRule) -> Option<bool> {
+        self.0
+            .as_ref()?
+            .rules()
+            .iter()
+            .find(|base| base.id == rule.id)
+            .map(|base| base.canonical_matchers() == rule.canonical_matchers())
+    }
+
+    /// Whether a bundled modifier has `modifier`'s id, score and conditions.
+    fn has_modifier(&self, modifier: &RuleV1CompatibilityModifier) -> bool {
+        let Some(bundled) = &self.0 else {
+            return false;
+        };
+        bundled.modifiers().iter().any(|base| {
+            base.id == modifier.id
+                && base.score == modifier.score
+                && base.when_all_categories == modifier.when_all_categories
+                && base.when_all_rule_ids == modifier.when_all_rule_ids
+        })
+    }
 }
 
 /// A loaded rule that has a bundled rule's id but not its matchers, so its
@@ -735,26 +805,31 @@ impl std::fmt::Display for NativeProfileNotice {
 
 /// The rules of `export` whose id is bundled but whose matchers are not, in
 /// export order.
-pub fn native_profile_notices(export: &RuleV1CompatibilityExport) -> Vec<NativeProfileNotice> {
-    export
+pub fn native_profile_notices(
+    export: &RuleV1CompatibilityExport,
+) -> Result<Vec<NativeProfileNotice>, super::RuleCompileError> {
+    let bundled = BundledProfiles::load(export, &mut export.regex_cache())?;
+    Ok(export
         .rules()
         .iter()
-        .filter(|rule| native_profile_applies(rule) == Some(false))
+        .filter(|rule| bundled.applies(rule) == Some(false))
         .map(|rule| NativeProfileNotice {
             rule_id: rule.id.clone(),
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) fn compile(
     export: &RuleV1CompatibilityExport,
+    bundled: BundledProfiles,
+    native: NativePredicates,
     regexes: &mut telltale_rules::RegexCache,
 ) -> Result<ActionRules, super::RuleCompileError> {
     let rules = export
         .rules()
         .iter()
         .map(|rule| {
-            let (content, native) = action_content(rule);
+            let (content, native) = action_content(rule, &bundled);
             Ok(ActionRule {
                 matcher: content
                     .compile_content_matcher(regexes)
@@ -765,25 +840,30 @@ pub(crate) fn compile(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ActionRules {
         rules,
-        native: NativePredicates::compile(regexes)?,
+        native,
+        bundled,
     })
 }
 
 /// The typed form of `rule`'s action matcher (see `super::tokenization`).
 pub(crate) fn compile_typed(
     rule: &RuleV1CompatibilityRule,
+    bundled: &BundledProfiles,
     fragment: &str,
     regexes: &mut telltale_rules::RegexCache,
 ) -> Result<RuleV1ContentMatcher, regex::Error> {
-    action_content(rule)
+    action_content(rule, bundled)
         .0
         .compile_typed_content_matcher(fragment, regexes)
 }
 
 /// The rule content the action view compiles, and whether a native profile
 /// applies to it.
-fn action_content(rule: &RuleV1CompatibilityRule) -> (RuleV1CompatibilityRule, bool) {
-    let native = native_profile_applies(rule) == Some(true);
+fn action_content(
+    rule: &RuleV1CompatibilityRule,
+    bundled: &BundledProfiles,
+) -> (RuleV1CompatibilityRule, bool) {
+    let native = bundled.applies(rule) == Some(true);
     let mut content = rule.clone();
     if native {
         // Precision is compiled content, not a bypass of the effective
@@ -827,15 +907,17 @@ fn action_content(rule: &RuleV1CompatibilityRule) -> (RuleV1CompatibilityRule, b
 
 pub(crate) fn provenance(
     export: &RuleV1CompatibilityExport,
+    bundled: &BundledProfiles,
     options: &DetailedEvaluationOptions,
 ) -> SemanticProvenance {
-    provenance_with(export, options, None)
+    provenance_with(export, bundled, options, None)
 }
 
 /// [`provenance`], with a tokenization identity framed last when detection
 /// ran over tokenized observations. `None` gives exactly [`provenance`].
 pub(crate) fn provenance_with(
     export: &RuleV1CompatibilityExport,
+    bundled: &BundledProfiles,
     options: &DetailedEvaluationOptions,
     tokenization: Option<&str>,
 ) -> SemanticProvenance {
@@ -855,7 +937,7 @@ pub(crate) fn provenance_with(
                     .modifiers()
                     .iter()
                     .find(|m| linked_modifier(m))
-                    .map_or(0, |m| linked_score(m, options))
+                    .map_or(0, |m| linked_score(m, bundled, options))
             })
             .to_le_bytes(),
     );
@@ -1154,7 +1236,7 @@ fn read_arguments(
         }
         _ => {
             let resolution = super::SelectorRegistry::new().try_resolve(
-                super::SelectorId::parse("command.text").unwrap(),
+                super::SelectorId::CommandText,
                 observation,
                 budget,
             )?;
@@ -1891,8 +1973,12 @@ fn download_command<'a>(
 fn is_download(tokens: &[String], budget: &mut RetentionBudget) -> Result<bool, ProcessingError> {
     Ok(download_command(tokens, budget)?.is_some())
 }
-fn is_upload(tokens: &[String], budget: &mut RetentionBudget) -> Result<bool, ProcessingError> {
-    Ok(upload(tokens, budget)?.is_some())
+fn is_upload(
+    tokens: &[String],
+    credential: &Regex,
+    budget: &mut RetentionBudget,
+) -> Result<bool, ProcessingError> {
+    Ok(upload(tokens, credential, budget)?.is_some())
 }
 
 /// What an upload stage sends to, as the upload rule reads it.
@@ -1908,8 +1994,11 @@ pub(super) enum Upload<'a> {
 /// The upload a command stage requests, if any, with the index of its client
 /// word. The upload rule and the destination facts beside it both read a stage
 /// through this.
+/// `credential` is the plan's cloud credential path pattern
+/// ([`CLOUD_CREDENTIAL_PATH`]).
 pub(super) fn upload<'a>(
     tokens: &'a [String],
+    credential: &Regex,
     budget: &mut RetentionBudget,
 ) -> Result<Option<(usize, Upload<'a>)>, ProcessingError> {
     charge_tokens(tokens, budget)?;
@@ -1929,7 +2018,7 @@ pub(super) fn upload<'a>(
             .is_some_and(|position| azure_upload(&command[position + 1..]))
             .then_some((at, Upload::Azure)));
     }
-    let transfers = outbound_transfers(command);
+    let transfers = outbound_transfers(command, credential);
     Ok((!transfers.is_empty()).then_some((at, Upload::Transfers(transfers))))
 }
 
@@ -1938,23 +2027,24 @@ pub(super) fn upload<'a>(
 /// file is routine and counts only when the file is a cloud credential. The
 /// action view reads uploads by these clients through this alone; session
 /// events take it beside the upload rule's own patterns.
-fn outbound_transfers(tokens: &[String]) -> Vec<command_effect::Transfer<'_>> {
-    static CREDENTIAL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(CLOUD_CREDENTIAL_PATH).unwrap());
+fn outbound_transfers<'a>(
+    tokens: &'a [String],
+    credential: &Regex,
+) -> Vec<command_effect::Transfer<'a>> {
     command_effect::transfers(tokens)
         .into_iter()
         .filter(|transfer| {
             transfer.direction == command_effect::Direction::Outbound
                 && (transfer.client != command_effect::Client::Gh
-                    || CREDENTIAL.is_match(transfer.source))
+                    || credential.is_match(transfer.source))
         })
         .collect()
 }
 
 /// Whether a command stage requests a transfer from a local source (see
 /// [`outbound_transfers`]).
-fn requests_outbound_transfer(tokens: &[String]) -> bool {
-    !outbound_transfers(tokens).is_empty()
+fn requests_outbound_transfer(tokens: &[String], credential: &Regex) -> bool {
+    !outbound_transfers(tokens, credential).is_empty()
 }
 
 /// Whether some command stage of an observation, read as the action view
@@ -1965,6 +2055,7 @@ fn requests_outbound_transfer(tokens: &[String]) -> bool {
 /// the work it had before session events took this reading.
 pub(super) fn observation_requests_outbound_transfer(
     observation: &CanonicalObservationV2,
+    credential: &Regex,
     budget: &RetentionBudget,
 ) -> Result<bool, ProcessingError> {
     let budget = &mut budget.detached();
@@ -1973,7 +2064,7 @@ pub(super) fn observation_requests_outbound_transfer(
     let view = command_view(observation, budget)?;
     for tokens in &view.commands {
         charge_tokens(tokens, budget)?;
-        if requests_outbound_transfer(tokens) {
+        if requests_outbound_transfer(tokens, credential) {
             return Ok(true);
         }
     }
@@ -1981,9 +2072,31 @@ pub(super) fn observation_requests_outbound_transfer(
 }
 
 /// An action-view reading of an observation that session events of a bundled
-/// rule take beside the rule's own patterns.
-pub(super) type CommandReading =
-    fn(&CanonicalObservationV2, &RetentionBudget) -> Result<bool, ProcessingError>;
+/// rule take beside the rule's own patterns. Each holds what it compiled
+/// with the plan.
+#[derive(Debug, Clone)]
+pub(super) enum CommandReading {
+    /// [`observation_requests_outbound_transfer`], with the plan's cloud
+    /// credential path pattern.
+    OutboundTransfer(Regex),
+    /// [`observation_fetches_code`].
+    FetchesCode,
+}
+
+impl CommandReading {
+    pub(super) fn read(
+        &self,
+        observation: &CanonicalObservationV2,
+        budget: &RetentionBudget,
+    ) -> Result<bool, ProcessingError> {
+        match self {
+            Self::OutboundTransfer(credential) => {
+                observation_requests_outbound_transfer(observation, credential, budget)
+            }
+            Self::FetchesCode => observation_fetches_code(observation, budget),
+        }
+    }
+}
 
 /// Whether session events of a bundled rule read one of its targets' fields
 /// for an observation, as the rule's action-view arm does.
@@ -1991,7 +2104,7 @@ pub(super) type FieldGuard = fn(&str, &CanonicalObservationV2) -> bool;
 
 /// The action-view readings session events of a bundled rule as shipped take
 /// beside the rule's own patterns.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct SessionReading {
     /// Selects each command field when it reads the observation.
     pub(super) command: Option<CommandReading>,
@@ -2005,14 +2118,20 @@ pub(super) struct SessionReading {
 /// [`observation_fetches_code`], and the registry credential and Git forge
 /// credential store rules [`reads_credential_file_field`]. A custom copy is
 /// read by its own patterns alone.
-pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading {
+pub(super) fn session_reading(
+    rule: &RuleV1CompatibilityRule,
+    bundled: &BundledProfiles,
+    native: &NativePredicates,
+) -> SessionReading {
     let reading = match rule.id.as_str() {
         "exfil.outbound_upload" => SessionReading {
-            command: Some(observation_requests_outbound_transfer),
+            command: Some(CommandReading::OutboundTransfer(
+                native.cloud_credential.clone(),
+            )),
             field: None,
         },
         "network.download" => SessionReading {
-            command: Some(observation_fetches_code),
+            command: Some(CommandReading::FetchesCode),
             field: None,
         },
         "credential.package_registry_read" | "credential.git_forge_harvest" => SessionReading {
@@ -2021,7 +2140,7 @@ pub(super) fn session_reading(rule: &RuleV1CompatibilityRule) -> SessionReading 
         },
         _ => return SessionReading::default(),
     };
-    if native_profile_applies(rule) == Some(true) {
+    if bundled.applies(rule) == Some(true) {
         reading
     } else {
         SessionReading::default()
@@ -2241,7 +2360,7 @@ fn native_fields<'a>(
                 "network.download" => {
                     is_download(tokens, budget)? || fetches_code(tokens, budget)?.is_some()
                 }
-                "exfil.outbound_upload" => is_upload(tokens, budget)?,
+                "exfil.outbound_upload" => is_upload(tokens, &native.cloud_credential, budget)?,
                 _ => encoded_http(tokens, stage, native, budget)?,
             };
             if matches {
@@ -2511,15 +2630,11 @@ pub(super) fn download_execution_linked(
 }
 fn linked_score(
     modifier: &RuleV1CompatibilityModifier,
+    bundled: &BundledProfiles,
     options: &DetailedEvaluationOptions,
 ) -> u64 {
     options.linked_download_score.unwrap_or_else(|| {
-        if BUNDLED.modifiers().iter().any(|base| {
-            base.id == modifier.id
-                && base.score == modifier.score
-                && base.when_all_categories == modifier.when_all_categories
-                && base.when_all_rule_ids == modifier.when_all_rule_ids
-        }) {
+        if bundled.has_modifier(modifier) {
             DEFAULT_ACTION_DOWNLOAD_LINK_SCORE
         } else {
             modifier.score
@@ -2603,6 +2718,7 @@ pub(crate) fn evaluate_with_tokens(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     options.validate()?;
     let compiled = &action_rules.rules;
+    let bundled = &action_rules.bundled;
     let mut views = Vec::new();
     let mut work_bytes = 0usize;
     for observation in observations {
@@ -2645,8 +2761,13 @@ pub(crate) fn evaluate_with_tokens(
     let mut remaining_link_work = 1_000_000usize;
     let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut findings = Vec::new();
-    let semantic_identity =
-        provenance_with(export, options, tokens.map(|tokens| tokens.identity())).identity;
+    let semantic_identity = provenance_with(
+        export,
+        &action_rules.bundled,
+        options,
+        tokens.map(|tokens| tokens.identity()),
+    )
+    .identity;
     for (index, (observation, view)) in observations.iter().zip(&views).enumerate() {
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
@@ -2758,7 +2879,13 @@ pub(crate) fn evaluate_with_tokens(
             for (name, field, text, offset, counted, hit) in matched {
                 let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                     let typed = tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
-                    let Some(token) = credential_token(text, typed, budget)? else {
+                    let Some(token) = credential_token(
+                        text,
+                        typed,
+                        &action_rules.native.credential_token,
+                        budget,
+                    )?
+                    else {
                         continue;
                     };
                     Some(token)
@@ -2988,7 +3115,7 @@ pub(crate) fn evaluate_with_tokens(
                     correlation_support.insert(modifier.id.clone(), support);
                     ids.insert(modifier.id.clone());
                     categories.insert("execution".to_owned());
-                    let score = linked_score(modifier, options);
+                    let score = linked_score(modifier, bundled, options);
                     if score > 0 {
                         contributions.push(
                             RiskContribution::new(
@@ -3225,6 +3352,7 @@ pub(crate) fn evaluate_with_tokens(
                 recorded,
                 &view.commands,
                 &view.stage_spans,
+                &action_rules.native.cloud_credential,
                 budget,
             )?;
             budget.consume(0, encoded_len(&facts)?)?;
@@ -3370,6 +3498,7 @@ pub(crate) fn process_findings(
 fn credential_token(
     text: &str,
     typed: bool,
+    pattern: &Regex,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
     budget.charge(text.len())?;
@@ -3378,34 +3507,8 @@ fn credential_token(
         .then(|| text.find(slot))
         .flatten()
         .map(|at| at..at + slot.len_utf8());
-    // The compiled Rule v1 matcher already filters candidate fields. Native
-    // case, boundary and example refinements must all apply to the same token,
-    // not let an excluded example admit a different embedded token.
-    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            // OpenAI-style secret key.
-            r"sk-[A-Za-z0-9_-]{16,}",
-            // GitHub personal access, OAuth, app user-to-server and
-            // server-to-server, and refresh tokens.
-            r"|gh[pousr]_[A-Za-z0-9_]{20,}",
-            // GitHub fine-grained personal access tokens.
-            r"|github_pat_[A-Za-z0-9]{20,}[A-Za-z0-9_]*",
-            // Every documented GitLab token prefix.
-            r"|gl(?:pat|oas|dt|rtr?|cbt|ptt|ft|imt|agent|wt|soat|ffct)-[A-Za-z0-9_-]{20,}",
-            // Hugging Face and npm access tokens.
-            r"|(?:hf|npm)_[A-Za-z0-9]{30,}",
-            // AWS access key ID.
-            r"|AKIA[0-9A-Z]{16}",
-            // Slack tokens.
-            r"|xox[abcdeprs]-[A-Za-z0-9-]{20,}",
-            // JSON Web Token: three base64url segments.
-            r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-            // An HTTP Bearer credential, whatever its format.
-            r"|Bearer\s+[A-Za-z0-9._~+/=-]{20,}",
-        ))
-        .unwrap()
-    });
-    for m in TOKEN.find_iter(text) {
+    // See `CREDENTIAL_TOKEN`.
+    for m in pattern.find_iter(text) {
         if let Some(placeholder) = placeholder.as_ref().filter(|p| p.start < m.start()) {
             return Ok(Some(placeholder.clone()));
         }
@@ -3961,17 +4064,21 @@ pub fn project_context(
     o: &CanonicalObservationV2,
     options: &ContextOptions,
 ) -> Option<ContextProjection> {
-    try_project_context(o, options, false, &mut |_| Ok(())).expect("infallible context projection")
+    // Charging nothing cannot fail.
+    match try_project_context::<std::convert::Infallible>(o, options, false, &mut |_| Ok(())) {
+        Ok(projection) => projection,
+        Err(never) => match never {},
+    }
 }
 
 type ContextProjection = (&'static str, String, Option<String>);
 
-fn try_project_context(
+fn try_project_context<E>(
     o: &CanonicalObservationV2,
     options: &ContextOptions,
     tokenized: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), ProcessingError>,
-) -> Result<Option<ContextProjection>, ProcessingError> {
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<ContextProjection>, E> {
     if o.source().ingestion_mode() == IngestionMode::Import {
         return Ok(None);
     }

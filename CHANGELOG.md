@@ -39,6 +39,13 @@
   CLI. CLI behavior is unchanged, except that `--root .` in a directory
   holding the synthetic fixture layout anchors trust at that directory
   instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+- Breaking, embedding: library scan, projection and provenance paths return
+  typed errors instead of panicking. `discover_mcp_inventory` returns
+  `Result`; the bundled rules that decide native action profiles load with
+  each plan (only when a plan name is bundled) and fail as
+  `bundled_rules_invalid`; a session record that does not encode fails as
+  `session_record_encoding_failed` instead of reading as empty text. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
 - Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
   typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
   boxed errors; `Error::source()` still returns the same inner error and

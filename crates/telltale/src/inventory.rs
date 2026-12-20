@@ -35,11 +35,14 @@ pub use telltale_sources::mcp::{
 /// returned `Event` is the telemetry projection. No raw MCP inventory is exposed.
 /// `risk_thresholds` sets the events' severity bands, normally
 /// [`crate::Pipeline::risk_thresholds`].
+///
+/// Fails with [`crate::RiskAccountingError`] only where an event's own
+/// validation rejects a projected field; no partial list is returned.
 pub fn discover_mcp_inventory(
     root: &Path,
     risk_thresholds: RiskThresholds,
-) -> Vec<(Source, Event)> {
-    discover_mcp_scan(root, risk_thresholds).events
+) -> Result<Vec<(Source, Event)>, crate::RiskAccountingError> {
+    Ok(discover_mcp_scan(root, risk_thresholds)?.events)
 }
 
 /// The same bounded static discovery as [`discover_mcp_inventory`], returned as
@@ -47,7 +50,20 @@ pub fn discover_mcp_inventory(
 /// the local config path, host data like `Source.path`: hash it before it
 /// leaves the host. No server connection or command execution occurs.
 pub fn discover_mcp_inventory_servers(root: &Path) -> Vec<McpServerInventory> {
-    discover_mcp_scan(root, RiskThresholds::default()).servers
+    telltale_sources::mcp::acquire_mcp_inventory_with_workspaces(root, &workspace_roots(root))
+        .into_iter()
+        .filter_map(|config| config.servers.ok())
+        .flatten()
+        .collect()
+}
+
+/// The workspace roots [`discover_mcp_scan`] walks for `root`.
+fn workspace_roots(root: &Path) -> Vec<PathBuf> {
+    if root.is_dir() {
+        vec![root.to_path_buf()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Internal scan composition, not an additional supported embedding interface.
@@ -60,13 +76,11 @@ pub struct McpScan {
 
 /// One bounded scan-local acquisition supplies inventory and usage inference.
 #[doc(hidden)]
-pub fn discover_mcp_scan(root: &Path, risk_thresholds: RiskThresholds) -> McpScan {
-    let workspaces = if root.is_dir() {
-        vec![root.to_path_buf()]
-    } else {
-        Vec::new()
-    };
-    discover_mcp_scan_with_workspaces(root, &workspaces, risk_thresholds)
+pub fn discover_mcp_scan(
+    root: &Path,
+    risk_thresholds: RiskThresholds,
+) -> Result<McpScan, crate::RiskAccountingError> {
+    discover_mcp_scan_with_workspaces(root, &workspace_roots(root), risk_thresholds)
 }
 
 /// Scan-local acquisition with workspace traversal explicitly scoped by the
@@ -76,7 +90,7 @@ pub fn discover_mcp_scan_with_workspaces(
     root: &Path,
     workspace_roots: &[PathBuf],
     risk_thresholds: RiskThresholds,
-) -> McpScan {
+) -> Result<McpScan, crate::RiskAccountingError> {
     use telltale_detect::mcp::{project_mcp_inventory, project_mcp_inventory_error};
 
     let mut scan = McpScan::default();
@@ -85,22 +99,22 @@ pub fn discover_mcp_scan_with_workspaces(
     {
         match config.servers {
             Ok(servers) => {
-                scan.events.extend(servers.iter().map(|server| {
-                    (
+                for server in &servers {
+                    scan.events.push((
                         config.source.clone(),
-                        project_mcp_inventory(server, risk_thresholds),
-                    )
-                }));
+                        project_mcp_inventory(server, risk_thresholds)?,
+                    ));
+                }
                 scan.servers.extend(servers);
             }
             Err(reason) => {
                 let event =
-                    project_mcp_inventory_error(config.source.client, reason, risk_thresholds);
+                    project_mcp_inventory_error(config.source.client, reason, risk_thresholds)?;
                 scan.events.push((config.source, event));
             }
         }
     }
-    scan
+    Ok(scan)
 }
 
 #[cfg(test)]

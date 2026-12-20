@@ -521,7 +521,7 @@ fn a_withheld_message_is_not_visible_only_to_message_targets() {
         rule_v1::evaluate_content_matcher(
             &matcher,
             &targets,
-            Default::default(),
+            &Default::default(),
             &observation,
             &mut RetentionBudget::new(),
             withheld,

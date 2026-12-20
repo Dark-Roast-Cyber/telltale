@@ -82,7 +82,7 @@ pub fn project_mcp_usage(
             usage.event_time = times.remove(name).map(|(_, time)| time);
         }
         for usage in session.servers.values() {
-            events.push(mcp_usage_event(source, &session, usage, risk_thresholds));
+            events.push(mcp_usage_event(source, &session, usage, risk_thresholds)?);
         }
     }
 
@@ -217,10 +217,12 @@ impl McpServerUsage {
     }
 }
 
+/// One configured server as an inventory activity event. Fails only where
+/// the event's own validation rejects a field.
 pub fn project_mcp_inventory(
     server: &McpServerInventory,
     risk_thresholds: RiskThresholds,
-) -> Event {
+) -> Result<Event, RiskAccountingError> {
     let mut tags = vec![
         "activity".to_string(),
         "mcp".to_string(),
@@ -249,7 +251,6 @@ pub fn project_mcp_inventory(
         risk_contributions: Vec::new(),
         event_time: None,
     })
-    .expect("MCP inventory activity has no risk contributions")
 }
 
 fn mcp_usage_event(
@@ -257,7 +258,7 @@ fn mcp_usage_event(
     session: &McpSessionUsage,
     usage: &McpServerUsage,
     risk_thresholds: RiskThresholds,
-) -> Event {
+) -> Result<Event, RiskAccountingError> {
     activity_event(ActivityEventInput {
         risk_thresholds,
         client: source.client,
@@ -277,7 +278,6 @@ fn mcp_usage_event(
         risk_contributions: Vec::new(),
         event_time: usage.event_time.clone(),
     })
-    .expect("MCP usage activity has no risk contributions")
 }
 
 fn mcp_usage_evidence(session: &McpSessionUsage, usage: &McpServerUsage) -> Vec<Evidence> {
@@ -332,11 +332,13 @@ fn mcp_usage_evidence(session: &McpSessionUsage, usage: &McpServerUsage) -> Vec<
     ]
 }
 
+/// A configuration that could not be read, as an inventory error activity
+/// event. Fails only where the event's own validation rejects a field.
 pub fn project_mcp_inventory_error(
     client: ClientId,
     reason: &str,
     risk_thresholds: RiskThresholds,
-) -> Event {
+) -> Result<Event, RiskAccountingError> {
     activity_event(ActivityEventInput {
         risk_thresholds,
         client,
@@ -361,7 +363,6 @@ pub fn project_mcp_inventory_error(
         risk_contributions: Vec::new(),
         event_time: None,
     })
-    .expect("MCP inventory error activity has no risk contributions")
 }
 
 fn inventory_evidence(server: &McpServerInventory) -> Vec<Evidence> {

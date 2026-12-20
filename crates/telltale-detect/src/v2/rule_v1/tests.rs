@@ -4,6 +4,17 @@ use telltale_schema::observation::ObservationId;
 use super::*;
 use crate::v2::{DetectorResult, Diagnostic, DiagnosticKind, FindingKind, NonEvaluationReason};
 
+fn bundled() -> crate::v2::actions::BundledProfiles {
+    let bundled = telltale_rules::load_default_rule_set()
+        .unwrap()
+        .compatibility_export();
+    crate::v2::actions::BundledProfiles::load(&bundled, &mut bundled.regex_cache()).unwrap()
+}
+
+fn native() -> crate::v2::actions::NativePredicates {
+    crate::v2::actions::NativePredicates::compile(&mut Default::default()).unwrap()
+}
+
 fn identity() -> DetectorIdentity {
     DetectorIdentity::new(DetectorKind::ObservationMatch, "synthetic.aggregate").unwrap()
 }
@@ -128,7 +139,13 @@ fn every_rule_target_pins_its_families_stages_and_required_capabilities() {
             .all(|target| cases.iter().any(|(targets, _)| *targets == [*target]))
     );
     for (targets, expected) in cases {
-        let detector = compile_rule(&rule(targets), &mut Default::default()).unwrap();
+        let detector = compile_rule(
+            &rule(targets),
+            &bundled(),
+            &native(),
+            &mut Default::default(),
+        )
+        .unwrap();
         let families = detector.families().iter().map(|value| value.as_str());
         let stages = detector.stages().iter().map(|value| value.as_str());
         let capabilities = detector.required_capabilities().map(|value| value.as_str());
@@ -155,7 +172,13 @@ fn a_rule_with_an_unknown_target_does_not_compile() {
         &[""],
     ] {
         assert_eq!(
-            compile_rule(&rule(targets), &mut Default::default()).unwrap_err(),
+            compile_rule(
+                &rule(targets),
+                &bundled(),
+                &native(),
+                &mut Default::default()
+            )
+            .unwrap_err(),
             RuleCompileError::UnknownTarget,
             "{targets:?}"
         );
@@ -167,6 +190,8 @@ fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
     assert!(
         compile_rule(
             &rule(&["command"; MAX_RULE_MATCHERS]),
+            &bundled(),
+            &native(),
             &mut Default::default()
         )
         .is_ok()
@@ -174,6 +199,8 @@ fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
     assert_eq!(
         compile_rule(
             &rule(&["command"; MAX_RULE_MATCHERS + 1]),
+            &bundled(),
+            &native(),
             &mut Default::default()
         )
         .unwrap_err(),
@@ -183,7 +210,13 @@ fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
     let mut targets = vec!["command"; MAX_RULE_MATCHERS + 1];
     targets.push("prompt");
     assert_eq!(
-        compile_rule(&rule(&targets), &mut Default::default()).unwrap_err(),
+        compile_rule(
+            &rule(&targets),
+            &bundled(),
+            &native(),
+            &mut Default::default()
+        )
+        .unwrap_err(),
         RuleCompileError::UnknownTarget
     );
 }
@@ -191,7 +224,7 @@ fn a_rule_with_more_than_sixty_four_matchers_does_not_compile() {
 #[test]
 fn a_rule_with_no_matcher_or_a_bad_pattern_does_not_compile() {
     assert_eq!(
-        compile_rule(&rule(&[]), &mut Default::default()).unwrap_err(),
+        compile_rule(&rule(&[]), &bundled(), &native(), &mut Default::default()).unwrap_err(),
         RuleCompileError::InvalidRule
     );
     for pattern in ["[".to_owned(), "x".repeat(MAX_PATTERN_BYTES + 1)] {
@@ -203,7 +236,8 @@ fn a_rule_with_no_matcher_or_a_bad_pattern_does_not_compile() {
             exclusion.matchers[0].exclusion_regex = Some(pattern.clone());
             for rule in [selection, exclusion] {
                 assert_eq!(
-                    compile_rule(&rule, &mut Default::default()).unwrap_err(),
+                    compile_rule(&rule, &bundled(), &native(), &mut Default::default())
+                        .unwrap_err(),
                     RuleCompileError::InvalidMetadata
                 );
             }

@@ -28,7 +28,7 @@ fn fires(
         .iter()
         .filter(|detector| detector.detector().id() == rule)
         .any(|detector| {
-            detector.evaluate(o).evaluation_status() == EvaluationStatus::EvaluatedMatch
+            detector.evaluate(o).unwrap().evaluation_status() == EvaluationStatus::EvaluatedMatch
         })
 }
 

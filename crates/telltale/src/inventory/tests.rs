@@ -17,7 +17,7 @@ fn emits_static_mcp_inventory_for_json_configs() {
             }}"#,
     )
     .unwrap();
-    let events = discover_mcp_inventory(temp.path(), Default::default());
+    let events = discover_mcp_inventory(temp.path(), Default::default()).unwrap();
     assert_eq!(events.len(), 2);
     assert!(events.iter().any(|(_, event)| {
         event.event_type == "activity"
@@ -42,7 +42,7 @@ fn mcp_scan_preserves_config_error_order_and_toml_tool_policy() {
             root.path().join(".codex/config.toml"),
             "[mcp_servers.s]\ncommand = 'node'\ntools = ['lookup']\n[mcp_servers.s.env]\ncommand = 'TT_ENV_COMMAND_VALUE'\nurl = 'TT_ENV_URL_VALUE'\n",
         ).unwrap();
-    let scan = discover_mcp_scan(root.path(), Default::default());
+    let scan = discover_mcp_scan(root.path(), Default::default()).unwrap();
     assert_eq!(scan.servers.len(), 1);
     assert!(scan.servers[0].declared_tools.is_empty());
     assert_eq!(scan.events.len(), 2);
@@ -592,7 +592,7 @@ fn inventory_mcp_events_are_private_and_separate_from_pipeline_scans() {
     )
     .unwrap();
 
-    let inventory = discover_mcp_inventory(root.path(), Default::default());
+    let inventory = discover_mcp_inventory(root.path(), Default::default()).unwrap();
     assert_eq!(inventory.len(), 1);
     let (source, event) = &inventory[0];
     assert_eq!(source.path, config);

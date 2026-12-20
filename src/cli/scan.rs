@@ -484,7 +484,7 @@ fn run_scan_with_recorder(
             config.execution.root,
             &workspace_roots,
             config.execution.risk_thresholds,
-        )
+        )?
     } else {
         Default::default()
     };

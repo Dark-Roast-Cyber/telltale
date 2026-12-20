@@ -744,7 +744,7 @@ impl LocalEventFeed {
         generations: &[JournalGeneration],
         index: usize,
     ) -> bool {
-        let Some(recent) = self.recent.as_ref() else {
+        let Some(recent) = self.recent.as_mut() else {
             return true;
         };
         let generation = &generations[index];
@@ -763,7 +763,6 @@ impl LocalEventFeed {
             index + 1 == generations.len()
         };
         if allowed {
-            let recent = self.recent.as_mut().expect("recent state");
             recent.live_seen.insert(generation.identity.clone());
             recent
                 .live_seen
