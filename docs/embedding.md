@@ -299,6 +299,89 @@ second detector or an Event 3 conversion loop.
   is no custom process pack, process-rule YAML, baseline, general cursor, or event
   allowlist API; rule policy controls rule enablement, not event allowlisting.
 
+### Bounded work
+
+Scheduling stays with the host. To bound one call in time or stop it, pass a
+`ScanControl` to `scan_sources_controlled(&sources, &options, &control)`,
+`scan_root_controlled(root, &options, &control)` or
+`scan_source_resuming_controlled(&source, resume, &options, &control)`.
+`ScanControl::new()` sets nothing and behaves exactly like the detailed scan;
+`with_deadline(Instant)` adds a monotonic deadline and
+`with_cancellation(Arc<AtomicBool>)` a flag the host keeps and sets from any
+thread. Cancellation wins when both apply.
+
+```rust
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::time::{Duration, Instant};
+use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError, ScanControl, Source};
+
+fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let control = ScanControl::new()
+        .with_deadline(Instant::now() + Duration::from_secs(5))
+        .with_cancellation(Arc::clone(&cancel));
+    let batch = pipeline.scan_sources_controlled(
+        sources,
+        &DetailedEvaluationOptions::default(),
+        &control,
+    )?;
+    for scan in &batch.scans {
+        if let Some(stop) = scan.interruption() {
+            eprintln!("{} stopped: {}", scan.source.source_id, stop.code());
+        }
+    }
+    if let Some(stop) = batch.stopped {
+        eprintln!("{stop}: {} sources not started", batch.not_started.len());
+    }
+    Ok(())
+}
+```
+
+- Control is cooperative. It is checked before each source, between evaluated
+  sessions, and while evaluation charges its work budget. One bounded read (a
+  session file, or one OpenCode window), discovery, and the projection of
+  finished sessions always complete, and a blocked OS read can outlast a
+  deadline.
+- A stop is not an error. `ControlledScan` holds `scans` (finished sources,
+  then at most one interrupted source), `stopped` (`Some(ScanStop)` when the
+  batch stopped early, even before its first source) and `not_started`
+  (sources nothing was read from, in input order). Option, clock and
+  discovery errors are returned before control is checked, and genuine source
+  failures are reported as usual.
+- `SourceScan::interruption()` marks an interrupted source. It reports only
+  finalized work: sessions evaluated before the stop keep their findings and
+  events, unfinished sessions report nothing, `coverage()` is `Partial`,
+  `completion` is `VisibilityLimited` with `VisibilityLimit::Cancelled`
+  (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
+  action finding keeps a replay identity, since its uniqueness across the
+  source is unproven. Use coordinates to deduplicate the replayed work.
+- If the finished sessions of an interrupted source cannot be finalized (their
+  projection exceeds retained capacity, or the work budget ran out), the
+  source still reports the stop, with no findings or events, rather than a
+  failure, and no smaller window is read or row quarantined. When an
+  OpenCode window genuinely exceeds capacity, control is checked again
+  before the smaller window or quarantine re-read; a stop there reports the
+  same way, with nothing more read. Failures that do not depend on the stop,
+  such as an unreadable source, are reported as failures. A controlled scan
+  that was not stopped fails over capacity exactly as the detailed scan
+  does, with `SourceScanFailure::capacity_exceeded()`, so `scan_sessions`
+  remains its fallback; a stopped source is not a capacity failure, so retry
+  it with more time instead. `scan_sessions` takes no `ScanControl`: it reads
+  the whole source again with no deadline or cancellation, so budget for it
+  outside the controlled call.
+- An interrupted scan never advances a resume token: it returns the token it
+  resumed from, or none after a bootstrap read, so the next scan re-reads and
+  re-evaluates the interrupted work. Findings from sessions that finished
+  before the stop come back again: deduplicate them by coordinates (replay
+  identities are absent on interrupted scans). Quarantined and bounded units
+  of the re-read selection are reported again too.
+- A deadline too short for one source makes no progress: every retry stops at
+  the same place with the same token. When a source is interrupted again
+  without new findings or a new token, increase its deadline (for example,
+  double it up to a host limit) or scan it without control. Nothing in the
+  library retries or extends a deadline.
+- Library scan paths write nothing to stderr, on success or failure.
+
 ### Source outcome
 
 `SourceScan` has public fields `source`, `events`,
@@ -330,7 +413,8 @@ second detector or an Event 3 conversion loop.
   `Complete`: the Rule v1 `url` target reads URL-keyed tool arguments (see
   [Rule v1 URL target](#rule-v1-url-target)). Limits come from the source or
   options, such as missing session identity, a detector that could not evaluate
-  an input, or process-chain evaluation over tool calls without source time.
+  an input, or process-chain evaluation over tool calls without source time,
+  or a stop under [scan control](#bounded-work).
   Limited evaluation still returns its successful findings.
 - `resume_token()` is a position to resume a resumable source from; see
   [resuming OpenCode scans](#resuming-opencode-scans).
@@ -415,8 +499,9 @@ each action's evidence excerpt charges the evaluation work budget with a
 conservative model that can approach the square of a long quoted or escaped
 run's length. The session projection keeps one detection event per session
 and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
-whose evidence holds a 4,054-byte path.
+Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
+calls, each an action, fails the detailed scan over capacity while its session
+scan succeeds.
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
@@ -433,6 +518,8 @@ call `Pipeline::scan_sessions(&sources)`:
   without actions.
 - `resume_token()` is always `None`, so a resumed detailed scan cannot skip
   actions this call never evaluated.
+- It is uncontrolled: it takes no `ScanControl`, so no deadline or
+  cancellation bounds the second read.
 - The session projection has its own limits (see [source size](#source-size)):
   a source over them fails here too, with no partial session. Other failures,
   such as acquisition, are not capacity failures and are not retried this way.
@@ -1372,7 +1459,8 @@ outbox guarantees do not transfer to an embedding host.
 | `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
 | `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
 | `scan_sessions` | `Clock`, `Observation` |
-| `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_source_detailed_resuming`, `scan_source_resuming_controlled` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
+| `scan_sources_controlled`, `scan_root_controlled` | as `scan_sources_detailed` and `scan_root_detailed`; a [scan control](#bounded-work) stop is a result, not an error |
 | `read_session_records` | `InvalidOptions`, `SessionRecords` |
 
 `Observation` is batch observation-time validation, not per-source canonical
@@ -1761,6 +1849,9 @@ Items behind optional features are classified in
 | `DEFAULT_ACTION_DOWNLOAD_LINK_SCORE` | The canonical linked download score, 50. |
 | `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
 | `ResumeTokenError` | A persisted token that does not parse. |
+| `ScanControl` | Optional deadline and cancellation flag for the `*_controlled` scans; see [bounded work](#bounded-work). |
+| `ScanStop` | Why a controlled scan stopped: cancelled or deadline exceeded. |
+| `ControlledScan` | A controlled batch: finished and interrupted scans, the stop and the sources not started. |
 | `SourceScan` | One source's result; see [source outcome](#source-outcome). |
 | `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
 | `SourceFailureStage` | The stage a source failed at. |

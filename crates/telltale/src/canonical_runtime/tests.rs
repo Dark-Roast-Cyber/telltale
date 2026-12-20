@@ -118,6 +118,7 @@ mod pinned_read {
                 tokenization: None,
             },
             None,
+            None,
         )
     }
 
@@ -230,5 +231,6 @@ mod pinned_read {
 mod comparison;
 mod failure_atomicity;
 mod policy_evaluation;
+pub(super) mod scan_control;
 mod source_domains;
 mod tokenization;

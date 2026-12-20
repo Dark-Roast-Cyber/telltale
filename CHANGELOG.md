@@ -42,6 +42,24 @@
   every page's cursor after its handoff, keeps the cursor on an empty final
   page, and explains restarting after `session_record_cursor_changed` and
   keeping one cursor per source and SQLite session. The library is unchanged.
+- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
+  an optional monotonic deadline and an optional cancellation flag the host
+  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
+  `scan_source_resuming_controlled` check it before each source, between
+  evaluated sessions and during evaluation work, so one large store can be
+  stopped. A stop is a result, not an error: `ControlledScan` returns the
+  finished scans, at most one interrupted scan, the `ScanStop` reason and the
+  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
+  only sessions finished before the stop, has `Partial` coverage, the new
+  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
+  and the resume token it started from; when its finished sessions cannot be
+  finalized within capacity it reports the stop with no findings, not a
+  failure. The next scan replays interrupted work, so deduplicate by
+  coordinates, and increase a deadline that keeps stopping the same source.
+  Control is cooperative: a bounded read and a blocked OS read finish first.
+  The detailed scan methods are unchanged. A test checks that every public
+  scan path writes nothing to stderr. See
+  [bounded work](docs/embedding.md#bounded-work).
 
 - Experimental, off by default: a `tokenization:` settings section lets `scan`
   and `watch` replace recognized sensitive values with a placeholder before
