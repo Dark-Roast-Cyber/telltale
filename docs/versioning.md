@@ -95,17 +95,32 @@ allowance for `0.y.z` versions:
 
 ### API compatibility check
 
-`make semver-check` runs [`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks)
-(the version pinned in the `Makefile`; `make semver-tools` installs it) on
-the `telltale-core` crate API with its default features, then with each
-supported optional feature added: `opencode-sqlite` and `local-event-feed`.
-Unstable and not-an-API features are not checked. It compares that API with the reviewed baseline in
-`scripts/semver-baseline`, a stable tag or full commit, and always applies
-patch rules: a version bump does not permit a break. The baseline must be an
-ancestor of `origin/main`, so a branch cannot name its own head; a missing,
-unavailable or unmerged baseline fails the check. An intentional breaking
-change for a new minor line needs an explicit API review that moves the
-baseline to the reviewed commit.
+`make semver-check` compares the public API with the reviewed baseline in
+`scripts/semver-baseline`, a stable tag or full commit. Every comparison uses
+[`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks)
+(the version pinned in the `Makefile`; `make semver-tools` installs it) with
+patch rules, so a version bump does not permit a break. It checks:
+
+- Every root name in the baseline's [supported item index](embedding.md#supported-item-index)
+  and `local-event-feed` row still resolves: an external crate imports each
+  through `telltale_core`. `cargo-semver-checks` does not follow a re-export
+  into another crate, so this catches a removed root re-export. A missing or
+  malformed index or row fails the check.
+- The `telltale-core` API with its default features, then with each supported
+  optional feature added: `opencode-sqlite` and `local-event-feed`. Unstable
+  and not-an-API features are not checked.
+- The whole API of the crates the root re-exports from, with their default
+  features: `telltale-schema`, `telltale-discover`, `telltale-rules`,
+  `telltale-sources` and `telltale-detect`. This catches a changed field or
+  method of a re-exported type. It is a conservative review gate: a finding
+  in one of their other public items needs review, but does not make those
+  crates a supported API.
+
+The baseline must be an ancestor of `origin/main`, so a branch cannot name its
+own head; a missing, unavailable or unmerged baseline fails the check. An
+intentional break, including one the review gate reports, needs an explicit
+API review that moves the baseline to the reviewed commit on `main`. After
+each stable release, move the baseline to that release's tag.
 
 `make semver-self-test` removes `Pipeline::scan_sources_detailed` from a copy
 of the committed tree, moves that copy to the next minor version (a release
@@ -236,8 +251,9 @@ temporary local staging registry. It then runs `cargo publish --dry-run`,
 which uploads nothing. Neither step checks crates.io name availability or
 ownership, and neither publishes; those remain separate gates.
 
-Each run builds in a new temporary target directory under `TMPDIR`, removed
-when it ends; it does not use `CARGO_TARGET_DIR`. Cargo would otherwise reuse
+Each run builds in new temporary target and build directories under `TMPDIR`,
+removed when it ends; it ignores `CARGO_TARGET_DIR` and a configured
+`build.build-dir`. Cargo would otherwise reuse
 an earlier build or extracted source of a staged crate with the same name and
 version after its source changed. Point `TMPDIR` at a disk with room for a full
 build. Each run leaves a small extracted copy of the staged crates in Cargo's

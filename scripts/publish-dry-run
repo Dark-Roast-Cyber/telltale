@@ -5,8 +5,8 @@
 #   scripts/publish-dry-run [--locked] PACKAGE...
 #
 # Packages are given in publication order; make package-publish-dry-run checks
-# that order first. Each run builds in its own temporary target directory under
-# TMPDIR, removed on exit. Cargo treats staged crates like registry releases and
+# that order first. Each run builds in its own temporary target and build
+# directories under TMPDIR, removed on exit. Cargo treats staged crates like registry releases and
 # reuses an earlier build or source extraction of the same name and version even
 # after the source changed. A fresh target also gives the staging registry a new
 # path, so Cargo extracts its sources anew.
@@ -26,7 +26,12 @@ test $# -gt 0 || usage
 selection=
 for package in "$@"; do
     # Exact crate names, so the unquoted selection below splits only on spaces.
-    printf '%s\n' "$package" | grep -Eq '^telltale-[a-z]+$' || usage
+    # A whole-value pattern: a newline or any other character is rejected.
+    case $package in
+        telltale-*[!a-z]*) usage ;;
+        telltale-?*) ;;
+        *) usage ;;
+    esac
     selection="$selection -p $package"
 done
 
@@ -36,8 +41,13 @@ trap 'rm -rf "$work"' 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Absolute before leaving this directory, so a relative TMPDIR still names it.
+work=$(CDPATH= cd -- "$work" && pwd -P)
+# The target and Cargo's separate build directory (build.build-dir) are both
+# fresh, whatever the caller's environment or configuration says.
 CARGO_TARGET_DIR="$work/target"
-export CARGO_TARGET_DIR
+CARGO_BUILD_BUILD_DIR="$work/build"
+export CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR
 
 cd "$REPO_ROOT"
 # shellcheck disable=SC2086

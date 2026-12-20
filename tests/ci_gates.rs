@@ -469,6 +469,40 @@ fn checks_only_rejects_unknown_arguments_before_work_and_keeps_fail_closed_check
 
 const SEMVER_PROBE: &str = "    pub fn scan_sources_detailed(";
 const SEMVER_BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
+/// A synthetic baseline `docs/embedding.md`: the supported item index and the
+/// `local-event-feed` row are read; a later section is not.
+const SEMVER_EMBEDDING: &str = "\
+| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `FeedBatch` | Polling. |
+
+## Supported item index
+
+### Configure
+
+| Item | Use |
+| --- | --- |
+| `Pipeline` | The pipeline. |
+| `DestinationFacts` | Destination facts. |
+
+### Locate
+
+| Item | Use |
+| --- | --- |
+| `discover_sources` | Discovery. |
+
+## Quick reference
+
+| `NotARootName` | Outside the index. |
+";
+/// The names the generated external crate must import, in `LC_ALL=C` order.
+const SEMVER_ROOT_NAMES: &str =
+    "DestinationFacts\nFeedBatch\nLocalEventFeed\nPipeline\ndiscover_sources\n";
+const SEMVER_REVIEW_PACKAGES: [&str; 5] = [
+    "telltale-schema",
+    "telltale-discover",
+    "telltale-rules",
+    "telltale-sources",
+    "telltale-detect",
+];
 
 /// The fake `cargo semver-checks` reports the removed method only when the
 /// current tree lost it and the baseline still has it, so the self-test must
@@ -481,6 +515,9 @@ fn semver_fixture() -> TempDir {
     );
     write_semver_baseline(&dir, &format!("rev={SEMVER_BASELINE}\n"));
     write_semver_manifest(&dir, "0.8.5", "0.9.0");
+    fs::write(dir.path().join("Cargo.lock"), "# synthetic lock\n").unwrap();
+    fs::write(dir.path().join("baseline-embedding.md"), SEMVER_EMBEDDING).unwrap();
+    fs::write(dir.path().join("expected-names"), SEMVER_ROOT_NAMES).unwrap();
     let source = dir.path().join("tree/crates/telltale/src");
     fs::create_dir_all(&source).unwrap();
     fs::write(
@@ -494,6 +531,17 @@ fn semver_fixture() -> TempDir {
             r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$RECORD"
+if test "$1" = check; then
+    test "${FAULT:-}" != root-missing || { echo 'error[E0432]: unresolved import'; exit 101; }
+    test "$2 $3" = "--quiet --manifest-path"
+    crate=$(dirname "$4")
+    grep -q -F "/crates/telltale', features = [\"local-event-feed\"] }" "$crate/Cargo.toml"
+    cmp -s "$crate/Cargo.lock" "$FIXTURE/Cargo.lock"
+    test "$(head -n 1 "$crate/src/lib.rs")" = '#![allow(unused_imports)]'
+    sed -n 's/^use telltale_core::\(.*\);$/\1/p' "$crate/src/lib.rs" | LC_ALL=C sort |
+        cmp -s - "$FIXTURE/expected-names"
+    exit 0
+fi
 test "$1" = semver-checks
 if test "$2" = --version; then
     if test "${FAULT:-}" = old-tool; then
@@ -535,6 +583,7 @@ set -eu
 printf '%s\n' "git $*" >> "$RECORD"
 case "$*" in
     *" archive "*) tar -cf - -C "$FIXTURE/tree" . ;;
+    *" show "*":docs/embedding.md") cat "$FIXTURE/baseline-embedding.md" ;;
     *" rev-parse "*) test "${FAULT:-}" != missing-rev ;;
     *" merge-base --is-ancestor "*) test "${FAULT:-}" != not-on-main ;;
 esac
@@ -590,23 +639,91 @@ fn semver_gate_checks_supported_feature_sets_under_patch_rules_and_fails_closed(
     let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "");
     success(&output);
     let comparisons = semver_comparisons(&calls);
-    assert_eq!(comparisons.len(), 3);
-    for comparison in &comparisons {
-        assert!(
-            comparison.contains(" --release-type patch "),
-            "{comparison}"
-        );
-        assert!(
-            comparison.contains(&format!(" --baseline-rev {SEMVER_BASELINE} ")),
-            "{comparison}"
+    let mut expected = [
+        "",
+        " --features opencode-sqlite",
+        " --features local-event-feed",
+    ]
+    .map(|features| ("telltale-core".to_owned(), features))
+    .to_vec();
+    expected.extend(
+        SEMVER_REVIEW_PACKAGES
+            .iter()
+            .map(|package| ((*package).to_owned(), "")),
+    );
+    assert_eq!(comparisons.len(), expected.len(), "{comparisons:?}");
+    for (comparison, (package, features)) in comparisons.iter().zip(&expected) {
+        assert_eq!(
+            *comparison,
+            format!(
+                "semver-checks --release-type patch --package {package} \
+                 --baseline-rev {SEMVER_BASELINE} --default-features{features}"
+            )
         );
     }
-    assert!(comparisons[0].ends_with(" --default-features"));
-    assert!(comparisons[1].ends_with(" --default-features --features opencode-sqlite"));
-    assert!(comparisons[2].ends_with(" --default-features --features local-event-feed"));
     assert!(calls.iter().any(|call| call.ends_with(&format!(
         " merge-base --is-ancestor {SEMVER_BASELINE}^{{commit}} refs/remotes/origin/main"
     ))));
+    // The external root-name crate compiles before any comparison.
+    let check = calls
+        .iter()
+        .position(|call| call.starts_with("check "))
+        .expect("root-name compile");
+    assert!(
+        calls[..check]
+            .iter()
+            .all(|call| !call.starts_with("semver-checks --release-type"))
+    );
+    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+
+    // A documented root name that no longer resolves fails before comparing.
+    let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "root-missing");
+    assert!(!output.status.success());
+    assert!(semver_comparisons(&calls).is_empty());
+    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+
+    // An empty or incomplete index or feed row is not a pass.
+    for (from, to) in [
+        ("## Supported item index", "## Item index"),
+        // After the required names, so only the extraction itself rejects them.
+        (
+            "| `DestinationFacts` | Destination facts. |",
+            "| `DestinationFacts`, `Other` | Two. |",
+        ),
+        (
+            "| `DestinationFacts` | Destination facts. |",
+            "| DestinationFacts | No code span. |",
+        ),
+        ("| `Pipeline` | The pipeline. |", ""),
+        (
+            "`LocalEventFeed`, `FeedBatch`",
+            "`LocalEventFeed` and `FeedBatch`",
+        ),
+        (
+            "| Supported | `local-event-feed`",
+            "| Supported | `local-feed`",
+        ),
+        (
+            "| `Pipeline` | The pipeline. |\n| `DestinationFacts` | Destination facts. |\n",
+            "",
+        ),
+    ] {
+        assert_eq!(SEMVER_EMBEDDING.matches(from).count(), 1, "{from}");
+        fs::write(
+            dir.path().join("baseline-embedding.md"),
+            SEMVER_EMBEDDING.replace(from, to),
+        )
+        .unwrap();
+        let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "");
+        assert!(!output.status.success(), "accepted {from:?} -> {to:?}");
+        assert!(
+            !calls.iter().any(|call| call.starts_with("check ")
+                || call.starts_with("semver-checks --release-type")),
+            "{from:?}"
+        );
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
+    fs::write(dir.path().join("baseline-embedding.md"), SEMVER_EMBEDDING).unwrap();
 
     for fault in ["break", "missing-rev", "not-on-main", "old-tool"] {
         let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], fault);
@@ -716,26 +833,29 @@ fn publish_dry_run_fixture() -> TempDir {
         &dir.path().join("bin/cargo"),
         br#"#!/bin/sh
 set -eu
-printf '%s\n' "$* target=${CARGO_TARGET_DIR-unset}" >> "$RECORD"
+printf '%s\n' "$* target=${CARGO_TARGET_DIR-unset} build=${CARGO_BUILD_BUILD_DIR-unset}" >> "$RECORD"
 staged="$CARGO_TARGET_DIR/package/staged"
+built="$CARGO_BUILD_BUILD_DIR/staged"
 case $1 in
     package)
-        if test -e "$staged"; then echo 'reused a staged build' >&2; exit 1; fi
-        mkdir -p "$CARGO_TARGET_DIR/package"
-        touch "$staged"
+        if test -e "$staged" || test -e "$built"; then echo 'reused a staged build' >&2; exit 1; fi
+        mkdir -p "$CARGO_TARGET_DIR/package" "$CARGO_BUILD_BUILD_DIR"
+        touch "$staged" "$built"
         case ${FAULT:-} in
             package) exit 1 ;;
             term) kill -TERM "$PPID" ;;
         esac
         ;;
-    publish) test -e "$staged" ;;
+    publish) test -e "$staged" && test -e "$built" ;;
     *) exit 1 ;;
 esac
 "#,
     );
-    let warm = dir.path().join("warm/package");
-    fs::create_dir_all(&warm).unwrap();
-    fs::write(warm.join("staged"), "").unwrap();
+    for warm in ["warm/package", "warm-build"] {
+        let warm = dir.path().join(warm);
+        fs::create_dir_all(&warm).unwrap();
+        fs::write(warm.join("staged"), "").unwrap();
+    }
     dir
 }
 
@@ -760,8 +880,10 @@ fn publish_dry_run(dir: &TempDir, fault: &str) -> (Output, Vec<String>) {
         .env("MAKEFLAGS", "")
         .env("RECORD", &record)
         .env("TMPDIR", dir.path().join("tmp"))
-        // A caller's warm target holds a staged build and must not be used.
+        // A caller's warm target and build directory hold a staged build and
+        // must not be used.
         .env("CARGO_TARGET_DIR", dir.path().join("warm"))
+        .env("CARGO_BUILD_BUILD_DIR", dir.path().join("warm-build"))
         .env("FAULT", fault)
         .output()
         .unwrap();
@@ -773,8 +895,10 @@ fn publish_dry_run(dir: &TempDir, fault: &str) -> (Output, Vec<String>) {
     (output, calls)
 }
 
-fn cargo_target(call: &str) -> &str {
-    call.rsplit_once(" target=").unwrap().1
+/// The `(target, build)` directories a fake cargo call recorded.
+fn cargo_dirs(call: &str) -> (&str, &str) {
+    let (_, dirs) = call.rsplit_once(" target=").unwrap();
+    dirs.split_once(" build=").unwrap()
 }
 
 #[test]
@@ -785,6 +909,7 @@ fn publish_dry_run_uses_a_fresh_target_per_run_and_never_uploads() {
         .map(|package| format!("-p {package}"))
         .collect::<Vec<_>>()
         .join(" ");
+    let tmp = dir.path().join("tmp").canonicalize().unwrap();
     let mut targets = Vec::new();
     for _ in 0..2 {
         let (output, calls) = publish_dry_run(&dir, "");
@@ -794,21 +919,57 @@ fn publish_dry_run_uses_a_fresh_target_per_run_and_never_uploads() {
             calls[0],
             format!("order --check-publication-order {PUBLICATION_ORDER}")
         );
-        let target = cargo_target(&calls[1]);
+        let (target, build) = cargo_dirs(&calls[1]);
         assert_eq!(
             calls[1],
-            format!("package --locked {packages} target={target}")
+            format!("package --locked {packages} target={target} build={build}")
         );
         assert_eq!(
             calls[2],
-            format!("publish --locked --dry-run --no-verify {packages} target={target}")
+            format!(
+                "publish --locked --dry-run --no-verify {packages} target={target} build={build}"
+            )
         );
-        assert!(Path::new(target).starts_with(dir.path().join("tmp")));
-        assert!(!Path::new(target).exists());
+        let work = Path::new(target).parent().unwrap();
+        assert_eq!(work.parent().unwrap(), tmp);
+        assert_eq!(Path::new(build).parent().unwrap(), work);
+        assert!(!work.exists());
         targets.push(target.to_owned());
     }
     assert_ne!(targets[0], targets[1]);
-    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+
+    // A relative TMPDIR outside the repository still names an absolute,
+    // removed directory although the script runs from the repository.
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(outside.join("relative-tmp")).unwrap();
+    fs::write(dir.path().join("record"), "").unwrap();
+    let output = Command::new("sh")
+        .args(["../scripts/publish-dry-run", "--locked", "telltale-core"])
+        .current_dir(&outside)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                dir.path().join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("RECORD", dir.path().join("record"))
+        .env("TMPDIR", "relative-tmp")
+        .output()
+        .unwrap();
+    success(&output);
+    let record = fs::read_to_string(dir.path().join("record")).unwrap();
+    let calls = record.lines().collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let (target, build) = cargo_dirs(calls[0]);
+    assert_eq!(cargo_dirs(calls[1]), (target, build));
+    let relative = outside.join("relative-tmp").canonicalize().unwrap();
+    assert!(Path::new(target).is_absolute() && Path::new(target).starts_with(&relative));
+    assert!(Path::new(build).starts_with(&relative));
+    assert_eq!(fs::read_dir(&relative).unwrap().count(), 0);
+    assert!(!dir.path().join("relative-tmp").exists());
 
     for fault in ["package", "term"] {
         let (output, calls) = publish_dry_run(&dir, fault);
@@ -825,6 +986,10 @@ fn publish_dry_run_uses_a_fresh_target_per_run_and_never_uploads() {
         vec!["--locked"],
         vec!["telltale-core", "--all"],
         vec!["telltale-core;true"],
+        vec!["telltale-core\ntelltale-x"],
+        vec!["telltale-core\n"],
+        vec!["telltale-"],
+        vec!["telltale-Core"],
     ] {
         let mut argv = vec!["scripts/publish-dry-run"];
         argv.extend(args);
