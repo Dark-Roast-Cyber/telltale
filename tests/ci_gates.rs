@@ -327,7 +327,7 @@ fn linux_aggregate_runs_full_tests_once_and_retains_independent_checks() {
         vec![
             "test --locked --quiet",
             "test --locked -p telltale-discover --quiet",
-            "test --locked -p telltale-core --lib --quiet",
+            "test --locked -p telltale-core --features hooks --lib --quiet",
             "test --locked -p telltale-sources --lib --quiet",
             "test --locked -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet",
             "test --locked --quiet --no-default-features --lib --test cli --test ci_gates",
