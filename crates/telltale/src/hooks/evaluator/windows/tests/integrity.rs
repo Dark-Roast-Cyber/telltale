@@ -141,7 +141,7 @@ fn a_client_refuses_a_low_integrity_pipe_and_sends_nothing() {
 fn an_evaluator_does_not_bind_over_or_probe_a_low_integrity_pipe_as_running() {
     let dir = tempfile::tempdir().unwrap();
     let _squatter = low_integrity_squatter(dir.path());
-    match bind(&endpoint(dir.path()), dir.path()) {
+    match bind(&endpoint(dir.path()), dir.path(), abort) {
         Err(ServeError::Bind(error)) => {
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
         }

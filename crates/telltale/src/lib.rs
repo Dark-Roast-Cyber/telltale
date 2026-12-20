@@ -55,7 +55,8 @@
 #![warn(missing_docs)]
 
 use rule_resolution::{
-    ContentFailure, InputName, NoRuleDocuments, RuleContent, RuleTier, resolve_rule_content,
+    BundledFailure, ContentFailure, InputName, NoRuleDocuments, RuleContent, RuleTier,
+    resolve_rule_content,
 };
 pub use rule_resolution::{RuleContentError, RuleContentErrorCode, SkippedOverride};
 use telltale_rules::package::CommunityRules;
@@ -424,6 +425,11 @@ pub enum BundledContentError {
     ProcessChainRules,
     /// A rule catalog would exceed its entry bound (`catalog_exceeds_bounds`).
     CatalogExceedsBounds,
+    /// The bundled core rules did not load (`bundled_default_rules_invalid`).
+    DefaultRules,
+    /// The embedded community rule package did not load
+    /// (`bundled_community_package_invalid`).
+    CommunityPackage,
 }
 
 impl BundledContentError {
@@ -432,6 +438,8 @@ impl BundledContentError {
         match self {
             Self::ProcessChainRules => "bundled_process_chain_invalid",
             Self::CatalogExceedsBounds => "catalog_exceeds_bounds",
+            Self::DefaultRules => "bundled_default_rules_invalid",
+            Self::CommunityPackage => "bundled_community_package_invalid",
         }
     }
 }
@@ -1545,19 +1553,8 @@ impl PipelineBuilder {
             policy,
         };
         let (resolution, skipped_overrides) =
-            resolve_rule_content(content, &mut telltale_rules::RegexCache::default()).map_err(
-                |error| {
-                    if error.is::<NoRuleDocuments>() {
-                        PipelineError::InvalidConfiguration
-                    } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
-                        failure.without_message().into()
-                    } else {
-                        // Resolution reports every builder failure as a content
-                        // failure; any other cause is not carried, being untyped text.
-                        RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
-                    }
-                },
-            )?;
+            resolve_rule_content(content, &mut telltale_rules::RegexCache::default())
+                .map_err(|error| resolution_error(error.as_ref()))?;
         resolution
             .into_pipeline(self.risk_thresholds)
             .map(|pipeline| Pipeline {
@@ -1568,6 +1565,22 @@ impl PipelineBuilder {
                     .collect(),
                 ..pipeline
             })
+    }
+}
+
+/// The builder's closed error for a rule content resolution failure. The
+/// failure's message, which can name paths and rule IDs, is not carried.
+fn resolution_error(error: &(dyn std::error::Error + 'static)) -> PipelineError {
+    if error.is::<NoRuleDocuments>() {
+        PipelineError::InvalidConfiguration
+    } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
+        failure.without_message().into()
+    } else if let Some(failure) = error.downcast_ref::<BundledFailure>() {
+        failure.code().into()
+    } else {
+        // Resolution reports every builder failure as a content or bundled
+        // failure; any other cause is not carried, being untyped text.
+        RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
     }
 }
 

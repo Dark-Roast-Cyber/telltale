@@ -591,10 +591,14 @@ fn conflicting_package_ids_and_namespaces_fail() {
         &package("acme.rules", "acme", "acme.synthetic.marker").replace("1.2.3", "1.0.0"),
     )
     .unwrap();
-    let message =
-        resolve_rule_packages(CommunityRules::Disabled, vec![first.clone(), older.clone()])
-            .unwrap_err()
-            .to_string();
+    let error = resolve_rule_packages(CommunityRules::Disabled, vec![first.clone(), older.clone()])
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        RulePackageResolutionError::DuplicateId { id, .. } if id == "acme.rules"
+    ));
+    assert!(std::error::Error::source(&error).is_none());
+    let message = error.to_string();
     assert!(
         message.contains("duplicate rule package id 'acme.rules'"),
         "{message}"
@@ -610,14 +614,21 @@ fn conflicting_package_ids_and_namespaces_fail() {
 
     let second =
         RulePackage::parse(&package("acme.extra", "acme", "acme.synthetic.other")).unwrap();
-    let message = resolve_rule_packages(CommunityRules::Disabled, vec![first, second])
-        .unwrap_err()
-        .to_string();
+    let error = resolve_rule_packages(CommunityRules::Disabled, vec![first, second]).unwrap_err();
+    assert!(matches!(
+        &error,
+        RulePackageResolutionError::DuplicateNamespace { namespace, first, second }
+            if namespace == "acme" && first == "acme.rules" && second == "acme.extra"
+    ));
+    let message = error.to_string();
     assert!(message.contains("both use namespace 'acme'"), "{message}");
 
     let fork = RulePackage::parse(&package("acme.fork", "tdx", "tdx.synthetic.marker")).unwrap();
-    let message = resolve_rule_packages(CommunityRules::Embedded, vec![fork])
-        .unwrap_err()
-        .to_string();
+    let error = resolve_rule_packages(CommunityRules::Embedded, vec![fork]).unwrap_err();
+    assert!(matches!(
+        &error,
+        RulePackageResolutionError::DuplicateNamespace { namespace, .. } if namespace == "tdx"
+    ));
+    let message = error.to_string();
     assert!(message.contains("both use namespace 'tdx'"), "{message}");
 }
