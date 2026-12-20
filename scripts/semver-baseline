@@ -4,4 +4,4 @@
 # telltale-core API was reviewed. The check always applies patch rules, so a
 # version bump cannot permit a break: an intentional breaking change needs an
 # explicit review that moves this baseline.
-rev=aa0886c5dc9ff4b28fb09bbfa72cf84d6b38d903
+rev=9eaf6863823ae93f213fa2ad2e0cf29caef3a461
