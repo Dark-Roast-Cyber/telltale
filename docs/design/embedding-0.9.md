@@ -1,19 +1,39 @@
-# Design note: embedding surface for 0.9 (provisional)
+# Embedding Telltale 0.9
 
-Status: proposal, not accepted. Tracking issue: the 0.9 embedding epic.
+Approved direction for [#500](https://github.com/Dark-Roast-Cyber/telltale/issues/500).
+Baseline: Telltale 0.8.5 (`aa0886c`). The [embedding guide](../embedding.md)
+describes the shipped API.
 
-This note states the problem and the goals. The directions below are
-starting points, not decisions. Whoever implements this work should first
-review how the downstream embedding host actually calls Telltale today and is
-free to change or drop any proposal here that the real usage does not support.
+## What the caller needs
 
-## Problem
+The [usage inventory](https://github.com/Dark-Roast-Cyber/telltale/issues/501#issuecomment-7877691950)
+is for a downstream embedding consumer using a vendored 0.6.0 fork.
+`Pipeline::builder().build()` and `detect_records` appear in tests. The
+running scanner compiles rules and calls discovery, parsing and detection
+directly. The migration crosses the [0.7 removal of flattened records](../migrations/0.7.0.md#removed-transitional-source-apis).
+Moving imports alone would leave the scanner without its inputs.
 
-`telltale-core` is consumed in process by a downstream host agent, and it
-should stay embeddable in other products too. Today an embedder meets:
+| Observed use | Required 0.9 behavior |
+| --- | --- |
+| One background worker scans synchronously. Directory watchers wake it; a periodic scan covers missed changes. | Return watch roots and sources for the same explicit profile and client selection. Let the caller filter changed stores and drive a blocking pipeline. |
+| Startup validates a profile root and compiles bundled rules. Extra YAML and policy inputs exist but are unset on the normal path. Build failures are retried. | Build offline with defaults. Validate a replacement before swapping it in. Expose the effective catalog and semantic identity for rebaselining. |
+| Invalid root, degraded discovery, empty store and parse failure have different outcomes. | Return typed failures and bounded diagnostics. Best effort must be explicit; an incomplete listing cannot establish that a source vanished. |
+| Each matching occurrence supplies its own session, evidence highlights, destination data and nearby context. A session summary loses repeated actions. | Use detailed findings and `action_records_v2()`. Check highlights, destinations and session ownership on synthetic multi-session stores. Do not export rule regexes or reconstruct matches from event prose. |
+| The same parse also feeds optional transcripts, including sessions with no matches. | Keep paged, sanitized `read_session_records` independent of findings. Use `session_record_link()` when present. A later read can see a changed store; verify the record key and handle cursor changes. Measure the extra read. |
+| Replay suppression, backfill, pending delivery, acknowledgments and persistence belong to the caller. | Supply delivery aliases and provenance. Keep delivery state, source resume tokens and transcript cursors distinct. A refused handoff stays pending; a scan is not an acknowledgment. |
+| Install signals and MCP inventory run independently. A separate reader validates serialized Event 3 with `Event3Record::from_json`. | Keep explicit inventory inputs and strict wire readers. Action records require a versioned reader migration; they cannot be sent to an Event 3 parser. |
 
-- A wide facade. `crates/telltale/src/lib.rs` exposes 13 public modules and
-  about 47 re-exported items from five crates. `docs/embedding.md` needs a
+The caller supplies its profile and state paths. Inventory currently calls
+`InstallInventoryContext::current()` rather than reading `HOME`/`USERPROFILE`,
+`PATH` and `VSCODE_EXTENSIONS` itself. Explicit profile discovery avoids the
+special `.` environment mode. No production call site sets Telltale
+thresholds, runs the Hooks engine or supplies live tool calls. The scanner needs per-action **output**;
+that is separate from accepting in-memory **input** (#502).
+
+## Current surface and side effects
+
+- A wide facade. `crates/telltale/src/lib.rs` exposes discovery, rule content,
+  detection, records, feeds and runtime internals. `docs/embedding.md` needs a
   four-tier table (Supported, Compatibility, Unstable, Not an API) to say what
   a host may rely on, and `telltale_core::hooks` (14 public submodules) is not
   classified in that table at all.
@@ -41,99 +61,135 @@ should stay embeddable in other products too. Today an embedder meets:
   verdict by writing a native journal window to disk and scanning it
   (`docs/hooks/adr/0002-pending-action-evaluation.md`).
 - No cancellation or deadline for a scan, and no structured progress.
-- Git-revision pinning instead of semver from a registry.
+- A source pin or vendored tree is needed for the current workspace.
 
-## Goals
+## Target API
 
-1. A host can read one small module and know everything it may rely on.
-2. Two pipelines with different settings coexist in one process with no
-   interference, and a pipeline never prints, exits or reads the environment.
-3. Every ambient input (paths, home, data directories, project config) is
-   injectable, with a default resolver the CLI uses.
-4. A host can evaluate a tool call it holds in memory, before and after
-   execution, with the same rules and verdicts the scanner produces.
-5. A host can bound a scan in time and cancel it.
-6. Breaking changes land together in 0.9.0 with a migration guide, and the
-   supported surface is semver-checked from then on.
+### One supported module: `telltale_core` (#501)
 
-## Non-goals
-
-- Downstream product names, types or behavior in this repository.
-- A plugin ABI, a collector protocol or production Event 4.
-- Changing Event 3.0, Rule v2 or the action record schemas.
-
-## Proposed direction (change it if the real usage says otherwise)
-
-### Step 0: usage inventory
-
-Before any API change, list every `telltale_core`, `telltale_discover`,
-`telltale_sources` and `telltale_schema` item the downstream host uses, how it
-builds pipelines, which threads call them, and what it does with findings and
-records. Record the result (item names only, no product details) in the epic.
-The new surface is that list plus what goals 2 to 5 need, nothing more.
-
-### Shape sketch (illustrative only)
+Keep the crate root. Adding `embed` alongside it would give every type two
+paths; moving everything under `embed` would break working imports for no
+gain. Keep the common blocking call short:
 
 ```rust
-// One module, re-exported at the crate root.
-pub mod embed {
-    pub struct Pipeline;           // Send + Sync, no global state
-    pub struct PipelineBuilder;    // thresholds, rules, resolver, limits
-    pub trait HostEnvironment;     // home, data dirs, project config roots
-    pub struct ScanControl;        // deadline + cancellation token
-    // scans -> SourceScan / ActionFinding / ActionRecordV2 (unchanged types)
-    // evaluate_call(...) -> CallVerdict  (see host-fed evaluation)
-    // diagnostics returned as values, or emitted through `log`/`tracing`
+use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError, Source, SourceScan};
+
+fn scan(sources: &[Source]) -> Result<Vec<SourceScan>, PipelineError> {
+    let pipeline = Pipeline::builder().build()?;
+    pipeline.scan_sources_detailed(sources, &DetailedEvaluationOptions::default())
 }
 ```
 
-Everything outside `embed` becomes `#[doc(hidden)]`, moves behind an
-`unstable` feature, or stays in its lower crate without a promise.
+Build once and reuse the immutable `Send + Sync` pipeline across calls.
+The root exports these operations and the types needed to use their results:
 
-### Thresholds and caches
+| Operation | Supported entry points |
+| --- | --- |
+| Configure | `Pipeline::builder`, `PipelineBuilder` with thresholds, rule packages, organization, rules, override and policy documents; `skipped_overrides`, `effective_configuration`, `rule_catalog_document`, `semantic_provenance` |
+| Locate | `discover_sources`, `discover_watch_roots_for_clients` with explicit roots, projects and client selection; `ClientId`, `SourceKind`, `Source` |
+| Inspect | `collect_install_inventory_with_context`, `collect_mcp_inventory` with explicit inputs and bounded observations |
+| Scan | `scan_root_detailed`, `scan_sources_detailed`, `scan_source_detailed_resuming`, `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` with failure, coverage, limits, quarantine and bounded units |
+| Consume | `ActionFinding`, `ActionRecordV2`, delivery keys and aliases, session Event 3, `read_session_records`, `SessionRecordOptions`, `SessionRecordPage` and typed errors |
 
-Thresholds become a builder setting carried by the pipeline. The global
-setter stays only as the CLI's default during 0.9 and is then removed.
-Regex caches become per-pipeline (they are compiled at build time anyway), or
-stay global with poisoning handled without `.expect`.
+Make helpers private or `pub(crate)`. Remove compatibility scans and raw
+occurrence exports. Keep strict Event 3, action v1/v2 and Hooks record
+readers available from `telltale-schema` without a scanner dependency.
+Move optional feeds, investigation and cross-crate CLI seams out of the
+default surface; a separate crate cannot call `pub(crate)` helpers, so
+gate necessary public seams explicitly. Hiding docs alone does not shrink
+the API. Keep `HooksRecordFeed` unstable pending #310's native rotation,
+cursor and partial-write tests. Do not promise gap-free lockless rotation.
 
-### Ambient inputs
+### Explicit inputs and isolation (#494)
 
-A `HostEnvironment` (name illustrative) trait supplies every path the library
-reads today. `DefaultEnvironment` reads the process environment and is what
-the CLI passes. Library crates stop calling `std::env` directly; a test or
-lint keeps it that way.
+- `PipelineBuilder::risk_thresholds(RiskThresholds)` defaults to 20/50/70/90.
+  Validate at build time. Pass the value to all five Event 3 assessment
+  sites, including CLI-only projections. Remove `configure_thresholds`,
+  `load_thresholds` and their `OnceLock` together. Changing a band must
+  not change rule points, action semantics or replay keys.
+- Deduplicate rule regexes within a build. Compile closed native predicates
+  into the plan. Delete both mutable global maps. Fail compilation with a
+  typed code; replace boxed compilation causes at the boundary. Never echo
+  input text, unwrap, expect or add unsafe code on library paths.
+- Pass owned path values, not an environment trait. `DiscoveryOptions`
+  supplies optional data/config directories, project roots and per-store
+  overrides; defaults derive layouts from the supplied root. Reuse the same
+  resolution for watching and scanning. Relocations do not grant new trust
+  anchors. `.` means the supplied directory in the library. The standalone
+  CLI resolves the user profile, platform defaults and optional environment
+  overrides, including project paths, then passes values explicitly. Move
+  `InstallInventoryContext::current()` and Hooks runtime path lookup there.
+  No settings file or environment variable is required to build a pipeline.
+- Set `default = []`. The CLI enables `hooks`; its engine is not a supported
+  embedding API. Move process exit, printing and environment access to the
+  executable even with features enabled. Return diagnostics to the caller.
 
-### Hooks as an opt-in feature
+### Bounded work (#503)
 
-`hooks` stops being a default feature of `telltale-core`. The CLI enables it.
-The daemon path that can call `process::exit` stays CLI-only.
+Keep scheduling outside the library. Add optional per-call `ScanControl`
+with a monotonic deadline and a caller-owned cancellation flag, both unset
+by default. A source boundary alone cannot interrupt one large store. Check
+between bounded reads and evaluation units as well as between sources.
+This is cooperative; a blocked OS read can outlast a deadline.
 
-### Host-fed evaluation
+Controlled batches return completed scans and an explicit stop reason even
+when cancelled before the first source. For an interrupted source report
+partial completion with a cancellation or deadline `VisibilityLimit`.
+Return only finalized work. Never advance a resume token past unfinished
+work; replay from the previous safe boundary if necessary. Preserve genuine
+source failures. Discovery warnings belong on the discovery result, even
+when there are no sources. Test pre-cancellation, mid-source cancellation,
+expiry, safe replay and silent success and failure on every public scan path.
 
-See the host-fed evaluation issue. The open question is whether the host
-passes native records (smallest change, reuses acquisition) or a typed
-call (cleaner, but a second input path that must match acquisition exactly).
+### Deferred: host-fed calls (#502)
 
-## Breaking changes and versioning
+Do not ship host-fed calls in 0.9. The observed caller needs store scans.
+The [Hooks journal](../hooks/adr/0002-pending-action-evaluation.md)
+is an internal encoding, and the engine still uses a file. A generic
+tool/arguments/result struct would require a second interpretation of
+source identity, stages, tool names and pairing. Do not restore
+`NormalizedRecord` or expose the Hooks engine.
 
-Per `docs/versioning.md`, breaking and additive maturity work go to the next
-minor line. Everything here targets 0.9.0. Compatible pieces (classification
-of the Hooks API in the docs, no-stderr in the discover crate) can ship in an
-0.8.x patch first if useful.
+If revisited, prototype a bounded borrowed native window through the owning adapter,
+then reuse COv2, Detection v2 and projection. Keep filesystem verification
+on the disk path. Supply explicit logical source identity and observation
+time for memory input; never canonicalize a path or create a temporary
+file there. Enforce byte and unit limits before parsing. Reject unsupported
+source pairs and over-limit windows explicitly. Test pending and completed
+calls, including correlation with prior calls and malformed input.
 
-## Acceptance (epic level)
+For parity, use the same client, source ID, resolved identity, time, window
+and options. Compare complete `ActionRecordV2` values with a deterministic
+test event-ID source. Production `session_event_id` links to a fresh UUID
+per scan; independently verify each link against its own Event 3. Comparing
+unrelated Hooks and store identities or dropping identity fields would miss
+delivery regressions. Public promotion also needs a documented native input
+contract and pending verdict semantics.
 
-- The embedding consumer test builds two pipelines with different thresholds
-  in one process, runs them on two threads, and observes no stderr output and
-  no environment reads (checked with an injected environment).
-- `cargo semver-checks` runs in CI against the supported surface.
-- `docs/embedding.md` describes the surface in one table row per item, and
-  `docs/migrations/0.9.0.md` lists every removed or renamed item.
+## Migration and acceptance
 
-## Open questions
-
-- Does the host need the Hooks engine in process, or only scans and records?
-- Does the host need session records and full transcripts, or only findings?
-- Is async needed, or is a blocking API on a host-owned thread enough?
-- Which crates should be published, and under which names?
+- **#501:** Compile `tests/embedding-consumer` using only the `telltale_core` root
+  for the scanner. Exercise the default build and `opencode-sqlite` with the
+  existing SQLx coexistence check. On a local consumer branch, prove startup,
+  watch discovery, a repeated action, transcript paging, degraded reads and
+  rejected delivery with synthetic data. Test the receiving parser as well as
+  the producer. A facade-only build cannot prove this migration.
+- **#494:** In one subprocess synchronize two threads scanning the same input
+  with different thresholds and disjoint discovery settings. Assert different
+  Event 3 bands for the same score, correct roots and no cross-talk in either
+  build order. Capture stderr on success and failure. Poison ambient paths
+  in the child and audit production library calls for environment access:
+  empty output or an empty environment alone proves no such thing.
+- **Every breaking PR:** Record each removed or renamed path, changed default
+  and replacement in `CHANGELOG.md` and `docs/migrations/0.9.0.md`. Document
+  each public item in rustdoc and index supported items in `docs/embedding.md`.
+  Cover each new operation, including invalid inputs. Preserve Event 3.0,
+  Rule v2 and action record schemas.
+- **#504:** Keep the existing package names and [graph-derived publication
+  order](../versioning.md#cratesio-publication). Check packaged crates together
+  in a staging registry before the publish dry run. Registry availability and
+  actual publication are separate gates. Establish a reviewed 0.9 API baseline
+  after the intentional breaks. Run `cargo semver-checks` in CI and release
+  checks for the public crate with default and supported optional features.
+  It checks crate APIs, not one hand-picked module. Verify a removed method
+  fails the job; retain the MSRV, wire and independent consumer checks.
