@@ -23,10 +23,12 @@ pub(in crate::canonical_runtime) fn before_reread() {
     });
 }
 
+#[cfg(feature = "opencode-sqlite")]
 fn arm_before_reread(hook: impl FnMut() + 'static) {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
+#[cfg(feature = "opencode-sqlite")]
 fn disarm_before_reread() {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = None);
 }
