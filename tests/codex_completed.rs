@@ -403,10 +403,7 @@ fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
     ] {
         write(&path(bytes), content);
         let scan = pipeline
-            .scan_sources_detailed(
-                std::slice::from_ref(&source),
-                &telltale_core::DetailedEvaluationOptions::default(),
-            )
+            .scan_sessions(std::slice::from_ref(&source))
             .unwrap()
             .remove(0);
         assert!(scan.failure().is_none() && scan.quarantined().is_empty());

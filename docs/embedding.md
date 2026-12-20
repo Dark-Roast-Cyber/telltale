@@ -282,7 +282,9 @@ second detector or an Event 3 conversion loop.
 - Each `SourceScan` also carries the session-scoped Event 3 projection in
   `events`. With default options it is what the event-only `scan_sources` and
   `scan_root` returned before 0.9 removed them.
-- Both return one `SourceScan` per source. Scans are stateless: they do not
+- `scan_sessions(&sources)` returns that session projection without action
+  evaluation; see [session-only scans](#session-only-scans).
+- Each returns one `SourceScan` per source. Scans are stateless: they do not
   watch, debounce, backfill, persist seen state, cursors, or baselines, or deliver
   anything. One observation clock covers the batch.
 - `build()` compiles canonical semantics once; keep one long-lived `Pipeline`.
@@ -309,6 +311,9 @@ second detector or an Event 3 conversion loop.
   event, no findings, and `None` for
   `completion`, `coverage()`, and `semantic_provenance`. There is no partial
   success. Match on `failure()`, not on `event_type` strings.
+  `capacity_exceeded()` is true when evaluation or projection exceeded a
+  per-source capacity (`canonical_processing_bounds` at the `Evaluation` or
+  `Projection` stage); see [session-only scans](#session-only-scans).
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence
   unevaluated. No findings is not a clean bill of health for excluded evidence;
@@ -397,6 +402,37 @@ Copilot process logs keep the floors.
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
   occurrences in one session, at about 170 bytes per anchor), the source fails
   at projection (`canonical_projection_failed`).
+
+### Session-only scans
+
+Action evaluation uses the same per-source bounds as the session projection
+but spends more of them. Every action keeps its findings, evidence and context,
+which count against the retained items and compatibility text, and redacting
+each action's evidence excerpt charges the evaluation work budget with a
+conservative model that can approach the square of a long quoted or escaped
+run's length. The session projection keeps one detection event per session
+and spends far less of either. So a source can fail a detailed scan while its session
+Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
+whose evidence holds a 4,054-byte path.
+
+Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
+exactly when the failed stage is `Evaluation` or `Projection` and the reason is
+`canonical_processing_bounds`. For those sources, and only those, a host can
+call `Pipeline::scan_sessions(&sources)`:
+
+- It returns one `SourceScan` per source with `events`, `failure()`,
+  `coverage()`, `completion`, `quarantined()` and `bounded_units()`, from a
+  second, independent read of the source; the store may have changed between
+  the reads.
+- `action_findings` and the action records are always empty because actions
+  were not requested. An empty list is not a clean result, and the session
+  events do not stand in for the actions. Record the source as evaluated
+  without actions.
+- `resume_token()` is always `None`, so a resumed detailed scan cannot skip
+  actions this call never evaluated.
+- The session projection has its own limits (see [source size](#source-size)):
+  a source over them fails here too, with no partial session. Other failures,
+  such as acquisition, are not capacity failures and are not retried this way.
 
 ### Rule v1 URL target
 
@@ -1332,6 +1368,7 @@ outbox guarantees do not transfer to an embedding host.
 | `build` | `InvalidConfiguration`, `EmptyRuleSet`, `Compilation` |
 | `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
 | `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
+| `scan_sessions` | `Clock`, `Observation` |
 | `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
 | `read_session_records` | `InvalidOptions`, `SessionRecords` |
 
@@ -1595,7 +1632,8 @@ separate from same-pass context; `investigate` stays content-free, and neither
 
 ## Removed surfaces
 
-- 0.9 removed the event-only `scan_sources` and `scan_root`, the
+- 0.9 removed the event-only `scan_sources` and `scan_root` (session Event 3
+  without actions is `scan_sessions`), the
   `scan_*_with_occurrences` scans with `DetectionOccurrence` and
   `SourceScan::occurrences`, and the public `inventory`, `provenance`,
   `rule_resolution`, `canonical_runtime` and `session_records` modules. The
@@ -1630,7 +1668,7 @@ Items behind optional features are classified in
 
 | Item | Use |
 | --- | --- |
-| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the scans and `read_session_records`. `Send + Sync`; build once. |
+| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
 | `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
 | `RuleContentError` | Rule content `build` rejected: a closed code and the input it concerns. |
@@ -1724,7 +1762,7 @@ Items behind optional features are classified in
 | `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
 | `ResumeTokenError` | A persisted token that does not parse. |
 | `SourceScan` | One source's result; see [source outcome](#source-outcome). |
-| `SourceScanFailure` | Why a source failed. |
+| `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
 | `SourceFailureStage` | The stage a source failed at. |
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |

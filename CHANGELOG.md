@@ -10,9 +10,11 @@
   and every root item is documented and indexed in
   [embedding](docs/embedding.md#supported-item-index). Removed:
   `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
-  `scan_sources_with_occurrences` (use the detailed scans and their `events`),
-  `DetectionOccurrence` and `SourceScan::occurrences` (use
-  `action_findings`), root `assemble_producer_provenance_manifest` (use
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
+  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
+  with failure, coverage, quarantine and bounded units),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
+  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
   `Pipeline::producer_provenance_manifest`) and the facade's
   `collect_install_inventory` (use `collect_install_inventory_with_context`).
   `OccurrenceId` moved to `investigation`. The `inventory`,
@@ -23,7 +25,12 @@
   (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
   for the `telltale` executable only. The root also re-exports the Event 3.0
   consumer types, `path_hash` and other types its results name. Wire formats
-  are unchanged. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+  are unchanged. A detailed scan can fail a source whose actions exceed
+  per-source capacity while its session events fit;
+  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
+  ones to retry with `scan_sessions`, whose empty `action_findings` mean
+  actions were not requested, not a clean result. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from

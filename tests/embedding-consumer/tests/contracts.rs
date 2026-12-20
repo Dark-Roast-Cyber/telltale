@@ -353,6 +353,70 @@ fn detailed_scanning_is_source_selected_session_scoped_and_source_atomic() {
     assert_eq!(scans[0].semantic_provenance, None);
 }
 
+/// A host's scan: detailed, falling back to session Event 3 only for a source
+/// whose action evaluation exceeded its capacity.
+fn host_scan_with_fallback(pipeline: &Pipeline, sources: &[Source]) -> Vec<SourceScan> {
+    let mut scans = pipeline.scan_sources_detailed(sources, &options()).unwrap();
+    for scan in &mut scans {
+        if scan
+            .failure()
+            .is_some_and(SourceScanFailure::capacity_exceeded)
+        {
+            *scan = pipeline
+                .scan_sessions(std::slice::from_ref(&scan.source))
+                .unwrap()
+                .remove(0);
+        }
+    }
+    scans
+}
+
+#[test]
+fn session_scans_return_session_event3_without_actions() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = source(
+        root.path(),
+        "selected.jsonl",
+        "selected",
+        &[call("one", "cat .env"), call("two", "cat .env")],
+    );
+    let pipeline = Pipeline::builder().build().unwrap();
+    let detailed = host_scan_with_fallback(&pipeline, std::slice::from_ref(&selected)).remove(0);
+    assert!(detailed.failure().is_none());
+    assert_eq!(detailed.action_findings.len(), 2);
+
+    let session = pipeline
+        .scan_sessions(std::slice::from_ref(&selected))
+        .unwrap()
+        .remove(0);
+    assert!(session.failure().is_none());
+    assert_eq!(session.coverage(), Some(SourceCoverage::WholeSource));
+    assert_eq!(
+        session
+            .events
+            .iter()
+            .map(event_projection)
+            .collect::<Vec<_>>(),
+        detailed
+            .events
+            .iter()
+            .map(event_projection)
+            .collect::<Vec<_>>()
+    );
+    // Actions were not requested, so none are returned: an empty list here is
+    // not a clean result. No resume position is offered either.
+    assert!(session.action_findings.is_empty());
+    assert!(session.action_records_v2().is_empty());
+    assert!(session.resume_token().is_none());
+
+    let malformed = source(root.path(), "malformed.jsonl", "malformed", &[]);
+    std::fs::write(&malformed.path, "{malformed synthetic json\n").unwrap();
+    let failed = host_scan_with_fallback(&pipeline, &[malformed]).remove(0);
+    let failure = failed.failure().unwrap();
+    assert!(!failure.capacity_exceeded());
+    assert_eq!(failure.stage(), SourceFailureStage::Acquisition);
+}
+
 #[test]
 fn explicit_roots_ignore_relocation_variables() {
     // Discovery under an explicit root reads that root's default layout; the

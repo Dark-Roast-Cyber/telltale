@@ -566,6 +566,17 @@ impl SourceScanFailure {
     pub fn code(&self) -> &'static str {
         self.stage.code()
     }
+    /// Whether evaluation or projection exceeded a per-source capacity: the
+    /// work budget, retained bytes or projection items. Only such a failure of
+    /// a detailed scan may fall back to [`Pipeline::scan_sessions`]. Other
+    /// failures do not come from action capacity, so the session scan is no
+    /// fallback for them.
+    pub fn capacity_exceeded(&self) -> bool {
+        matches!(
+            self.stage,
+            SourceFailureStage::Evaluation | SourceFailureStage::Projection
+        ) && self.processing == Some(telltale_detect::v2::ProcessingError::Bounds)
+    }
 }
 
 impl SourceScan {
@@ -869,6 +880,30 @@ impl Pipeline {
             result,
             resumed_from.map(|(_, position)| position),
         ))
+    }
+
+    /// Session-scoped Event 3 for exactly the supplied sources, without action
+    /// evaluation. Each [`SourceScan`] keeps `events`, `failure()`,
+    /// `coverage()`, `completion`, `quarantined()` and `bounded_units()`, but
+    /// `action_findings` is always empty because actions were not requested:
+    /// an empty list is not a clean result. `resume_token()` is always `None`,
+    /// so a later resumed detailed scan cannot skip actions this call never
+    /// evaluated.
+    ///
+    /// Action evaluation keeps per-action evidence, context and records, so it
+    /// has capacity limits the session projection does not. Call this after a
+    /// detailed scan only for a source whose
+    /// [`SourceScanFailure::capacity_exceeded`] is true. It reads the source
+    /// again: the store may have changed between the two reads, and the
+    /// session events do not stand in for the actions that were not evaluated.
+    /// The session projection has limits of its own, so the source can fail
+    /// here too; it never returns a partial session.
+    pub fn scan_sessions(&self, sources: &[Source]) -> Result<Vec<SourceScan>, PipelineError> {
+        let mut scans = self.scan_sources_timed(sources, None, current_rfc3339)?;
+        for scan in &mut scans {
+            scan.resume_token = None;
+        }
+        Ok(scans)
     }
 
     #[cfg(test)]
