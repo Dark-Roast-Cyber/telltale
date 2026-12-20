@@ -98,16 +98,15 @@ allowance for `0.y.z` versions:
 (the version pinned in the `Makefile`; `make semver-tools` installs it) on
 the `telltale-core` crate API with its default features, then with
 `opencode-sqlite` added. It compares that API with the reviewed baseline in
-`scripts/semver-baseline`, a stable tag or full commit. The tool takes the
-allowed change from the version difference: before `1.0.0`, a new minor line
-may break the API and a patch may not.
+`scripts/semver-baseline`, a stable tag or full commit, and always applies
+patch rules: a version bump does not permit a break. CI and the release
+workflow run the same check, and a missing or unavailable baseline fails it.
+An intentional breaking change for a new minor line needs an explicit API
+review that moves the baseline to the reviewed commit.
 
-The baseline is empty until the 0.9 API is reviewed after that line's
-intentional breaking changes. Until then CI reports the check as pending, and
-`make semver-release-check`, which the release workflow runs, fails a release
-with a nonzero patch version. `make semver-self-test` removes
-`Pipeline::scan_sources_detailed` from a copy of the committed tree and
-requires the check to fail on it. CI and the release workflow run the
+`make semver-self-test` removes
+`Pipeline::scan_sources_detailed` from a copy of the committed tree, moves
+that copy to the next minor version and requires the check to fail on it. CI and the release workflow run the
 self-test too, so a check that cannot detect a removal fails the job.
 
 ## Versioned Surfaces

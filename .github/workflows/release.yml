@@ -119,7 +119,7 @@ jobs:
       - name: Install pinned cargo-semver-checks
         run: make --silent semver-tools
       - name: Check the API against the reviewed baseline
-        run: make --silent semver-release-check
+        run: make --silent semver-check
       - name: Prove a removed supported method fails the API check
         run: make --silent semver-self-test
       - name: Validate bundled rules and fixture-safe smoke

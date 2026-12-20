@@ -30,7 +30,7 @@ PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-source
 .PHONY: hooks-plugin-check
 .PHONY: hooks-progress-update hooks-load-bench hooks-tui-test
 .PHONY: embedding-contract-check embedding-msrv-check embedding-lock-update
-.PHONY: semver-tools semver-check semver-release-check semver-self-test package-publish-dry-run
+.PHONY: semver-tools semver-check semver-self-test package-publish-dry-run
 
 ## Check read-only session investigation using only synthetic source fixtures
 session-investigation-check:
@@ -165,15 +165,11 @@ embedding-lock-update:
 
 ## Install the exact cargo-semver-checks version the API gates expect
 semver-tools:
-	cargo install cargo-semver-checks --version "$(CARGO_SEMVER_CHECKS_VERSION)" --locked
+	cargo install cargo-semver-checks --version "=$(CARGO_SEMVER_CHECKS_VERSION)" --locked
 
-## Check telltale-core's API against the reviewed baseline in scripts/semver-baseline
+## Check telltale-core's API against the reviewed baseline in scripts/semver-baseline (patch rules)
 semver-check:
 	@CARGO_SEMVER_CHECKS_VERSION="$(CARGO_SEMVER_CHECKS_VERSION)" scripts/semver-check
-
-## The release form: a patch release needs a reviewed baseline
-semver-release-check:
-	@CARGO_SEMVER_CHECKS_VERSION="$(CARGO_SEMVER_CHECKS_VERSION)" scripts/semver-check --release
 
 ## Prove the API check fails when a supported method is removed
 semver-self-test:
@@ -398,7 +394,7 @@ release-canonical-identity-check:
 	@grep -Fxq "$$(printf 'config/examples/telltale-scan.service\tconfig/examples/telltale-scan.service\t0644')" release/bundle.tsv
 
 ## Public release preflight
-release-preflight: release-context-check release-tag-review release-crate-manifest release-canonical-identity-check event3-contract-check producer-provenance-check local-event-feed-check package-verify package-publish-dry-run semver-release-check semver-self-test release-public-docs-check release-artifact-manifest check release-fixture-smoke
+release-preflight: release-context-check release-tag-review release-crate-manifest release-canonical-identity-check event3-contract-check producer-provenance-check local-event-feed-check package-verify package-publish-dry-run semver-check semver-self-test release-public-docs-check release-artifact-manifest check release-fixture-smoke
 
 ## Release-only preflight gates for pull requests; CI's fmt, clippy, test and package jobs cover the rest
 release-preflight-ci: release-context-check release-tag-review release-crate-manifest release-canonical-identity-check release-public-docs-check release-artifact-manifest release-fixture-smoke
