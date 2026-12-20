@@ -184,81 +184,102 @@ fn invalid_options_are_rejected_before_control_is_checked() {
     ));
 }
 
-/// The acceptance case: a large store cancelled from another thread while it
-/// is being scanned. Whenever the flag lands, the result is well formed; a
-/// partial result keeps whole sessions, the first ones in evaluation order,
-/// each with exactly its uncontrolled findings.
+/// The acceptance case, deterministic: a large store is read whole, then a
+/// stop is observed inside it before its first session finishes. The result
+/// is a bounded, well-formed partial with nothing unfinished in it. Stops
+/// after some sessions finished are swept in `telltale-detect`'s
+/// `scan_control` tests.
 #[test]
-fn cancelling_a_large_store_returns_only_finished_sessions() {
+fn a_stop_inside_a_large_store_returns_a_bounded_partial() {
     const SESSIONS: usize = 60;
     let root = tempfile::tempdir().unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
-    let source = many_sessions(root.path(), SESSIONS, 60);
-
-    let started = Instant::now();
+    let source = many_sessions(root.path(), SESSIONS, 20);
     let full = pipeline
         .scan_sources_detailed(std::slice::from_ref(&source), &options)
         .unwrap()
         .remove(0);
-    let elapsed = started.elapsed();
     assert!(full.failure().is_none(), "{:?}", full.failure());
-    let full = findings_by_session(&full);
-    assert_eq!(full.len(), SESSIONS);
+    assert_eq!(findings_by_session(&full).len(), SESSIONS);
 
-    let mut partial_sessions = Vec::new();
-    for fraction in [0.6, 0.75, 0.45, 0.85, 0.3, 0.9, 0.2, 0.95] {
-        let flag = Arc::new(AtomicBool::new(false));
-        let control = ScanControl::new().with_cancellation(Arc::clone(&flag));
-        let delay = elapsed.mul_f64(fraction);
-        let canceller = std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            flag.store(true, Ordering::Release);
-        });
-        let batch = pipeline
-            .scan_sources_controlled(std::slice::from_ref(&source), &options, &control)
-            .unwrap();
-        canceller.join().unwrap();
-        assert!(batch.not_started.is_empty());
-        assert_eq!(batch.scans.len(), 1);
-        let scan = &batch.scans[0];
-        let Some(stop) = scan.interruption() else {
-            assert_eq!(batch.stopped, None);
-            assert!(scan.failure().is_none());
-            assert_eq!(
-                findings_by_session(scan),
-                full,
-                "uninterrupted at {fraction}"
-            );
-            continue;
-        };
-        assert_eq!(batch.stopped, Some(stop));
-        assert_interrupted(scan, ScanStop::Cancelled);
-        let kept = findings_by_session(scan);
-        assert!(kept.len() < SESSIONS);
-        // Sessions are evaluated in session-identity order, so the finished
-        // ones are a prefix of it, each complete.
-        let prefix = full
-            .iter()
-            .take(kept.len())
-            .map(|(session, findings)| (session.clone(), findings.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(kept, prefix, "finished sessions are whole at {fraction}");
-        assert!(
-            scan.events
-                .iter()
-                .all(|event| kept.contains_key(&event.session_id)),
-            "unfinished sessions report no events at {fraction}"
+    let (rules, process) = pipeline.compile_semantics(Some(&options)).unwrap();
+    let observed_at =
+        telltale_schema::observation::ObservedAt::new(current_rfc3339().unwrap()).unwrap();
+    for (control, stop) in [
+        (cancelled(), ScanStop::Cancelled),
+        (expired(), ScanStop::DeadlineExceeded),
+    ] {
+        // The batch boundary is skipped so the stop lands inside the source.
+        let result = Pipeline::process_one(
+            &source,
+            observed_at.clone(),
+            Some(&options),
+            None,
+            rules,
+            process,
+            Some(&control),
         );
-        partial_sessions.push(kept.len());
-        if !kept.is_empty() {
-            break;
-        }
+        let scan = SourceScan::from_result(source.clone(), result, None);
+        assert_interrupted(&scan, stop);
+        assert!(scan.action_findings.is_empty() && scan.events.is_empty());
+        assert!(scan.occurrences.is_empty());
+        assert!(scan.resume_token().is_none());
     }
-    assert!(
-        partial_sessions.iter().any(|kept| *kept > 0),
-        "no attempt stopped inside evaluation: {partial_sessions:?} in {elapsed:?}"
+}
+
+/// Smoke: the flag is shared with another thread and set while a scan may be
+/// running. Wherever it lands, the result is well formed; nothing here
+/// depends on timing.
+#[test]
+fn a_flag_set_from_another_thread_yields_a_well_formed_result() {
+    let root = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::builder().build().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    let source = many_sessions(root.path(), 20, 20);
+    let full = findings_by_session(
+        &pipeline
+            .scan_sources_detailed(std::slice::from_ref(&source), &options)
+            .unwrap()[0],
     );
+    let flag = Arc::new(AtomicBool::new(false));
+    let control = ScanControl::new().with_cancellation(Arc::clone(&flag));
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let canceller = {
+        let start = Arc::clone(&start);
+        std::thread::spawn(move || {
+            start.wait();
+            flag.store(true, Ordering::Release);
+        })
+    };
+    start.wait();
+    let batch = pipeline
+        .scan_sources_controlled(std::slice::from_ref(&source), &options, &control)
+        .unwrap();
+    canceller.join().unwrap();
+    match batch.scans.first() {
+        // Stopped before the source started.
+        None => assert_eq!(batch.not_started, [source]),
+        Some(scan) => match scan.interruption() {
+            None => assert_eq!(findings_by_session(scan), full),
+            Some(stop) => {
+                assert_eq!(batch.stopped, Some(stop));
+                assert_interrupted(scan, ScanStop::Cancelled);
+                let kept = findings_by_session(scan);
+                let prefix = full
+                    .iter()
+                    .take(kept.len())
+                    .map(|(session, findings)| (session.clone(), findings.clone()))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                assert_eq!(kept, prefix);
+                assert!(
+                    scan.events
+                        .iter()
+                        .all(|event| kept.contains_key(&event.session_id))
+                );
+            }
+        },
+    }
 }
 
 /// An interrupted resumable scan returns the token it resumed from, even

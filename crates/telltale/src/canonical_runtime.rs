@@ -201,7 +201,7 @@ pub fn process_source_detailed(
 /// [`process_source_detailed`] under cooperative scan control. Control is
 /// checked between evaluated sessions and work-budget charges; a bounded read
 /// and projection of the finished sessions always complete.
-pub fn process_source_detailed_controlled(
+pub(crate) fn process_source_detailed_controlled(
     source: &Source,
     observed_at: ObservedAt,
     read: Option<SourceRead>,
@@ -295,15 +295,12 @@ fn process_verified(
             }
             None => EvaluationWorkBudget::for_source(batch.source_scale),
         };
+        let progress = batch.progress;
         let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
-        // A stopped scan reads no smaller window.
-        let over_capacity = work.interruption().is_none()
-            && result.as_ref().is_err_and(|failure| {
-                matches!(
-                    failure.stage,
-                    FailureStage::Evaluation | FailureStage::Projection
-                ) && (work.is_exhausted() || failure.processing == Some(ProcessingError::Bounds))
-            });
+        if let Some(stopped) = stopped_on_capacity(&result, &work, progress, context, detailed) {
+            return Ok(stopped);
+        }
+        let over_capacity = over_capacity(&result, &work);
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
         // evaluate a smaller one. Every attempt must shrink the window, so
@@ -353,6 +350,80 @@ fn process_verified(
                 result
             });
         }
+    }
+}
+
+/// Whether evaluating or projecting failed on the work budget or retained
+/// capacity, rather than on its input.
+fn over_capacity(
+    result: &Result<SourceResult, SourceFailure>,
+    work: &EvaluationWorkBudget,
+) -> bool {
+    result.as_ref().is_err_and(|failure| {
+        matches!(
+            failure.stage,
+            FailureStage::Evaluation | FailureStage::Projection
+        ) && (work.is_exhausted() || failure.processing == Some(ProcessingError::Bounds))
+    })
+}
+
+/// A stop that meets a capacity failure is a stop, not a failure: the
+/// finished sessions could not be finalized, so nothing is reported, no
+/// smaller window is read and no unfinished row is quarantined. Every other
+/// failure does not depend on the stop and is kept.
+fn stopped_on_capacity(
+    result: &Result<SourceResult, SourceFailure>,
+    work: &EvaluationWorkBudget,
+    progress: AcquisitionProgress,
+    context: SourceContext<'_>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+) -> Option<SourceResult> {
+    let stop = work.interruption()?;
+    over_capacity(result, work).then(|| stopped_without_findings(stop, progress, context, detailed))
+}
+
+/// A stopped source with no finalized work. Progress is kept for the record
+/// only: an interrupted result never establishes a resume position.
+fn stopped_without_findings(
+    stop: telltale_detect::v2::ScanStop,
+    progress: AcquisitionProgress,
+    context: SourceContext<'_>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+) -> SourceResult {
+    SourceResult {
+        events: Vec::new(),
+        occurrences: Vec::new(),
+        action_findings: Vec::new(),
+        semantic_provenance: semantic_provenance(context, detailed),
+        progress,
+        completion: EvaluationCompletion::VisibilityLimited,
+        visibility_limits: vec![stop.visibility_limit()],
+        accounting: SourceAccounting {
+            coverage: telltale_sources::acquisition::AccountingCoverage::PartialSource,
+            ..SourceAccounting::default()
+        },
+        baseline_replacement: BaselineReplacement::NoReplacement,
+        policy_accounting: None,
+        quarantined: Vec::new(),
+        bounded: Vec::new(),
+        window_bytes: None,
+        message_overlap_from: None,
+        interruption: Some(stop),
+    }
+}
+
+fn semantic_provenance(
+    context: SourceContext<'_>,
+    detailed: Option<&telltale_detect::v2::DetailedEvaluationOptions>,
+) -> telltale_detect::v2::SemanticProvenance {
+    match context.tokenization {
+        Some(tokenization) => context
+            .rules
+            .semantic_provenance_tokenized(detailed, tokenization.rules),
+        None => detailed.map_or_else(
+            || context.rules.semantic_provenance(),
+            |options| context.rules.semantic_provenance_with_options(options),
+        ),
     }
 }
 
@@ -513,33 +584,40 @@ fn finish_batch_with_work(
     // Diagnostic-only comparison over the same acquisition. No second source read,
     // no legacy record conversion. Work exhaustion still discards the source;
     // other comparison failures remain diagnostic-only.
-    let before = context.pre_policy_rules.map(|rules| {
-        let input = CanonicalSourceInput {
-            client: source.client,
-            source_id: &source.source_id,
-            source_instance: Some(instance),
-            observations,
-        };
-        match (context.tokenization, tokenized.as_ref()) {
-            (Some(tokenization), Some(tokenized)) => {
-                let compiled = tokenization
-                    .pre_policy_rules
-                    .ok_or(ProcessingError::Evaluation)?;
-                telltale_detect::v2::evaluate_source_tokenized(
-                    input,
-                    rules,
-                    None,
-                    None,
-                    work,
-                    TokenizedObservations {
-                        compiled,
-                        report: &tokenized.report,
-                    },
-                )
+    // The diagnostic comparison shares the work allowance but not scan
+    // control: a stop there must not mark a finished evaluation, and after a
+    // stop there is no complete evaluation to compare.
+    let diagnostic_work = work.without_control();
+    let before = context
+        .pre_policy_rules
+        .filter(|_| interruption.is_none())
+        .map(|rules| {
+            let input = CanonicalSourceInput {
+                client: source.client,
+                source_id: &source.source_id,
+                source_instance: Some(instance),
+                observations,
+            };
+            match (context.tokenization, tokenized.as_ref()) {
+                (Some(tokenization), Some(tokenized)) => {
+                    let compiled = tokenization
+                        .pre_policy_rules
+                        .ok_or(ProcessingError::Evaluation)?;
+                    telltale_detect::v2::evaluate_source_tokenized(
+                        input,
+                        rules,
+                        None,
+                        None,
+                        &diagnostic_work,
+                        TokenizedObservations {
+                            compiled,
+                            report: &tokenized.report,
+                        },
+                    )
+                }
+                _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
-            _ => evaluate_source_with_work_budget(input, rules, None, work),
-        }
-    });
+        });
     if work.is_exhausted() {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
@@ -593,15 +671,7 @@ fn finish_batch_with_work(
     }
     Ok(SourceResult {
         action_findings: projected.action_findings,
-        semantic_provenance: match context.tokenization {
-            Some(tokenization) => context
-                .rules
-                .semantic_provenance_tokenized(detailed, tokenization.rules),
-            None => detailed.map_or_else(
-                || context.rules.semantic_provenance(),
-                |options| context.rules.semantic_provenance_with_options(options),
-            ),
-        },
+        semantic_provenance: semantic_provenance(context, detailed),
         events: projected.events,
         occurrences: projected.occurrences,
         completion: projected.completion,

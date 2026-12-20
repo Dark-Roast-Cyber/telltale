@@ -572,7 +572,9 @@ impl SourceScan {
     /// has been read yet. Never earlier than the token the scan resumed from.
     /// An interrupted scan returns the token it resumed from unchanged (or
     /// `None` after a bootstrap read), so the next scan replays the
-    /// interrupted work.
+    /// interrupted work, including sessions that finished before the stop:
+    /// deduplicate them by coordinates. A deadline too short for the source
+    /// stops at the same place every time; increase it to make progress.
     pub fn resume_token(&self) -> Option<&ResumeToken> {
         self.resume_token.as_ref()
     }
@@ -583,7 +585,9 @@ impl SourceScan {
     /// coverage is [`SourceCoverage::Partial`], completion is
     /// `VisibilityLimited` with [`ScanStop::visibility_limit`], no action
     /// finding keeps a replay identity, and the resume token does not
-    /// advance. A source that failed reports its failure instead.
+    /// advance. When the finished sessions cannot be finalized within
+    /// capacity, the scan still reports the stop, with no findings. A source
+    /// whose failure does not depend on the stop reports that failure instead.
     pub fn interruption(&self) -> Option<ScanStop> {
         self.interruption
     }

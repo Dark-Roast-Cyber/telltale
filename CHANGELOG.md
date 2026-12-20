@@ -16,8 +16,11 @@
   sources not started. An interrupted `SourceScan` (`interruption()`) keeps
   only sessions finished before the stop, has `Partial` coverage, the new
   `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
-  and the resume token it started from. Control is cooperative: a bounded
-  read and a blocked OS read finish first. Existing scan methods are
+  and the resume token it started from; when its finished sessions cannot be
+  finalized within capacity it reports the stop with no findings, not a
+  failure. The next scan replays interrupted work, so deduplicate by
+  coordinates, and increase a deadline that keeps stopping the same source.
+  Control is cooperative: a bounded read and a blocked OS read finish first. Existing scan methods are
   unchanged. A test now checks that every public scan path writes nothing to
   stderr. Embedding: `canonical_runtime::SourceResult` gains an
   `interruption` field, `None` outside controlled scans. See

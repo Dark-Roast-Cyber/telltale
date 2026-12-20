@@ -100,11 +100,15 @@ fn summary(session: &CanonicalSessionEvaluation) -> (String, Vec<String>, Vec<St
     )
 }
 
-#[test]
-fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
-    let observations = observations();
-    let full = evaluate(&observations, &EvaluationWorkBudget::default()).expect("full");
-    assert_eq!(full.sessions().len(), SESSIONS);
+/// Stop at `samples` evenly spaced charges and check each partial result;
+/// returns how many sessions each stop kept.
+fn sweep(
+    observations: &[CanonicalObservationV2],
+    sessions: usize,
+    samples: u32,
+) -> std::collections::BTreeSet<usize> {
+    let full = evaluate(observations, &EvaluationWorkBudget::default()).expect("full");
+    assert_eq!(full.sessions().len(), sessions);
     assert_eq!(full.interruption(), None);
     assert!(
         full.sessions()
@@ -116,7 +120,7 @@ fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
 
     let run = |at: u32| {
         let work = EvaluationWorkBudget::tripping_at(at);
-        let partial = evaluate(&observations, &work)
+        let partial = evaluate(observations, &work)
             .expect("a stop is a partial result, never a processing error");
         (work, partial)
     };
@@ -133,7 +137,7 @@ fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
     );
 
     let mut kept_counts = std::collections::BTreeSet::new();
-    let step = (end / 64).max(1);
+    let step = (end / samples).max(1);
     for at in (1..end).step_by(step as usize) {
         let (work, partial) = run(at);
         let Some(stop) = partial.interruption() else {
@@ -147,7 +151,7 @@ fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
         assert_eq!(work.interruption(), Some(ScanStop::Cancelled));
         let kept = partial.sessions().len();
         assert!(
-            kept < SESSIONS,
+            kept < sessions,
             "the interrupted session is discarded (at {at})"
         );
         assert_eq!(
@@ -175,12 +179,43 @@ fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
         assert!(!work.is_exhausted(), "a stop spends no work allowance");
         kept_counts.insert(kept);
     }
+    kept_counts
+}
+
+#[test]
+fn a_stop_anywhere_in_evaluation_keeps_only_finished_sessions() {
     // Sessions do equal work, so the samples reach every boundary: none
     // kept, then each partial prefix.
     assert_eq!(
-        kept_counts.into_iter().collect::<Vec<_>>(),
+        sweep(&observations(), SESSIONS, 64)
+            .into_iter()
+            .collect::<Vec<_>>(),
         (0..SESSIONS).collect::<Vec<_>>()
     );
+}
+
+/// A large source: many sessions of many calls, stopped at points spread
+/// across its whole evaluation.
+#[test]
+fn a_stop_inside_a_large_source_keeps_only_finished_sessions() {
+    const LARGE: usize = 24;
+    let observations = (0..LARGE)
+        .flat_map(|session| {
+            std::iter::once(call(session, 0, "cat ~/.ssh/id_rsa"))
+                .chain((1..12).map(move |index| call(session, index, "cargo test --workspace")))
+        })
+        .collect::<Vec<_>>();
+    let kept = sweep(&observations, LARGE, 48);
+    assert!(
+        kept.contains(&0),
+        "a stop before the first session finished"
+    );
+    assert!(
+        kept.iter()
+            .any(|&kept| kept > LARGE / 4 && kept < LARGE * 3 / 4),
+        "a stop deep inside the source: {kept:?}"
+    );
+    assert!(kept.contains(&(LARGE - 1)), "a stop in the last session");
 }
 
 #[test]
@@ -239,4 +274,21 @@ fn input_errors_are_not_hidden_by_a_stop() {
         evaluate(&observations, &work),
         Err(ProcessingError::DuplicateObservation)
     ));
+}
+
+#[test]
+fn a_diagnostic_view_shares_work_but_ignores_control() {
+    let work = EvaluationWorkBudget::default()
+        .with_control(ScanControl::new().with_deadline(std::time::Instant::now()));
+    let diagnostic = work.without_control();
+    let evaluation = evaluate(&observations(), &diagnostic).expect("diagnostic");
+    assert_eq!(evaluation.interruption(), None);
+    assert_eq!(evaluation.sessions().len(), SESSIONS);
+    assert_eq!(
+        work.interruption(),
+        None,
+        "the diagnostic pass marks nothing"
+    );
+    assert!(work.used_bytes() > 0);
+    assert_eq!(work.used_bytes(), diagnostic.used_bytes());
 }

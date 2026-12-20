@@ -95,6 +95,16 @@ impl EvaluationWorkBudget {
         }
     }
 
+    /// The same shared allowance without scan control, for a diagnostic pass
+    /// whose stop must not mark the authoritative evaluation as interrupted.
+    pub fn without_control(&self) -> Self {
+        Self {
+            used: Arc::clone(&self.used),
+            scale: self.scale,
+            probe: ControlProbe::default(),
+        }
+    }
+
     /// The stop this budget's evaluation observed, if any.
     pub fn interruption(&self) -> Option<ScanStop> {
         self.probe.stopped()

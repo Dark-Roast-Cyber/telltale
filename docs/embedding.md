@@ -332,9 +332,22 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`scan_cancelled`) or `DeadlineExceeded` (`scan_deadline_exceeded`), and no
   action finding keeps a replay identity, since its uniqueness across the
   source is unproven. Use coordinates to deduplicate the replayed work.
+- If the finished sessions of an interrupted source cannot be finalized (their
+  projection exceeds retained capacity, or the work budget ran out), the
+  source still reports the stop, with no findings or events, rather than a
+  failure, and no smaller window is read or row quarantined. Failures that do
+  not depend on the stop, such as an unreadable source, are reported as
+  failures.
 - An interrupted scan never advances a resume token: it returns the token it
-  resumed from, or none after a bootstrap read, so the next scan replays the
-  interrupted work.
+  resumed from, or none after a bootstrap read, so the next scan re-reads and
+  re-evaluates the interrupted work. Findings from sessions that finished
+  before the stop come back again: deduplicate them by coordinates (replay
+  identities are absent on interrupted scans).
+- A deadline too short for one source makes no progress: every retry stops at
+  the same place with the same token. When a source is interrupted again
+  without new findings or a new token, increase its deadline (for example,
+  double it up to a host limit) or scan it without control. Nothing in the
+  library retries or extends a deadline.
 - Library scan paths write nothing to stderr, on success or failure.
 
 ### Source outcome
