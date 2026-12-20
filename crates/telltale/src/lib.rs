@@ -361,8 +361,11 @@ pub struct SourceScan {
 #[non_exhaustive]
 pub struct ControlledScan {
     /// Scans of the sources processed, in input order. When `stopped` is set,
-    /// the last one may be interrupted ([`SourceScan::interruption`]); every
-    /// earlier one finished.
+    /// the last one may be interrupted ([`SourceScan::interruption`]). Every
+    /// earlier one ran to its end, which may be a failure
+    /// ([`SourceScan::failure`]); read each outcome. A later scan of an
+    /// interrupted source reads its selection again, so its findings,
+    /// quarantined and bounded units can repeat: deduplicate by coordinates.
     pub scans: Vec<SourceScan>,
     /// Why the batch stopped early; `None` when every source was processed.
     pub stopped: Option<ScanStop>,
@@ -1075,7 +1078,8 @@ impl Pipeline {
     /// again: the store may have changed between the two reads, and the
     /// session events do not stand in for the actions that were not evaluated.
     /// The session projection has limits of its own, so the source can fail
-    /// here too; it never returns a partial session.
+    /// here too; it never returns a partial session. It takes no
+    /// [`ScanControl`]: no deadline or cancellation bounds this read.
     pub fn scan_sessions(&self, sources: &[Source]) -> Result<Vec<SourceScan>, PipelineError> {
         let mut scans = self.scan_sources_timed(sources, None, current_rfc3339)?;
         for scan in &mut scans {
