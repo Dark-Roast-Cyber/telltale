@@ -526,7 +526,14 @@ fn discovery_selected_sources_event3_and_action_links_share_the_facade() {
     );
     let discovered = discover_sources(root.path()).unwrap();
     assert_eq!(discovered, discover_sources_best_effort(root.path()));
-    assert!(discovered.contains(&selected));
+    // Select the discovered value itself: paths compare by component, but
+    // `source_path_hash` hashes the path as spelled, and on Windows the
+    // hand-joined path mixes separators.
+    let selected = discovered
+        .iter()
+        .find(|source| **source == selected)
+        .cloned()
+        .unwrap();
     assert!(
         discover_watch_roots_for_clients(root.path(), &[ClientId::Claude])
             .iter()

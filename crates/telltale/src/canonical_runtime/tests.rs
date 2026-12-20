@@ -233,6 +233,6 @@ mod pinned_read {
 mod comparison;
 mod failure_atomicity;
 mod policy_evaluation;
-mod scan_control;
+pub(super) mod scan_control;
 mod source_domains;
 mod tokenization;

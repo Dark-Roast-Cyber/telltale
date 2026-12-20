@@ -1,5 +1,9 @@
 use super::*;
 
+fn test_token(binding: String, coordinate: ResumeCoordinate, high_water: i64) -> ResumeToken {
+    ResumeToken::new(RESUMABLE_SOURCES[0], binding, coordinate.at(high_water))
+}
+
 #[cfg(feature = "opencode-sqlite")]
 #[test]
 fn opencode_resume_token_reads_from_the_overlap_window_and_binds_to_its_source() {

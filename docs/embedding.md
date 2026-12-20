@@ -373,18 +373,23 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 - If the finished sessions of an interrupted source cannot be finalized (their
   projection exceeds retained capacity, or the work budget ran out), the
   source still reports the stop, with no findings or events, rather than a
-  failure, and no smaller window is read or row quarantined. Failures that do
-  not depend on the stop, such as an unreadable source, are reported as
-  failures. A controlled scan that was not stopped fails over capacity
-  exactly as the detailed scan does, with
-  `SourceScanFailure::capacity_exceeded()`, so `scan_sessions` remains its
-  fallback; a stopped source is not a capacity failure, so retry it with
-  more time instead.
+  failure, and no smaller window is read or row quarantined. When an
+  OpenCode window genuinely exceeds capacity, control is checked again
+  before the smaller window or quarantine re-read; a stop there reports the
+  same way, with nothing more read. Failures that do not depend on the stop,
+  such as an unreadable source, are reported as failures. A controlled scan
+  that was not stopped fails over capacity exactly as the detailed scan
+  does, with `SourceScanFailure::capacity_exceeded()`, so `scan_sessions`
+  remains its fallback; a stopped source is not a capacity failure, so retry
+  it with more time instead. `scan_sessions` takes no `ScanControl`: it reads
+  the whole source again with no deadline or cancellation, so budget for it
+  outside the controlled call.
 - An interrupted scan never advances a resume token: it returns the token it
   resumed from, or none after a bootstrap read, so the next scan re-reads and
   re-evaluates the interrupted work. Findings from sessions that finished
   before the stop come back again: deduplicate them by coordinates (replay
-  identities are absent on interrupted scans).
+  identities are absent on interrupted scans). Quarantined and bounded units
+  of the re-read selection are reported again too.
 - A deadline too short for one source makes no progress: every retry stops at
   the same place with the same token. When a source is interrupted again
   without new findings or a new token, increase its deadline (for example,
@@ -509,8 +514,9 @@ each action's evidence excerpt charges the evaluation work budget with a
 conservative model that can approach the square of a long quoted or escaped
 run's length. The session projection keeps one detection event per session
 and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
-whose evidence holds a 4,054-byte path.
+Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
+calls, each an action, fails the detailed scan over capacity while its session
+scan succeeds.
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
@@ -527,6 +533,8 @@ call `Pipeline::scan_sessions(&sources)`:
   without actions.
 - `resume_token()` is always `None`, so a resumed detailed scan cannot skip
   actions this call never evaluated.
+- It is uncontrolled: it takes no `ScanControl`, so no deadline or
+  cancellation bounds the second read.
 - The session projection has its own limits (see [source size](#source-size)):
   a source over them fails here too, with no partial session. Other failures,
   such as acquisition, are not capacity failures and are not retried this way.
