@@ -72,6 +72,8 @@ pub(crate) fn display_name(source: &Source) -> String {
         .to_string()
 }
 
+/// SHA-256 (lowercase hex) of a path's lossy UTF-8 text: the
+/// `source_path_hash` of Event 3 and action records for that source path.
 pub fn path_hash(path: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.to_string_lossy().as_bytes());

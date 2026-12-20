@@ -27,19 +27,27 @@ use super::types::{
     Severity,
 };
 
+/// Why rule content could not be compiled. Carries no rule text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleCompileError {
+    /// The rule is not valid.
     InvalidRule,
+    /// The rule targets a field Telltale does not know.
     UnknownTarget,
+    /// The rule's detection class has no native mapping.
     UnmappableDetectionClass,
+    /// The rule's severity is not valid.
     InvalidSeverity,
+    /// The rule's score is out of range.
     ScoreOutOfRange,
+    /// The rule's metadata is not valid.
     InvalidMetadata,
     /// A closed native interpretation predicate did not compile.
     NativePredicate,
 }
 
 impl RuleCompileError {
+    /// The closed failure code.
     pub fn code(self) -> &'static str {
         match self {
             Self::InvalidRule => "invalid_rule",

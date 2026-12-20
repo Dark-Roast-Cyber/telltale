@@ -22,21 +22,37 @@ const DEFAULT_MAX_NOTICES: usize = 64;
 /// Startup position for a feed.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum StartupMode {
+    /// Read every discoverable generation, oldest first.
     Beginning,
+    /// Start after the last complete line, keeping the active partial frame.
     End,
-    Recent { max_events: usize, max_bytes: usize },
+    /// Start at the last requested records within a bounded suffix.
+    Recent {
+        /// Most records to return from history.
+        max_events: usize,
+        /// Most history bytes to search.
+        max_bytes: usize,
+    },
 }
 
 /// Resource bounds applied to every feed instance and poll.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct FeedLimits {
+    /// Most records one poll returns.
     pub max_events_per_poll: usize,
+    /// Most journal bytes one poll reads.
     pub max_bytes_per_poll: usize,
+    /// Largest accepted line; longer lines become `oversized_frame` notices.
     pub max_frame_bytes: usize,
+    /// Most rotated generations considered.
     pub max_generations: usize,
+    /// Most directory entries examined to find generations.
     pub max_directory_entries: usize,
+    /// Most generation reconciliations one poll performs.
     pub max_reconciliations_per_poll: usize,
+    /// Size of the bounded replay-suppression map.
     pub max_dedup_entries: usize,
+    /// Most distinct notices one batch carries.
     pub max_notices: usize,
 }
 
@@ -59,12 +75,16 @@ impl Default for FeedLimits {
 /// filesystem; missing journal paths are valid waiting states.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LocalEventFeedConfig {
+    /// The active Event 3 JSONL journal path.
     pub path: PathBuf,
+    /// Where the first poll starts.
     pub startup: StartupMode,
+    /// Resource bounds.
     pub limits: FeedLimits,
 }
 
 impl LocalEventFeedConfig {
+    /// A configuration for `path` with default limits.
     pub fn new(path: impl Into<PathBuf>, startup: StartupMode) -> Self {
         Self {
             path: path.into(),
@@ -84,6 +104,7 @@ impl LocalEventFeedConfig {
         Self::new(resolve_log_path(profile, explicit, defaults), startup)
     }
 
+    /// Replace the limits.
     pub fn with_limits(mut self, limits: FeedLimits) -> Self {
         self.limits = limits;
         self
@@ -93,7 +114,9 @@ impl LocalEventFeedConfig {
 /// Stable, privacy-safe configuration/error codes.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum LocalEventFeedErrorCode {
+    /// A limit is zero or out of range.
     InvalidLimit,
+    /// A `Recent` startup limit is zero or exceeds the poll limits.
     InvalidRecentLimit,
 }
 
@@ -104,6 +127,7 @@ pub struct LocalEventFeedError {
 }
 
 impl LocalEventFeedError {
+    /// The closed error code.
     pub const fn code(self) -> LocalEventFeedErrorCode {
         self.code
     }
@@ -125,34 +149,58 @@ impl std::error::Error for LocalEventFeedError {}
 /// parser diagnostic, raw JSON, or event evidence.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum FeedNoticeCode {
+    /// The journal does not exist or cannot be opened yet.
     JournalUnavailable,
+    /// A file is not a safe regular file and was skipped.
     UnsafeFile,
+    /// Directory discovery stopped at its entry bound.
     DirectoryBound,
+    /// Generation discovery stopped at its generation bound.
     GenerationBound,
+    /// Records may have been lost between generations.
     GenerationGap,
+    /// A generation was replaced since the last poll.
     ReplacedGeneration,
+    /// A generation shrank since the last poll.
     TruncatedGeneration,
+    /// The journal changed while it was read.
     ReadRace,
+    /// The startup position could not be established.
     StartupBoundaryUnavailable,
+    /// The active file ends in an incomplete line, deferred to a later poll.
     ActivePartialFrame,
+    /// A rotated file ends in an incomplete line, which was skipped.
     NonActivePartialFrame,
+    /// A line exceeded the frame bound.
     OversizedFrame,
+    /// A line is not valid JSON.
     ParserMalformed,
+    /// A line has an unsupported schema version.
     ParserVersion,
+    /// A line has an invalid Event 3 structure.
     ParserStructure,
+    /// A line has an invalid identity field.
     ParserIdentity,
+    /// A line has an invalid field value.
     ParserSemantic,
+    /// A line has an unsupported event family.
     ParserFamily,
+    /// An identical replayed line was suppressed.
     ReplaySuppressed,
+    /// Two different lines share an event ID; the later one was rejected.
     EventIdCollision,
+    /// The replay-suppression map evicted entries.
     DedupEvicted,
+    /// The batch reached its notice bound.
     NoticeBound,
 }
 
 /// A bounded static-code notice with an aggregated count.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct FeedNotice {
+    /// The notice code.
     pub code: FeedNoticeCode,
+    /// How many times it occurred in the batch.
     pub count: u64,
 }
 
@@ -199,12 +247,19 @@ impl fmt::Display for FeedNotice {
 /// One bounded poll result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedBatch {
+    /// Strictly parsed Event 3 records in journal order.
     pub records: Vec<Event3Record>,
+    /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
+    /// Journal payload bytes physically read in this poll; not a cursor.
     pub bytes_read: usize,
+    /// Whether every currently discoverable eligible record was drained.
     pub caught_up: bool,
+    /// Identical replayed lines suppressed in this poll.
     pub suppressed_replays: u64,
+    /// Conflicting lines rejected for a reused event ID in this poll.
     pub event_id_collisions: u64,
+    /// Replay-suppression entries evicted in this poll.
     pub dedup_evictions: u64,
 }
 
@@ -456,6 +511,7 @@ pub struct LocalEventFeed {
 }
 
 impl LocalEventFeed {
+    /// A feed over `path` with default limits.
     pub fn from_path(
         path: impl Into<PathBuf>,
         startup: StartupMode,
@@ -463,6 +519,7 @@ impl LocalEventFeed {
         Self::new(LocalEventFeedConfig::new(path, startup))
     }
 
+    /// A feed with a validated configuration. Performs no filesystem access.
     pub fn new(config: LocalEventFeedConfig) -> Result<Self, LocalEventFeedError> {
         validate_config(&config)?;
         Ok(Self {
@@ -477,10 +534,12 @@ impl LocalEventFeed {
         })
     }
 
+    /// The feed's configuration.
     pub fn config(&self) -> &LocalEventFeedConfig {
         &self.config
     }
 
+    /// Read the next bounded batch. The host chooses the cadence.
     pub fn poll(&mut self) -> Result<FeedBatch, LocalEventFeedError> {
         let mut context = PollContext::new(self.config.limits);
         let discovery = match journal::discover_generations(

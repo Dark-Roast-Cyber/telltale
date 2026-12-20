@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use telltale_core::*;
 
+#[cfg(feature = "hooks-record-feed")]
 #[test]
 fn hooks_feed_resumes_through_the_public_facade_without_the_runtime() {
     use std::io::Write;
@@ -210,6 +211,8 @@ fn v2_records_cross_a_process_boundary_with_upload_facts_and_v1_delivery_keys() 
     record.validate().unwrap();
     assert_eq!(&record, sent);
     assert_eq!(record.schema, ACTION_RECORD_V2_ID);
+    // A host derives the same source hash without an action record.
+    assert_eq!(record.source_path_hash, path_hash(&scan.source.path));
     let schema: Value = serde_json::from_str(ACTION_RECORD_V2_SCHEMA).unwrap();
     assert_eq!(schema["properties"]["schema"]["const"], record.schema);
     assert_eq!(envelope["delivery_key"], legacy_records[0].delivery_key());
@@ -241,6 +244,45 @@ fn v2_records_cross_a_process_boundary_with_upload_facts_and_v1_delivery_keys() 
     let error =
         ActionRecordV2::from_json(&serde_json::to_vec(&legacy_records[0]).unwrap()).unwrap_err();
     assert_eq!(error.code(), "unsupported_record_version");
+}
+
+/// A transcript-only store yields no action record, so a host that keys
+/// transcript batches by source hashes the source path itself, and gets the
+/// hash its action records and session events carry.
+#[test]
+fn transcript_only_sources_hash_like_their_records_and_events() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(
+        root.path(),
+        &[
+            json!({"type":"user","timestamp":"2026-10-20T12:00:00Z","message":{"role":"user","content":"ordinary synthetic question"}}),
+            json!({"type":"assistant","timestamp":"2026-10-20T12:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"ordinary synthetic answer"}]}}),
+        ],
+    );
+    let pipeline = Pipeline::builder().build().unwrap();
+    let scan = pipeline
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &DetailedEvaluationOptions::default(),
+        )
+        .unwrap()
+        .remove(0);
+    assert!(scan.failure().is_none());
+    assert!(scan.action_records_v2().is_empty());
+    let hash = path_hash(&source.path);
+    assert_eq!(hash.len(), 64);
+    assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let hashed = scan
+        .events
+        .iter()
+        .filter_map(|event| event.source_path_hash.as_deref())
+        .collect::<Vec<_>>();
+    assert!(!hashed.is_empty());
+    assert!(hashed.iter().all(|value| *value == hash));
+    let page = pipeline
+        .read_session_records(&source, &SessionRecordOptions::full_transcript())
+        .unwrap();
+    assert_eq!(page.records().len(), 2);
 }
 
 /// One record per command from a bundled scan, each read back by the strict
@@ -658,7 +700,6 @@ fn catalog_document_and_mcp_servers_need_no_lower_level_crates() {
     );
 
     let root = tempfile::tempdir().unwrap();
-    let servers: Vec<inventory::McpServerInventory> =
-        inventory::discover_mcp_inventory_servers(root.path());
+    let servers: Vec<McpServerInventory> = discover_mcp_inventory_servers(root.path());
     assert!(servers.is_empty());
 }

@@ -9434,11 +9434,14 @@ fn canonical_codex_dns_exfil_projects_fixed_event3_evidence() {
     let scanned = telltale_core::Pipeline::builder()
         .build()
         .unwrap()
-        .scan_root(root.path())
+        .scan_root_detailed(
+            root.path(),
+            &telltale_core::DetailedEvaluationOptions::default(),
+        )
         .unwrap();
     let detections = scanned
         .iter()
-        .map(|(_, event)| event)
+        .flat_map(|scan| &scan.events)
         .filter(|event| event.event_type == "detection")
         .collect::<Vec<_>>();
     assert_eq!(detections.len(), 1);

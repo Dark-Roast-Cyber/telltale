@@ -89,8 +89,11 @@ pub struct AcquisitionBatch {
 /// only, never source content.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuarantinedUnit {
+    /// The unit's session ID, when known.
     pub session_id: Option<String>,
+    /// The unit's native ID.
     pub native_id: String,
+    /// The unit's position in the source.
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_native_contribution` (a request-input contribution bound) or
@@ -113,10 +116,15 @@ pub struct QuarantinedUnit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct BoundedUnit {
+    /// The unit's session ID, when known.
     pub session_id: Option<String>,
+    /// The unit's native ID.
     pub native_id: String,
+    /// The unit's position in the source.
     pub source_sequence: u64,
+    /// The tool field that was replaced.
     pub target: BoundedTarget,
+    /// The bound that was exceeded.
     pub dimension: BoundDimension,
 }
 
@@ -581,11 +589,16 @@ impl AcquisitionOptions {
     }
 }
 
+/// Why a source could not be acquired. Closed and content-free; see
+/// [`AcquisitionError::code`].
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum AcquisitionError {
+    /// The `(client, source_id)` pair is not supported.
     UnsupportedSourceIdentity,
+    /// The source kind does not match its identity.
     SourceKindMismatch,
+    /// The source could not be read.
     SourceRead,
     /// The source identity is supported, but its acquisition was not compiled into
     /// this build (OpenCode without `opencode-sqlite`, a hook journal without
@@ -599,22 +612,26 @@ pub enum AcquisitionError {
     /// The store holds only part of a supported native schema, or lacks its
     /// required columns. No other schema is read in its place.
     UnsupportedSourceSchema,
+    /// A bounded or transcript read failed for this reason.
     BoundedSourceRead(BoundedReadError),
+    /// A session attestation is not valid.
     InvalidAttestation,
+    /// A native record names more than one session.
     ConflictingSessionOwnership,
+    /// A native contribution is not valid.
     InvalidContribution,
+    /// Native contributions exceed capacity.
     ContributionCapacity,
+    /// Session attestations exceed capacity.
     AttestationCapacity,
+    /// Native accounting overflowed.
     AccountingOverflow,
-    CanonicalMapping {
-        code: &'static str,
-    },
-    CanonicalValidation {
-        code: &'static str,
-    },
-    CanonicalBoundValidation {
-        context: CanonicalBoundContext,
-    },
+    /// Mapping to canonical observations failed with `code`.
+    CanonicalMapping { code: &'static str },
+    /// Canonical validation failed with `code`.
+    CanonicalValidation { code: &'static str },
+    /// A canonical value exceeded a bound.
+    CanonicalBoundValidation { context: CanonicalBoundContext },
     /// A transcript of this store is read one session at a time, and no
     /// session was named.
     TranscriptSessionRequired,
@@ -625,6 +642,7 @@ pub enum AcquisitionError {
 }
 
 impl AcquisitionError {
+    /// The closed failure code.
     pub fn code(self) -> &'static str {
         match self {
             Self::UnsupportedSourceIdentity => "unsupported_source_identity",
@@ -647,6 +665,7 @@ impl AcquisitionError {
         }
     }
 
+    /// The exceeded bound, for a bound failure.
     pub fn bound_context(self) -> Option<CanonicalBoundContext> {
         match self {
             Self::CanonicalBoundValidation { context } => Some(context),

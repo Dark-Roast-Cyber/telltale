@@ -66,15 +66,22 @@ impl fmt::Display for SourceReadError {
 /// `LimitExceeded` and fail otherwise as `source_read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundedReadError {
+    /// The source does not exist.
     Missing,
+    /// Reading the source was denied.
     PermissionDenied,
+    /// The source could not be read.
     Unreadable,
+    /// The source is not a regular file.
     NonRegularSource,
+    /// The source exceeds its read limit.
     LimitExceeded,
+    /// The source is malformed.
     MalformedSource,
 }
 
 impl BoundedReadError {
+    /// The closed failure code.
     pub fn code(self) -> &'static str {
         match self {
             Self::Missing => "source_missing",

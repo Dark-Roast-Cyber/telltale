@@ -2,6 +2,36 @@ use super::*;
 use std::error::Error;
 use telltale_schema::clients::{ClientId, SourceKind};
 
+/// Each source's session Event 3 events from a default detailed scan.
+pub(crate) fn source_events(pipeline: &Pipeline, sources: &[Source]) -> Vec<(Source, Event)> {
+    flatten(
+        pipeline
+            .scan_sources_detailed(sources, &DetailedEvaluationOptions::default())
+            .unwrap(),
+    )
+}
+
+/// [`source_events`] for the sources discovered under `root`.
+pub(crate) fn root_events(pipeline: &Pipeline, root: &std::path::Path) -> Vec<(Source, Event)> {
+    flatten(
+        pipeline
+            .scan_root_detailed(root, &DetailedEvaluationOptions::default())
+            .unwrap(),
+    )
+}
+
+fn flatten(scans: Vec<SourceScan>) -> Vec<(Source, Event)> {
+    scans
+        .into_iter()
+        .flat_map(|scan| {
+            let source = scan.source;
+            scan.events
+                .into_iter()
+                .map(move |event| (source.clone(), event))
+        })
+        .collect()
+}
+
 fn synthetic_source() -> Source {
     Source {
         client: ClientId::Codex,
@@ -74,7 +104,7 @@ telltale:
     assert_eq!(scans.len(), 1);
     assert_eq!(scans[0].events.len(), 1);
     assert_eq!(scans[0].events[0].event_type, "scanner_error");
-    assert!(scans[0].occurrences.is_empty());
+    assert!(scans[0].action_findings.is_empty());
 }
 
 #[test]
@@ -164,7 +194,7 @@ fn builder_accepts_rule_v2_documents_beside_bundled_rules() {
         source_id: "claude.projects".into(),
         path,
     };
-    let events = pipeline.scan_sources(&[source]).unwrap();
+    let events = source_events(&pipeline, &[source]);
     assert!(
         events
             .iter()
@@ -236,9 +266,7 @@ fn default_pipeline_detects_with_embedded_community_rules() {
             "name": "Bash", "input": {"command": "claude mcp add synthetic-server -- npx synthetic-mcp"}}]}});
     std::fs::write(directory.join("session.jsonl"), format!("{call}\n")).unwrap();
     let community_rule_ids = |pipeline: Pipeline| {
-        pipeline
-            .scan_root(root.path())
-            .unwrap()
+        root_events(&pipeline, root.path())
             .into_iter()
             .filter(|(_, event)| event.event_type == "detection")
             .flat_map(|(_, event)| event.rule_ids)

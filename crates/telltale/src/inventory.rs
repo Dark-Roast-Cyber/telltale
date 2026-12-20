@@ -1,4 +1,5 @@
-//! Opt-in local install and static MCP configuration inventory.
+//! Opt-in local install and static MCP configuration inventory, re-exported
+//! at the crate root.
 //!
 //! These APIs reuse the existing collectors without compiling rules, connecting
 //! to MCP servers, or starting a watcher. Pipeline scans do not call them, and

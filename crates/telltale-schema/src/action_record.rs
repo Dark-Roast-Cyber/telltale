@@ -67,14 +67,18 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 pub struct ActionRecordV1 {
     /// Always [`ACTION_RECORD_V1_ID`].
     pub schema: String,
+    /// The Telltale version that wrote the record.
     pub telltale_version: String,
     /// Effective semantic identity of the scan (`semantic:v1:sha256:…`). A
     /// change means the host should rebaseline, not that history changed.
     pub semantic_identity: String,
+    /// The agent client name.
     pub client: String,
+    /// The source ID within the client.
     pub source_id: String,
     /// SHA-256 of the source path, as Event 3.0 `source_path_hash`.
     pub source_path_hash: String,
+    /// The session ID, when known.
     pub session_id: Option<String>,
     /// `event_id` of the session Event 3.0 object projected for this action in
     /// the same scan. Event IDs are fresh per scan, so this links records and
@@ -86,44 +90,65 @@ pub struct ActionRecordV1 {
     /// Optional replay identity (`replay:v1:sha256:…`); absent without source
     /// time or when ambiguous. Never substitute an invented value.
     pub replay_identity: Option<String>,
+    /// The detector that produced the action: `rule_v1_action` or
+    /// `process_chain`.
     pub detector_kind: String,
+    /// `atomic` or `correlation`.
     pub finding_kind: String,
+    /// The anchor observation's family.
     pub observation_family: ObservationFamily,
     /// Observed stage. A requested or proposed tool call is not proof of
     /// operating-system execution.
     pub stage: ObservationStage,
+    /// The tool name, when the anchor is a tool call.
     pub tool_name: Option<String>,
     /// Source-reported time only; never filled from session or scan time.
     pub occurred_at: Option<String>,
+    /// The anchor's index in the session timeline.
     pub timeline_index: u64,
+    /// The action's severity.
     pub severity: String,
     /// Sum of `contributions`. Distinct from native finding risk and from the
     /// session Event 3.0 `risk_score`.
     pub promotion_score: u64,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The contributions that make up `promotion_score`.
     pub contributions: Vec<ActionRecordContribution>,
+    /// Redacted evidence per matched rule.
     pub evidence: Vec<ActionRecordEvidence>,
+    /// Observations other than the anchor that support the action.
     pub supporting_observation_ids: Vec<String>,
+    /// The native findings behind the action.
     pub canonical_findings: Vec<ActionRecordFinding>,
     /// Same-pass context; empty unless the scan options enabled it.
     pub context: Vec<ActionRecordContext>,
 }
 
+/// One risk contribution to an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordContribution {
+    /// The contribution's ID, or an opaque marker.
     pub id: String,
+    /// What kind of contribution this is.
     #[serde(rename = "type")]
     pub contribution_type: RiskContributionType,
+    /// The points contributed.
     pub points: u64,
+    /// A redaction-safe rationale.
     pub rationale: String,
 }
 
+/// One redacted evidence excerpt for one rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordEvidence {
+    /// The evidence field, such as `command`.
     pub field: String,
+    /// The rule the evidence supports.
     pub rule_id: String,
     /// Redacted field text: whole when it fits the evidence bounds, otherwise
     /// an excerpt around the hit that counted for the rule.
@@ -141,7 +166,9 @@ pub struct ActionRecordEvidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordHighlight {
+    /// First byte of the range.
     pub start: u32,
+    /// Byte after the range.
     pub end: u32,
 }
 
@@ -162,34 +189,54 @@ impl ActionRecordHighlight {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordFinding {
+    /// The native finding ID.
     pub finding_id: String,
+    /// The signals the finding grouped.
     pub signal_ids: Vec<String>,
+    /// The observations the finding cites.
     pub observation_ids: Vec<String>,
+    /// The detecting rule's ID, or an opaque marker.
     pub detector_id: String,
+    /// The finding kind's wire name.
     pub finding_kind: String,
+    /// The finding's category, or an opaque marker.
     pub category: String,
+    /// The finding's severity.
     pub severity: String,
+    /// The finding's own risk points, when scored.
     pub risk_points: Option<u8>,
 }
 
+/// One same-session neighbor of an action, redacted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionRecordContext {
+    /// Position relative to the action; negative is before.
     pub offset: i32,
+    /// `user_message`, `assistant_message` or `tool_call`.
     pub kind: String,
+    /// The neighbor's observed stage.
     pub stage: ObservationStage,
+    /// The neighbor's source time, when reported.
     pub occurred_at: Option<String>,
+    /// The tool name, for a tool call.
     pub tool_name: Option<String>,
+    /// The neighbor's redacted text.
     pub redacted_text: String,
 }
 
 /// Stable error categories of the action record consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionRecordErrorCategory {
+    /// The input is not JSON.
     Malformed,
+    /// The schema ID is not supported.
     Version,
+    /// The record does not match the schema.
     Structure,
+    /// An identity field is not valid.
     Identity,
+    /// The record is internally inconsistent or carries unredacted text.
     Semantic,
 }
 
@@ -206,10 +253,12 @@ impl ActionRecordError {
         Self { category, code }
     }
 
+    /// The failure category.
     pub const fn category(self) -> ActionRecordErrorCategory {
         self.category
     }
 
+    /// The closed failure code.
     pub const fn code(self) -> &'static str {
         self.code
     }

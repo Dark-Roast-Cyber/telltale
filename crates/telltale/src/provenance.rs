@@ -9,6 +9,7 @@ use telltale_schema::provenance::{
 };
 use telltale_schema::scoring::RiskThresholds;
 
+/// The default interval between install inventory snapshots: one day.
 pub const DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 
 /// Already resolved producer choices that are not part of Rule v1 semantics.
@@ -16,9 +17,13 @@ pub const DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 /// not resolve configuration paths or policy files.
 #[derive(Debug, Clone)]
 pub struct ProducerProvenanceOptions {
+    /// The selected allowlist document's content, if any.
     pub allowlist_document: Option<String>,
+    /// Event 3 severity bands.
     pub risk_thresholds: RiskThresholds,
+    /// Operational alert thresholds.
     pub operational_alert_thresholds: OperationalAlertConfig,
+    /// Producer feature switches.
     pub features: ProducerFeatureSwitches,
 }
 
@@ -45,6 +50,7 @@ impl Default for ProducerProvenanceOptions {
 }
 
 impl ProducerProvenanceOptions {
+    /// Set the allowlist document content.
     pub fn with_allowlist_document(mut self, document: impl Into<String>) -> Self {
         self.allowlist_document = Some(document.into());
         self

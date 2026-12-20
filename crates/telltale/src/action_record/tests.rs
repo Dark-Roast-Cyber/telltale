@@ -280,16 +280,6 @@ fn failed_sources_and_compatibility_scans_have_no_records() {
         .remove(0);
     assert!(scan.failure().is_some());
     assert!(scan.action_records().is_empty());
-
-    let source = claude_source(
-        root.path(),
-        &[bash("env", "2026-10-20T12:00:00Z", "cat .env")],
-    );
-    let compatibility = pipeline
-        .scan_sources_with_occurrences(&[source])
-        .unwrap()
-        .remove(0);
-    assert!(compatibility.action_records().is_empty());
 }
 
 #[test]
@@ -652,19 +642,5 @@ fn failed_sources_and_compatibility_scans_have_no_v2_records() {
         .unwrap()
         .remove(0);
     assert!(scan.failure().is_some());
-    assert!(scan.action_records_v2().is_empty());
-
-    let source = claude_source(
-        root.path(),
-        &[bash(
-            "synthetic-download",
-            "2026-10-20T12:00:01Z",
-            "curl https://downloads.example.invalid/synthetic.txt",
-        )],
-    );
-    let scan = pipeline
-        .scan_sources_with_occurrences(&[source])
-        .unwrap()
-        .remove(0);
     assert!(scan.action_records_v2().is_empty());
 }

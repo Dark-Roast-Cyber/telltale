@@ -43,8 +43,10 @@ grep -q '^default = \[\]$' "$root/crates/telltale/Cargo.toml" || {
     echo 'telltale-core must not enable a feature by default' >&2
     exit 1
 }
+# Exact feature names: `hooks-record-feed` does not request `hooks`.
+requested() { case ",$features," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 for features in '' hooks opencode-sqlite sqlx-sqlite \
-    opencode-sqlite,sqlx-sqlite hooks,opencode-sqlite
+    opencode-sqlite,sqlx-sqlite hooks,opencode-sqlite local-event-feed,hooks-record-feed
 do
     printf '\nEmbedding contract features: %s\n' "${features:-none (default-features = false)}"
     set -- --locked --manifest-path "$manifest" --no-default-features
@@ -86,20 +88,22 @@ do
     # the feature list is read: the package's path may contain the word.
     core_features=$(cargo tree "$@" -e normal,build --prefix none -f '{p} features={f}' \
         | sed -n 's/^telltale-core .* features=//p')
-    case "$features" in
-        *hooks*)
-            printf '%s\n' "$core_features" | grep -q 'hooks' || {
-                echo 'The hooks feature was requested but is not enabled' >&2
+    for feature in hooks local-event-feed hooks-record-feed; do
+        if requested "$feature"; then
+            printf '%s\n' "$core_features" | grep -Eq "(^|,)$feature(,|$)" || {
+                echo "The $feature feature was requested but is not enabled" >&2
                 exit 1
             }
-            ;;
-        *)
-            if printf '%s\n' "$core_features" | grep -q 'hooks'; then
-                echo 'The hooks feature is enabled without being requested' >&2
-                exit 1
-            fi
-            ;;
-    esac
+        elif printf '%s\n' "$core_features" | grep -Eq "(^|,)$feature(,|$)"; then
+            echo "The $feature feature is enabled without being requested" >&2
+            exit 1
+        fi
+    done
+    # Implementation seams are for the telltale executable, never a consumer.
+    if printf '%s\n' "$core_features" | grep -Eq '(^|,)cli-seams(,|$)'; then
+        echo 'An embedding consumer enabled cli-seams' >&2
+        exit 1
+    fi
     source_features=$(cargo tree "$@" -e normal,build --prefix none -f '{p} features={f}' | grep '^telltale-sources ')
     case "$features" in
         *opencode-sqlite*) printf '%s\n' "$source_features" | grep -q 'opencode-sqlite' ;;
@@ -114,20 +118,15 @@ do
     # compiled into the sources and detection crates only with it.
     for crate in telltale-sources telltale-detect; do
         crate_features=$(cargo tree "$@" -e normal,build --prefix none -f '{p} features={f}' | grep "^$crate " || true)
-        case "$features" in
-            *hooks*)
-                printf '%s\n' "$crate_features" | grep -q 'hook-journal' || {
-                    echo "The hooks feature did not enable hook-journal in $crate" >&2
-                    exit 1
-                }
-                ;;
-            *)
-                if printf '%s\n' "$crate_features" | grep -q 'hook-journal'; then
-                    echo "hook-journal is enabled in $crate without the hooks feature" >&2
-                    exit 1
-                fi
-                ;;
-        esac
+        if requested hooks; then
+            printf '%s\n' "$crate_features" | grep -q 'hook-journal' || {
+                echo "The hooks feature did not enable hook-journal in $crate" >&2
+                exit 1
+            }
+        elif printf '%s\n' "$crate_features" | grep -q 'hook-journal'; then
+            echo "hook-journal is enabled in $crate without the hooks feature" >&2
+            exit 1
+        fi
     done
     case "$features" in
         *sqlx-sqlite*)

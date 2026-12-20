@@ -1665,9 +1665,11 @@ fn run_config_provenance(args: ConfigProvenanceArgs<'_>) -> Result<(), Box<dyn s
     options.features.install_inventory = install_inventory_interval_seconds.is_some();
     options.features.install_inventory_interval_seconds = install_inventory_interval_seconds;
 
-    let manifest =
-        telltale_core::assemble_producer_provenance_manifest(&resolution.rule_set, &options)
-            .map_err(|_| private_provenance_error())?;
+    let manifest = telltale_core::provenance::assemble_producer_provenance_manifest(
+        &resolution.rule_set,
+        &options,
+    )
+    .map_err(|_| private_provenance_error())?;
     let bytes = manifest
         .to_json_bytes()
         .map_err(|_| private_provenance_error())?;

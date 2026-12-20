@@ -3,8 +3,9 @@
 use std::fs;
 
 use telltale_core::{
-    ClientId, DetailedEvaluationOptions, Pipeline, SessionRecordContent, SessionRecordKind,
-    SessionRecordOptions, SessionRecordText, Source, SourceKind,
+    ClientId, DetailedEvaluationOptions, Pipeline, PipelineError, SESSION_RECORD_CURSOR_CHANGED,
+    SessionRecord, SessionRecordContent, SessionRecordKind, SessionRecordOptions,
+    SessionRecordText, Source, SourceKind,
 };
 
 #[test]
@@ -97,6 +98,175 @@ fn external_consumer_reads_a_full_transcript() {
     assert!(!record.truncated());
     assert!(record.text().len() > 8 * 1024);
     assert!(record.text().ends_with("[redacted-secret] and the end"));
+}
+
+/// The collection loop of `docs/embedding.md` (full transcripts): the cursor
+/// advances only after `ship` accepts a page, including the final one, and an
+/// empty page without more keeps it.
+fn collect(
+    pipeline: &Pipeline,
+    source: &Source,
+    options: &mut SessionRecordOptions,
+    mut ship: impl FnMut(&[SessionRecord]) -> Result<(), &'static str>,
+) -> Result<(), String> {
+    loop {
+        let page =
+            pipeline
+                .read_session_records(source, options)
+                .map_err(|error| match &error {
+                    PipelineError::SessionRecords(error) => error.code().to_owned(),
+                    other => other.to_string(),
+                })?;
+        ship(page.records())?;
+        if let Some(ordinal) = page.next_after_ordinal() {
+            options.after_ordinal = Some(ordinal);
+            options.after_record_key = page.next_after_record_key().map(str::to_owned);
+        }
+        if !page.has_more() {
+            return Ok(());
+        }
+    }
+}
+
+#[test]
+fn external_consumer_hands_off_a_full_transcript_and_resumes_after_the_final_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join(".claude/projects/synthetic");
+    fs::create_dir_all(&projects).unwrap();
+    let path = projects.join("handoff.jsonl");
+    let prompt = format!(
+        "{}token ghp_Zq3Wt9LmP2kR7vX4nB8cY1dF6hJ0sA5uE3iO\nlast prompt line",
+        "a long synthetic prompt line\n".repeat(400)
+    );
+    let output = format!("{}end of output", "synthetic output line\n".repeat(400));
+    let row = |value: serde_json::Value| format!("{value}\n");
+    let mut body = [
+        row(
+            serde_json::json!({"type":"user","sessionId":"handoff","uuid":"u1","timestamp":"2026-11-20T10:00:00Z","message":{"role":"user","content":prompt}}),
+        ),
+        row(
+            serde_json::json!({"type":"assistant","sessionId":"handoff","uuid":"a1","timestamp":"2026-11-20T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"listing\nthe files"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls -la\npwd"}}]}}),
+        ),
+        row(
+            serde_json::json!({"type":"user","sessionId":"handoff","uuid":"r1","timestamp":"2026-11-20T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":output}]}}),
+        ),
+        row(
+            serde_json::json!({"type":"assistant","sessionId":"handoff","uuid":"a2","timestamp":"2026-11-20T10:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+        ),
+    ]
+    .concat();
+    fs::write(&path, &body).unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".to_owned(),
+        kind: SourceKind::Jsonl,
+        path: path.clone(),
+    };
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(
+            "title: Synthetic test\nid: 5b0f9b8e-6f0c-4a51-9d2e-3c1a7e4f2b19\n\
+             name: synthetic.never.matches\ntaxonomy: telltale\nlogsource:\n    \
+             product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        \
+             tool.command|contains: synthetic-absent-needle\n    condition: selection\nlevel: low\n\
+             telltale:\n    category: synthetic\n    score: 1\n    explanation: Synthetic test.\n",
+        )
+        .build()
+        .unwrap();
+
+    // Collection does not depend on detection: this session has no findings.
+    let scan = pipeline
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &DetailedEvaluationOptions::default(),
+        )
+        .unwrap()
+        .remove(0);
+    assert!(scan.failure().is_none(), "the scan succeeded");
+    assert!(scan.action_findings.is_empty());
+    assert!(scan.action_records_v2().is_empty());
+
+    let mut options = SessionRecordOptions::full_transcript();
+    options.root = Some(dir.path().into());
+    options.content.tool_results = true;
+    options.max_records = 2;
+
+    // A refused handoff leaves the cursor, so the next read replays the page.
+    let mut shipped: Vec<SessionRecord> = Vec::new();
+    let mut refused: Vec<SessionRecord> = Vec::new();
+    let error = collect(&pipeline, &source, &mut options, |records| {
+        if shipped.is_empty() {
+            shipped.extend_from_slice(records);
+            Ok(())
+        } else {
+            refused.extend_from_slice(records);
+            Err("downstream refused")
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error, "downstream refused");
+    assert_eq!(shipped.len(), 2);
+    collect(&pipeline, &source, &mut options, |records| {
+        shipped.extend_from_slice(records);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(shipped[2..4], refused[..], "the refused page is replayed");
+
+    use SessionRecordKind::{AssistantMessage, ToolCall, ToolResult, UserMessage};
+    let kinds: Vec<_> = shipped.iter().map(SessionRecord::kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            UserMessage,
+            AssistantMessage,
+            ToolCall,
+            ToolResult,
+            AssistantMessage
+        ]
+    );
+    assert!(shipped.iter().all(|record| !record.truncated()));
+    let text = |index: usize| shipped[index].text();
+    assert!(text(0).len() > 8 * 1024);
+    assert!(text(0).ends_with("token [redacted-secret]\nlast prompt line"));
+    assert!(!text(0).contains("ghp_"));
+    assert_eq!(text(1), "listing\nthe files");
+    assert_eq!(shipped[2].tool_name(), Some("Bash"));
+    assert_eq!(text(2), r#"{"command":"ls -la\npwd"}"#);
+    assert!(text(3).len() > 8 * 1024 && text(3).ends_with("end of output"));
+    assert_eq!(options.after_ordinal, Some(shipped[4].ordinal()));
+
+    // Polling from the final page's cursor returns nothing and keeps it.
+    let cursor = (options.after_ordinal, options.after_record_key.clone());
+    collect(&pipeline, &source, &mut options, |records| {
+        assert!(records.is_empty(), "the final page is not replayed");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        (options.after_ordinal, options.after_record_key.clone()),
+        cursor
+    );
+
+    // An append is read after the cursor, without the records before it.
+    body.push_str(&row(
+        serde_json::json!({"type":"user","sessionId":"handoff","uuid":"u2","timestamp":"2026-11-20T10:01:00Z","message":{"role":"user","content":"appended\nprompt"}}),
+    ));
+    fs::write(&path, &body).unwrap();
+    let mut appended = Vec::new();
+    collect(&pipeline, &source, &mut options, |records| {
+        appended.extend(records.iter().map(|record| record.text().to_owned()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(appended, ["appended\nprompt"]);
+
+    // A store rewritten at the cursor fails closed; the caller starts over.
+    fs::write(&path, body.replace("appended\\nprompt", "rewritten")).unwrap();
+    assert_eq!(
+        collect(&pipeline, &source, &mut options, |_| Ok(())).unwrap_err(),
+        SESSION_RECORD_CURSOR_CHANGED
+    );
 }
 
 #[test]

@@ -466,8 +466,26 @@ pub struct ContextInvestigationRequest<'a> {
 
 #[derive(Clone)]
 pub enum ContextAnchor {
-    Occurrence(super::OccurrenceId),
+    Occurrence(OccurrenceId),
     TimelineIndex(usize),
+}
+
+/// Validated, opaque Canonical Observation v2 identity of an action, not a
+/// content hash.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
+pub struct OccurrenceId(pub(crate) String);
+
+impl OccurrenceId {
+    /// Coordinate identity for an action finding; distinct from its optional
+    /// replay identity. This never hashes or reparses evidence.
+    pub fn from_action_finding(finding: &crate::ActionFinding) -> Self {
+        Self(finding.observation_id().to_owned())
+    }
+
+    /// The identity text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

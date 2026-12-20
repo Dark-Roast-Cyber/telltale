@@ -615,12 +615,12 @@ fn inventory_mcp_events_are_private_and_separate_from_pipeline_scans() {
     );
 
     let pipeline = Pipeline::builder().build().unwrap();
-    assert!(pipeline.scan_root(root.path()).unwrap().is_empty());
+    assert!(crate::tests::root_events(&pipeline, root.path()).is_empty());
     let sources = inventory
         .into_iter()
         .map(|(source, _)| source)
         .collect::<Vec<_>>();
-    let scanned = pipeline.scan_sources(&sources).unwrap();
+    let scanned = crate::tests::source_events(&pipeline, &sources);
     assert_eq!(scanned.len(), 1);
     assert_eq!(scanned[0].1.event_type, "scanner_error");
     assert_ne!(scanned[0].1.session_id, "mcp_inventory");

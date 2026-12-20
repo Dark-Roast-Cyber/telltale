@@ -56,9 +56,10 @@ fn tight_bands() -> RiskThresholds {
 }
 
 /// Session-scoped events of one scan, as (path, score, band).
-fn bands(events: &[(Source, Event)]) -> Vec<(PathBuf, u64, String)> {
-    events
+fn bands(scans: &[SourceScan]) -> Vec<(PathBuf, u64, String)> {
+    scans
         .iter()
+        .flat_map(|scan| scan.events.iter().map(move |event| (&scan.source, event)))
         .filter(|(_, event)| event.risk_score > 0)
         .map(|(source, event)| {
             (
@@ -68,6 +69,13 @@ fn bands(events: &[(Source, Event)]) -> Vec<(PathBuf, u64, String)> {
             )
         })
         .collect()
+}
+
+fn scan(
+    pipeline: &Pipeline,
+    root: impl Into<DiscoveryRoot>,
+) -> Result<Vec<SourceScan>, PipelineError> {
+    pipeline.scan_root_detailed(root, &DetailedEvaluationOptions::default())
 }
 
 fn child(base: &Path, order: &str) {
@@ -101,11 +109,11 @@ fn child(base: &Path, order: &str) {
     let (plain, relocated_scan) = std::thread::scope(|scope| {
         let plain = scope.spawn(|| {
             start.wait();
-            default.scan_root(&directory).unwrap()
+            scan(&default, &directory).unwrap()
         });
         let relocated_scan = scope.spawn(|| {
             start.wait();
-            tight.scan_root(&profile).unwrap()
+            scan(&tight, &profile).unwrap()
         });
         (plain.join().unwrap(), relocated_scan.join().unwrap())
     });
@@ -128,7 +136,7 @@ fn child(base: &Path, order: &str) {
     assert!(plain.iter().all(|(.., band)| band != "critical"));
 
     // Failures are returned, never printed.
-    assert!(default.scan_root(base.join("missing").as_path()).is_err());
+    assert!(scan(&default, base.join("missing")).is_err());
     let inverted = RiskThresholds {
         low: 90,
         medium: 70,
@@ -143,11 +151,11 @@ fn child(base: &Path, order: &str) {
     );
     // `.` is the current directory, the poisoned home: it is scanned as a
     // plain directory, and its relocation variables are not followed.
-    let current = default.scan_root(Path::new(".")).unwrap();
+    let current = scan(&default, Path::new(".")).unwrap();
     assert!(
         current
             .iter()
-            .all(|(source, _)| !source.path.starts_with(poison.join("relocated")))
+            .all(|scan| !scan.source.path.starts_with(poison.join("relocated")))
     );
     println!("isolation-child-checked");
 }

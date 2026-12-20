@@ -96,24 +96,38 @@ impl ObservationId {
     }
 }
 
+/// The broad kind of activity an observation records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservationFamily {
+    /// A conversation message.
     Message,
+    /// A model inference.
     Inference,
+    /// A tool call or its result.
     Tool,
+    /// A tool definition.
     ToolDefinition,
+    /// MCP server inventory.
     Mcp,
+    /// A process.
     Process,
+    /// A file.
     File,
+    /// A network connection.
     Network,
+    /// Browser activity.
     Browser,
+    /// The agent runtime.
     Runtime,
+    /// A session.
     Session,
+    /// Activity no other family describes.
     Other,
 }
 
 impl ObservationFamily {
+    /// Every family, in declaration order.
     pub const ALL: [Self; 12] = [
         Self::Message,
         Self::Inference,
@@ -129,6 +143,7 @@ impl ObservationFamily {
         Self::Other,
     ];
 
+    /// The family's snake_case wire name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Message => "message",
@@ -147,34 +162,59 @@ impl ObservationFamily {
     }
 }
 
+/// The point in an activity's life an observation records. Each stage
+/// belongs to one [`ObservationFamily`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservationStage {
+    /// A message was seen.
     MessageObserved,
+    /// An inference was requested.
     InferenceRequested,
+    /// An inference started.
     InferenceStarted,
+    /// An inference completed.
     InferenceCompleted,
+    /// An inference failed.
     InferenceFailed,
+    /// A model proposed a tool call.
     ToolProposed,
+    /// A tool call was requested.
     ToolRequested,
+    /// A tool call started running.
     ToolExecutionStarted,
+    /// A tool call finished running.
     ToolExecutionCompleted,
+    /// A tool result was returned to the model.
     ToolResultReturned,
+    /// A tool definition changed.
     DefinitionChanged,
+    /// MCP server inventory changed.
     McpInventoryChanged,
+    /// A process was seen.
     ProcessObserved,
+    /// A file was seen.
     FileObserved,
+    /// A network connection was seen.
     NetworkObserved,
+    /// Browser activity was seen.
     BrowserObserved,
+    /// The runtime was seen.
     RuntimeObserved,
+    /// The runtime changed.
     RuntimeChanged,
+    /// A session opened.
     SessionOpened,
+    /// A session changed.
     SessionUpdated,
+    /// A session closed.
     SessionClosed,
+    /// Other activity was seen.
     OtherObserved,
 }
 
 impl ObservationStage {
+    /// The stage's snake_case wire name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MessageObserved => "observed",
@@ -971,36 +1011,66 @@ impl AssignmentClaimMaterial {
     }
 }
 
+/// Why a canonical observation failed validation. Codes are closed and
+/// carry no source content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationCode {
+    /// An identifier is empty or malformed.
     InvalidId,
+    /// The stage does not belong to the observation's family.
     InvalidStage,
+    /// A timestamp is not valid.
     InvalidTime,
+    /// The source descriptor is not valid.
     InvalidSource,
+    /// The family body is not valid.
     InvalidBody,
+    /// A field the family requires is missing.
     FamilyMinimum,
+    /// Metadata does not cover exactly the values it describes.
     MetadataCoverage,
+    /// Value metadata is not valid.
     InvalidMetadata,
+    /// A semantic facet is not valid.
     InvalidFacet,
+    /// A correlation ID is not valid.
     InvalidCorrelation,
+    /// An identifier looks derived from a filesystem path.
     PathDerivedId,
+    /// A value exceeds a canonical bound; see
+    /// [`ObservationError::bound_dimension`].
     UnboundedValue,
+    /// A number is not finite.
     NonFiniteNumber,
+    /// A JSON object repeats a key.
     DuplicateObjectKey,
+    /// A local value key is too long or not registered.
     InvalidLocalKey,
+    /// A local reference is not valid.
     InvalidReference,
+    /// A local reference would be exported.
     ExportableReference,
+    /// A raw reference is attached to a value of normal sensitivity.
     ReferenceSensitivity,
+    /// A value of prohibited sensitivity is present.
     ProhibitedSensitivity,
+    /// A keyed fingerprint is attached to a value of normal sensitivity.
     FingerprintSensitivity,
+    /// A keyed fingerprint is not valid.
     InvalidFingerprint,
+    /// The identity basis does not match the source coordinate.
     InvalidIdentityBasis,
+    /// An `other` classification is not allowed for its kind.
     UnsupportedOther,
+    /// An identity commitment cannot be verified without a key.
     ReplayUnverifiable,
+    /// A replayed observation ID has a different commitment.
     ReplayCollision,
+    /// An observation ID assignment is not valid.
     InvalidAssignment,
 }
 impl ValidationCode {
+    /// The code's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InvalidId => "invalid_id",
@@ -1036,15 +1106,22 @@ impl ValidationCode {
 /// The violated canonical JSON limit, never a measured size or source location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoundDimension {
+    /// A string's byte length.
     StringBytes,
+    /// A value's encoded byte length.
     EncodedBytes,
+    /// Nesting depth.
     Depth,
+    /// Items in one array.
     ArrayItems,
+    /// Members in one object.
     ObjectMembers,
+    /// An object key's byte length.
     KeyBytes,
 }
 
 impl BoundDimension {
+    /// The dimension's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StringBytes => "string_bytes",
@@ -1060,14 +1137,23 @@ impl BoundDimension {
 /// Closed semantic categories; arbitrary source keys and facet names are excluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanonicalFieldCategory {
+    /// `message.content`.
     MessageContent,
+    /// `message.content_parts`.
     MessageContentParts,
+    /// `tool.name`.
     ToolName,
+    /// `tool.arguments`.
     ToolArguments,
+    /// `tool.result`.
     ToolResult,
+    /// The `command.text` facet.
     CommandText,
+    /// The `resource.path` facet.
     ResourcePath,
+    /// Any other semantic field.
     SemanticField,
+    /// Any other semantic facet.
     SemanticFacet,
 }
 
@@ -1092,12 +1178,17 @@ impl CanonicalFieldCategory {
     }
 }
 
+/// Which category of field exceeded which bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanonicalBoundContext {
+    /// The field category.
     pub category: CanonicalFieldCategory,
+    /// The violated bound.
     pub dimension: BoundDimension,
 }
 
+/// A canonical observation validation failure: a closed code, plus the
+/// violated bound when the code is [`ValidationCode::UnboundedValue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObservationError {
     code: ValidationCode,
@@ -1112,6 +1203,7 @@ impl ObservationError {
             bound_category: None,
         }
     }
+    /// An error with `code` and no bound.
     pub fn from_validation_code(code: ValidationCode) -> Self {
         Self::new(code)
     }
@@ -1121,9 +1213,11 @@ impl ObservationError {
             ..Self::new(ValidationCode::UnboundedValue)
         }
     }
+    /// The violated bound, for a bound failure.
     pub fn bound_dimension(&self) -> Option<BoundDimension> {
         self.bound_dimension
     }
+    /// The violated bound and its field category, when both are known.
     pub fn bound_context(&self) -> Option<CanonicalBoundContext> {
         Some(CanonicalBoundContext {
             category: self.bound_category?,
@@ -1137,9 +1231,11 @@ impl ObservationError {
         }
         self
     }
+    /// The code's snake_case name.
     pub fn code(&self) -> &'static str {
         self.code.as_str()
     }
+    /// The closed validation code.
     pub fn validation_code(&self) -> ValidationCode {
         self.code
     }

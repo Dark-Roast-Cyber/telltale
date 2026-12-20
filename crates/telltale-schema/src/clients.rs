@@ -9,16 +9,18 @@
 /// `ClientId::ALL`.
 macro_rules! client_ids {
     ($($variant:ident => $name:literal),+ $(,)?) => {
+        /// A supported agent client. Its name is the Event 3.0 `client` value.
         #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
         #[non_exhaustive]
         pub enum ClientId {
-            $($variant),+
+            $(#[doc = concat!("The `", $name, "` client.")] $variant),+
         }
 
         impl ClientId {
             /// Every client, in declaration order.
             pub const ALL: &'static [ClientId] = &[$(Self::$variant),+];
 
+            /// The client's name.
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $name),+
@@ -146,18 +148,26 @@ impl NativeSource {
     }
 }
 
+/// A source's container format. Metadata only; it never selects a parser.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 pub enum SourceKind {
+    /// A JSON file.
     Json,
+    /// A JSONL file.
     Jsonl,
+    /// An archived JSONL file.
     ArchivedJsonl,
+    /// A JSONL file from a headless run.
     HeadlessJsonl,
+    /// A SQLite database.
     Sqlite,
+    /// A Copilot process log.
     CopilotProcessLog,
 }
 
 impl SourceKind {
+    /// The kind's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Json => "json",

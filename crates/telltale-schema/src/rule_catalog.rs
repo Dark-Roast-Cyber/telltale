@@ -34,8 +34,11 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 pub struct RuleCatalogV2 {
     /// Always [`RULE_CATALOG_V2_ID`].
     pub schema: String,
+    /// The Telltale version that wrote the catalog.
     pub telltale_version: String,
+    /// The pipeline's semantic identity.
     pub semantic_identity: String,
+    /// One entry per loaded definition.
     pub entries: Vec<RuleCatalogEntryV2>,
 }
 
@@ -50,24 +53,41 @@ pub struct RuleCatalogEntryV2 {
     /// `rule`, `modifier`, or `process_chain` for a rule of the bundled
     /// process-chain pack.
     pub kind: String,
+    /// The rule title.
     pub title: Option<String>,
+    /// What the rule detects.
     pub explanation: String,
+    /// Known false positives.
     pub falsepositives: Vec<String>,
+    /// The rule category.
     pub category: Option<String>,
+    /// The declared severity.
     pub severity: Option<String>,
+    /// The Event 3.0 session contribution.
     pub session_score: u64,
+    /// The individual action contribution; `None` when the rule does not take
+    /// part in action detection.
     pub action_score: Option<u64>,
+    /// Whether an action chain must happen in order.
     pub action_ordered: bool,
+    /// The action chain's time window, when bounded.
     pub action_within_seconds: Option<u64>,
+    /// The link an action chain requires, such as `downloaded_artifact`.
     pub action_link: Option<String>,
+    /// MITRE ATLAS context tags.
     pub atlas_tags: Vec<String>,
     /// MITRE ATT&CK technique IDs: from a Rule v2 document's `attack.*` tags,
     /// or a process-chain rule's techniques.
     pub attack_techniques: Vec<String>,
+    /// The signal type, such as `atomic` or `chain`.
     pub signal_type: String,
+    /// The rule's tags.
     pub tags: Vec<String>,
+    /// Whether the rule is in effect, policy and overrides included.
     pub enabled: bool,
+    /// Categories a modifier requires.
     pub when_all_categories: Vec<String>,
+    /// Rule IDs a modifier requires.
     pub when_all_rule_ids: Vec<String>,
     /// `None` for core rules; the package ID for packaged rules.
     pub package_id: Option<String>,
@@ -76,15 +96,21 @@ pub struct RuleCatalogEntryV2 {
     /// Sigma status: `experimental`, `test`, `stable`, `deprecated` or
     /// `unsupported`.
     pub status: Option<String>,
+    /// The rule description.
     pub description: Option<String>,
+    /// Reference links.
     pub references: Vec<String>,
+    /// The rule author.
     pub author: Option<String>,
+    /// The rule license.
     pub license: Option<String>,
     /// `YYYY-MM-DD`.
     pub date: Option<String>,
     /// `YYYY-MM-DD`.
     pub modified: Option<String>,
+    /// Related Sigma rules.
     pub related: Vec<RuleCatalogRelatedV2>,
+    /// The Rule v2 log source.
     pub logsource: Option<RuleCatalogLogSourceV2>,
     /// `sha256:<hex>` of the rule's one-rule compiled export (its behaviour
     /// revision); `None` for process-chain rules and content that does not
@@ -99,6 +125,7 @@ pub struct RuleCatalogEntryV2 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleCatalogRelatedV2 {
+    /// The related rule's ID.
     pub id: String,
     /// `derived`, `obsolete`, `merged`, `renamed` or `similar`.
     #[serde(rename = "type")]
@@ -109,8 +136,11 @@ pub struct RuleCatalogRelatedV2 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleCatalogLogSourceV2 {
+    /// The log source product.
     pub product: String,
+    /// The log source category.
     pub category: String,
+    /// The log source service, when named.
     pub service: Option<String>,
 }
 
@@ -119,6 +149,7 @@ pub struct RuleCatalogLogSourceV2 {
 pub struct RuleCatalogError(&'static str);
 
 impl RuleCatalogError {
+    /// The closed failure code.
     pub const fn code(self) -> &'static str {
         self.0
     }

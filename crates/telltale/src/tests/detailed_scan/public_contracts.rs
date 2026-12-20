@@ -65,7 +65,10 @@ fn pipeline_errors_have_typed_sources_and_safe_rendering() {
     let error = Pipeline::builder()
         .build()
         .unwrap()
-        .scan_root(std::path::Path::new("/synthetic/nonexistent/root"))
+        .scan_root_detailed(
+            std::path::Path::new("/synthetic/nonexistent/root"),
+            &DetailedEvaluationOptions::default(),
+        )
         .err()
         .unwrap();
     assert!(matches!(error, PipelineError::Discovery(_)));

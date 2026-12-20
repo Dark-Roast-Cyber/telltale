@@ -2,37 +2,53 @@
 //! discover → acquire → detect pipeline to a host Rust application (an EDR
 //! agent, a security tool, an inference proxy).
 //!
-//! Pipeline results come back as values. The host owns their delivery and
-//! decides when to exit the process.
+//! The crate root is the supported embedding API. Build a [`Pipeline`] once,
+//! reuse it across threads, and call it from a host-owned worker:
 //!
-//! [`Pipeline::scan_sources_detailed`] and [`Pipeline::scan_root_detailed`] are
-//! the action API: canonical [`ActionFinding`]s, typed per-source outcomes
-//! ([`SourceScan::failure`], [`SourceScan::coverage`],
-//! [`SourceScan::visibility_limits`]), and opt-in same-pass context beside
-//! unchanged session-scoped Event 3 events. Scans are stateless; the host owns
-//! delivery, persistence, and retry. Replay identity is conditional, so retain
-//! coordinate fallbacks bound to exact source identity. The contract and surface
-//! classification live in `docs/embedding.md`; re-exports are not a lower-level
-//! plugin ABI.
+//! | Operation | Entry points |
+//! | --- | --- |
+//! | Configure | [`Pipeline::builder`], [`PipelineBuilder`], [`Pipeline::skipped_overrides`], [`Pipeline::effective_configuration`], [`Pipeline::rule_catalog_document`], [`Pipeline::semantic_provenance`] |
+//! | Locate | [`discover_sources`], [`discover_sources_best_effort`], [`discover_watch_roots_for_clients`] |
+//! | Inspect | [`collect_install_inventory_with_context`], [`collect_mcp_inventory`], [`discover_mcp_inventory_servers`] |
+//! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`] |
+//! | Consume | [`SourceScan`], [`ActionFinding`], [`SourceScan::action_records_v2`], [`Pipeline::read_session_records`], [`Event3Record`], [`HooksRecordV1`] |
 //!
-//! The `hooks` feature (off by default) adds `hooks`, the pre-execution
-//! enforcement runtime behind `telltale hooks`. It writes per-session journals
-//! and telemetry JSONL and can run a long-lived local evaluator. It serves the
-//! CLI and is not a supported embedding API.
+//! Pipeline results come back as values. Scans are stateless except for an
+//! explicit [`ResumeToken`]; the host owns delivery, persistence, retry and
+//! process exit. No library path reads the process environment, prints or
+//! exits: hosts pass discovery roots ([`DiscoveryRoot`], [`ProfileRoots`]) and
+//! per-pipeline [`RiskThresholds`] explicitly. Replay identity is conditional, so retain coordinate
+//! fallbacks bound to exact source identity. `docs/embedding.md` indexes each
+//! supported item; re-exports are not a lower-level plugin ABI.
 //!
-//! No library path reads the process environment, prints or exits: hosts pass
-//! roots ([`DiscoveryRoot`], [`ProfileRoots`]), [`PathDefaults`] and per-pipeline
-//! [`RiskThresholds`] explicitly.
+//! Optional features add surfaces outside the default API:
+//!
+//! - `opencode-sqlite`: OpenCode SQLite acquisition.
+//! - `local-event-feed`: `LocalEventFeed`, bounded reads of a local Event 3
+//!   JSONL file.
+//! - `hooks-record-feed` (unstable): `HooksRecordFeed`, incremental Hooks
+//!   JSONL polling.
+//! - `investigation` (unstable): `investigation`, read-only contextual
+//!   lookups for an Event 3 detection.
+//! - `hooks` (not an embedding API): `hooks`, the pre-execution engine
+//!   behind `telltale hooks`. Like every feature, it is off by default.
+//! - `cli-seams` (not an API): implementation seams shared with the
+//!   `telltale` executable.
 //!
 //! ```no_run
-//! use telltale_core::{Pipeline, PipelineError};
+//! use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
 //!
 //! let pipeline = Pipeline::builder().build()?;
-//! for (source, event) in pipeline.scan_root(std::path::Path::new("tests/fixtures/session_stores"))? {
-//!     println!("{}: {} {:?}", source.source_id, event.event_type, event.rule_ids);
+//! let options = DetailedEvaluationOptions::default();
+//! for scan in pipeline.scan_root_detailed(std::path::Path::new("tests/fixtures/session_stores"), &options)? {
+//!     for action in &scan.action_findings {
+//!         println!("{}: {:?}", scan.source.source_id, action.rule_ids());
+//!     }
 //! }
 //! # Ok::<(), PipelineError>(())
 //! ```
+
+#![warn(missing_docs)]
 
 use rule_resolution::{
     ContentFailure, InputName, NoRuleDocuments, RuleContent, RuleTier, resolve_rule_content,
@@ -42,23 +58,70 @@ use telltale_rules::package::CommunityRules;
 pub use telltale_rules::package::{COMMUNITY_PACKAGE_ID, RulePackageSummary};
 use telltale_rules::{CompiledRuleSet, LoadedRules, RuleLoadMode};
 
-/// Unstable cross-crate migration seam, not a supported embedding API.
-#[doc(hidden)]
+/// Not an API: the canonical source runtime shared with the `telltale`
+/// executable. Public only with the `cli-seams` feature.
+#[cfg(feature = "cli-seams")]
+#[allow(missing_docs)]
 pub mod canonical_runtime;
+#[cfg(not(feature = "cli-seams"))]
+#[allow(dead_code)]
+mod canonical_runtime;
+/// Not an embedding API: the pre-execution engine behind `telltale hooks`.
 #[cfg(feature = "hooks")]
+#[allow(missing_docs)]
 pub mod hooks;
+/// Unstable incremental Hooks JSONL polling; see `docs/embedding.md`.
+#[cfg(feature = "hooks-record-feed")]
 pub mod hooks_record_feed;
+#[cfg(not(feature = "hooks-record-feed"))]
+#[allow(dead_code)]
+mod hooks_record_feed;
+/// Not an API: the scan-local MCP inventory composition used by the
+/// `telltale` executable. Public only with the `cli-seams` feature.
+#[cfg(feature = "cli-seams")]
+#[allow(missing_docs)]
 pub mod inventory;
+#[cfg(not(feature = "cli-seams"))]
+#[allow(dead_code)]
+mod inventory;
+/// Unstable read-only contextual investigation of an Event 3 detection.
+#[cfg(feature = "investigation")]
+#[allow(missing_docs)]
 pub mod investigation;
+#[cfg(not(feature = "investigation"))]
+#[allow(dead_code)]
+mod investigation;
+/// Bounded, read-only reads of a local Event 3 JSONL file.
+#[cfg(feature = "local-event-feed")]
 pub mod local_event_feed;
+#[cfg(not(feature = "local-event-feed"))]
+#[allow(dead_code)]
+mod local_event_feed;
+/// Not an API: producer provenance assembly from a CLI-resolved rule set.
+/// Public only with the `cli-seams` feature.
+#[cfg(feature = "cli-seams")]
+#[allow(missing_docs)]
 pub mod provenance;
+#[cfg(not(feature = "cli-seams"))]
+#[allow(dead_code)]
+mod provenance;
+/// Not an API: the tiered rule content resolution shared with the `telltale`
+/// executable. Public only with the `cli-seams` feature.
+#[cfg(feature = "cli-seams")]
+#[allow(missing_docs)]
 pub mod rule_resolution;
-pub mod session_records;
-/// Unstable cross-crate seam for owner-only private storage and
-/// administrator-only trust checks, not a supported embedding API.
-#[cfg(windows)]
-#[doc(hidden)]
+#[cfg(not(feature = "cli-seams"))]
+#[allow(dead_code)]
+mod rule_resolution;
+mod session_records;
+/// Not an API: owner-only private storage and administrator-only trust
+/// checks shared with the `telltale` executable.
+#[cfg(all(windows, feature = "cli-seams"))]
+#[allow(missing_docs)]
 pub mod windows_security;
+#[cfg(all(windows, not(feature = "cli-seams")))]
+#[allow(dead_code)]
+mod windows_security;
 
 pub use session_records::{
     DEFAULT_SESSION_RECORD_MAX_BYTES, DEFAULT_SESSION_RECORD_MAX_RECORDS,
@@ -69,34 +132,56 @@ pub use session_records::{
     SessionRecordPage, SessionRecordReadError, SessionRecordText, read_session_records,
 };
 
+#[cfg(feature = "hooks-record-feed")]
 pub use hooks_record_feed::{
     HooksRecordBatch, HooksRecordCursor, HooksRecordFeed, HooksRecordFeedConfig,
     HooksRecordFeedError, HooksRecordRejection,
 };
+#[cfg(feature = "local-event-feed")]
 pub use local_event_feed::{
-    FeedBatch, FeedLimits, FeedNotice, FeedNoticeCode, LocalEventFeed, LocalEventFeedConfig,
-    LocalEventFeedError, LocalEventFeedErrorCode, StartupMode,
+    FeedBatch, FeedLimits, LocalEventFeed, LocalEventFeedConfig, LocalEventFeedError,
+    LocalEventFeedErrorCode,
 };
+#[cfg(any(feature = "local-event-feed", feature = "hooks-record-feed"))]
+pub use local_event_feed::{FeedNotice, FeedNoticeCode, StartupMode};
+#[cfg(feature = "local-event-feed")]
+pub use telltale_sources::paths::{PathDefaults, PathProfile};
 
 pub use canonical_runtime::FailureStage as SourceFailureStage;
-pub use provenance::{
-    DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS, ProducerProvenanceOptions,
-    assemble_producer_provenance_manifest,
+pub use inventory::{
+    AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
+    InstallPlatform, InstallSignal, McpConfigInput, McpInventoryInput, McpInventoryObservation,
+    McpInventoryState, McpServerInventory, collect_install_inventory_for_platform,
+    collect_install_inventory_with_context, collect_install_inventory_with_sources,
+    collect_mcp_inventory, discover_mcp_inventory, discover_mcp_inventory_servers,
+    install_inventory_due, snapshot_to_event,
 };
-pub use telltale_detect::v2::RuleCompileError;
+pub use provenance::{DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS, ProducerProvenanceOptions};
+pub use telltale_detect::v2::{ProcessingError, RuleCompileError};
 pub use telltale_schema::clients::{ClientId, SourceKind};
-pub use telltale_schema::event::Event;
-pub use telltale_schema::event::Event3Record;
-pub use telltale_schema::observation::ObservationError;
+pub use telltale_schema::event::{
+    EmittableEvent, Event, Event3Activity, Event3AnalyticIntent, Event3Common, Event3Confidence,
+    Event3ConsumerError, Event3Correlation, Event3Detection, Event3DetectionClass,
+    Event3ErrorCategory, Event3Evidence, Event3Family, Event3Health,
+    Event3InstallInventoryActivity, Event3OperationalAlert, Event3ProcessChain,
+    Event3ProcessContext, Event3Record, Event3Response, Event3RiskEntityType, Event3ScannerError,
+    Event3SessionRiskSummary, Event3Severity, Event3SignalType, Event3StandardActivity,
+    Event3Thresholds, Event3TimeConfidence, Event3TimeSource, Event3TimelineAnchor, Evidence,
+    HistoricalDerivedEvent, OperationalAlertConfig, ProcessContext, ResponseMetadata,
+    TimelineAnchor, path_hash,
+};
 pub use telltale_schema::observation::{
-    CanonicalBoundContext, ObservationFamily, ObservationStage,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalFieldCategory, ObservationError,
+    ObservationFamily, ObservationStage, ValidationCode,
 };
 pub use telltale_schema::provenance::{
     Event3ContractIdentity, ProducerFeatureSwitches, ProducerOperationalAlertThresholds,
     ProducerProvenanceError, ProducerProvenanceManifestV1, ProducerRiskThresholds,
     ProducerRuleProvenance, ProducerSuppressionProvenance, ProducerSuppressionState,
 };
-pub use telltale_schema::scoring::{RiskContribution, RiskContributionType, RiskThresholds};
+pub use telltale_schema::scoring::{
+    RiskAccountingError, RiskContribution, RiskContributionType, RiskThresholds,
+};
 pub use telltale_schema::source::Source;
 pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
@@ -105,7 +190,6 @@ pub use telltale_sources::discovery::{
     DiscoveryError, DiscoveryRoot, ProfileRoots, discover_sources, discover_sources_best_effort,
     discover_watch_roots_for_clients, profile_setting_names,
 };
-pub use telltale_sources::paths::{PathDefaults, PathProfile};
 
 use sha2::{Digest, Sha256};
 use telltale_sources::acquisition::{
@@ -140,9 +224,11 @@ pub use telltale_schema::effective_configuration::{
     EFFECTIVE_CONFIGURATION_V1_SCHEMA, EffectiveConfigurationError, EffectiveConfigurationV1,
     EffectiveDefinitionV1, EffectiveDocumentV1, EffectivePackageV1, PackageOriginV1, RuleTierV1,
 };
+/// The Hooks record v1 wire vocabulary: the nested types of [`HooksRecordV1`].
+pub use telltale_schema::hooks_record;
 pub use telltale_schema::hooks_record::{
-    self, HOOKS_RECORD_MAX_INPUT_BYTES, HOOKS_RECORD_V1_ID, HOOKS_RECORD_V1_SCHEMA,
-    HooksRecordError, HooksRecordErrorCategory, HooksRecordKind, HooksRecordV1,
+    HOOKS_RECORD_MAX_INPUT_BYTES, HOOKS_RECORD_V1_ID, HOOKS_RECORD_V1_SCHEMA, HooksRecordError,
+    HooksRecordErrorCategory, HooksRecordKind, HooksRecordV1,
 };
 pub use telltale_schema::rule_catalog::{
     RULE_CATALOG_V2_ID, RULE_CATALOG_V2_SCHEMA, RuleCatalogEntryV2, RuleCatalogError,
@@ -253,14 +339,22 @@ impl From<RuleCompileError> for PipelineError {
     }
 }
 
-/// One source's session-scoped events and their precise detection occurrences.
+/// One source's detailed scan: canonical action findings beside its
+/// session-scoped Event 3 events, with a typed outcome.
 #[non_exhaustive]
 pub struct SourceScan {
+    /// The scanned source, exactly as supplied or discovered.
     pub source: Source,
+    /// Session-scoped Event 3 events: detections, activity, and on failure a
+    /// single `scanner_error`.
     pub events: Vec<Event>,
-    pub occurrences: Vec<DetectionOccurrence>,
+    /// One canonical finding per matching action, in source order. Empty when
+    /// the source failed.
     pub action_findings: Vec<ActionFinding>,
+    /// Semantic identity of the evaluation; `None` when the source failed.
     pub semantic_provenance: Option<SemanticProvenance>,
+    /// Whether enabled rules could observe their targets; `None` when the
+    /// source failed. Reasons are in [`SourceScan::visibility_limits`].
     pub completion: Option<EvaluationCompletion>,
     coverage: Option<SourceCoverage>,
     failure: Option<SourceScanFailure>,
@@ -460,6 +554,7 @@ pub struct SourceScanFailure {
 }
 
 impl SourceScanFailure {
+    /// The pipeline stage that failed.
     pub fn stage(&self) -> SourceFailureStage {
         self.stage
     }
@@ -476,38 +571,6 @@ impl SourceScanFailure {
     /// The closed code carried by the source's Event 3 `scanner_error`.
     pub fn code(&self) -> &'static str {
         self.stage.code()
-    }
-}
-
-/// A canonical observation associated with a finding, without content or paths.
-#[non_exhaustive]
-pub struct DetectionOccurrence {
-    pub identity: OccurrenceId,
-    /// Index into the containing [`SourceScan::events`], not an Event3 identity.
-    pub finding_index: usize,
-    pub session_id: String,
-    /// Ordered session observation index, matching detection timeline anchors.
-    pub timeline_index: Option<usize>,
-    /// Source-reported time only; absence is never filled with a scan clock.
-    pub occurred_at: Option<String>,
-    pub rule_ids: Vec<String>,
-    pub categories: Vec<String>,
-    /// Selector-derived names; empty for process/correlation findings.
-    pub evidence_fields: Vec<String>,
-}
-
-/// Validated, opaque Canonical Observation v2 identity, not a content hash.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Ord, PartialOrd)]
-pub struct OccurrenceId(String);
-
-impl OccurrenceId {
-    /// Coordinate identity for an action finding; distinct from its optional
-    /// replay identity. This never hashes or reparses evidence.
-    pub fn from_action_finding(finding: &ActionFinding) -> Self {
-        Self(finding.observation_id().to_owned())
-    }
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 }
 
@@ -557,38 +620,25 @@ impl SourceScan {
         result: SourceOutcome,
         resumed_from: Option<ResumePosition>,
     ) -> Self {
-        let success = result.and_then(|mut result| {
-            let occurrences = std::mem::take(&mut result.occurrences)
-                .into_iter()
-                .map(|occurrence| {
-                    if !telltale_schema::observation::valid_observation_id(
-                        &occurrence.observation_id,
-                    ) {
-                        return Err(canonical_runtime::SourceFailure {
-                            stage: canonical_runtime::FailureStage::Projection,
-                            progress: result.progress,
-                            acquisition: None,
-                            processing: Some(telltale_detect::v2::ProcessingError::Projection),
-                        });
-                    }
-                    Ok(DetectionOccurrence {
-                        identity: OccurrenceId(occurrence.observation_id),
-                        finding_index: occurrence.finding_index,
-                        session_id: occurrence.session_id,
-                        timeline_index: occurrence.timeline_index,
-                        occurred_at: occurrence.occurred_at,
-                        rule_ids: occurrence.rule_ids,
-                        categories: occurrence.categories,
-                        evidence_fields: occurrence.evidence_fields,
-                    })
+        // A projection that links a detection to an invalid observation
+        // identity fails the whole source closed.
+        let success = result.and_then(|result| {
+            if result.occurrences.iter().all(|occurrence| {
+                telltale_schema::observation::valid_observation_id(&occurrence.observation_id)
+            }) {
+                Ok(result)
+            } else {
+                Err(canonical_runtime::SourceFailure {
+                    stage: canonical_runtime::FailureStage::Projection,
+                    progress: result.progress,
+                    acquisition: None,
+                    processing: Some(telltale_detect::v2::ProcessingError::Projection),
                 })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((result, occurrences))
+            }
         });
         match success {
-            Ok((result, occurrences)) => Self {
+            Ok(result) => Self {
                 events: result.events,
-                occurrences,
                 action_findings: result.action_findings,
                 semantic_provenance: Some(result.semantic_provenance),
                 completion: Some(result.completion),
@@ -610,7 +660,6 @@ impl SourceScan {
             Err(error) => Self {
                 events: vec![error.event(&source)],
                 source,
-                occurrences: Vec::new(),
                 action_findings: Vec::new(),
                 semantic_provenance: None,
                 completion: None,
@@ -675,6 +724,8 @@ pub struct PipelineBuilder {
 }
 
 impl Pipeline {
+    /// A builder with the bundled core rules and the embedded community
+    /// package. Build once and share the immutable pipeline across threads.
     pub fn builder() -> PipelineBuilder {
         PipelineBuilder::default()
     }
@@ -748,63 +799,13 @@ impl Pipeline {
         Ok(self.process_rules.get_or_init(|| rules))
     }
 
-    /// Discover session stores under `root` (a directory, or a caller-resolved
-    /// [`ProfileRoots`]) and run canonical detection and activity.
-    /// Source processing failures surface as `scanner_error` events; discovery
-    /// and batch clock/observation-time or rule compilation failures return
-    /// [`PipelineError`]. No baseline or cursor is persisted, and nothing is
-    /// read from the process environment.
-    pub fn scan_root(
-        &self,
-        root: impl Into<DiscoveryRoot>,
-    ) -> Result<Vec<(Source, Event)>, PipelineError> {
-        let sources = telltale_sources::discovery::discover_sources(root)?;
-        self.scan_sources(&sources)
-    }
-
-    /// Run canonical detection and activity over exactly the supplied sources.
-    /// Uses one UTC observation time per call and the same session-scoped Event 3
-    /// projection (including timeline anchors) as [`Self::scan_root`]. Source
-    /// processing failures surface as `scanner_error` events. No discovery,
-    /// baseline, cursor, or output persistence is performed. Batch clock,
-    /// observation-time validation, and rule compilation failures return [`PipelineError`].
-    pub fn scan_sources(&self, sources: &[Source]) -> Result<Vec<(Source, Event)>, PipelineError> {
-        Ok(self
-            .scan_sources_with_occurrences(sources)?
-            .into_iter()
-            .flat_map(|scan| {
-                scan.events
-                    .into_iter()
-                    .map(move |event| (scan.source.clone(), event))
-            })
-            .collect())
-    }
-
-    /// Discover stores and return the same events with precise occurrence linkage.
-    /// Returned failures match [`Self::scan_root`], including checked discovery.
-    pub fn scan_root_with_occurrences(
-        &self,
-        root: impl Into<DiscoveryRoot>,
-    ) -> Result<Vec<SourceScan>, PipelineError> {
-        let sources = telltale_sources::discovery::discover_sources(root)?;
-        self.scan_sources_with_occurrences(&sources)
-    }
-
-    /// Scan supplied sources once, returning session events and observation identities.
-    /// Occurrences are ordered by finding index, timeline index (unknown last), then
-    /// identity. Source failures return only `scanner_error` with no occurrences;
-    /// batch clock, observation-time validation, and compilation failures return
-    /// [`PipelineError`]. No state or output is persisted.
-    pub fn scan_sources_with_occurrences(
-        &self,
-        sources: &[Source],
-    ) -> Result<Vec<SourceScan>, PipelineError> {
-        self.scan_sources_timed(sources, None, current_rfc3339)
-    }
-
     /// The action contract for exactly the supplied sources: canonical findings,
-    /// replay comparison aids, and opt-in same-pass context from one acquired batch.
-    /// Session-scoped Event 3 and existing occurrence meanings are unchanged.
+    /// replay comparison aids, and opt-in same-pass context from one acquired
+    /// batch, beside session-scoped Event 3. Uses one UTC observation time per
+    /// call. Source processing failures surface per source through
+    /// [`SourceScan::failure`] and a `scanner_error` event; invalid options and
+    /// batch clock or observation-time failures return [`PipelineError`]. No
+    /// discovery, baseline, cursor, or output persistence is performed.
     pub fn scan_sources_detailed(
         &self,
         sources: &[Source],
@@ -813,9 +814,10 @@ impl Pipeline {
         self.scan_sources_timed(sources, Some(options), current_rfc3339)
     }
 
-    /// Discover stores under `root` and apply the detailed action contract.
-    /// Returns canonical action findings beside unchanged session-scoped Event 3;
-    /// context is opt-in and same-pass, not an investigation reread.
+    /// Discover stores under `root` with [`discover_sources`] and apply
+    /// [`Self::scan_sources_detailed`]. Checked discovery fails the call with
+    /// [`PipelineError::Discovery`]; no partial listing is scanned. Context is
+    /// opt-in and same-pass, not an investigation reread.
     pub fn scan_root_detailed(
         &self,
         root: impl Into<DiscoveryRoot>,
@@ -992,7 +994,7 @@ impl Pipeline {
         &self,
         options: &ProducerProvenanceOptions,
     ) -> Result<ProducerProvenanceManifestV1, ProducerProvenanceError> {
-        assemble_producer_provenance_manifest(&self.rule_set, options)
+        provenance::assemble_producer_provenance_manifest(&self.rule_set, options)
     }
 }
 

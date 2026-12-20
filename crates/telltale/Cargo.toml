@@ -20,6 +20,14 @@ default = []
 # supported embedding API; the CLI enables it.
 hooks = ["dep:getrandom", "dep:libc", "dep:regex", "dep:serde_json", "dep:unicode-normalization", "telltale-sources/hook-journal", "telltale-detect/hook-journal"]
 opencode-sqlite = ["telltale-sources/opencode-sqlite"]
+# `LocalEventFeed`: bounded, read-only reads of a local Event 3 JSONL file.
+local-event-feed = []
+# Unstable: `HooksRecordFeed`, incremental Hooks JSONL polling.
+hooks-record-feed = []
+# Unstable: `telltale_core::investigation`, read-only contextual lookups.
+investigation = []
+# Not an API: implementation seams shared with the `telltale` executable.
+cli-seams = []
 
 [dependencies]
 hex.workspace = true

@@ -1,5 +1,8 @@
 use std::error::Error;
-use telltale_core::{DiscoveryError, ObservationError, Pipeline, PipelineError, RuleCompileError};
+use telltale_core::{
+    DetailedEvaluationOptions, DiscoveryError, ObservationError, Pipeline, PipelineError,
+    RuleCompileError,
+};
 
 const RULE: &str = r#"
 title: synthetic
@@ -160,16 +163,12 @@ fn pipeline_error_characterization_checked_discovery() {
         "discovery root is not a readable directory: {}",
         missing.display()
     );
-    for error in [
-        pipeline.scan_root(&missing).expect_err("discovery"),
-        pipeline
-            .scan_root_with_occurrences(&missing)
-            .err()
-            .expect("discovery"),
-    ] {
-        assert_eq!(error.to_string(), "pipeline_discovery_failed");
-        assert_eq!(error.source().unwrap().to_string(), expected);
-    }
+    let error = pipeline
+        .scan_root_detailed(&missing, &DetailedEvaluationOptions::default())
+        .err()
+        .expect("discovery");
+    assert_eq!(error.to_string(), "pipeline_discovery_failed");
+    assert_eq!(error.source().unwrap().to_string(), expected);
 }
 
 #[test]
@@ -177,15 +176,14 @@ fn pipeline_error_typed_public_operations() -> Result<(), PipelineError> {
     let pipeline = Pipeline::builder().build()?;
     let root = tempfile::tempdir().unwrap();
     let absent = root.path().join("absent");
-    for error in [
-        pipeline.scan_root(&absent).err().unwrap(),
-        pipeline.scan_root_with_occurrences(&absent).err().unwrap(),
-    ] {
-        assert!(matches!(
-            error,
-            PipelineError::Discovery(DiscoveryError::InvalidRoot { .. })
-        ));
-    }
+    let options = DetailedEvaluationOptions::default();
+    assert!(matches!(
+        pipeline
+            .scan_root_detailed(&absent, &options)
+            .err()
+            .unwrap(),
+        PipelineError::Discovery(DiscoveryError::InvalidRoot { .. })
+    ));
     let error = Pipeline::builder()
         .without_bundled_defaults()
         .rules_document(RULE.replace(
@@ -202,8 +200,7 @@ fn pipeline_error_typed_public_operations() -> Result<(), PipelineError> {
             .and_then(|cause| cause.downcast_ref::<RuleCompileError>()),
         Some(RuleCompileError::UnmappableDetectionClass)
     ));
-    assert!(pipeline.scan_sources(&[])?.is_empty());
-    assert!(pipeline.scan_sources_with_occurrences(&[])?.is_empty());
+    assert!(pipeline.scan_sources_detailed(&[], &options)?.is_empty());
     Ok(())
 }
 

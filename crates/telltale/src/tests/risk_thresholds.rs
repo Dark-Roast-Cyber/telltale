@@ -124,10 +124,16 @@ fn activity_projection_uses_the_pipeline_bands() {
         ..RiskThresholds::default()
     };
     let default = pipeline(None)
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &DetailedEvaluationOptions::default(),
+        )
         .unwrap();
     let banded = pipeline(Some(zero_low))
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
+        .scan_sources_detailed(
+            std::slice::from_ref(&source),
+            &DetailedEvaluationOptions::default(),
+        )
         .unwrap();
     assert_eq!(event(&default[0], "activity").risk_score, 0);
     assert_eq!(event(&default[0], "activity").severity, "informational");
