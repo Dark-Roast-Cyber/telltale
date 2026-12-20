@@ -1,6 +1,5 @@
 use serde_json::json;
-use telltale_core::inventory::*;
-use telltale_core::{ClientId, Event3Record, Source, SourceKind};
+use telltale_core::*;
 
 #[test]
 fn launcher_platform_and_session_posture_are_metadata_only_and_private() {
@@ -15,23 +14,17 @@ fn launcher_platform_and_session_posture_are_metadata_only_and_private() {
         global_storage_roots: vec![],
         node_roots: vec![],
     };
-    let unix = collect_install_inventory_for_platform(&context, 1234, InstallPlatform::Unix);
-    let windows = collect_install_inventory_for_platform(&context, 1234, InstallPlatform::Windows);
-    assert!(
-        !unix
+    // The host platform names executables: a Windows launcher counts only on
+    // Windows. The file is never run.
+    let launchers = collect_install_inventory_with_context(&context, 1234);
+    assert_eq!(
+        launchers
             .agents
             .iter()
             .find(|a| a.agent == "claude")
             .unwrap()
-            .installed
-    );
-    assert!(
-        windows
-            .agents
-            .iter()
-            .find(|a| a.agent == "claude")
-            .unwrap()
-            .installed
+            .installed,
+        cfg!(windows)
     );
     let source = Source {
         client: ClientId::Codex,
@@ -52,7 +45,7 @@ fn launcher_platform_and_session_posture_are_metadata_only_and_private() {
     let wire = serde_json::to_string(&snapshot_to_event(&snapshot).unwrap()).unwrap();
     Event3Record::from_json_str(&wire).unwrap();
     for output in [
-        serde_json::to_string(&windows).unwrap(),
+        serde_json::to_string(&launchers).unwrap(),
         serde_json::to_string(&snapshot).unwrap(),
         wire,
     ] {

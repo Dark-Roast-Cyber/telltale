@@ -301,10 +301,15 @@ impl ResolvedRulePackage {
 /// Identity of an active package, for provenance and inventory reporting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RulePackageSummary {
+    /// The package ID.
     pub id: String,
+    /// The package version.
     pub version: String,
+    /// Lowercase hex SHA-256 of the package text.
     pub content_sha256: String,
+    /// Whether the package is the one built into Telltale.
     pub embedded: bool,
+    /// The embedded version a supplied package replaced, if any.
     pub replaced_embedded_version: Option<String>,
 }
 

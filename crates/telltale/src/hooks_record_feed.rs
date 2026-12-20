@@ -11,25 +11,32 @@ use telltale_sources::journal::{
     JournalGeneration,
 };
 
-use crate::{FeedNotice, FeedNoticeCode, HOOKS_RECORD_MAX_INPUT_BYTES, HooksRecordV1, StartupMode};
+use crate::local_event_feed::{FeedNotice, FeedNoticeCode, StartupMode};
+use crate::{HOOKS_RECORD_MAX_INPUT_BYTES, HooksRecordV1};
 
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_GENERATIONS: usize = 256;
 
+/// Configuration of a [`HooksRecordFeed`].
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct HooksRecordFeedConfig {
+    /// The active Hooks records JSONL path.
     pub path: PathBuf,
+    /// Where a feed without a cursor starts.
     pub startup: StartupMode,
     /// Nonempty complete lines (including rejections) examined in one poll.
     pub max_records_per_poll: usize,
     /// Journal data bytes read in one poll, at least one maximal Hooks line.
     /// Generation identity checks read at most 64 additional bytes per open.
     pub max_bytes_per_poll: usize,
+    /// Most rotated generations considered.
     pub max_generations: usize,
+    /// Most directory entries examined to find generations.
     pub max_directory_entries: usize,
 }
 
 impl HooksRecordFeedConfig {
+    /// A configuration for `path` with default bounds.
     pub fn new(path: impl Into<PathBuf>, startup: StartupMode) -> Self {
         Self {
             path: path.into(),
@@ -54,10 +61,16 @@ pub struct HooksRecordCursor {
     offset: u64,
 }
 
+/// A rejected feed configuration or cursor.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+// Public variant names; Clippy only checks them when the feature is off.
+#[allow(clippy::enum_variant_names)]
 pub enum HooksRecordFeedError {
+    /// A limit is zero or below one maximal Hooks line.
     InvalidLimit,
+    /// A `Recent` startup limit is zero or exceeds the poll byte limit.
     InvalidRecentLimit,
+    /// The cursor is not a valid version 1 checkpoint.
     InvalidCursor,
 }
 
@@ -76,19 +89,28 @@ impl std::error::Error for HooksRecordFeedError {}
 /// A complete rejected line, with its opaque generation and start offset.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct HooksRecordRejection {
+    /// Opaque identity of the generation holding the line.
     pub generation: String,
+    /// Byte offset of the line's start in that generation.
     pub byte_offset: u64,
+    /// The closed rejection code.
     pub code: &'static str,
 }
 
+/// One bounded poll result.
 #[derive(Debug, Default)]
 pub struct HooksRecordBatch {
+    /// Strictly parsed records in file order.
     pub records: Vec<HooksRecordV1>,
+    /// Complete lines that failed strict parsing.
     pub rejections: Vec<HooksRecordRejection>,
+    /// Bounded, content-free notices.
     pub notices: Vec<FeedNotice>,
+    /// Journal data bytes read in this poll.
     pub bytes_read: usize,
     /// Sum of the wire sizes (including LF) of returned records.
     pub record_bytes: usize,
+    /// Whether every currently discoverable complete line was consumed.
     pub caught_up: bool,
 }
 
@@ -184,6 +206,7 @@ pub struct HooksRecordFeed {
 }
 
 impl HooksRecordFeed {
+    /// A feed with a validated configuration, starting at `config.startup`.
     pub fn new(config: HooksRecordFeedConfig) -> Result<Self, HooksRecordFeedError> {
         if config.max_records_per_poll == 0
             || config.max_bytes_per_poll < HOOKS_RECORD_MAX_INPUT_BYTES
@@ -209,6 +232,7 @@ impl HooksRecordFeed {
         })
     }
 
+    /// A feed that continues after a persisted [`HooksRecordCursor`].
     pub fn resume(
         config: HooksRecordFeedConfig,
         cursor: HooksRecordCursor,
@@ -234,6 +258,7 @@ impl HooksRecordFeed {
         self.cursor.clone()
     }
 
+    /// Read the next bounded batch. The host chooses the cadence.
     pub fn poll(&mut self) -> HooksRecordBatch {
         use FeedNoticeCode::*;
         let mut batch = HooksRecordBatch::default();

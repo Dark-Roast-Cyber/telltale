@@ -22,9 +22,11 @@ fn investigation_context_scan_order_matches_occurrence_and_emitted_index() {
     let pipeline = super::super::super::Pipeline::builder().without_bundled_defaults().rules_document(
         "title: synthetic\nid: cc602218-b8b2-46e8-8dda-440c104a500a\nname: synthetic.order\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|re: 'needle'\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: 'synthetic'\n"
     ).build().unwrap();
-    let scans = pipeline.scan_sources_with_occurrences(&[source]).unwrap();
+    let scans = pipeline
+        .scan_sources_detailed(&[source], &crate::DetailedEvaluationOptions::default())
+        .unwrap();
     let scan = &scans[0];
-    assert_eq!(scan.occurrences.len(), rows.len());
+    assert_eq!(scan.action_findings.len(), rows.len());
     let record = Event3Record::from_json(&serde_json::to_vec(&scan.events[0]).unwrap()).unwrap();
     let backend = SessionInvestigator::new(InvestigationConfig::new(dir.path()));
     let InvestigationResult::Found(content_free) = backend.investigate(&record) else {
@@ -32,15 +34,18 @@ fn investigation_context_scan_order_matches_occurrence_and_emitted_index() {
     };
     let expected_rows = [2, 3, 4, 1, 0, 5];
     for (index, row) in expected_rows.into_iter().enumerate() {
-        let occurrence = &scan.occurrences[index];
-        assert_eq!(occurrence.timeline_index, Some(index));
+        let occurrence = scan
+            .action_findings
+            .iter()
+            .find(|finding| finding.timeline_index() == index)
+            .unwrap();
         assert_eq!(
             content_free.timeline.entries[index].timestamp.as_deref(),
             rows[row].0
         );
         assert!(content_free.timeline.entries[index].evidence.is_empty());
         for anchor in [
-            ContextAnchor::Occurrence(occurrence.identity.clone()),
+            ContextAnchor::Occurrence(OccurrenceId::from_action_finding(occurrence)),
             ContextAnchor::TimelineIndex(index),
         ] {
             let result = backend.investigate_context(&ContextInvestigationRequest {
@@ -369,16 +374,19 @@ fn investigation_context_occurrences_are_exact_source_facts() {
         .build()
         .unwrap();
     let scans = pipeline
-        .scan_sources_with_occurrences(&[source.clone(), foreign])
+        .scan_sources_detailed(
+            &[source.clone(), foreign],
+            &crate::DetailedEvaluationOptions::default(),
+        )
         .unwrap();
     let scan = &scans[0];
-    assert_eq!(scan.occurrences.len(), 2);
+    assert_eq!(scan.action_findings.len(), 2);
     let input = Event3Record::from_json(&serde_json::to_vec(&scan.events[0]).unwrap()).unwrap();
     let backend = SessionInvestigator::new(InvestigationConfig::new(dir.path()));
-    for occurrence in &scan.occurrences {
+    for occurrence in &scan.action_findings {
         let result = backend.investigate_context(&ContextInvestigationRequest {
             event: &input,
-            anchor: ContextAnchor::Occurrence(occurrence.identity.clone()),
+            anchor: ContextAnchor::Occurrence(OccurrenceId::from_action_finding(occurrence)),
             before: 0,
             after: 0,
             content: ContextContent {
@@ -389,14 +397,16 @@ fn investigation_context_occurrences_are_exact_source_facts() {
         let ContextInvestigationResult::Found(found) = &result else {
             panic!("{result:?}")
         };
-        assert_eq!(Some(found.anchor_index), occurrence.timeline_index);
+        assert_eq!(found.anchor_index, occurrence.timeline_index());
         assert_eq!(found.entries.len(), 1);
-        assert!(!format!("{found:?}").contains(occurrence.identity.as_str()));
+        assert!(!format!("{found:?}").contains(occurrence.observation_id()));
     }
-    assert!(!scans[1].occurrences.is_empty());
+    assert!(!scans[1].action_findings.is_empty());
     let result = backend.investigate_context(&ContextInvestigationRequest {
         event: &input,
-        anchor: ContextAnchor::Occurrence(scans[1].occurrences[0].identity.clone()),
+        anchor: ContextAnchor::Occurrence(OccurrenceId::from_action_finding(
+            &scans[1].action_findings[0],
+        )),
         before: 32,
         after: 32,
         content: ContextContent {
@@ -448,7 +458,7 @@ fn investigation_context_duplicate_native_coordinates_are_ambiguous() {
     let backend = SessionInvestigator::new(config);
     let request = ContextInvestigationRequest {
         event: &input,
-        anchor: ContextAnchor::Occurrence(super::super::super::OccurrenceId(id.to_owned())),
+        anchor: ContextAnchor::Occurrence(OccurrenceId(id.to_owned())),
         before: 32,
         after: 32,
         content: ContextContent {

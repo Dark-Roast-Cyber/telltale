@@ -88,11 +88,19 @@ The root exports these operations and the types needed to use their results:
 | Configure | `Pipeline::builder`, `PipelineBuilder` with thresholds, rule packages, organization, rules, override and policy documents; `skipped_overrides`, `effective_configuration`, `rule_catalog_document`, `semantic_provenance` |
 | Locate | `discover_sources`, `discover_watch_roots_for_clients` with explicit roots, projects and client selection; `ClientId`, `SourceKind`, `Source` |
 | Inspect | `collect_install_inventory_with_context`, `collect_mcp_inventory` with explicit inputs and bounded observations |
-| Scan | `scan_root_detailed`, `scan_sources_detailed`, `scan_source_detailed_resuming`, `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` with failure, coverage, limits, quarantine and bounded units |
+| Scan | `scan_root_detailed`, `scan_sources_detailed`, `scan_source_detailed_resuming`, `scan_sessions`, `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` with failure, coverage, limits, quarantine and bounded units |
 | Consume | `ActionFinding`, `ActionRecordV2`, delivery keys and aliases, session Event 3, `read_session_records`, `SessionRecordOptions`, `SessionRecordPage` and typed errors |
 
 Make helpers private or `pub(crate)`. Remove compatibility scans and raw
-occurrence exports. Keep strict Event 3, action v1/v2 and Hooks record
+occurrence exports, except one session-only scan: `Pipeline::scan_sessions`
+returns `SourceScan` values with failure, coverage, quarantine and bounded
+units but no actions. Action evaluation retains evidence, context and records
+per action and charges redaction work conservatively, so it can exceed
+per-source capacity (thousands of matching calls, or evidence near the string
+bound) where the session projection fits. Hosts fall back to `scan_sessions`
+only when `SourceScanFailure::capacity_exceeded()` is true; its empty actions
+mean not requested, and it never offers a resume token. Making action
+projection degrade or redaction charge linearly is separate work. Keep strict Event 3, action v1/v2 and Hooks record
 readers available from `telltale-schema` without a scanner dependency.
 Move optional feeds, investigation and cross-crate CLI seams out of the
 default surface; a separate crate cannot call `pub(crate)` helpers, so

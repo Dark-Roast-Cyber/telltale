@@ -6,6 +6,36 @@
 
 ## Unreleased
 
+- Breaking, embedding: the `telltale_core` crate root is the supported API,
+  and every root item is documented and indexed in
+  [embedding](docs/embedding.md#supported-item-index). Removed:
+  `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
+  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
+  with failure, coverage, quarantine and bounded units),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
+  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
+  `Pipeline::producer_provenance_manifest`), the facade's
+  `collect_install_inventory` (use `collect_install_inventory_with_context`),
+  `collect_install_inventory_for_platform`, `InstallPlatform`,
+  `install_inventory_due` and `discover_mcp_inventory` (use
+  `collect_mcp_inventory`).
+  `OccurrenceId` moved to `investigation`. The `inventory`,
+  `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
+  `windows_security` modules are no longer public; their supported items are
+  at the root. New default-off features gate `LocalEventFeed` and
+  `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
+  (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
+  for the `telltale` executable only. The root also re-exports
+  `Event3ConsumerError`, `path_hash` and other types its results name; the
+  strict reader's family and field types stay in `telltale_schema::event`. Wire formats
+  are unchanged. A detailed scan can fail a source whose actions exceed
+  per-source capacity while its session events fit;
+  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
+  ones to retry with `scan_sessions`, whose empty `action_findings` mean
+  actions were not requested, not a clean result. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md).
+
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from
   the saved cursor returned that page a second time. The example now takes
@@ -26,8 +56,8 @@
   them, and output is not guaranteed to be redacted as strictly as the
   default in every case. Hooks, session records and the embedding API do not
   use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
-  Embedding: `canonical_runtime::SourceContext` gains a `tokenization` field;
-  pass `None` to keep today's behavior.
+  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
+  API) gains a `tokenization` field; `None` keeps today's behavior.
 - Security: a secret's quoted value that spans lines
   (`password="…` with its closing `"` on a later line) could leave its later
   lines readable in Event 3.0 evidence, action records, hooks records,

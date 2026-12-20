@@ -878,7 +878,9 @@ const BOUNDED_AGGREGATE_BYTES: usize = SEMANTIC_MAX_TOTAL_BYTES - 16_384;
 /// searchable text it omitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoundedTarget {
+    /// `tool.arguments`.
     Arguments,
+    /// `tool.result`.
     Result,
     /// `tool.searchable_arguments`, omitted whole while the arguments are kept.
     SearchableArguments,
@@ -887,6 +889,7 @@ pub enum BoundedTarget {
 }
 
 impl BoundedTarget {
+    /// The target's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Arguments => "arguments",

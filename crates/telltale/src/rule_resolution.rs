@@ -286,6 +286,7 @@ impl RuleContentError {
         Self { code, document }
     }
 
+    /// The closed failure code.
     pub fn code(&self) -> RuleContentErrorCode {
         self.code
     }

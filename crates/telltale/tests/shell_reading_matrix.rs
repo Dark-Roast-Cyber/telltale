@@ -474,16 +474,22 @@ impl Scanner {
     }
 
     /// The rules `command` fires as action findings, in session events, and in
-    /// the offline scan's call.
+    /// the session events of a separate scan call. The removed session-only
+    /// scan once supplied the third; it always matched the second.
     fn surfaces(&mut self, command: &str) -> [BTreeSet<String>; 3] {
         let source = self.source(command);
         let mut offline = BTreeSet::new();
-        for (_, item) in self
+        for scan in self
             .pipeline
-            .scan_sources(std::slice::from_ref(&source))
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &DetailedEvaluationOptions::default(),
+            )
             .unwrap()
         {
-            rules_in(&serde_json::to_value(&item).unwrap(), &mut offline);
+            for item in &scan.events {
+                rules_in(&serde_json::to_value(item).unwrap(), &mut offline);
+            }
         }
         let scans = self
             .pipeline

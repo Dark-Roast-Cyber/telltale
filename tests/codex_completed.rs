@@ -209,10 +209,13 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
             values[2]["payload"]["item"]["status"] = json!("failed");
             write(&values);
             let scan = pipeline
-                .scan_sources_with_occurrences(std::slice::from_ref(&source))
+                .scan_sources_detailed(
+                    std::slice::from_ref(&source),
+                    &telltale_core::DetailedEvaluationOptions::default(),
+                )
                 .unwrap()
                 .remove(0);
-            assert_eq!(scan.occurrences.len(), 1);
+            assert_eq!(occurrences(&scan).len(), 1);
             assert_eq!(
                 scan.events
                     .iter()
@@ -230,15 +233,14 @@ fn completed_file_change_pinned_case_selectors_and_production_privacy() {
         values[2]["payload"]["item"]["changes"] =
             json!({"/synthetic/notes.txt":{"type":"add","content":"ordinary note"}});
         write(&values);
-        assert!(
-            pipeline
-                .scan_sources_with_occurrences(std::slice::from_ref(&source))
-                .unwrap()
-                .remove(0)
-                .occurrences
-                .is_empty(),
-            "benign counterpart"
-        );
+        let benign = pipeline
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap()
+            .remove(0);
+        assert!(occurrences(&benign).is_empty(), "benign counterpart");
         values[2]["payload"]["item"]["changes"] = json!({"/synthetic/notes.txt":{"type":"add","content":"patch-visibility-needle api_key=SYNTHETIC-FILECHANGE-PRIVATE"}});
         write(&values);
         sources.push(source);
@@ -401,7 +403,7 @@ fn a_file_change_path_longer_than_an_object_key_keeps_its_patch_evidence() {
     ] {
         write(&path(bytes), content);
         let scan = pipeline
-            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .scan_sessions(std::slice::from_ref(&source))
             .unwrap()
             .remove(0);
         assert!(scan.failure().is_none() && scan.quarantined().is_empty());
@@ -533,7 +535,10 @@ fn a_file_change_whose_paths_cannot_all_be_keys_keeps_its_patch_evidence() {
     ] {
         command_session(temp.path(), &[file_change(changes)]);
         let scan = pipeline
-            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
             .unwrap()
             .remove(0);
         let failed = scan.failure().is_some();
@@ -605,6 +610,16 @@ fn completed_command(argv: &[&str], status: &str) -> Value {
     json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":"CommandExecution","id":"call-id","command":argv,"status":status,"aggregated_output":null,"exit_code":null}}})
 }
 
+/// The session detection's occurrences: one per timeline anchor, with the
+/// anchor's rule IDs (triggered modifiers included).
+fn occurrences(scan: &telltale_core::SourceScan) -> Vec<&telltale_core::TimelineAnchor> {
+    scan.events
+        .iter()
+        .filter(|event| event.event_type == "detection")
+        .flat_map(|event| &event.timeline_anchors)
+        .collect()
+}
+
 fn detections(scan: &telltale_core::SourceScan) -> Vec<Value> {
     serde_json::to_value(&scan.events)
         .unwrap()
@@ -635,16 +650,21 @@ fn completed_argv_command_view_is_counted_once_and_kept_private() {
     let request = json!({"type":"response_item","payload":{"type":"function_call","id":"response-not-call","call_id":"call-id","name":"exec","arguments":{"command":"printf synthetic"}}});
     // The request and its result are distinct facts that both carry the
     // command; the rule still counts once per session.
-    for (values, occurrences) in [(vec![request, completed.clone()], 2), (vec![completed], 1)] {
+    for (values, expected) in [(vec![request, completed.clone()], 2), (vec![completed], 1)] {
         let temp = tempfile::tempdir().unwrap();
         command_session(temp.path(), &values);
-        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
         assert_eq!(scans.len(), 1);
         let detections = detections(&scans[0]);
         assert_eq!(detections.len(), 1);
         assert_eq!(detections[0]["rule_ids"], json!(["synthetic.command"]));
         assert_eq!(detections[0]["risk_score"], 3);
-        assert_eq!(scans[0].occurrences.len(), occurrences);
+        assert_eq!(occurrences(&scans[0]).len(), expected);
         assert!(
             !serde_json::to_string(&scans[0].events)
                 .unwrap()
@@ -676,7 +696,12 @@ fn completed_secret_file_upload_conformance_chains_secret_and_upload() {
                 status,
             )],
         );
-        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
         let detections = detections(&scans[0]);
         assert_eq!(detections.len(), 1, "{status}");
         assert_eq!(
@@ -728,14 +753,16 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
             path,
         });
     }
-    let scans = pipeline.scan_root_with_occurrences(&root).unwrap();
+    let scans = pipeline
+        .scan_root_detailed(&root, &telltale_core::DetailedEvaluationOptions::default())
+        .unwrap();
     assert_eq!(scans.len(), 3);
     for scan in &scans {
         // Mirrored user and assistant items count once and reasoning never
         // counts. The command request and its completed result are distinct
         // facts that both carry the command.
         let mut per_rule = std::collections::BTreeMap::<&str, usize>::new();
-        for occurrence in &scan.occurrences {
+        for occurrence in occurrences(scan) {
             for rule in &occurrence.rule_ids {
                 *per_rule.entry(rule.as_str()).or_default() += 1;
             }
@@ -848,9 +875,11 @@ fn completed_actual_cli_embedding_privacy_timeline_and_late_atomic_failure() {
     for source in &sources {
         fs::write(&source.path,format!("{}{{\"type\":\"event_msg\",\"ordinal\":9,\"turn_id\":\"turn-b\",\"payload\":{{\"type\":\"item_completed\",\"thread_id\":\"child\",\"turn_id\":\"turn-a\",\"item\":{{\"type\":\"Future\",\"id\":\"unknown\"}}}}}}\n",input())).unwrap();
     }
-    let failed = pipeline.scan_root_with_occurrences(&root).unwrap();
+    let failed = pipeline
+        .scan_root_detailed(&root, &telltale_core::DetailedEvaluationOptions::default())
+        .unwrap();
     for scan in failed {
-        assert!(scan.occurrences.is_empty());
+        assert!(occurrences(&scan).is_empty());
         assert!(scan.events.iter().all(|e| e.event_type == "scanner_error"));
     }
     assert_eq!(scan()["activity_count"], 0);
@@ -956,9 +985,14 @@ fn a_direct_web_search_keeps_one_linked_result_and_a_script_search_keeps_its_ite
         [("tool_call", Some(1)), ("tool_result", Some(0))]
     );
     assert_eq!(entries[0]["call_id"], entries[1]["call_id"]);
-    let scans = pipeline.scan_root_with_occurrences(direct.path()).unwrap();
+    let scans = pipeline
+        .scan_root_detailed(
+            direct.path(),
+            &telltale_core::DetailedEvaluationOptions::default(),
+        )
+        .unwrap();
     assert_eq!(scans.len(), 1);
-    assert_eq!(scans[0].occurrences.len(), 1);
+    assert_eq!(occurrences(&scans[0]).len(), 1);
     let found = detections(&scans[0]);
     assert_eq!(found.len(), 1);
     assert_eq!(
@@ -1001,8 +1035,13 @@ fn a_direct_web_search_keeps_one_linked_result_and_a_script_search_keeps_its_ite
     );
     assert_eq!(entries[0]["call_id"], entries[2]["call_id"]);
     assert_ne!(entries[0]["call_id"], entries[1]["call_id"]);
-    let scans = pipeline.scan_root_with_occurrences(script.path()).unwrap();
-    assert_eq!(scans[0].occurrences.len(), 1);
+    let scans = pipeline
+        .scan_root_detailed(
+            script.path(),
+            &telltale_core::DetailedEvaluationOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(occurrences(&scans[0]).len(), 1);
     assert_eq!(detections(&scans[0]).len(), 1);
 }
 
@@ -1140,7 +1179,7 @@ fn mcp_item(text: &str, structured: Value) -> Value {
 fn token_findings(scan: &telltale_core::SourceScan) -> (usize, Vec<u64>) {
     const RULE: &str = "credential.api_key.pattern";
     (
-        scan.occurrences
+        occurrences(scan)
             .iter()
             .filter(|occurrence| occurrence.rule_ids.iter().any(|id| id == RULE))
             .count(),
@@ -1226,7 +1265,12 @@ fn a_direct_call_links_to_its_item_and_its_output_and_counts_once() {
             assert_eq!(timeline_links(temp.path()), links);
             // Each result matches, but the rule counts once per session: one
             // event, with the score it has for one result.
-            let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+            let scans = pipeline
+                .scan_root_detailed(
+                    temp.path(),
+                    &telltale_core::DetailedEvaluationOptions::default(),
+                )
+                .unwrap();
             let (matched, scores) = token_findings(&scans[0]);
             assert_eq!(matched, values.len() - 1);
             assert_eq!(scores, [score]);
@@ -1284,12 +1328,22 @@ fn a_token_in_only_one_of_a_direct_calls_two_results_is_found() {
     ] {
         let temp = tempfile::tempdir().unwrap();
         command_session(temp.path(), &values);
-        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
         let (matched, scores) = token_findings(&scans[0]);
         assert_eq!((matched, scores.len()), (1, 1), "{case}");
         // The first result alone has no token to find.
         command_session(temp.path(), &values[..2]);
-        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
         assert_eq!(token_findings(&scans[0]), (0, vec![]), "{case}");
     }
 }
@@ -1335,7 +1389,12 @@ fn a_script_mcp_calls_structured_content_is_read_from_its_item() {
     ] {
         let temp = tempfile::tempdir().unwrap();
         command_session(temp.path(), &values);
-        let scans = pipeline.scan_root_with_occurrences(temp.path()).unwrap();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
         assert_eq!(token_findings(&scans[0]), (1, vec![30]), "{case}");
     }
 }

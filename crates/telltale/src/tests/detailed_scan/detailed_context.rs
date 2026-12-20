@@ -75,12 +75,9 @@ fn detailed_scan_is_additive_same_pass_and_replay_is_coordinate_independent() {
         assert_ne!(a.observation_id(), b.observation_id());
         assert_eq!(a.promotion_score(), 35);
     }
-    let compatibility = pipeline.scan_sources_with_occurrences(&[first]).unwrap();
+    // The session-only scan projects the same Event 3.
+    let compatibility = pipeline.scan_sessions(&[first]).unwrap();
     assert!(compatibility[0].action_findings.is_empty());
-    assert_eq!(
-        scans[0].occurrences.len(),
-        compatibility[0].occurrences.len()
-    );
     assert_eq!(
         scans[0].events[0].rule_ids,
         compatibility[0].events[0].rule_ids

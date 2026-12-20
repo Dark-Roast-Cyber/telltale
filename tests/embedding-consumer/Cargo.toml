@@ -31,6 +31,9 @@ opt-level = 2
 default = []
 opencode-sqlite = ["telltale-core/opencode-sqlite"]
 hooks = ["telltale-core/hooks"]
+local-event-feed = ["telltale-core/local-event-feed"]
+hooks-record-feed = ["telltale-core/hooks-record-feed"]
+investigation = ["telltale-core/investigation"]
 sqlx-sqlite = ["dep:sqlx"]
 
 [dependencies]

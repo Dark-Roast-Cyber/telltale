@@ -176,16 +176,23 @@ impl FindingKind {
     }
 }
 
+/// A finding or action severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
+    /// Informational.
     Informational,
+    /// Low.
     Low,
+    /// Medium.
     Medium,
+    /// High.
     High,
+    /// Critical.
     Critical,
 }
 
 impl Severity {
+    /// The severity's lowercase name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Informational => "informational",

@@ -694,12 +694,8 @@ fn a_damaged_index_costs_a_scan_only_what_was_read_through_it() {
     damage(&store.source, "sqlite_autoindex_transcript_events_1");
     let source = std::slice::from_ref(&store.source);
     let options = DetailedEvaluationOptions::default();
-    for scans in [
-        pipeline().scan_sources_detailed(source, &options),
-        pipeline().scan_sources_with_occurrences(source),
-    ] {
-        assert!(scans.unwrap()[0].failure().is_some());
-    }
+    let scans = pipeline().scan_sources_detailed(source, &options);
+    assert!(scans.unwrap()[0].failure().is_some());
 }
 
 /// The reader looks for an id that is reported as a hash among the ids of

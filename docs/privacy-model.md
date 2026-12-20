@@ -152,11 +152,11 @@ unchanged.
 
 ### Structured inventory safe DTOs
 
-`telltale_core::inventory` projects privacy-safe metadata, not machine contents:
-local paths are hashed (`path_hash`, SHA-256) and stay host-local, URL userinfo
-and credential parameters become `[redacted-url]`, command basenames are
-sanitized, and environment values, configuration contents, and secrets are never
-emitted. Read and observation bounds fail closed rather than returning partial
+The `telltale_core` inventory functions project privacy-safe metadata, not
+machine contents: local paths are hashed (`path_hash`, SHA-256) and stay
+host-local, URL userinfo and credential parameters become `[redacted-url]`,
+command basenames are sanitized, and environment values, configuration
+contents, and secrets are never emitted. Read and observation bounds fail closed rather than returning partial
 content. Bounds: [inventory](embedding.md#inventory).
 
 ## Evidence Classes

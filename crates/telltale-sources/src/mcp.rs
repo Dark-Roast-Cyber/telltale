@@ -27,18 +27,31 @@ struct McpConfigDef {
 /// Raw host-local configuration metadata, not a construction-sanitized observation.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct McpServerInventory {
+    /// The client that owns the configuration.
     pub client: ClientId,
+    /// The configuration's source ID, such as `codex.mcp_config`.
     pub source_id: String,
+    /// The configuration file path.
     pub path: PathBuf,
+    /// The configured server name.
     pub server_name: String,
+    /// The configured transport, when declared.
     pub transport: Option<String>,
+    /// The server's command, when declared.
     pub command: Option<String>,
+    /// The server's package, when one can be read from its command.
     pub package: Option<String>,
+    /// The host of the server's URL, when declared.
     pub url_host: Option<String>,
+    /// Number of configured arguments.
     pub arg_count: usize,
+    /// Configured environment variable names; never their values.
     pub env_keys: Vec<String>,
+    /// Tool names the configuration declares.
     pub declared_tools: Vec<String>,
+    /// Whether Telltale could read the server's entry.
     pub supported: bool,
+    /// Why the entry could not be read, when it could not.
     pub unsupported_reason: Option<String>,
 }
 
@@ -90,6 +103,7 @@ pub struct McpConfigInput {
 }
 
 impl McpConfigInput {
+    /// One configuration file to read, with its client and source ID.
     pub fn new(client: ClientId, source_id: impl Into<String>, path: PathBuf) -> Self {
         Self {
             client,
@@ -97,12 +111,15 @@ impl McpConfigInput {
             path,
         }
     }
+    /// The client that owns the file.
     pub fn client(&self) -> ClientId {
         self.client
     }
+    /// The file's source ID.
     pub fn source_id(&self) -> &str {
         &self.source_id
     }
+    /// The file's path.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -112,16 +129,22 @@ impl McpConfigInput {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum McpInventoryInput {
+    /// Read exactly these files.
     Configs(Vec<McpConfigInput>),
+    /// Read the known configuration paths under this home directory.
     FixedRoot(PathBuf),
 }
 
+/// Whether an inventory observation describes a server or a failure.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum McpInventoryState {
+    /// A server Telltale could read.
     Supported,
+    /// A server entry Telltale could not read.
     Unsupported,
+    /// A configuration that could not be read; see `reason`.
     Error,
 }
 
@@ -147,42 +170,55 @@ pub struct McpInventoryObservation {
 }
 
 impl McpInventoryObservation {
+    /// The client that owns the configuration.
     pub fn client(&self) -> ClientId {
         self.client
     }
+    /// The configuration's source ID.
     pub fn source_id(&self) -> &str {
         &self.source_id
     }
+    /// Hash of the configuration path; see [`path_hash`].
     pub fn config_path_hash(&self) -> &str {
         &self.config_path_hash
     }
+    /// The sanitized server name, when the observation is a server.
     pub fn server_name(&self) -> Option<&str> {
         self.server_name.as_deref()
     }
+    /// The sanitized transport, when declared.
     pub fn transport(&self) -> Option<&str> {
         self.transport.as_deref()
     }
+    /// The sanitized command name, when declared.
     pub fn command(&self) -> Option<&str> {
         self.command.as_deref()
     }
+    /// The sanitized package, when one can be read.
     pub fn package(&self) -> Option<&str> {
         self.package.as_deref()
     }
+    /// The sanitized URL host, when declared.
     pub fn url_host(&self) -> Option<&str> {
         self.url_host.as_deref()
     }
+    /// Number of configured arguments.
     pub fn arg_count(&self) -> usize {
         self.arg_count
     }
+    /// Number of configured environment variables.
     pub fn env_key_count(&self) -> usize {
         self.env_key_count
     }
+    /// Number of declared tools.
     pub fn declared_tool_count(&self) -> usize {
         self.declared_tool_count
     }
+    /// Whether this is a server or a failure.
     pub fn state(&self) -> McpInventoryState {
         self.state
     }
+    /// The closed reason for an unsupported server or error.
     pub fn reason(&self) -> Option<&'static str> {
         self.reason
     }

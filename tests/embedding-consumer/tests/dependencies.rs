@@ -1,10 +1,39 @@
-use telltale_core::Pipeline;
+use telltale_core::{DetailedEvaluationOptions, Pipeline};
 
 #[test]
 fn core_constructs_without_host_runtime() {
     let pipeline = Pipeline::builder().build().unwrap();
     assert!(pipeline.rule_count() > 0);
-    assert!(pipeline.scan_sources(&[]).unwrap().is_empty());
+    assert!(
+        pipeline
+            .scan_sources_detailed(&[], &DetailedEvaluationOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A host builds once and shares the pipeline with its scanning worker.
+#[test]
+fn one_pipeline_serves_concurrent_host_threads() {
+    fn shared<T: Send + Sync>(_: &T) {}
+    let pipeline = Pipeline::builder().build().unwrap();
+    shared(&pipeline);
+    let options = DetailedEvaluationOptions::default();
+    std::thread::scope(|scope| {
+        // `PipelineError` keeps boxed causes that are not `Send`, so each
+        // worker settles its own result.
+        let workers = [(); 2].map(|_| {
+            scope.spawn(|| {
+                pipeline
+                    .scan_sources_detailed(&[], &options)
+                    .map(|scans| scans.is_empty())
+                    .unwrap_or(false)
+            })
+        });
+        for worker in workers {
+            assert!(worker.join().unwrap());
+        }
+    });
 }
 
 #[cfg(feature = "sqlx-sqlite")]

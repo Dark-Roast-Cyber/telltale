@@ -25,7 +25,7 @@ several calls counts each of them. Only calls an adapter accounts as native
 tool requests are counted: Copilot session-event requests made by a child
 agent are excluded.
 
-The supported Rust inventory facade remains `telltale_core::inventory`.
+The supported Rust inventory functions are at the `telltale_core` root.
 `collect_mcp_inventory` accepts explicit files or fixed-root paths without a
 workspace walk and returns construction-sanitized observations. The discovery
 functions also inspect workspace configurations and can return host-local raw

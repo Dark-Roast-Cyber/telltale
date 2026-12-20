@@ -25,23 +25,28 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This table classifies the surface on Git `main`, the 0.8 line. Stable v0.8.1
-adds the Unstable `telltale_sources::compression` module to v0.8.0.
-For differences between `main` and the published release, see the
-[changelog](../CHANGELOG.md).
-The last 0.7 stable, v0.7.5, has a smaller surface; see
-[What published 0.7.5 has](#what-published-075-has).
+This section classifies the surface on Git `main`, the 0.9 line. 0.9 makes
+the `telltale_core` crate root the supported API; the
+[0.9.0 migration guide](migrations/0.9.0.md) lists each removed or moved path.
+For the published 0.8 surface, see the [0.8.0 migration guide](migrations/0.8.0.md)
+and the [changelog](../CHANGELOG.md). The last 0.7 stable, v0.7.5, has a smaller
+surface; see [What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | `scan_sources_detailed`, `scan_root_detailed`, `scan_source_detailed_resuming` with `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` (fields plus `failure()`, `coverage()`, `visibility_limits()`, `quarantined()`, `bounded_units()`, `resume_token()`, `action_records()`, `action_records_v2()`), `ActionFinding` accessors (including `session_event_index()`, `session_record_link()` with `SessionRecordLink` (see [from an action to its record](#from-an-action-to-its-record)), and `destination_facts()` with `DestinationFacts` since the [0.8.0 migration guide](migrations/0.8.0.md#native-action-profile-19-and-upload-destination-facts)), `ActionRecordV1`, `ActionRecordV2`, `Pipeline::read_session_records` and `session_records` (`SessionRecord`, `SessionRecordKind`, `SessionRecordContent`, `SessionRecordOptions` with `full_transcript()`, `SessionRecordText`, `SessionRecordPage`, `SessionRecordReadError`, the `*SESSION_RECORD*` limits and `SESSION_RECORD_CURSOR_CHANGED`; see [session records](#session-records)), `semantic_provenance`, `bundled_rule_catalog`, `rule_catalog_document` with `RuleCatalogV2`, `Pipeline::rule_catalog`, `Pipeline::rule_catalog_document`, `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, `PipelineBuilder::skip_unknown_override_rules` and `Pipeline::skipped_overrides` with `SkippedOverride`, `producer_provenance_manifest`, `PipelineError`, discovery helpers, `inventory` (MCP configuration through `collect_mcp_inventory`), `Event3Record`, `LocalEventFeed`, `opencode-sqlite` | The adoption path. Changes are deliberate and documented in the [0.7.0](migrations/0.7.0.md) and [0.8.0](migrations/0.8.0.md) migration guides and, for later 0.8 releases, in the [changelog](../CHANGELOG.md). |
-| Compatibility | `scan_sources`, `scan_root`, `scan_*_with_occurrences`, `inventory::discover_mcp_inventory_servers` | Session Event 3 and observation linkage, and raw MCP server discovery, for existing callers. Kept in 0.8; new integrations use detailed scans and `collect_mcp_inventory`. |
-| Unstable | `investigation`, `rule_resolution` (the CLI's tiered rule content resolution, which `telltale hooks` shares), `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
-| Not an API | `canonical_runtime`, `windows_security`, lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `TranscriptPositions`, `TranscriptOrderBudget` and what asks for and reports them, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
-| Supported | `HooksRecordV1`, `HooksRecordKind`, `HooksRecordError`, `HooksRecordErrorCategory`, and the `hooks_record` wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
-| Unstable | `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
+| Supported | Every item at the `telltale_core` root in the default build, listed in the [supported item index](#supported-item-index), and the `opencode-sqlite` feature | The adoption path. Changes are deliberate and recorded in a migration guide or the [changelog](../CHANGELOG.md). |
+| Supported | `hooks_record` (re-exported `telltale_schema::hooks_record`): `HooksRecordV1`, its wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
+| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `LocalEventFeedConfig`, `LocalEventFeedError`, `LocalEventFeedErrorCode`, `FeedBatch`, `FeedLimits`, `FeedNotice`, `FeedNoticeCode`, `StartupMode`, `PathProfile` | Bounded read-only polling of a local Event 3 JSONL file; see [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling). |
+| Compatibility | `discover_mcp_inventory_servers` | Raw MCP server discovery that also walks workspace configurations, for existing callers. New integrations use `collect_mcp_inventory`. |
+| Unstable | `hooks-record-feed` feature: `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` (with `FeedNotice`, `FeedNoticeCode` and `StartupMode`) | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
+| Unstable | `investigation` feature: the `investigation` module, including `OccurrenceId` | [Contextual investigation](#contextual-investigation) of an Event 3 detection. Usable, but may change or be removed with notice. |
+| Unstable | `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
+| Not an API | `hooks` (default feature) | The pre-execution engine behind `telltale hooks`. A host that only scans opts out with `default-features = false`. |
+| Not an API | `cli-seams` feature: `canonical_runtime`, `inventory`, `provenance`, `rule_resolution`, `windows_security` | Seams shared with the `telltale` executable. Private without the feature; never enable it in a host. |
+| Not an API | Lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `TranscriptPositions`, `TranscriptOrderBudget` and what asks for and reports them, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 
-Core re-exports such as `Source`, `Event`, and error types serve the facade; they do not make every public module of the originating
+Root re-exports such as `Source`, `Event`, and error types are supported
+through the root path; they do not make every public module of the originating
 crate a stable embedding API.
 
 ### Hooks record feed
@@ -82,9 +87,11 @@ multiply linked files.
 Published v0.7.5, the last 0.7 stable release, has the 0.7 facade: detailed
 scans and resume tokens, `SourceScan` without `bounded_units()` or
 `action_records_v2()`, `ActionFinding` without `destination_facts()`,
-`ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, and the
-compatibility and unstable entries above except `rule_resolution`. Its Rust
-API names a rule compile error `RuleV1CompileError`.
+`ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, the
+compatibility scans `scan_sources`, `scan_root` and `scan_*_with_occurrences`
+(removed in 0.9), `LocalEventFeed` without a feature, and public
+`investigation` and `inventory` modules. Its Rust API names a rule compile
+error `RuleV1CompileError`.
 
 New in 0.8 (published v0.8.0, v0.8.1, v0.8.3, v0.8.4 and v0.8.5), and not in v0.7.5:
 
@@ -151,13 +158,21 @@ Default features:
   `CapabilityNotCompiled`. A host that only reads sessions opts out:
   `telltale-core = { ..., default-features = false }`.
 
-Default-off feature:
+Default-off features:
 
 - `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
   The default normal dependency graph has no `rusqlite` and no `ruzstd`.
+- `local-event-feed`: `LocalEventFeed` and its types, with `PathProfile`; see
+  [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling).
+- `hooks-record-feed` (unstable): `HooksRecordFeed` and its types; see
+  [Hooks record feed](#hooks-record-feed).
+- `investigation` (unstable): the `investigation` module; see
+  [contextual investigation](#contextual-investigation).
+- `cli-seams` (not an API): makes the seams the `telltale` executable shares
+  public. A host never enables it.
 
 Cargo features are additive, so another consumer in the same build can enable
-it through feature unification.
+them through feature unification.
 
 > **Crates.io name warning:** the crates.io package named `telltale` is an
 > unrelated session-types crate. Do not use it for Telltale integrations.
@@ -165,8 +180,11 @@ it through feature unification.
 Consumers that already import `telltale::Pipeline` can alias the package during
 migration: `telltale = { package = "telltale-core", git = "…", rev = "<commit>" }`.
 
-Gates: `make embedding-contract-check` tests six feature combinations and is
-part of `ci-local`. `make embedding-msrv-check` runs the same combinations on the
+Gates: `make embedding-contract-check` tests eight feature combinations
+(each optional feature, including `local-event-feed` alone and
+`hooks-record-feed` with `investigation`), fails if a consumer resolves
+`cli-seams`, and is part of `ci-local`. `make clippy` also lints
+`telltale-core` alone with no default features and with all features. `make embedding-msrv-check` runs the same combinations on the
 embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
 macOS and Windows; it is not a CLI MSRV promise. External coverage lives in
 [`tests/embedding-consumer`](../tests/embedding-consumer/tests).
@@ -262,9 +280,14 @@ second detector or an Event 3 conversion loop.
 - `scan_root_detailed(root, &options)` completes checked discovery first, then
   scans every discovered source. Discovery helpers (`discover_sources`,
   `discover_sources_best_effort`, `discover_watch_roots_for_clients`,
-  `DiscoveryError`, `PathProfile`) are re-exported from core. Watch roots are
-  discovery inputs, not a watcher.
-- Both return one `SourceScan` per source. Scans are stateless: they do not
+  `DiscoveryError`) are re-exported at the root. Watch roots are discovery
+  inputs, not a watcher.
+- Each `SourceScan` also carries the session-scoped Event 3 projection in
+  `events`. With default options it is what the event-only `scan_sources` and
+  `scan_root` returned before 0.9 removed them.
+- `scan_sessions(&sources)` returns that session projection without action
+  evaluation; see [session-only scans](#session-only-scans).
+- Each returns one `SourceScan` per source. Scans are stateless: they do not
   watch, debounce, backfill, persist seen state, cursors, or baselines, or deliver
   anything. One observation clock covers the batch.
 - `build()` compiles canonical semantics once; keep one long-lived `Pipeline`.
@@ -278,7 +301,7 @@ second detector or an Event 3 conversion loop.
 
 ### Source outcome
 
-`SourceScan` has public fields `source`, `events`, `occurrences`,
+`SourceScan` has public fields `source`, `events`,
 `action_findings`, `semantic_provenance`, and `completion`, plus accessors:
 
 - `failure()` is `Some(SourceScanFailure)` exactly when the source failed. It
@@ -288,9 +311,12 @@ second detector or an Event 3 conversion loop.
   `canonical_processing_bounds`, `canonical_evaluation_failed` or
   `event3_projection_failed`. The set may grow, so keep a fallback. Debug
   renders closed codes only. A failed source has exactly one `scanner_error`
-  event, no findings or occurrences, and `None` for
+  event, no findings, and `None` for
   `completion`, `coverage()`, and `semantic_provenance`. There is no partial
   success. Match on `failure()`, not on `event_type` strings.
+  `capacity_exceeded()` is true when evaluation or projection exceeded a
+  per-source capacity (`canonical_processing_bounds` at the `Evaluation` or
+  `Projection` stage); see [session-only scans](#session-only-scans).
 - `coverage()` is `WholeSource` or `Partial` for a successful source. `Partial`
   means a bounded selection or quarantined native units left some source evidence
   unevaluated. No findings is not a clean bill of health for excluded evidence;
@@ -379,6 +405,37 @@ Copilot process logs keep the floors.
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
   occurrences in one session, at about 170 bytes per anchor), the source fails
   at projection (`canonical_projection_failed`).
+
+### Session-only scans
+
+Action evaluation uses the same per-source bounds as the session projection
+but spends more of them. Every action keeps its findings, evidence and context,
+which count against the retained items and compatibility text, and redacting
+each action's evidence excerpt charges the evaluation work budget with a
+conservative model that can approach the square of a long quoted or escaped
+run's length. The session projection keeps one detection event per session
+and spends far less of either. So a source can fail a detailed scan while its session
+Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
+whose evidence holds a 4,054-byte path.
+
+Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
+exactly when the failed stage is `Evaluation` or `Projection` and the reason is
+`canonical_processing_bounds`. For those sources, and only those, a host can
+call `Pipeline::scan_sessions(&sources)`:
+
+- It returns one `SourceScan` per source with `events`, `failure()`,
+  `coverage()`, `completion`, `quarantined()` and `bounded_units()`, from a
+  second, independent read of the source; the store may have changed between
+  the reads.
+- `action_findings` and the action records are always empty because actions
+  were not requested. An empty list is not a clean result, and the session
+  events do not stand in for the actions. Record the source as evaluated
+  without actions.
+- `resume_token()` is always `None`, so a resumed detailed scan cannot skip
+  actions this call never evaluated.
+- The session projection has its own limits (see [source size](#source-size)):
+  a source over them fails here too, with no partial session. Other failures,
+  such as acquisition, are not capacity failures and are not retried this way.
 
 ### Rule v1 URL target
 
@@ -1312,9 +1369,9 @@ outbox guarantees do not transfer to an embedding host.
 | Operation | Returned categories |
 | --- | --- |
 | `build` | `InvalidConfiguration`, `EmptyRuleSet`, `Compilation` |
-| `scan_root`, `scan_root_with_occurrences` | `Discovery`, `Clock`, `Observation` |
-| `scan_sources`, `scan_sources_with_occurrences` | `Clock`, `Observation` |
-| detailed scans and `semantic_provenance` | the matching scan categories, plus `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
+| `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
+| `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
+| `scan_sessions` | `Clock`, `Observation` |
 | `scan_source_detailed_resuming` | `Clock`, `Observation`, `InvalidOptions`, `InvalidResumeToken`, and the detailed `Compilation` case |
 | `read_session_records` | `InvalidOptions`, `SessionRecords` |
 
@@ -1336,11 +1393,12 @@ are re-exported from core. `Compilation`'s boxed cause is not a supported subtyp
 taxonomy; do not parse strings to classify failures.
 
 ```rust,no_run
-use telltale_core::{Pipeline, PipelineError};
+use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
 
 let pipeline = Pipeline::builder().build()?;
-match pipeline.scan_root(std::path::Path::new("/synthetic/session-root")) {
-    Ok(events) => { /* host owns event handling */ }
+let options = DetailedEvaluationOptions::default();
+match pipeline.scan_root_detailed(std::path::Path::new("/synthetic/session-root"), &options) {
+    Ok(scans) => { /* host owns result handling */ }
     Err(PipelineError::Discovery(cause)) => eprintln!("{cause}"),
     Err(error) => return Err(error),
 }
@@ -1486,14 +1544,15 @@ variants breaks exhaustive matches, so keep a wildcard arm.
 
 ## Inventory
 
-`telltale_core::inventory` collects only what the host selects; nothing is
-emitted by scans or CLI watch.
+The root inventory functions collect only what the host selects; nothing is
+emitted by scans or CLI watch. 0.9 moved them from `telltale_core::inventory` to
+the root.
 
 - API: install snapshots and signal types,
-  `collect_install_inventory_with_context`, `collect_install_inventory_for_platform`,
-  `collect_install_inventory_with_sources`, `snapshot_to_event`,
-  `collect_mcp_inventory`, and `discover_mcp_inventory(root)` (Event 3
-  inventory events).
+  `collect_install_inventory_with_context`,
+  `collect_install_inventory_with_sources`, `snapshot_to_event` (one Event 3
+  inventory event) and `collect_mcp_inventory`. The host schedules passes;
+  `DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS` is the CLI's interval.
 - MCP configuration: `collect_mcp_inventory` reads the files a host names
   (`McpInventoryInput::Configs`) or the known fixed paths under one root
   (`McpInventoryInput::FixedRoot`), without a workspace walk. It returns
@@ -1508,9 +1567,10 @@ emitted by scans or CLI watch.
   configurations and returns raw `McpServerInventory` values whose `path` is
   host-local. A config it cannot read contributes no servers, so an empty list
   does not mean no configuration. Prefer `collect_mcp_inventory`.
-- Prefer an explicit `InstallInventoryContext`; `current()` and
-  `collect_install_inventory` read the process environment (home, PATH, extension
-  roots), which may not describe the intended host roots.
+- Build an explicit `InstallInventoryContext`. `InstallInventoryContext::current()`
+  reads the process environment (home, PATH, extension roots), which may not
+  describe the intended host roots; 0.9 removed the facade's
+  `collect_install_inventory`, which used it implicitly.
 - `InstallInventorySnapshot` is exhaustive and directly constructible, unlike the
   `#[non_exhaustive]` signal and observation structs.
 - Projections are privacy-safe: local paths are hashed (`path_hash`), URL
@@ -1530,54 +1590,16 @@ emitted by scans or CLI watch.
   is a bounded single-line subset (quoted sections, environment keys, arrays);
   unsupported MCP syntax yields an explicit unsupported outcome, and only
   unrelated multiline strings are skipped.
-- `InstallPlatform::Windows` matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`.
+- Executables are named for the host platform: on Windows a bare name also
+  matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`. Files are never run.
   `collect_install_inventory_with_sources` marks agents present from exact
   supported sources as `InstallConfidence::Partial`, without reading contents.
 
-## Compatibility and unstable surfaces
-
-### Session Event 3 scans
-
-`scan_root` and `scan_sources` return the session-scoped Event 3
-detection/activity projection, equal to CLI output for equivalent source, rule,
-policy, and processing options. They keep `timeline_anchors` rather than
-per-action events and map source failures to `scanner_error`. Removed parser
-registration and source-backed flat-record projection are not compatibility
-paths. The runtime behind them is a private seam.
-
-### Detection occurrences
-
-`scan_*_with_occurrences` return `SourceScan` with the same session events plus
-`DetectionOccurrence` values from the same pass; `action_findings` stays empty.
-Occurrences are observation linkage, not the action API.
-
-- An occurrence is a canonical observation supporting a finding, not a per-rule
-  match or another Event 3 event. `finding_index` points into that result's
-  `events`. Session detections have one occurrence per `timeline_anchors` entry,
-  with the same timeline index, rule IDs (including triggered modifiers),
-  categories, and selector-derived evidence field names. Activity and MCP events
-  have none.
-- `OccurrenceId::as_str()` is the validated `obs:v2:sha256:<64 hex>` observation
-  ID. Its coordinate tuple is adapter type and ID, coordinate kind and value,
-  family, stage, and child ordinal; content, paths, timestamps, titles, and clocks
-  are excluded. Re-scanning stable coordinates keeps the identity even when event
-  IDs change; identical text at different coordinates differs. It is not
-  authentication or an immutable-history claim. Unchecked strings cannot build an
-  `OccurrenceId`; invalid projected IDs fail the source closed. Event 3's
-  `canonical_observation_id` evidence may redact the snippet; its evidence hash
-  still links to the full ID.
-- `occurred_at` is source time or `None`. Sources without stable coordinates fail
-  acquisition with `replay_unverifiable`; these scans never mint ephemeral
-  identities.
-- Process-chain projection emits one occurrence per supporting observation.
-  Timeline indexes are kept only when evaluation retained the exact ID/index
-  association; otherwise `None`. Only single-observation findings keep a source
-  timestamp. Evidence field names are empty (no Rule v1 selector).
-- Occurrences carry no prompts, tool output, paths, credentials, command lines,
-  excerpts, or raw-value hashes. `session_id` matches the in-memory Event.
+## Unstable surfaces
 
 ### Contextual investigation
 
+Enable the `investigation` feature for the `investigation` module.
 `investigation::SessionInvestigator::investigate_context` is an opt-in,
 read-only, present-day reread around `ContextAnchor::Occurrence(OccurrenceId)` or
 `ContextAnchor::TimelineIndex(usize)`, given a `ContextInvestigationRequest`
@@ -1585,6 +1607,13 @@ read-only, present-day reread around `ContextAnchor::Occurrence(OccurrenceId)` o
 separate from same-pass context; `investigate` stays content-free, and neither
 `Pipeline` nor CLI scan/watch calls it.
 
+- `investigation::OccurrenceId` names an action's anchor observation:
+  `OccurrenceId::from_action_finding` takes the finding's validated
+  `obs:v2:sha256:<64 hex>` observation ID, distinct from its optional replay
+  identity. The ID covers adapter type and ID, coordinate kind and value,
+  family, stage and child ordinal; content, paths, timestamps, titles and
+  clocks are excluded. It is not authentication or an immutable-history claim,
+  and unchecked strings cannot build one.
 - Content switches default to false. Only user/assistant messages, non-result tool
   observations, and structural entries are kept; tool results, system/developer/
   tool messages, raw objects, paths, observation IDs, and evidence are excluded.
@@ -1605,13 +1634,19 @@ separate from same-pass context; `investigate` stays content-free, and neither
   is today's order, not proof that history is unchanged; out of range returns
   `timeline_index_absent`. OpenCode is deferred.
 
-### Removed record evaluation
+## Removed surfaces
 
-`detect_records` and `evaluate_session` (Rule v1 over caller-built
-`NormalizedRecord`s) and the core re-exports used only by them are removed.
-Evaluate native session sources with detailed scans instead; synthetic tests can
-write a small native fixture (for example Codex JSONL) and scan it with
-`scan_sources_detailed`.
+- 0.9 removed the event-only `scan_sources` and `scan_root` (session Event 3
+  without actions is `scan_sessions`), the
+  `scan_*_with_occurrences` scans with `DetectionOccurrence` and
+  `SourceScan::occurrences`, and the public `inventory`, `provenance`,
+  `rule_resolution`, `canonical_runtime` and `session_records` modules. The
+  [0.9.0 migration guide](migrations/0.9.0.md) gives each replacement.
+- `detect_records` and `evaluate_session` (Rule v1 over caller-built
+  `NormalizedRecord`s) and the core re-exports used only by them are removed.
+  Evaluate native session sources with detailed scans instead; synthetic tests
+  can write a small native fixture (for example Codex JSONL) and scan it with
+  `scan_sources_detailed`.
 
 ## Out-of-process path
 
@@ -1620,10 +1655,214 @@ durable JSONL → a future vendor-neutral local collector transport. Event 3 is
 independent of transport: sink identity, transport, delivery policy, and
 persistence role are separate, a local IPC transport may be `BestEffort`, and a
 durable transport need not be HTTP. There is no collector protocol or plugin
-ABI, and JSONL-only is not the final architecture. `LocalEventFeed` supports bounded read-only polling
+ABI, and JSONL-only is not the final architecture. `LocalEventFeed` (the
+`local-event-feed` feature) supports bounded read-only polling
 of local Event 3 JSONL; see
 [telemetry/output](telemetry-output.md#runtime-neutral-local-journal-polling).
 Analyzer extensions are a separate future protocol and are not implemented.
+
+## Supported item index
+
+Every item at the `telltale_core` root of a default build, one row each.
+Fields, variants and methods belong to their item; rustdoc documents each one.
+Items behind optional features are classified in
+[surface classification](#surface-classification).
+
+### Configure
+
+| Item | Use |
+| --- | --- |
+| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
+| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
+| `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
+| `RuleContentError` | Rule content `build` rejected: a closed code and the input it concerns. |
+| `RuleContentErrorCode` | The closed reasons of `RuleContentError`. |
+| `RuleCompileError` | Why canonical compilation rejected loaded rule content. |
+| `SkippedOverride` | An override that named no loaded definition, from `Pipeline::skipped_overrides`. |
+| `COMMUNITY_PACKAGE_ID` | `telltale.community`, the embedded community package ID. |
+| `RulePackageSummary` | One compiled package, from `Pipeline::rule_packages`. |
+| `RuleCatalogEntry` | One catalog definition as a Rust value; see [bundled rule catalog](#bundled-rule-catalog). |
+| `RuleCatalogKind` | Rule, modifier or process-chain rule. |
+| `bundled_rule_catalog` | The bundled content's catalog without building a pipeline. |
+| `rule_catalog_document` | `bundled_rule_catalog` as a `RuleCatalogV2` document. |
+| `RuleCatalogV2` | Rule catalog v2 wire document. |
+| `RuleCatalogEntryV2` | One catalog v2 entry. |
+| `RuleCatalogRelatedV2` | A Sigma `related` entry. |
+| `RuleCatalogLogSourceV2` | A Rule v2 `logsource`. |
+| `RuleCatalogError` | Strict catalog readback error. |
+| `RULE_CATALOG_V2_ID` | Catalog v2 schema ID. |
+| `RULE_CATALOG_V2_SCHEMA` | Catalog v2 JSON Schema. |
+| `EffectiveConfigurationV1` | What the pipeline loaded and why; see [effective configuration](#effective-configuration). |
+| `EffectivePackageV1` | One compiled package. |
+| `PackageOriginV1` | Embedded or supplied. |
+| `EffectiveDocumentV1` | One supplied document. |
+| `DocumentKindV1` | Organization, explicit, override or policy. |
+| `EffectiveDefinitionV1` | One loaded definition. |
+| `DefinitionKindV1` | Rule, modifier or process-chain rule. |
+| `DisabledByV1` | What turned a definition off. |
+| `RuleTierV1` | Rule content tiers. |
+| `AppliedOverrideV1` | One applied override entry. |
+| `EffectiveConfigurationError` | Strict readback error. |
+| `EFFECTIVE_CONFIGURATION_V1_ID` | Effective configuration schema ID. |
+| `EFFECTIVE_CONFIGURATION_V1_SCHEMA` | Effective configuration JSON Schema. |
+| `EFFECTIVE_CONFIGURATION_MAX_INPUT_BYTES` | Readback input bound. |
+| `SemanticProvenance` | The effective semantic identity; see [replay identity and semantic provenance](#replay-identity-and-semantic-provenance). |
+| `ProducerProvenanceOptions` | Resolved producer choices for `Pipeline::producer_provenance_manifest`. |
+| `ProducerProvenanceManifestV1` | Producer provenance manifest. |
+| `Event3ContractIdentity` | The Event 3.0 contract a manifest names. |
+| `ProducerRuleProvenance` | Effective rule identity. |
+| `ProducerRiskThresholds` | Severity thresholds in a manifest. |
+| `ProducerOperationalAlertThresholds` | Operational alert thresholds in a manifest. |
+| `ProducerSuppressionProvenance` | Effective suppression identity. |
+| `ProducerSuppressionState` | Whether suppression is configured. |
+| `ProducerFeatureSwitches` | Producer options that alter output. |
+| `ProducerProvenanceError` | Manifest validation error. |
+| `DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS` | One day, the default inventory interval. |
+
+### Locate
+
+| Item | Use |
+| --- | --- |
+| `discover_sources` | Supported sources under a root; fails on unreadable directories. |
+| `discover_sources_best_effort` | The same, skipping what cannot be read. |
+| `discover_watch_roots_for_clients` | Directories to watch for selected clients. |
+| `DiscoveryError` | Discovery failure. |
+| `Source` | One source: client, kind, source ID and path. |
+| `ClientId` | A supported client. |
+| `SourceKind` | A source's container format. |
+| `path_hash` | The `source_path_hash` of a path, as Event 3, action records and inventory carry it. |
+
+### Inspect
+
+| Item | Use |
+| --- | --- |
+| `collect_install_inventory_with_context` | Install inventory under an explicit context; see [inventory](#inventory). |
+| `collect_install_inventory_with_sources` | The same, adding discovered session stores. |
+| `snapshot_to_event` | The Event 3 inventory event for a snapshot. |
+| `InstallInventoryContext` | Where install inventory looks. |
+| `InstallInventorySnapshot` | One inventory pass. |
+| `AgentInstallObservation` | One agent's evidence. |
+| `InstallConfidence` | Confirmed, partial or absent. |
+| `InstallSignal` | One checked signal. |
+| `collect_mcp_inventory` | Bounded MCP configuration inventory from explicit input. |
+| `McpInventoryInput` | Explicit files or fixed paths under one root. |
+| `McpConfigInput` | One explicit configuration file. |
+| `McpInventoryObservation` | One sanitized server or failure. |
+| `McpInventoryState` | Supported, unsupported or error. |
+| `discover_mcp_inventory_servers` | Compatibility: raw server values, including workspace configurations. |
+| `McpServerInventory` | Compatibility: one raw server; `path` is host data. |
+
+### Scan
+
+| Item | Use |
+| --- | --- |
+| `DetailedEvaluationOptions` | Context, linked download score and process-chain options. |
+| `ContextOptions` | Same-pass context neighbors; see [same-pass context](#same-pass-context). |
+| `DEFAULT_ACTION_DOWNLOAD_LINK_SCORE` | The canonical linked download score, 50. |
+| `ResumeToken` | Opaque resume position; see [resuming OpenCode scans](#resuming-opencode-scans). |
+| `ResumeTokenError` | A persisted token that does not parse. |
+| `SourceScan` | One source's result; see [source outcome](#source-outcome). |
+| `SourceScanFailure` | Why a source failed; `capacity_exceeded()` selects the [session-only](#session-only-scans) fallback. |
+| `SourceFailureStage` | The stage a source failed at. |
+| `SourceCoverage` | Whole source or partial. |
+| `EvaluationCompletion` | Complete or visibility limited. |
+| `VisibilityLimit` | Why an evaluation is visibility limited. |
+| `QuarantinedUnit` | A native unit a scan excluded. |
+| `BoundedUnit` | A native unit evaluated with a replaced value. |
+| `BoundedTarget` | The tool field a value was replaced in. |
+| `AcquisitionError` | Why a source could not be acquired; see [canonical bound diagnostics](#canonical-bound-diagnostics). |
+| `BoundedReadError` | Why a bounded read failed. |
+| `CanonicalBoundContext` | The field category and bound of a bound failure. |
+| `CanonicalFieldCategory` | Closed canonical field categories. |
+| `BoundDimension` | Closed canonical bounds. |
+| `ProcessingError` | Closed processing failure codes. |
+| `ObservationError` | Canonical observation validation failure. |
+| `ValidationCode` | Closed validation codes. |
+| `ObservationFamily` | An observation's family. |
+| `ObservationStage` | An observation's stage. |
+
+### Consume actions
+
+| Item | Use |
+| --- | --- |
+| `ActionFinding` | One action; see [action findings](#action-findings). |
+| `ActionFindingKind` | Atomic or correlation. |
+| `ActionCoordinate` | The action group's coordinate. |
+| `CanonicalActionFinding` | A native finding behind an action. |
+| `ActionContribution` | One contribution to the promotion score. |
+| `ActionEvidence` | One redacted evidence excerpt; see [evidence](#evidence). |
+| `ActionContextEntry` | One same-pass context neighbor. |
+| `ActionContextKind` | User message, assistant message or tool call. |
+| `ReplayIdentity` | Conditional replay identity. |
+| `SessionRecordLink` | The session record an action came from; see [from an action to its record](#from-an-action-to-its-record). |
+| `DestinationFacts` | Upload destination facts. |
+| `Severity` | Finding and action severity. |
+| `ActionRecordV1` | `telltale.action.v1` wire record; see [host wire and durable handoff](#host-wire-and-durable-handoff). |
+| `ActionRecordV2` | `telltale.action.v2` wire record. |
+| `ActionRecordContribution` | Record contribution. |
+| `ActionRecordEvidence` | Record evidence. |
+| `ActionRecordHighlight` | Record evidence highlight. |
+| `ActionRecordFinding` | Record native finding. |
+| `ActionRecordContext` | Record context neighbor. |
+| `ActionRecordError` | Strict record readback error. |
+| `ActionRecordErrorCategory` | Its category. |
+| `ACTION_RECORD_V1_ID` | Action record v1 schema ID. |
+| `ACTION_RECORD_V1_SCHEMA` | Action record v1 JSON Schema. |
+| `ACTION_RECORD_V2_ID` | Action record v2 schema ID. |
+| `ACTION_RECORD_V2_SCHEMA` | Action record v2 JSON Schema. |
+| `ACTION_RECORD_MAX_INPUT_BYTES` | Readback input bound. |
+
+### Consume session records
+
+| Item | Use |
+| --- | --- |
+| `read_session_records` | One page of redacted session records; see [session records](#session-records). |
+| `SessionRecordOptions` | Session, cursor, bounds and content. |
+| `SessionRecordContent` | Which text a page carries. |
+| `SessionRecordPage` | One page and its cursor. |
+| `SessionRecord` | One record. |
+| `SessionRecordKind` | What a record is. |
+| `SessionRecordText` | A record's text, withheld or redacted. |
+| `SessionRecordReadError` | A closed read failure. |
+| `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |
+| `DEFAULT_SESSION_RECORD_MAX_BYTES` | Default per-record text bound. |
+| `DEFAULT_SESSION_RECORD_MAX_RECORDS` | Default records per page. |
+| `DEFAULT_SESSION_RECORD_MAX_TOTAL_BYTES` | Default text per page. |
+| `MIN_SESSION_RECORD_BYTES` | Smallest per-record bound. |
+| `MAX_SESSION_RECORD_BYTES` | Largest per-record bound. |
+| `MAX_SESSION_RECORD_MAX_RECORDS` | Largest records-per-page bound. |
+| `MAX_SESSION_RECORD_MAX_TOTAL_BYTES` | Largest per-page bound. |
+| `MAX_SESSION_RECORD_SOURCE_BYTES` | Largest source a read accepts. |
+
+### Consume Event 3
+
+| Item | Use |
+| --- | --- |
+| `Event` | Native Event 3.0 as built; serialization applies the privacy policy. |
+| `Evidence` | Native event evidence. |
+| `TimelineAnchor` | Native timeline anchor. |
+| `ResponseMetadata` | Native response guidance. |
+| `ProcessContext` | Native process-chain context. |
+| `RiskContribution` | One validated risk contribution. |
+| `RiskContributionType` | Its kind. |
+| `RiskAccountingError` | Risk validation error. |
+| `RiskThresholds` | Severity bands. |
+| `OperationalAlertConfig` | Operational alert limits. |
+| `Event3Record` | Strict reader of one terminal Event 3.0 object; its family and field types are in `telltale_schema::event`. |
+| `Event3ConsumerError` | Strict reader error; `category()` is a `telltale_schema::event::Event3ErrorCategory`. |
+
+### Consume Hooks records
+
+| Item | Use |
+| --- | --- |
+| `hooks_record` | The Hooks record wire module (`telltale_schema::hooks_record`), with every block and vocabulary type. |
+| `HooksRecordV1` | Strict reader of one Hooks JSONL record. |
+| `HooksRecordKind` | What a record describes. |
+| `HooksRecordError` | Strict reader error. |
+| `HooksRecordErrorCategory` | Its category. |
+| `HOOKS_RECORD_V1_ID` | Hooks record schema ID. |
+| `HOOKS_RECORD_V1_SCHEMA` | Hooks record JSON Schema. |
+| `HOOKS_RECORD_MAX_INPUT_BYTES` | Readback input bound. |
 
 ## Rust API evolution
 

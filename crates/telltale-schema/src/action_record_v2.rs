@@ -53,31 +53,58 @@ static VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 pub struct ActionRecordV2 {
     /// Always [`ACTION_RECORD_V2_ID`].
     pub schema: String,
+    /// The Telltale version that wrote the record.
     pub telltale_version: String,
+    /// Effective semantic identity of the scan.
     pub semantic_identity: String,
     /// A name in [`ClientId::ALL`].
     pub client: String,
+    /// The source ID within the client.
     pub source_id: String,
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: String,
+    /// The session ID, when known.
     pub session_id: Option<String>,
+    /// `event_id` of the session Event 3.0 object projected for this action
+    /// in the same scan.
     pub session_event_id: Option<String>,
+    /// The host-facing action group.
     pub coordinate: String,
+    /// The replay identity, when the action has one.
     pub replay_identity: Option<String>,
+    /// The detector that produced the action: `rule_v1_action` or
+    /// `process_chain`.
     pub detector_kind: String,
+    /// `atomic` or `correlation`.
     pub finding_kind: String,
+    /// The anchor observation's family.
     pub observation_family: ObservationFamily,
+    /// The anchor's observed stage; a requested or proposed tool call is not
+    /// proof of execution.
     pub stage: ObservationStage,
+    /// The tool name, when the anchor is a tool call.
     pub tool_name: Option<String>,
+    /// Source-reported time only.
     pub occurred_at: Option<String>,
+    /// The anchor's index in the session timeline.
     pub timeline_index: u64,
+    /// The action's severity.
     pub severity: String,
+    /// Sum of `contributions`.
     pub promotion_score: u64,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The contributions that make up `promotion_score`.
     pub contributions: Vec<ActionRecordContribution>,
+    /// Redacted evidence per matched rule.
     pub evidence: Vec<ActionRecordEvidence>,
+    /// Observations other than the anchor that support the action.
     pub supporting_observation_ids: Vec<String>,
+    /// The native findings behind the action.
     pub canonical_findings: Vec<ActionRecordFinding>,
+    /// Same-pass context; empty unless the scan options enabled it.
     pub context: Vec<ActionRecordContext>,
     /// Upload destination facts; only with `exfil.outbound_upload`.
     pub destinations: Option<DestinationFacts>,

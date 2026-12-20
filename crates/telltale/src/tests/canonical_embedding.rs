@@ -1,4 +1,5 @@
 use super::super::*;
+use super::{root_events, source_events};
 use crate::test_support::tree_snapshot;
 use telltale_detect::v2::activity::BaselineReplacement;
 use telltale_schema::observation::ObservedAt;
@@ -28,7 +29,7 @@ fn long_message_embedding_suffix_privacy_and_source_failure_are_read_only() {
         .rules_document(RULE)
         .build()
         .unwrap();
-    let events = pipeline.scan_root(root.path()).unwrap();
+    let events = root_events(&pipeline, root.path());
     assert!(
         events
             .iter()
@@ -41,7 +42,7 @@ fn long_message_embedding_suffix_privacy_and_source_failure_are_read_only() {
     // More native units than 1.5 MiB read admits fails the whole source.
     std::fs::write(&path, "{}\n".repeat(1 << 19)).unwrap();
     let before = tree_snapshot(root.path());
-    let events = pipeline.scan_root(root.path()).unwrap();
+    let events = root_events(&pipeline, root.path());
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1.event_type, "scanner_error");
     assert_eq!(before, tree_snapshot(root.path()));
@@ -72,16 +73,18 @@ fn occurrence_fixture() -> (tempfile::TempDir, Source, Pipeline) {
     (root, source, pipeline)
 }
 
+fn detailed(pipeline: &Pipeline, sources: &[Source]) -> Vec<SourceScan> {
+    pipeline
+        .scan_sources_detailed(sources, &DetailedEvaluationOptions::default())
+        .unwrap()
+}
+
 #[test]
 fn canonical_embedding_occurrence_identities_are_private_and_stable() {
     let (root, source, pipeline) = occurrence_fixture();
     let before = tree_snapshot(root.path());
-    let first = pipeline
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
-        .unwrap();
-    let second = pipeline
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
-        .unwrap();
+    let first = detailed(&pipeline, std::slice::from_ref(&source));
+    let second = detailed(&pipeline, std::slice::from_ref(&source));
     assert_eq!(first.len(), 1);
     let scan = &first[0];
     assert_eq!(scan.source, source);
@@ -92,16 +95,19 @@ fn canonical_embedding_occurrence_identities_are_private_and_stable() {
             .collect::<Vec<_>>(),
         ["detection", "activity"]
     );
-    assert_eq!(scan.occurrences.len(), 2);
-    assert_ne!(scan.occurrences[0].identity, scan.occurrences[1].identity);
+    assert_eq!(scan.action_findings.len(), 2);
+    assert_ne!(
+        scan.action_findings[0].observation_id(),
+        scan.action_findings[1].observation_id()
+    );
     let detection = &scan.events[0];
     let identity_evidence = detection
         .evidence
         .iter()
         .filter(|item| item.field == "canonical_observation_id")
         .collect::<Vec<_>>();
-    for (index, occurrence) in scan.occurrences.iter().enumerate() {
-        let id = occurrence.identity.as_str();
+    for (index, occurrence) in scan.action_findings.iter().enumerate() {
+        let id = occurrence.observation_id();
         assert!(telltale_schema::observation::valid_observation_id(id));
         for excluded in [
             "needle",
@@ -120,7 +126,7 @@ fn canonical_embedding_occurrence_identities_are_private_and_stable() {
             identity_evidence[index].redacted_value,
             telltale_schema::event::redact_sensitive_text(id)
         );
-        assert_eq!(occurrence.identity, second[0].occurrences[index].identity);
+        assert_eq!(id, second[0].action_findings[index].observation_id());
         assert_ne!(id, detection.event_id);
         assert_ne!(id, second[0].events[0].event_id);
     }
@@ -131,49 +137,55 @@ fn canonical_embedding_occurrence_identities_are_private_and_stable() {
 #[test]
 fn canonical_embedding_occurrences_link_to_session_timeline_and_source_time() {
     let (_root, source, pipeline) = occurrence_fixture();
-    let scans = pipeline.scan_sources_with_occurrences(&[source]).unwrap();
+    let scans = detailed(&pipeline, &[source]);
     let scan = &scans[0];
     let detection = &scan.events[0];
-    assert_eq!(scan.occurrences.len(), 2);
-    for (index, occurrence) in scan.occurrences.iter().enumerate() {
-        assert_eq!(occurrence.finding_index, 0);
-        assert_eq!(occurrence.session_id, detection.session_id);
-        assert_eq!(occurrence.timeline_index, Some(index));
+    assert_eq!(scan.action_findings.len(), 2);
+    for (index, finding) in scan.action_findings.iter().enumerate() {
+        assert_eq!(finding.session_event_index(), Some(0));
+        assert_eq!(finding.session_id(), Some(detection.session_id.as_str()));
+        assert_eq!(finding.timeline_index(), index);
         let anchor = &detection.timeline_anchors[index];
-        assert_eq!(occurrence.timeline_index, Some(anchor.entry_index));
-        assert_eq!(occurrence.rule_ids, anchor.rule_ids);
-        assert_eq!(occurrence.categories, anchor.categories);
-        assert_eq!(occurrence.evidence_fields, anchor.evidence_fields);
+        assert_eq!(finding.timeline_index(), anchor.entry_index);
+        assert_eq!(finding.rule_ids(), anchor.rule_ids);
+        assert_eq!(finding.categories(), anchor.categories);
+        assert_eq!(
+            finding
+                .evidence()
+                .iter()
+                .map(|evidence| evidence.field())
+                .collect::<Vec<_>>(),
+            anchor.evidence_fields
+        );
     }
     assert_eq!(
-        scan.occurrences[0].occurred_at.as_deref(),
+        scan.action_findings[0].occurred_at(),
         Some("2026-09-17T00:00:00Z")
     );
-    assert_eq!(scan.occurrences[1].occurred_at, None);
+    assert_eq!(scan.action_findings[1].occurred_at(), None);
 }
 
 #[test]
-fn canonical_embedding_occurrence_and_flattened_apis_share_the_session_projection_without_writes() {
+fn canonical_embedding_root_and_selected_scans_share_the_session_projection_without_writes() {
     let (root, source, pipeline) = occurrence_fixture();
     let before = tree_snapshot(root.path());
-    let scans = pipeline
-        .scan_sources_with_occurrences(std::slice::from_ref(&source))
-        .unwrap();
+    let scans = detailed(&pipeline, std::slice::from_ref(&source));
     let scan = &scans[0];
-    let richer_root = pipeline.scan_root_with_occurrences(root.path()).unwrap();
+    let richer_root = pipeline
+        .scan_root_detailed(root.path(), &DetailedEvaluationOptions::default())
+        .unwrap();
     assert_eq!(
-        richer_root[0].occurrences[0].identity,
-        scan.occurrences[0].identity
+        richer_root[0].action_findings[0].observation_id(),
+        scan.action_findings[0].observation_id()
     );
-    for flattened in [
-        pipeline
-            .scan_sources(std::slice::from_ref(&source))
-            .unwrap(),
-        pipeline.scan_root(root.path()).unwrap(),
-    ] {
-        assert_eq!(flattened.len(), scan.events.len());
-        for ((returned_source, event), expected) in flattened.iter().zip(&scan.events) {
-            assert_eq!(returned_source, &source);
+    // The session-only scan, on the runtime the CLI shares, projects the same
+    // Event 3.
+    let session_only = pipeline
+        .scan_sessions(std::slice::from_ref(&source))
+        .unwrap();
+    for events in [&richer_root[0].events, &session_only[0].events] {
+        assert_eq!(events.len(), scan.events.len());
+        for (event, expected) in events.iter().zip(&scan.events) {
             assert_eq!(event.event_type, expected.event_type);
             assert_eq!(event.session_id, expected.session_id);
             assert_eq!(event.rule_ids, expected.rule_ids);
@@ -184,24 +196,19 @@ fn canonical_embedding_occurrence_and_flattened_apis_share_the_session_projectio
             );
         }
     }
-    assert!(
-        pipeline
-            .scan_sources_with_occurrences(&[])
-            .unwrap()
-            .is_empty()
-    );
+    assert!(detailed(&pipeline, &[]).is_empty());
     assert_eq!(tree_snapshot(root.path()), before);
 }
 
 #[test]
-fn canonical_embedding_malformed_source_has_no_public_occurrences() {
+fn canonical_embedding_malformed_source_has_no_public_findings() {
     let (root, source, pipeline) = occurrence_fixture();
     std::fs::write(&source.path, "not-json\n").unwrap();
     let before = tree_snapshot(root.path());
-    let failed = pipeline.scan_sources_with_occurrences(&[source]).unwrap();
+    let failed = detailed(&pipeline, &[source]);
     assert_eq!(failed[0].events.len(), 1);
     assert_eq!(failed[0].events[0].event_type, "scanner_error");
-    assert!(failed[0].occurrences.is_empty());
+    assert!(failed[0].action_findings.is_empty());
     assert_eq!(tree_snapshot(root.path()), before);
 }
 
@@ -230,7 +237,7 @@ fn canonical_embedding_invalid_occurrence_identity_fails_source_closed() {
     let scan = SourceScan::from_result(source, result, None);
     assert_eq!(scan.events.len(), 1);
     assert_eq!(scan.events[0].event_type, "scanner_error");
-    assert!(scan.occurrences.is_empty());
+    assert!(scan.action_findings.is_empty());
 }
 
 #[test]
@@ -256,22 +263,20 @@ fn canonical_embedding_scan_sources_selects_exact_source_without_writes() {
         .rules_document(RULE)
         .build()
         .unwrap();
-    let root_events = pipeline.scan_root(root.path()).unwrap();
+    let all_events = root_events(&pipeline, root.path());
     assert!(
-        root_events
+        all_events
             .iter()
             .any(|(source, event)| source != selected && event.session_id == "sibling")
     );
-    let events = pipeline
-        .scan_sources(std::slice::from_ref(selected))
-        .unwrap();
+    let events = source_events(&pipeline, std::slice::from_ref(selected));
     assert_eq!(events.len(), 2);
     assert!(
         events
             .iter()
             .all(|(source, event)| source == selected && event.session_id == "selected")
     );
-    let filtered = root_events
+    let filtered = all_events
         .iter()
         .filter(|(source, _)| source == selected)
         .collect::<Vec<_>>();
@@ -296,7 +301,7 @@ fn canonical_embedding_scan_sources_selects_exact_source_without_writes() {
     }
     assert_eq!(events[1].1.event_type, "activity");
     assert!(events[1].1.timeline_anchors.is_empty());
-    assert!(pipeline.scan_sources(&[]).unwrap().is_empty());
+    assert!(source_events(&pipeline, &[]).is_empty());
     assert_eq!(tree_snapshot(root.path()), before);
 }
 
@@ -314,7 +319,7 @@ fn canonical_embedding_is_stateless_and_deterministic() {
         .unwrap();
     let sources = telltale_sources::discovery::discover_sources(root.path()).unwrap();
     assert_eq!(sources.len(), 1);
-    let public = pipeline.scan_root(root.path()).unwrap();
+    let public = root_events(&pipeline, root.path());
     assert_eq!(
         public
             .iter()
@@ -421,7 +426,7 @@ fn canonical_embedding_is_stateless_and_deterministic() {
         .policy_document("version: 1\ndisabled_rules: [synthetic.target]\n")
         .build()
         .unwrap();
-    let disabled_public = disabled.scan_root(root.path()).unwrap();
+    let disabled_public = root_events(&disabled, root.path());
     assert_eq!(disabled_public.len(), 1);
     assert_eq!(disabled_public[0].1.event_type, "activity");
     let disabled = disabled.scan_canonical_sources(&sources, clock()).unwrap();
@@ -478,7 +483,7 @@ fn canonical_embedding_opencode_remains_partial_without_persisting_progress() {
             .iter()
             .any(|event| event.event_type == "activity")
     );
-    let public = pipeline.scan_sources(&sources).unwrap();
+    let public = source_events(&pipeline, &sources);
     assert!(public.iter().all(|(source, _)| source == &sources[0]));
     assert!(
         public
@@ -527,9 +532,7 @@ fn canonical_embedding_bound_context_survives_without_event3_changes() {
             })
         );
         assert!(!format!("{:?}", result.quarantined).contains(marker));
-        let events = pipeline
-            .scan_sources(std::slice::from_ref(&source))
-            .unwrap();
+        let events = source_events(&pipeline, std::slice::from_ref(&source));
         // The valid prefix survives the quarantine, and Event 3 is unchanged:
         // no bound vocabulary or content reaches it.
         assert!(events.iter().any(|(_, e)| e.event_type == "activity"));
@@ -733,7 +736,7 @@ fn disabled_opencode_mixed_scan_retains_jsonl_success_and_safe_source_failure() 
         failure.acquisition,
         Some(telltale_sources::acquisition::AcquisitionError::CapabilityNotCompiled)
     );
-    let public = pipeline.scan_sources(&sources).unwrap();
+    let public = source_events(&pipeline, &sources);
     assert!(
         public
             .iter()
@@ -767,11 +770,11 @@ fn scan_root_returns_scanner_error_for_malformed_synthetic_source() {
     let before = tree_snapshot(root.path());
     let sources = telltale_sources::discovery::discover_sources(root.path()).unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
-    let events = pipeline.scan_root(root.path()).unwrap();
+    let events = root_events(&pipeline, root.path());
 
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1.event_type, "scanner_error");
-    let selected = pipeline.scan_sources(&sources).unwrap();
+    let selected = source_events(&pipeline, &sources);
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].0, events[0].0);
     assert_eq!(selected[0].1.event_type, events[0].1.event_type);

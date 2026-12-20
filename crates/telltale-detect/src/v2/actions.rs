@@ -67,9 +67,12 @@ pub(crate) fn modifier_semantics(
     }
 }
 
+/// Options for a detailed scan: context neighbors, the linked download
+/// score and the process-chain owner.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct DetailedEvaluationOptions {
+    /// Which same-session neighbors each action carries.
     pub context: ContextOptions,
     /// Explicit action-only linked correlation score. None selects canonical
     /// bundled action content (50); modified effective modifier scores survive.
@@ -78,6 +81,8 @@ pub struct DetailedEvaluationOptions {
     pub process_chain: bool,
 }
 impl DetailedEvaluationOptions {
+    /// Checks the bounds: at most 32 neighbors either side and a linked
+    /// score of at most 100.
     pub fn validate(&self) -> Result<(), ProcessingError> {
         if self.context.before > 32
             || self.context.after > 32
@@ -90,10 +95,12 @@ impl DetailedEvaluationOptions {
     }
 }
 
+/// The identity of one host-facing action group within a scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ActionCoordinate(String);
 impl ActionCoordinate {
+    /// The coordinate's text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -129,39 +136,51 @@ impl CanonicalActionFinding {
             risk_points: finding.risk_points(),
         })
     }
+    /// The native finding ID.
     pub fn finding_id(&self) -> &str {
         &self.finding_id
     }
+    /// The signals the finding grouped.
     pub fn signal_ids(&self) -> &[String] {
         &self.signal_ids
     }
+    /// The observations the finding cites.
     pub fn observation_ids(&self) -> &[String] {
         &self.observation_ids
     }
+    /// The detecting rule's ID, or an opaque marker.
     pub fn detector_id(&self) -> &str {
         &self.detector_id
     }
+    /// The finding kind's wire name.
     pub fn finding_kind(&self) -> &str {
         &self.finding_kind
     }
+    /// The finding's category, or an opaque marker.
     pub fn category(&self) -> &str {
         &self.category
     }
+    /// The finding's severity.
     pub fn severity(&self) -> Severity {
         self.severity
     }
+    /// The finding's own risk points, when scored.
     pub fn risk_points(&self) -> Option<u8> {
         self.risk_points
     }
 }
 
+/// Whether an action rests on one signal or a correlation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ActionFindingKind {
+    /// One action's own signals.
     Atomic,
+    /// A correlation across actions.
     Correlation,
 }
 impl ActionFindingKind {
+    /// The kind's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Atomic => "atomic",
@@ -181,15 +200,19 @@ pub struct ActionContribution {
     rationale: String,
 }
 impl ActionContribution {
+    /// The contribution's ID, or an opaque marker.
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// The points contributed.
     pub fn points(&self) -> u64 {
         self.points
     }
+    /// What kind of contribution this is.
     pub fn contribution_type(&self) -> RiskContributionType {
         self.contribution_type
     }
+    /// A redaction-safe rationale.
     pub fn rationale(&self) -> &str {
         &self.rationale
     }
@@ -199,17 +222,25 @@ impl ActionContribution {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ContextOptions {
+    /// Neighbors before the action, at most 32.
     pub before: usize,
+    /// Neighbors after the action, at most 32.
     pub after: usize,
+    /// Include redacted user message text.
     pub user_text: bool,
+    /// Include redacted assistant message text.
     pub assistant_text: bool,
+    /// Include redacted tool call arguments.
     pub tool_arguments: bool,
 }
 
+/// The identity that tells repeated scans of the same action apart from
+/// new actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReplayIdentity(String);
 impl ReplayIdentity {
+    /// The identity's text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -226,23 +257,29 @@ pub struct SemanticProvenance {
     identity: String,
 }
 impl SemanticProvenance {
+    /// Fingerprint of the effective rules.
     pub fn effective_rule_fingerprint(&self) -> &str {
         &self.effective_rule_fingerprint
     }
+    /// Version of the action semantics.
     pub fn action_semantics_version(&self) -> u32 {
         self.action_semantics_version
     }
+    /// Version of the native source profiles.
     pub fn native_profile_version(&self) -> u32 {
         self.native_profile_version
     }
+    /// Version of the replay identity algorithm.
     pub fn replay_algorithm_version(&self) -> u32 {
         self.replay_algorithm_version
     }
+    /// One identity combining the values above.
     pub fn identity(&self) -> &str {
         &self.identity
     }
 }
 
+/// One redacted evidence excerpt for one rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ActionEvidence {
@@ -314,9 +351,11 @@ impl ActionEvidence {
             elided_after: excerpt.elided_after,
         })
     }
+    /// The evidence field, such as `command`.
     pub fn field(&self) -> &str {
         &self.field
     }
+    /// The rule the evidence supports.
     pub fn rule_id(&self) -> &str {
         &self.rule_id
     }
@@ -344,11 +383,15 @@ impl ActionEvidence {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ActionContextKind {
+    /// A user message.
     UserMessage,
+    /// An assistant message.
     AssistantMessage,
+    /// A tool call.
     ToolCall,
 }
 impl ActionContextKind {
+    /// The kind's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UserMessage => "user_message",
@@ -366,6 +409,7 @@ impl ActionContextKind {
     }
 }
 
+/// One same-session neighbor of an action, redacted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ActionContextEntry {
@@ -377,9 +421,11 @@ pub struct ActionContextEntry {
     redacted_text: String,
 }
 impl ActionContextEntry {
+    /// Position relative to the action; negative is before.
     pub fn offset(&self) -> i32 {
         self.offset
     }
+    /// What the neighbor is.
     pub fn kind(&self) -> ActionContextKind {
         self.kind
     }
@@ -387,12 +433,15 @@ impl ActionContextEntry {
     pub fn stage(&self) -> ObservationStage {
         self.stage
     }
+    /// The neighbor's source time, when reported.
     pub fn occurred_at(&self) -> Option<&str> {
         self.occurred_at.as_deref()
     }
+    /// The tool name, for a tool call.
     pub fn tool_name(&self) -> Option<&str> {
         self.tool_name.as_deref()
     }
+    /// The neighbor's redacted text.
     pub fn redacted_text(&self) -> &str {
         &self.redacted_text
     }
@@ -463,6 +512,7 @@ pub struct ActionFinding {
     destination_facts: Option<DestinationFacts>,
 }
 impl ActionFinding {
+    /// The native findings behind this action.
     pub fn canonical_findings(&self) -> &[CanonicalActionFinding] {
         &self.canonical_findings
     }
@@ -470,21 +520,27 @@ impl ActionFinding {
     pub fn coordinate(&self) -> &ActionCoordinate {
         &self.coordinate
     }
+    /// Whether the action is atomic or a correlation.
     pub fn finding_kind(&self) -> ActionFindingKind {
         self.finding_kind
     }
+    /// The action's severity.
     pub fn severity(&self) -> Severity {
         self.severity
     }
+    /// Observations other than the anchor that support the action.
     pub fn supporting_observation_ids(&self) -> &[String] {
         &self.supporting_observation_ids
     }
+    /// The detector that produced the action: `rule_v1_action` or
+    /// `process_chain`.
     pub fn detector_kind(&self) -> &str {
         &self.detector_kind
     }
     pub(crate) fn clear_replay_identity(&mut self) {
         self.replay_identity = None;
     }
+    /// The anchor observation's ID.
     pub fn observation_id(&self) -> &str {
         &self.observation_id
     }
@@ -496,24 +552,31 @@ impl ActionFinding {
     pub fn stage(&self) -> ObservationStage {
         self.stage
     }
+    /// The tool name, when the anchor is a tool call.
     pub fn tool_name(&self) -> Option<&str> {
         self.tool_name.as_deref()
     }
+    /// The session ID, when known.
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
+    /// The anchor's index in the session timeline.
     pub fn timeline_index(&self) -> usize {
         self.timeline_index
     }
+    /// The anchor's source time, when reported.
     pub fn occurred_at(&self) -> Option<&str> {
         self.occurred_at.as_deref()
     }
+    /// The replay identity, when the action has one.
     pub fn replay_identity(&self) -> Option<&ReplayIdentity> {
         self.replay_identity.as_ref()
     }
+    /// The matched rule IDs.
     pub fn rule_ids(&self) -> &[String] {
         &self.rule_ids
     }
+    /// The matched rules' categories.
     pub fn categories(&self) -> &[String] {
         &self.categories
     }
@@ -521,12 +584,15 @@ impl ActionFinding {
     pub fn promotion_score(&self) -> u64 {
         self.promotion_score
     }
+    /// The contributions that make up the promotion score.
     pub fn contributions(&self) -> &[ActionContribution] {
         &self.contributions
     }
+    /// Redacted evidence per matched rule.
     pub fn evidence(&self) -> &[ActionEvidence] {
         &self.evidence
     }
+    /// Requested same-session neighbors.
     pub fn context(&self) -> &[ActionContextEntry] {
         &self.context
     }

@@ -17,10 +17,13 @@ use crate::layout::{self, StoreFiles};
 use telltale_schema::clients::ClientId;
 use telltale_schema::source::Source;
 
+/// Why discovery under a root failed.
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DiscoveryError {
+    /// The root is not a readable directory.
     InvalidRoot { root: PathBuf },
+    /// A source's directory under the root could not be traversed.
     Traversal { root: PathBuf, source_id: String },
 }
 

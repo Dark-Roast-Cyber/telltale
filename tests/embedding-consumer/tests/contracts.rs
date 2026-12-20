@@ -263,7 +263,7 @@ fn errors_retain_typed_causes_without_rendering_host_input() {
     let root = tempfile::tempdir().unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     let error = pipeline
-        .scan_root(&root.path().join("missing"))
+        .scan_root_detailed(&root.path().join("missing"), &options())
         .err()
         .unwrap();
     assert!(matches!(error, PipelineError::Discovery(_)));
@@ -349,9 +349,72 @@ fn detailed_scanning_is_source_selected_session_scoped_and_source_atomic() {
     assert_eq!(scans[0].events.len(), 1);
     assert_eq!(scans[0].events[0].event_type, "scanner_error");
     assert!(scans[0].action_findings.is_empty());
-    assert!(scans[0].occurrences.is_empty());
     assert_eq!(scans[0].completion, None);
     assert_eq!(scans[0].semantic_provenance, None);
+}
+
+/// A host's scan: detailed, falling back to session Event 3 only for a source
+/// whose action evaluation exceeded its capacity.
+fn host_scan_with_fallback(pipeline: &Pipeline, sources: &[Source]) -> Vec<SourceScan> {
+    let mut scans = pipeline.scan_sources_detailed(sources, &options()).unwrap();
+    for scan in &mut scans {
+        if scan
+            .failure()
+            .is_some_and(SourceScanFailure::capacity_exceeded)
+        {
+            *scan = pipeline
+                .scan_sessions(std::slice::from_ref(&scan.source))
+                .unwrap()
+                .remove(0);
+        }
+    }
+    scans
+}
+
+#[test]
+fn session_scans_return_session_event3_without_actions() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = source(
+        root.path(),
+        "selected.jsonl",
+        "selected",
+        &[call("one", "cat .env"), call("two", "cat .env")],
+    );
+    let pipeline = Pipeline::builder().build().unwrap();
+    let detailed = host_scan_with_fallback(&pipeline, std::slice::from_ref(&selected)).remove(0);
+    assert!(detailed.failure().is_none());
+    assert_eq!(detailed.action_findings.len(), 2);
+
+    let session = pipeline
+        .scan_sessions(std::slice::from_ref(&selected))
+        .unwrap()
+        .remove(0);
+    assert!(session.failure().is_none());
+    assert_eq!(session.coverage(), Some(SourceCoverage::WholeSource));
+    assert_eq!(
+        session
+            .events
+            .iter()
+            .map(event_projection)
+            .collect::<Vec<_>>(),
+        detailed
+            .events
+            .iter()
+            .map(event_projection)
+            .collect::<Vec<_>>()
+    );
+    // Actions were not requested, so none are returned: an empty list here is
+    // not a clean result. No resume position is offered either.
+    assert!(session.action_findings.is_empty());
+    assert!(session.action_records_v2().is_empty());
+    assert!(session.resume_token().is_none());
+
+    let malformed = source(root.path(), "malformed.jsonl", "malformed", &[]);
+    std::fs::write(&malformed.path, "{malformed synthetic json\n").unwrap();
+    let failed = host_scan_with_fallback(&pipeline, &[malformed]).remove(0);
+    let failure = failed.failure().unwrap();
+    assert!(!failure.capacity_exceeded());
+    assert_eq!(failure.stage(), SourceFailureStage::Acquisition);
 }
 
 #[test]
@@ -440,7 +503,7 @@ fn explicit_roots_ignore_relocation_variables() {
 }
 
 #[test]
-fn discovery_selected_sources_event3_and_occurrence_links_share_the_facade() {
+fn discovery_selected_sources_event3_and_action_links_share_the_facade() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join(".claude/projects/synthetic");
     std::fs::create_dir_all(&project).unwrap();
@@ -452,58 +515,44 @@ fn discovery_selected_sources_event3_and_occurrence_links_share_the_facade() {
     );
     let discovered = discover_sources(root.path()).unwrap();
     assert_eq!(discovered, discover_sources_best_effort(root.path()));
-    assert!(discovered.contains(&selected));
+    // Select the discovered value itself: paths compare by component, but
+    // `source_path_hash` hashes the path as spelled, and on Windows the
+    // hand-joined path mixes separators.
+    let selected = discovered
+        .iter()
+        .find(|source| **source == selected)
+        .cloned()
+        .unwrap();
     assert!(
         discover_watch_roots_for_clients(root.path(), &[ClientId::Claude])
             .iter()
             .any(|r| selected.path.starts_with(r))
     );
     let pipeline = Pipeline::builder().build().unwrap();
-    let explicit = pipeline
-        .scan_sources(std::slice::from_ref(&selected))
+    let detailed = pipeline
+        .scan_root_detailed(root.path(), &options())
         .unwrap();
-    let all = pipeline.scan_root(root.path()).unwrap();
-    let summarize = |events: &[(Source, Event)]| {
-        events
+    assert_eq!(detailed[0].source, selected);
+    assert_eq!(detailed[0].action_findings.len(), 2);
+    let selected_detailed = pipeline
+        .scan_sources_detailed(std::slice::from_ref(&selected), &options())
+        .unwrap();
+    let summarize = |scans: &[SourceScan]| {
+        scans
             .iter()
+            .flat_map(|scan| scan.events.iter().map(move |e| (&scan.source, e)))
             .map(|(s, e)| {
                 (
                     s.clone(),
                     e.event_type.clone(),
                     e.rule_ids.clone(),
                     e.risk_score,
+                    event_projection(e),
                 )
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(summarize(&explicit), summarize(&all));
-    let detailed = pipeline
-        .scan_root_detailed(root.path(), &options())
-        .unwrap();
-    let compatibility = pipeline
-        .scan_sources_with_occurrences(std::slice::from_ref(&selected))
-        .unwrap();
-    assert_eq!(detailed[0].source, selected);
-    assert_eq!(
-        detailed[0].occurrences.len(),
-        compatibility[0].occurrences.len()
-    );
-    assert!(compatibility[0].action_findings.is_empty());
-    assert_eq!(detailed[0].action_findings.len(), 2);
-    let selected_detailed = pipeline
-        .scan_sources_detailed(std::slice::from_ref(&selected), &options())
-        .unwrap();
-    assert_eq!(
-        explicit
-            .iter()
-            .map(|(_, event)| event_projection(event))
-            .collect::<Vec<_>>(),
-        selected_detailed[0]
-            .events
-            .iter()
-            .map(event_projection)
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(summarize(&detailed), summarize(&selected_detailed));
     for action in &selected_detailed[0].action_findings {
         assert_action_contract(action);
     }
@@ -511,16 +560,16 @@ fn discovery_selected_sources_event3_and_occurrence_links_share_the_facade() {
         detailed[0].action_findings[0].coordinate(),
         detailed[0].action_findings[1].coordinate()
     );
-    for occurrence in &detailed[0].occurrences {
-        let event = &detailed[0].events[occurrence.finding_index];
-        assert_eq!(event.session_id, occurrence.session_id);
+    for action in &detailed[0].action_findings {
+        let event = &detailed[0].events[action.session_event_index().unwrap()];
+        assert_eq!(Some(event.session_id.as_str()), action.session_id());
         assert!(
             event
                 .timeline_anchors
                 .iter()
-                .any(|anchor| Some(anchor.entry_index) == occurrence.timeline_index)
+                .any(|anchor| anchor.entry_index == action.timeline_index())
         );
-        assert!(occurrence.identity.as_str().starts_with("obs:v2:sha256:"));
+        assert!(action.observation_id().starts_with("obs:v2:sha256:"));
     }
     for event in &detailed[0].events {
         let wire = serde_json::to_vec(event).unwrap();
@@ -577,10 +626,7 @@ fn action_replay_is_distinct_from_coordinates_and_ambiguous_or_missing_identity(
         assert!(a.replay_identity().is_some());
         assert_identity(a.replay_identity().unwrap().as_str(), "replay:v1:sha256:");
         assert_ne!(a.coordinate(), b.coordinate());
-        assert_eq!(
-            OccurrenceId::from_action_finding(a).as_str(),
-            a.observation_id()
-        );
+        assert_ne!(a.observation_id(), b.observation_id());
     }
     let rewritten = source(root.path(), "first.jsonl", "rewritten", &continuation);
     assert_eq!(rewritten, first);
@@ -1122,6 +1168,7 @@ fn bounded_context_is_opt_in_anchor_and_results_excluded_and_private() {
     }
 }
 
+#[cfg(feature = "local-event-feed")]
 #[test]
 fn local_event_feed_is_bounded_read_only_and_uses_strict_event3() {
     let root = tempfile::tempdir().unwrap();
@@ -1134,13 +1181,15 @@ fn local_event_feed_is_bounded_read_only_and_uses_strict_event3() {
     let events = Pipeline::builder()
         .build()
         .unwrap()
-        .scan_sources(&[selected])
-        .unwrap();
+        .scan_sources_detailed(&[selected], &options())
+        .unwrap()
+        .remove(0)
+        .events;
     assert!(events.len() >= 2);
     let journal = root.path().join("events.jsonl");
     let bytes = events
         .iter()
-        .map(|(_, event)| format!("{}\n", serde_json::to_string(event).unwrap()))
+        .map(|event| format!("{}\n", serde_json::to_string(event).unwrap()))
         .collect::<String>();
     std::fs::write(&journal, &bytes).unwrap();
     let limits = FeedLimits {

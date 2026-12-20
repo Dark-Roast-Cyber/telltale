@@ -88,10 +88,11 @@ static VALIDATOR: LazyLock<Validator> = LazyLock::new(|| {
 });
 
 macro_rules! vocabulary {
-    ($name:ident { $($variant:ident),+ $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident),+ $(,)? }) => {
+        $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
-        pub enum $name { $($variant),+ }
+        pub enum $name { $($(#[$variant_meta])* $variant),+ }
 
         #[cfg(test)]
         impl $name {
@@ -100,75 +101,179 @@ macro_rules! vocabulary {
     };
 }
 
-vocabulary!(HooksRecordKind {
+vocabulary!(
+    /// What a record describes; it selects the blocks the record may hold.
+    HooksRecordKind {
+    /// The verdict for one tool call.
     Decision,
+    /// How a decided tool call ended.
     Outcome,
+    /// A finding in a tool call's result.
     ResultFinding,
+    /// A session, subagent, prompt or grant event.
     Lifecycle,
+    /// A hook that could not record its observation; see `error_code`.
     Error
 });
-vocabulary!(HooksEvaluationStatus {
+vocabulary!(
+    /// How much of a tool call Telltale evaluated.
+    HooksEvaluationStatus {
+    /// Every enabled rule could observe its target.
     Complete,
+    /// Evaluated, with `visibility_limits` naming what rules could not see.
     VisibilityLimited,
+    /// Not evaluated; `failure_code` names why.
     NotEvaluated
 });
-vocabulary!(HooksCoverage {
+vocabulary!(
+    /// The acquisition scope of an evaluation.
+    HooksCoverage {
+    /// The whole window was evaluated.
     WholeSource,
+    /// Part of the window was evaluated.
     Partial,
+    /// Coverage is not known.
     Unknown
 });
-vocabulary!(HooksEvaluator { Daemon, InProcess });
-vocabulary!(HooksScanResult {
+vocabulary!(
+    /// Which process evaluated a tool call.
+    HooksEvaluator {
+    /// The long-lived local evaluator.
+    Daemon,
+    /// The hook process itself.
+    InProcess
+});
+vocabulary!(
+    /// How one scan of a tool call's window ended.
+    HooksScanResult {
+    /// The scan ran and Telltale accepted the window.
     Passed,
+    /// Telltale failed the window.
     Refused,
+    /// Skipped: a projection past its budget goes to its pieces.
     SkippedPiecesOnly,
+    /// Skipped: the recovery budget did not admit it.
     SkippedBudget,
+    /// Skipped: the piece time limit had passed.
     SkippedLate,
+    /// Not run: with no history, the whole-window scan was this one.
     SameAsWhole,
 });
-vocabulary!(HooksHistoryScanResult {
+vocabulary!(
+    /// How the scan of a call's session history ended.
+    HooksHistoryScanResult {
+    /// The scan ran and Telltale accepted the window.
     Passed,
+    /// Telltale failed the window, or quarantined the call's own line.
     Refused,
+    /// Skipped: the recovery budget did not admit it.
     SkippedBudget,
+    /// Skipped: the time limit had passed.
     SkippedLate
 });
-vocabulary!(HooksMode { Enforce, Observe });
-vocabulary!(HooksVerdict { Allow, Ask, Deny });
-vocabulary!(HooksReturnedVerdict { Deny });
-vocabulary!(HooksDecisionBasis {
+vocabulary!(
+    /// Whether the runtime returned its verdicts to the harness.
+    HooksMode {
+    /// Verdicts are returned to the harness.
+    Enforce,
+    /// Verdicts are recorded only.
+    Observe
+});
+vocabulary!(
+    /// The verdict the runtime reached for a tool call.
+    HooksVerdict {
+    /// Let the call run.
+    Allow,
+    /// Ask the user before the call runs.
+    Ask,
+    /// Block the call.
+    Deny
+});
+vocabulary!(
+    /// A verdict returned in place of the one reached, as when a harness
+    /// without an approval prompt is given a deny for an ask.
+    HooksReturnedVerdict {
+    /// A deny was returned.
+    Deny
+});
+vocabulary!(
+    /// Why the runtime reached its verdict.
+    HooksDecisionBasis {
+    /// No Telltale action was anchored at the call.
     NoFinding,
+    /// Scored, but below every threshold.
     BelowThreshold,
+    /// The call's own score reached a threshold.
     ActionScore,
+    /// The session's lifetime score, or a rolling risk window, reached a
+    /// threshold.
     SessionScore,
+    /// Earlier denials in the session reached their limit.
     RepeatedDenials,
+    /// The hook could not evaluate; `on_error` applied.
     EvaluationGap,
+    /// The tool input could not be fully evaluated; `on_unevaluable`
+    /// applied.
     UnevaluableInput,
 });
-vocabulary!(HooksWindowUnit { Seconds, Commands });
-vocabulary!(HooksGrantScope {
+vocabulary!(
+    /// The unit of a rolling risk window.
+    HooksWindowUnit {
+    /// A window of seconds.
+    Seconds,
+    /// A window of tool calls.
+    Commands
+});
+vocabulary!(
+    /// How far an operator grant reaches.
+    HooksGrantScope {
+    /// The one offered call.
     Once,
+    /// The rest of the session.
     Session,
+    /// The project.
     Project,
+    /// The user's sessions.
     User
 });
-vocabulary!(HooksGrantRefusal {
+vocabulary!(
+    /// Why a grant was refused.
+    HooksGrantRefusal {
+    /// A subagent's prompt, or a harness that takes no grant line.
     NotUserPrompt,
+    /// No stopped call was waiting for a grant.
     NoOffer
 });
-vocabulary!(HooksOutcomeResult {
+vocabulary!(
+    /// How a tool call ended, as the harness reported it.
+    HooksOutcomeResult {
+    /// The call completed.
     Completed,
+    /// The call failed.
     Failed,
+    /// The call was interrupted.
     Interrupted,
+    /// The call did not run.
     NotExecuted,
+    /// The result is not known.
     Unknown
 });
-vocabulary!(HooksEnforcement {
+vocabulary!(
+    /// Whether the harness respected the returned verdict.
+    HooksEnforcement {
+    /// A returned deny held: the call did not run.
     Honored,
+    /// A returned deny did not hold: the call ran.
     Violated,
+    /// A returned ask ended with the call not run.
     Declined,
+    /// A returned ask ended with the call run.
     ProceededAfterAsk,
+    /// No block was returned: the verdict was allow, or only recorded.
     NotReturned,
+    /// No decision was recorded for the call.
     NoDecision,
+    /// Enforcement is not known.
     Unknown,
 });
 
@@ -177,75 +282,119 @@ vocabulary!(HooksEnforcement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksRecordV1 {
+    /// Always [`HOOKS_RECORD_V1_ID`].
     pub schema: String,
+    /// The record's opaque identity.
     pub record_id: String,
+    /// When the runtime wrote the record (RFC 3339).
     pub recorded_at: String,
+    /// What the record describes; it selects the blocks below.
     pub kind: HooksRecordKind,
+    /// The Telltale build that wrote the record.
     pub producer: HooksProducer,
+    /// The harness and hook that reported the observation.
     pub harness: HooksHarness,
+    /// The harness session the observation belongs to.
     pub session: HooksSession,
+    /// The tool call, by labels and an input hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<HooksAction>,
+    /// How Telltale evaluated the call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evaluation: Option<HooksEvaluation>,
+    /// The verdict, for a `decision` record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<HooksDecision>,
+    /// How a decided call ended, for an `outcome` record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<HooksOutcome>,
+    /// The lifecycle event, for a `lifecycle` record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<HooksLifecycle>,
+    /// The closed error code of an `error` record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// How long an `error` record's call waited for its session lock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_wait_ms: Option<u64>,
+    /// The unmodified Telltale action records the call produced.
     pub telltale: Vec<HooksActionEntry>,
 }
 
+/// The Telltale build that wrote a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksProducer {
+    /// The producer name.
     pub name: String,
+    /// The producer's Telltale version.
     pub version: String,
+    /// The Git revision the producer was built from.
     pub telltale_rev: String,
+    /// The semantic identity of the rules that evaluated the call, when known.
     pub semantic_identity: Option<String>,
 }
 
+/// The harness and hook that reported an observation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksHarness {
+    /// The harness adapter name, such as `claude-code`.
     pub name: String,
+    /// The harness's hook event label.
     pub hook_event: String,
+    /// The harness's permission mode label, when reported.
     pub permission_mode: Option<String>,
 }
 
+/// The harness session an observation belongs to. Labels are bounded
+/// as the telemetry envelope ADR describes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksSession {
+    /// The harness session ID; empty for records without a session.
     pub session_id: String,
+    /// The subagent ID, when a subagent made the call.
     pub agent_id: Option<String>,
+    /// The subagent type, when reported.
     pub agent_type: Option<String>,
+    /// The prompt ID, when reported.
     pub prompt_id: Option<String>,
+    /// SHA-256 of the working directory, when reported.
     pub cwd_sha256: Option<String>,
 }
 
+/// One tool call, without its input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksAction {
+    /// The harness's tool call ID, when reported.
     pub tool_use_id: Option<String>,
+    /// The harness's tool name, when reported.
     pub tool_name: Option<String>,
+    /// SHA-256 of the tool input, when present.
     pub input_sha256: Option<String>,
 }
 
+/// How Telltale evaluated one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksEvaluation {
+    /// How much of the call was evaluated.
     pub status: HooksEvaluationStatus,
+    /// The acquisition scope, when evaluated.
     pub coverage: Option<HooksCoverage>,
+    /// Closed reasons enabled rules could not see their targets.
     pub visibility_limits: Vec<String>,
+    /// The closed reason the call was not fully evaluated.
     pub failure_code: Option<String>,
+    /// Journal lines in the evaluated window.
     pub window_records: u64,
+    /// Whether the window was cut to its bound.
     pub window_truncated: bool,
+    /// Milliseconds spent preparing the evaluation.
     pub build_ms: Option<u64>,
+    /// Milliseconds spent scanning.
     pub scan_ms: Option<u64>,
     /// Absent on old records; explicitly null when no wait was measured.
     #[serde(
@@ -254,17 +403,26 @@ pub struct HooksEvaluation {
         skip_serializing_if = "Option::is_none"
     )]
     pub lock_wait_ms: Option<Option<u64>>,
+    /// Which process evaluated the call.
     pub evaluator: HooksEvaluator,
+    /// Why the call was evaluated in-process instead of by the evaluator.
     pub evaluator_fallback: Option<String>,
+    /// What each scan of the call did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scans: Option<HooksScans>,
 }
 
+/// What the scans of one call did: counts, closed results and
+/// milliseconds, never content. Counts and times add up over every evaluation
+/// of the call; `whole`, `together` and `history` describe the last one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksScans {
+    /// Variants of the call's input that were projected.
     pub variants: u64,
+    /// How the scan of the whole window ended.
     pub whole: Option<HooksScanResult>,
+    /// How the scan of the variants together ended.
     pub together: Option<HooksScanResult>,
     /// Absent on old records; explicitly null when no history scan ran.
     #[serde(
@@ -273,13 +431,21 @@ pub struct HooksScans {
         skip_serializing_if = "Option::is_none"
     )]
     pub history: Option<Option<HooksHistoryScanResult>>,
+    /// Pieces of the input that were scanned.
     pub pieces_scanned: u64,
+    /// Pieces the input was split into.
     pub pieces_total: u64,
+    /// Scanned pieces Telltale failed.
     pub pieces_refused: u64,
+    /// The closed failure code of the first refused piece.
     pub first_refusal: Option<String>,
+    /// Milliseconds of whole-window scans.
     pub whole_ms: u64,
+    /// Milliseconds of variant scans.
     pub together_ms: u64,
+    /// Milliseconds of piece scans.
     pub pieces_ms: u64,
+    /// Milliseconds of history scans.
     pub history_ms: u64,
 }
 
@@ -294,6 +460,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksRiskWindow {
+    /// The window's unit.
     pub unit: HooksWindowUnit,
     /// The window's length in `unit`s.
     pub size: u32,
@@ -303,14 +470,20 @@ pub struct HooksRiskWindow {
     pub threshold: u64,
 }
 
+/// The verdict for one tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksDecision {
+    /// Whether verdicts were returned to the harness.
     pub mode: HooksMode,
+    /// The verdict reached.
     pub verdict: HooksVerdict,
+    /// Whether a verdict was returned to the harness.
     pub returned: bool,
+    /// The verdict returned in place of `verdict`, if it differed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returned_verdict: Option<HooksReturnedVerdict>,
+    /// Why the verdict was reached.
     pub basis: HooksDecisionBasis,
     /// Present only when a rolling risk window decided the verdict; `basis`
     /// is then `session_score`. Absent on records written before it existed.
@@ -320,46 +493,69 @@ pub struct HooksDecision {
         skip_serializing_if = "Option::is_none"
     )]
     pub risk_window: Option<HooksRiskWindow>,
+    /// The call's own score.
     pub action_score: u64,
+    /// The session's score before the call.
     pub session_score_before: u64,
+    /// The session's score including the call.
     pub session_score_after: u64,
+    /// Calls denied earlier in the session.
     pub denied_attempts_before: u32,
+    /// The distinct rule IDs of the call's findings.
     pub rule_ids: Vec<String>,
+    /// The distinct categories of the call's findings.
     pub categories: Vec<String>,
+    /// The operator grant that allowed the call, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<HooksGrant>,
 }
 
+/// An operator grant that allowed a call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksGrant {
+    /// How far the grant reaches.
     pub scope: HooksGrantScope,
+    /// The record or grant ID that established the grant.
     pub granted_by: String,
 }
 
+/// How a decided tool call ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksOutcome {
+    /// The call's result as the harness reported it.
     pub result: HooksOutcomeResult,
+    /// The hook event that reported the result.
     pub established_by: String,
+    /// The decision record for the call, when known.
     pub decision_record_id: Option<String>,
+    /// The verdict of that decision.
     pub prior_verdict: Option<HooksVerdict>,
+    /// Whether that decision was returned.
     pub prior_returned: Option<bool>,
+    /// The verdict returned in place of `prior_verdict`, if it differed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prior_returned_verdict: Option<HooksReturnedVerdict>,
+    /// Whether the returned verdict held.
     pub enforcement: HooksEnforcement,
+    /// The call's duration, when reported.
     pub duration_ms: Option<u64>,
+    /// The earlier outcome record this one replaces, if any.
     pub supersedes: Option<String>,
 }
 
+/// A session, subagent, prompt or grant event, tagged by `event`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HooksLifecycle {
+    /// A session started.
     SessionStart {
         source: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pinned_over: Option<Vec<String>>,
     },
+    /// A session ended, with its totals.
     SessionEnd {
         reason: Option<String>,
         cumulative_score: u64,
@@ -369,19 +565,24 @@ pub enum HooksLifecycle {
         subagents: u64,
         unsettled_calls: u64,
     },
+    /// A subagent started.
     SubagentStart {
         agent_id: String,
         agent_type: Option<String>,
     },
+    /// A subagent stopped.
     SubagentStop {
         agent_id: String,
         agent_type: Option<String>,
     },
+    /// The harness showed a permission prompt.
     PermissionPrompt {},
+    /// The user submitted a prompt, by hash and length only.
     UserPrompt {
         prompt_sha256: String,
         prompt_bytes: u64,
     },
+    /// An operator granted a stopped call.
     Grant {
         scope: HooksGrantScope,
         tool: String,
@@ -392,20 +593,23 @@ pub enum HooksLifecycle {
         #[serde(skip_serializing_if = "Option::is_none")]
         project_sha256: Option<String>,
     },
-    GrantRefused {
-        cause: HooksGrantRefusal,
-    },
-    GrantRevoked {
-        grant_id: String,
-    },
+    /// A grant was refused.
+    GrantRefused { cause: HooksGrantRefusal },
+    /// A standing grant was revoked.
+    GrantRevoked { grant_id: String },
+    /// Any other lifecycle hook.
     Other {},
 }
 
+/// One Telltale action in a record, with its delivery key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HooksActionEntry {
+    /// The action record's delivery key.
     pub delivery_key: String,
+    /// The unmodified action record.
     pub record: HooksActionRecord,
+    /// An upload's destination facts, beside the record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destinations: Option<DestinationFacts>,
 }
@@ -420,7 +624,9 @@ pub struct HooksActionEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum HooksActionRecord {
+    /// A `telltale.action.v1` record.
     V1(ActionRecordV1),
+    /// A `telltale.action.v2` record.
     V2(ActionRecordV2),
 }
 
@@ -439,10 +645,12 @@ impl HooksActionRecord {
         ACTION_RECORD_V1_CLIENTS.contains(&client)
     }
 
+    /// The record's schema ID.
     pub fn schema(&self) -> &str {
         shared_field!(self, schema)
     }
 
+    /// The record's delivery key.
     pub fn delivery_key(&self) -> String {
         match self {
             Self::V1(record) => record.delivery_key(),
@@ -450,38 +658,47 @@ impl HooksActionRecord {
         }
     }
 
+    /// The record's client name.
     pub fn client(&self) -> &str {
         shared_field!(self, client)
     }
 
+    /// The record's source ID.
     pub fn source_id(&self) -> &str {
         shared_field!(self, source_id)
     }
 
+    /// The record's semantic identity.
     pub fn semantic_identity(&self) -> &str {
         shared_field!(self, semantic_identity)
     }
 
+    /// The action's observation stage.
     pub fn stage(&self) -> ObservationStage {
         *shared_field!(self, stage)
     }
 
+    /// The action's source-reported time.
     pub fn occurred_at(&self) -> Option<&str> {
         shared_field!(self, occurred_at).as_deref()
     }
 
+    /// The action's promotion score.
     pub fn promotion_score(&self) -> u64 {
         *shared_field!(self, promotion_score)
     }
 
+    /// The action's rule IDs.
     pub fn rule_ids(&self) -> &[String] {
         shared_field!(self, rule_ids)
     }
 
+    /// The action's categories.
     pub fn categories(&self) -> &[String] {
         shared_field!(self, categories)
     }
 
+    /// The action's canonical findings.
     pub fn canonical_findings(&self) -> &[ActionRecordFinding] {
         shared_field!(self, canonical_findings)
     }
@@ -490,10 +707,15 @@ impl HooksActionRecord {
 /// Stable categories for hooks consumer failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HooksRecordErrorCategory {
+    /// The line is not JSON.
     Malformed,
+    /// The record version is not supported.
     Version,
+    /// The line is too large or does not match the schema.
     Structure,
+    /// A delivery key or action source does not match.
     Identity,
+    /// The record is internally inconsistent or carries unredacted text.
     Semantic,
 }
 
@@ -509,10 +731,12 @@ impl HooksRecordError {
         Self { category, code }
     }
 
+    /// The failure category.
     pub const fn category(self) -> HooksRecordErrorCategory {
         self.category
     }
 
+    /// The closed failure code.
     pub const fn code(self) -> &'static str {
         self.code
     }
