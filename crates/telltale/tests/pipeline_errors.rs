@@ -1,7 +1,7 @@
 use std::error::Error;
 use telltale_core::{
-    DetailedEvaluationOptions, DiscoveryError, ObservationError, Pipeline, PipelineError,
-    RuleCompileError,
+    ClockError, CompilationError, DetailedEvaluationOptions, DiscoveryError, ObservationError,
+    Pipeline, PipelineError, RuleCompileError, RuleContentError, RuleContentErrorCode,
 };
 
 const RULE: &str = r#"
@@ -206,6 +206,11 @@ fn pipeline_error_typed_public_operations() -> Result<(), PipelineError> {
 
 #[test]
 fn pipeline_error_typed_conversions_preserve_sources_and_display() {
+    fn send_sync<T: Send + Sync + 'static>() {}
+    send_sync::<PipelineError>();
+    send_sync::<CompilationError>();
+    send_sync::<ClockError>();
+
     let discovery = DiscoveryError::InvalidRoot {
         root: "synthetic-missing".into(),
     };
@@ -222,23 +227,80 @@ fn pipeline_error_typed_conversions_preserve_sources_and_display() {
         RuleCompileError::ScoreOutOfRange.into(),
         observation.into(),
         clock.into(),
-        PipelineError::Compilation(Box::new(std::io::Error::other(
-            "synthetic loader diagnostic",
-        ))),
+        Pipeline::builder()
+            .without_bundled_defaults()
+            .rules_document(RULE)
+            .rules_document(RULE)
+            .build()
+            .err()
+            .expect("duplicate"),
     ];
     for error in &errors {
-        let original: &(dyn Error + 'static) = match error {
-            PipelineError::Discovery(source) => source,
-            PipelineError::Compilation(source) => source.as_ref(),
-            PipelineError::Observation(source) => source,
-            PipelineError::Clock(source) => source.as_ref(),
-            other => panic!("unexpected category: {other}"),
-        };
-        assert!(std::ptr::addr_eq(error.source().unwrap(), original));
+        assert!(error.source().is_some());
         assert!(!error.to_string().contains("synthetic"));
+        assert!(!format!("{error:?}").contains("synthetic"));
     }
     assert!(matches!(errors[0], PipelineError::Discovery(_)));
-    assert!(matches!(errors[1], PipelineError::Compilation(_)));
+    assert_eq!(
+        errors[1]
+            .source()
+            .unwrap()
+            .downcast_ref::<RuleCompileError>(),
+        Some(&RuleCompileError::ScoreOutOfRange)
+    );
+    assert!(matches!(
+        &errors[1],
+        PipelineError::Compilation(CompilationError::RuleCompile(_))
+    ));
     assert!(matches!(errors[2], PipelineError::Observation(_)));
-    assert!(matches!(errors[3], PipelineError::Clock(_)));
+    let PipelineError::Clock(clock) = &errors[3] else {
+        panic!("clock");
+    };
+    assert_eq!(clock.to_string(), "clock_format_failed");
+    assert!(
+        clock
+            .source()
+            .unwrap()
+            .downcast_ref::<time::error::Format>()
+            .is_some()
+    );
+    assert_eq!(
+        errors[4]
+            .source()
+            .unwrap()
+            .downcast_ref::<RuleContentError>()
+            .map(RuleContentError::code),
+        Some(RuleContentErrorCode::DuplicateId)
+    );
+}
+
+/// Conflicting packages name host-chosen IDs and namespaces; the error keeps
+/// a closed code and the input label only.
+#[test]
+fn conflicting_rule_packages_fail_with_a_closed_code_and_no_package_text() {
+    // The same package twice: resolution names its ID in a message.
+    let package = format!(
+        "format: telltale-rule-package/v2\nid: acme.private_canary\ntitle: Synthetic pack\n\
+         version: \"1.0.0\"\npublisher: Synthetic\nlicense: Apache-2.0\nrule_namespace: custom\n---\n{RULE}"
+    );
+    let error = Pipeline::builder()
+        .rule_package(package.clone())
+        .rule_package(package)
+        .build()
+        .err()
+        .expect("duplicate package");
+    let PipelineError::Compilation(CompilationError::RuleContent(cause)) = &error else {
+        panic!("rule content error, got {error}");
+    };
+    assert_eq!(cause.code(), RuleContentErrorCode::DuplicateId);
+    let mut rendered = vec![error.to_string(), format!("{error:?}")];
+    let mut source = error.source();
+    while let Some(cause) = source {
+        rendered.push(cause.to_string());
+        rendered.push(format!("{cause:?}"));
+        source = cause.source();
+    }
+    for text in rendered {
+        assert!(!text.contains("canary"), "{text}");
+    }
 }

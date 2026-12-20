@@ -242,13 +242,16 @@ pub(crate) fn validate_watch_roots(
 ) -> Result<WatchRoots, Box<dyn std::error::Error>> {
     let (project_configs, project_configuration) =
         load_project_configuration(execution.root, execution.project_config_paths);
-    let watch_roots =
-        discover_watch_roots_with_projects(execution.root, execution.clients, &project_configs);
+    let watch_roots = discover_watch_roots_with_projects(
+        execution.discovery_root,
+        execution.clients,
+        &project_configs,
+    );
     if watch_roots.is_empty() {
         return Err("no existing Telltale session-store roots found".into());
     }
     let store_files =
-        telltale_sources::discovery::store_file_watch(execution.root, execution.clients)
+        telltale_sources::discovery::store_file_watch(execution.discovery_root, execution.clients)
             .map_err(|error| error.to_string())?;
     let sqlite_override = store_files
         .override_path
@@ -266,10 +269,14 @@ pub(crate) fn validate_watch_roots(
     let recursive_roots = if other_clients.is_empty() {
         Vec::new()
     } else {
-        discover_watch_roots_with_projects(execution.root, &other_clients, &project_configs)
-            .iter()
-            .map(|path| normalized_path(path))
-            .collect::<Result<Vec<_>, _>>()?
+        discover_watch_roots_with_projects(
+            execution.discovery_root,
+            &other_clients,
+            &project_configs,
+        )
+        .iter()
+        .map(|path| normalized_path(path))
+        .collect::<Result<Vec<_>, _>>()?
     };
     // SQLite candidates are direct children. In particular, an arbitrary override
     // authorizes its file and sidecars, not recursively watching its parent's tree.
@@ -367,7 +374,7 @@ pub(crate) fn run_watch(
     }
 
     let (sources, discovery) = discover_operational_sources(
-        config.execution.root,
+        config.execution.discovery_root,
         config.execution.clients,
         None,
         &project_configs,
@@ -515,7 +522,7 @@ pub(crate) fn run_watch(
         };
         if inbox.filter.sqlite_override.is_some() {
             telltale_sources::discovery::store_file_override_for_clients(
-                config.execution.root,
+                config.execution.discovery_root,
                 config.execution.clients,
             )
             .map_err(|error| error.to_string())?;

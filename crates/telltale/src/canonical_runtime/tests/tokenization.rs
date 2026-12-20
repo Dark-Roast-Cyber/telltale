@@ -85,6 +85,7 @@ fn run(
 ) -> Result<SourceResult, SourceFailure> {
     let prior = BaselineSnapshotStore::default();
     let context = SourceContext {
+        risk_thresholds: Default::default(),
         mcp_servers: &[],
         rules,
         pre_policy_rules: None,
@@ -476,6 +477,7 @@ fn tokenizing_is_charged_to_the_shared_work_budget() {
         &instance,
         batch,
         SourceContext {
+            risk_thresholds: Default::default(),
             mcp_servers: &[],
             rules: &plan,
             pre_policy_rules: None,

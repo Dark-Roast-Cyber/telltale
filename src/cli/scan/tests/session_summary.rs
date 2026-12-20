@@ -16,6 +16,7 @@ fn session_summary_unions_exact_contributions_by_source_identity() {
     };
     let event = || {
         activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,
@@ -59,6 +60,7 @@ fn session_summary_unions_exact_contributions_by_source_identity() {
             (source_alias, later_event),
         ],
         &[],
+        Default::default(),
     )
     .expect("summary");
     assert_eq!(summaries.len(), 2);
@@ -97,6 +99,7 @@ fn session_summary_rejects_conflicting_contribution_metadata() {
     };
     let make_event = |points| {
         activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,
@@ -123,6 +126,7 @@ fn session_summary_rejects_conflicting_contribution_metadata() {
     let result = summarize_session_risk_events(
         &[(source.clone(), make_event(30)), (source, make_event(31))],
         &[],
+        Default::default(),
     );
     assert!(matches!(
         result,
@@ -157,6 +161,7 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
         (
             source.clone(),
             activity_event(ActivityEventInput {
+                risk_thresholds: Default::default(),
                 client: ClientId::Codex,
                 agent: Some("synthetic-agent".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -182,6 +187,7 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
             (
                 source.clone(),
                 detection_event(DetectionEventInput {
+                    risk_thresholds: Default::default(),
                     client: ClientId::Codex,
                     agent: Some("synthetic-agent".to_string()),
                     model: Some("synthetic-model".to_string()),
@@ -252,7 +258,8 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
         detections: Vec<(Source, Event)>,
     ) -> Vec<Event> {
         let summaries =
-            session_risk_summaries_for_scan(emit, &activities, &detections).expect("summaries");
+            session_risk_summaries_for_scan(emit, &activities, &detections, Default::default())
+                .expect("summaries");
         select_source_events(
             state,
             &mut ScanSourceFingerprints::default(),
@@ -268,7 +275,9 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
         .collect()
     }
     fn built_summary(activities: &[(Source, Event)], detections: &[(Source, Event)]) -> Event {
-        let mut summaries = summarize_session_risk_events(activities, detections).expect("summary");
+        let mut summaries =
+            summarize_session_risk_events(activities, detections, Default::default())
+                .expect("summary");
         assert_eq!(summaries.len(), 1);
         summaries.pop().expect("summary").1
     }

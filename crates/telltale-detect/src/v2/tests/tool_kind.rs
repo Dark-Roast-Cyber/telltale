@@ -265,7 +265,13 @@ fn custom_rules_select_on_tool_name_and_on_tool_kind_in_both_consumers() {
         .unwrap()
         .compatibility_export();
     let plan = compile_rule_v1(&export).unwrap();
-    let compiled = actions::compile(&export).unwrap();
+    let compiled = actions::compile(
+        &export,
+        crate::v2::actions::BundledProfiles::load(&export, &mut export.regex_cache()).unwrap(),
+        crate::v2::actions::NativePredicates::compile(&mut export.regex_cache()).unwrap(),
+        &mut export.regex_cache(),
+    )
+    .unwrap();
     let cases = [
         (call("probe", None), vec!["synthetic.by_name"]),
         (
@@ -289,7 +295,7 @@ fn custom_rules_select_on_tool_name_and_on_tool_kind_in_both_consumers() {
             .detectors()
             .iter()
             .filter(|detector| {
-                detector.evaluate(&observation).evaluation_status()
+                detector.evaluate(&observation).unwrap().evaluation_status()
                     == EvaluationStatus::EvaluatedMatch
             })
             .map(|detector| detector.detector().id().to_owned())

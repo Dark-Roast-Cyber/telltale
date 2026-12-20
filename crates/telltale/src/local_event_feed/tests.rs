@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use telltale_schema::event::{Event3ErrorCategory, Event3Record};
 use telltale_sources::journal::{JournalFile, JournalGeneration};
-use telltale_sources::paths::{PathProfile, resolve_log_path};
+use telltale_sources::paths::{PathDefaults, PathProfile, resolve_log_path};
 use tempfile::tempdir;
 
 fn valid_record(event_id: &str) -> Vec<u8> {

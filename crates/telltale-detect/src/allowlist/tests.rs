@@ -20,6 +20,7 @@ fn source() -> Source {
 
 fn event() -> telltale_schema::event::Event {
     detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -233,7 +234,7 @@ fn suppression_provenance_is_explicit_and_does_not_include_criteria() {
             path = markers[5],
         ))
         .expect("allowlist");
-    let provenance = allowlist.suppression_provenance();
+    let provenance = allowlist.suppression_provenance().unwrap();
     assert_eq!(
         provenance.state,
         telltale_schema::provenance::ProducerSuppressionState::Configured
@@ -249,7 +250,7 @@ fn suppression_provenance_is_explicit_and_does_not_include_criteria() {
         assert!(!serialized.contains(marker));
     }
     assert_eq!(
-        Allowlist::default().suppression_provenance(),
+        Allowlist::default().suppression_provenance().unwrap(),
         telltale_schema::provenance::ProducerSuppressionProvenance::none()
     );
 }
@@ -260,26 +261,26 @@ fn criterion_order_is_ignored_but_entry_order_is_preserved() {
             "version: 1\nsuppressions:\n  - name: first\n    clients: [codex, claude, codex]\n  - name: second\n    categories: [b, a]\n",
         )
         .expect("allowlist")
-        .suppression_provenance();
+        .suppression_provenance().unwrap();
     let reordered_criteria = Allowlist::from_yaml(
             "version: 1\nsuppressions:\n  - name: first\n    clients: [codex, claude]\n  - name: second\n    categories: [a, b]\n",
         )
         .expect("allowlist")
-        .suppression_provenance();
+        .suppression_provenance().unwrap();
     assert_eq!(first.fingerprint, reordered_criteria.fingerprint);
 
     let changed_name = Allowlist::from_yaml(
             "version: 1\nsuppressions:\n  - name: renamed\n    clients: [claude, codex]\n  - name: second\n    categories: [a, b]\n",
         )
         .expect("allowlist")
-        .suppression_provenance();
+        .suppression_provenance().unwrap();
     assert_ne!(first.fingerprint, changed_name.fingerprint);
 
     let reordered_entries = Allowlist::from_yaml(
             "version: 1\nsuppressions:\n  - name: second\n    categories: [a, b]\n  - name: first\n    clients: [claude, codex]\n",
         )
         .expect("allowlist")
-        .suppression_provenance();
+        .suppression_provenance().unwrap();
     assert_ne!(first.fingerprint, reordered_entries.fingerprint);
 }
 
@@ -290,7 +291,7 @@ fn suppression_names_are_absent_from_public_provenance() {
         "version: 1\nsuppressions:\n  - name: '{marker}'\n    clients: [codex]\n"
     ))
     .expect("allowlist");
-    let provenance = allowlist.suppression_provenance();
+    let provenance = allowlist.suppression_provenance().unwrap();
     assert!(
         !serde_json::to_string(&provenance)
             .expect("JSON")

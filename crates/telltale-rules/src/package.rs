@@ -25,7 +25,7 @@ use serde_yaml::Value;
 use sha2::{Digest, Sha256};
 
 use crate::content::LoadedDefinition;
-use crate::{LoadedRules, bundled_default_rules, rule_v2};
+use crate::{LoadedRules, rule_v2};
 
 /// The package format whose documents are Rule v2 rules and chains.
 pub const RULE_PACKAGE_FORMAT_V2: &str = "telltale-rule-package/v2";
@@ -89,6 +89,12 @@ impl RulePackage {
     /// by `name`, and packages without definitions. Documents are compiled
     /// here.
     pub fn parse(raw: &str) -> Result<Self, Box<dyn Error>> {
+        Self::parse_with(raw, &mut crate::RegexCache::default())
+    }
+
+    /// [`Self::parse`], compiling patterns through `regexes`: a pattern it
+    /// already holds is reused, and each new one is added.
+    pub fn parse_with(raw: &str, regexes: &mut crate::RegexCache) -> Result<Self, Box<dyn Error>> {
         if raw.len() > MAX_RULE_PACKAGE_BYTES {
             return Err(format!("rule package exceeds {MAX_RULE_PACKAGE_BYTES} bytes").into());
         }
@@ -156,10 +162,11 @@ impl RulePackage {
                 validate_label(field, value).map_err(|error| format!("{context}: {error}"))?;
             }
         }
-        validate_namespace(&package.rule_namespace)
+        validate_namespace(&package.rule_namespace, regexes)
             .map_err(|error| format!("{context}: {error}"))?;
-        let documents = read_documents(&package.rule_namespace, values.into_iter().skip(1))
-            .map_err(|error| format!("{context}: {error}"))?;
+        let documents =
+            read_documents(&package.rule_namespace, values.into_iter().skip(1), regexes)
+                .map_err(|error| format!("{context}: {error}"))?;
         // A UUID used twice across documents fails here.
         LoadedRules::merge(documents.iter().cloned())
             .map_err(|error| format!("{context}: {error}"))?;
@@ -251,7 +258,14 @@ pub fn bundled_community_package_yaml() -> &'static str {
 
 /// The community package embedded in this build.
 pub fn bundled_community_package() -> Result<RulePackage, Box<dyn Error>> {
-    RulePackage::parse(COMMUNITY_PACKAGE_YAML)
+    bundled_community_package_with(&mut crate::RegexCache::default())
+}
+
+/// [`bundled_community_package`], compiling patterns through `regexes`.
+pub fn bundled_community_package_with(
+    regexes: &mut crate::RegexCache,
+) -> Result<RulePackage, Box<dyn Error>> {
+    RulePackage::parse_with(COMMUNITY_PACKAGE_YAML, regexes)
         .map_err(|error| format!("embedded community package: {error}").into())
 }
 
@@ -323,6 +337,16 @@ pub fn resolve_rule_packages(
     community: CommunityRules,
     supplied: Vec<RulePackage>,
 ) -> Result<Vec<ResolvedRulePackage>, Box<dyn Error>> {
+    resolve_rule_packages_with(community, supplied, &mut crate::RegexCache::default())
+}
+
+/// [`resolve_rule_packages`], compiling the embedded community package's
+/// patterns through `regexes`.
+pub fn resolve_rule_packages_with(
+    community: CommunityRules,
+    supplied: Vec<RulePackage>,
+    regexes: &mut crate::RegexCache,
+) -> Result<Vec<ResolvedRulePackage>, Box<dyn Error>> {
     let mut supplied_ids = BTreeMap::new();
     for package in &supplied {
         if let Some(first) = supplied_ids.insert(package.id.as_str(), package) {
@@ -340,7 +364,7 @@ pub fn resolve_rule_packages(
     let mut resolved = Vec::new();
     let mut replaced_embedded_version = None;
     if community == CommunityRules::Embedded {
-        let embedded = bundled_community_package()?;
+        let embedded = bundled_community_package_with(regexes)?;
         if supplies_community {
             replaced_embedded_version = Some(embedded.version);
         } else {
@@ -494,7 +518,10 @@ fn validate_label(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_namespace(namespace: &str) -> Result<(), Box<dyn Error>> {
+fn validate_namespace(
+    namespace: &str,
+    regexes: &mut crate::RegexCache,
+) -> Result<(), Box<dyn Error>> {
     let valid = namespace.len() <= MAX_NAMESPACE_LEN
         && namespace.starts_with(|character: char| character.is_ascii_lowercase())
         && namespace.chars().all(|character| {
@@ -507,15 +534,15 @@ fn validate_namespace(namespace: &str) -> Result<(), Box<dyn Error>> {
         )
         .into());
     }
-    if RESERVED_NAMESPACES.contains(&namespace) || core_namespaces()?.contains(namespace) {
+    if RESERVED_NAMESPACES.contains(&namespace) || core_namespaces(regexes)?.contains(namespace) {
         return Err(format!("rule_namespace '{namespace}' is reserved for core rules").into());
     }
     Ok(())
 }
 
 /// First ID segments used by bundled core rules and modifiers.
-fn core_namespaces() -> Result<BTreeSet<String>, Box<dyn Error>> {
-    let core = bundled_default_rules()?;
+fn core_namespaces(regexes: &mut crate::RegexCache) -> Result<BTreeSet<String>, Box<dyn Error>> {
+    let core = crate::bundled_default_rules_with(regexes)?;
     Ok(core
         .definitions()
         .iter()
@@ -530,12 +557,13 @@ fn core_namespaces() -> Result<BTreeSet<String>, Box<dyn Error>> {
 fn read_documents(
     namespace: &str,
     documents: impl Iterator<Item = Value>,
+    regexes: &mut crate::RegexCache,
 ) -> Result<Vec<LoadedRules>, Box<dyn Error>> {
     let prefix = format!("{namespace}.");
     let mut previous: Option<String> = None;
     let mut loaded = Vec::new();
     for (index, document) in documents.enumerate() {
-        let definition = rule_v2::read_document(document)
+        let definition = rule_v2::read_document(document, regexes)
             .map(LoadedDefinition::from_v2)
             .map_err(|error| format!("document {}: {error}", index + 2))?;
         let name = definition.id();

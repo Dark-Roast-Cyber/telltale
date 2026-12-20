@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::Value;
-use telltale_core::hooks::config::user_home;
 use telltale_core::hooks::harness::{Harness, Install, MachineInstallFile};
 use telltale_sources::journal::JournalFile;
 
@@ -43,7 +42,7 @@ pub(super) fn detect() -> Vec<HarnessStatus> {
             .find(|dir| dir.join(".git").exists())
             .map_or(cwd.clone(), Path::to_path_buf)
     });
-    let home = user_home();
+    let home = crate::host_environment::hooks_environment().user_home();
     Harness::ALL
         .iter()
         .map(|harness| {

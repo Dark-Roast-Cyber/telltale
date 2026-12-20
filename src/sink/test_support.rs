@@ -13,7 +13,7 @@ pub(crate) fn make_health_event() -> Event {
         source_inventory_change: None,
         scan_duration_ms: 7,
         rule_count: 3,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,

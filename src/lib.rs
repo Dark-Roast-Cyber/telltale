@@ -11,6 +11,7 @@ mod cli;
 mod config;
 mod diagnostics;
 mod file_lock;
+mod host_environment;
 mod rules;
 mod settings;
 mod sink;

@@ -13,7 +13,8 @@ use telltale_schema::event::{
     Event, Evidence, is_canonical_opaque_identifier_for_kind, terminal_session_id,
 };
 use telltale_schema::provenance::{
-    ProducerSuppressionProvenance, ProducerSuppressionState, SUPPRESSION_V1_CANONICALIZATION,
+    ProducerProvenanceError, ProducerSuppressionProvenance, ProducerSuppressionState,
+    SUPPRESSION_V1_CANONICALIZATION,
 };
 use telltale_schema::source::Source;
 
@@ -71,9 +72,12 @@ impl Allowlist {
         Ok(allowlist)
     }
 
-    pub fn suppression_provenance(&self) -> ProducerSuppressionProvenance {
+    /// Fails only if the suppression list does not serialize.
+    pub fn suppression_provenance(
+        &self,
+    ) -> Result<ProducerSuppressionProvenance, ProducerProvenanceError> {
         if !self.configured {
-            return ProducerSuppressionProvenance::none();
+            return Ok(ProducerSuppressionProvenance::none());
         }
 
         let entries = self
@@ -82,17 +86,17 @@ impl Allowlist {
             .map(CanonicalSuppression::from)
             .collect::<Vec<_>>();
         let canonical = serde_json::to_vec(&CanonicalSuppressions { entries })
-            .expect("suppression provenance payload is serializable");
+            .map_err(|_| ProducerProvenanceError::Serialization)?;
         let mut hasher = Sha256::new();
         hasher.update(SUPPRESSION_FINGERPRINT_DOMAIN);
         hasher.update(canonical);
         let fingerprint = format!("sha256:{}", hex::encode(hasher.finalize()));
-        ProducerSuppressionProvenance {
+        Ok(ProducerSuppressionProvenance {
             canonicalization: SUPPRESSION_V1_CANONICALIZATION.to_string(),
             state: ProducerSuppressionState::Configured,
             fingerprint: Some(fingerprint),
             count: self.suppressions.len() as u64,
-        }
+        })
     }
 
     pub fn suppression_for(&self, source: &Source, event: &Event) -> Option<SuppressionMatch> {

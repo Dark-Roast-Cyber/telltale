@@ -3,8 +3,12 @@ use super::*;
 #[test]
 fn identity_and_materialization_never_include_matched_values() {
     let detector = rule_detector(&["message.user_text"], "marker");
-    let left = detector.evaluate(&message(MessageRole::User, "marker-one", "identity"));
-    let right = detector.evaluate(&message(MessageRole::User, "marker-two", "identity"));
+    let left = detector
+        .evaluate(&message(MessageRole::User, "marker-one", "identity"))
+        .unwrap();
+    let right = detector
+        .evaluate(&message(MessageRole::User, "marker-two", "identity"))
+        .unwrap();
     let left_signal = left.signal().expect("signal").expect("match");
     let right_signal = right.signal().expect("signal").expect("match");
     assert_eq!(left_signal.signal_id(), right_signal.signal_id());
@@ -15,7 +19,9 @@ fn identity_and_materialization_never_include_matched_values() {
     assert!(finding.finding_id().starts_with(FINDING_ID_PREFIX));
     assert_eq!(finding.signal_ids(), &[left_signal.signal_id().to_owned()]);
 
-    let no_match = detector.evaluate(&message(MessageRole::User, "other", "no-match"));
+    let no_match = detector
+        .evaluate(&message(MessageRole::User, "other", "no-match"))
+        .unwrap();
     assert_eq!(
         no_match.evaluation_status(),
         EvaluationStatus::EvaluatedNoMatch

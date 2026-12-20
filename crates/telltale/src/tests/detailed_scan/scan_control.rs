@@ -211,13 +211,12 @@ fn a_stop_inside_a_large_store_returns_a_bounded_partial() {
         (expired(), ScanStop::DeadlineExceeded),
     ] {
         // The batch boundary is skipped so the stop lands inside the source.
-        let result = Pipeline::process_one(
+        let result = pipeline.process_one(
             &source,
             observed_at.clone(),
             Some(&options),
             None,
-            rules,
-            process,
+            (rules, process),
             Some(&control),
         );
         let scan = SourceScan::from_result(source.clone(), result, None);
@@ -333,13 +332,12 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     let observed_at =
         telltale_schema::observation::ObservedAt::new(current_rfc3339().unwrap()).unwrap();
     let read = |control| {
-        Pipeline::process_one(
+        pipeline.process_one(
             &source,
             observed_at.clone(),
             Some(&options),
             Some(descriptor.resume(&[token.position])),
-            rules,
-            process,
+            (rules, process),
             control,
         )
     };
@@ -363,13 +361,12 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     // A bootstrap that was interrupted issues no token at all.
     let bootstrap = SourceScan::from_result(
         source.clone(),
-        Pipeline::process_one(
+        pipeline.process_one(
             &source,
             observed_at.clone(),
             Some(&options),
             None,
-            rules,
-            process,
+            (rules, process),
             Some(&cancelled()),
         ),
         None,

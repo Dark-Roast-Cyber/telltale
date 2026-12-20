@@ -109,6 +109,7 @@ mod pinned_read {
             clock(),
             None,
             SourceContext {
+                risk_thresholds: Default::default(),
                 mcp_servers: &[],
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -214,6 +215,7 @@ mod pinned_read {
                 clock(),
                 None,
                 SourceContext {
+                    risk_thresholds: Default::default(),
                     mcp_servers: &[],
                     rules: &rules,
                     pre_policy_rules: None,
@@ -231,6 +233,6 @@ mod pinned_read {
 mod comparison;
 mod failure_atomicity;
 mod policy_evaluation;
-mod scan_control;
+pub(super) mod scan_control;
 mod source_domains;
 mod tokenization;

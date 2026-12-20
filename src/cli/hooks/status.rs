@@ -85,11 +85,16 @@ pub(super) fn checked(
     observe: impl FnMut(&Path, &[u8]),
 ) -> Result<(Config, Result<CheckedEngine, EngineError>), String> {
     let config = super::load_config_observing_files(config_dirs, observe)?;
-    let engine =
-        Engine::new(&config.rules, &config.grants, &config.protected_paths()).map(|engine| {
-            let effective = engine.effective_configuration();
-            CheckedEngine { engine, effective }
-        });
+    let engine = Engine::new(
+        &config.rules,
+        &config.grants,
+        &config.protected_paths(),
+        &config.environment,
+    )
+    .map(|engine| {
+        let effective = engine.effective_configuration();
+        CheckedEngine { engine, effective }
+    });
     Ok((config, engine))
 }
 

@@ -193,7 +193,13 @@ fn a_history_scan_without_a_finding_does_not_make_refused_pieces_evaluated() {
 /// The window path and the engine, for a scan of `pieces` alone.
 fn engine() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::new(&RuleContent::default(), &Grants::default(), &[]).unwrap();
+    let engine = Engine::new(
+        &RuleContent::default(),
+        &Grants::default(),
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
     (dir, engine)
 }
 
@@ -209,12 +215,17 @@ fn grant_protection_rules_load_only_with_grants_on() {
         "tth.tamper.grant_channel_failsafe",
     ];
     let ids = |grants: bool| -> Vec<String> {
-        super::super::self_protection_documents(&[], grants, &mut GeneratedCoverage::default())
-            .unwrap()
-            .iter()
-            .flat_map(|(_, rules)| rules.definitions())
-            .map(|definition| definition.id().to_owned())
-            .collect()
+        super::super::self_protection_documents(
+            &[],
+            grants,
+            &Default::default(),
+            &mut GeneratedCoverage::default(),
+        )
+        .unwrap()
+        .iter()
+        .flat_map(|(_, rules)| rules.definitions())
+        .map(|definition| definition.id().to_owned())
+        .collect()
     };
     let (off, on) = (ids(false), ids(true));
     assert!(
@@ -233,7 +244,7 @@ fn grant_protection_rules_load_only_with_grants_on() {
             enabled,
             ..Grants::default()
         };
-        Engine::new(&RuleContent::default(), &grants, &[])
+        Engine::new(&RuleContent::default(), &grants, &[], &Default::default())
             .unwrap()
             .semantic_identity()
             .to_owned()

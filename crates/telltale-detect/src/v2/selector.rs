@@ -1394,13 +1394,16 @@ fn message_text(
         .fact_metadata()
         .get("message.content_parts")
         .map(|metadata| {
-            let mut derived = FactMetadata::new(FactProvenance::Derived, metadata.sensitivity())
-                .expect("validated sensitivity");
-            if let Some(fidelity) = metadata.fidelity_override() {
-                derived = derived.with_fidelity_override(fidelity);
-            }
-            derived
-        });
+            let derived = FactMetadata::new(FactProvenance::Derived, metadata.sensitivity())?;
+            Ok(match metadata.fidelity_override() {
+                Some(fidelity) => derived.with_fidelity_override(fidelity),
+                None => derived,
+            })
+        })
+        .transpose()
+        .map_err(|_: telltale_schema::observation::ObservationError| {
+            super::session::ProcessingError::InvalidSource
+        })?;
     Ok(SelectorResolution {
         selector,
         presence: if metadata.is_some() {

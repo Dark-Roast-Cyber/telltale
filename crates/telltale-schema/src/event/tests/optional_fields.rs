@@ -4,6 +4,7 @@ use super::*;
 fn activity_event_serialization_omits_unset_optional_fields() {
     let event = serde_json::to_value(
         activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,
@@ -51,6 +52,7 @@ fn activity_event_serialization_omits_unset_optional_fields() {
 fn workspace_is_not_a_top_level_field_but_workspace_evidence_stays_path_safe() {
     let marker = "TT_PRIVACY_WORKSPACE_EVIDENCE_30";
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -92,6 +94,7 @@ fn workspace_is_not_a_top_level_field_but_workspace_evidence_stays_path_safe() {
 fn detection_event_serialization_omits_unset_optional_fields() {
     let event = serde_json::to_value(
         detection_event(DetectionEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: Some("agent".to_string()),
             model: Some("model".to_string()),
@@ -152,7 +155,7 @@ fn health_event_serialization_omits_unset_optional_fields() {
         source_inventory_change: None,
         scan_duration_ms: 7,
         rule_count: 3,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -189,7 +192,7 @@ fn health_event_constructor_omits_blank_policy_names() {
             source_inventory_change: None,
             scan_duration_ms: 0,
             rule_count: 0,
-            threshold_config: crate::scoring::load_thresholds(),
+            threshold_config: crate::scoring::RiskThresholds::default(),
             active_policy_name,
             emitted_count: 0,
             suppressed_count: 0,

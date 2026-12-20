@@ -754,11 +754,12 @@ impl SessionHandle {
 }
 
 /// A directory of its own for one evaluation when no state directory resolves:
-/// created fresh under the system temporary directory, owner-only (`0700` on
+/// created fresh under the caller-supplied temporary directory, owner-only (`0700` on
 /// Unix; on Windows owned by the user with a protected ACL granting only the
 /// user, `SYSTEM` and `Administrators`, see `crate::windows_security`), and
 /// removed with everything in it
-/// when dropped. The location is the environment's choice, so creation is
+/// when dropped. Without a temporary directory, or with a relative one,
+/// creation fails. The location is the environment's choice, so creation is
 /// exclusive: it fails if anything exists at the name, a link included, and a
 /// new random-looking name is tried; a few names taken in a row fail creation.
 /// Where no owner-only directory can be made, creation fails and the caller
@@ -768,8 +769,13 @@ pub struct ScratchDir {
 }
 
 impl ScratchDir {
-    pub fn create() -> std::io::Result<Self> {
-        let base = std::env::temp_dir();
+    pub fn create(base: Option<&Path>) -> std::io::Result<Self> {
+        let Some(base) = base else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no temporary directory was supplied",
+            ));
+        };
         if !base.is_absolute() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,

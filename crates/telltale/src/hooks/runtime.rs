@@ -359,6 +359,8 @@ pub struct Runtime {
     /// every time it took it, in nanoseconds; [`NO_LOCK_WAIT`] before it
     /// first tries. Atomic so that the runtime stays `Sync`.
     lock_wait: AtomicU64,
+    /// Where telemetry failures are reported; none by default.
+    diagnostics: Option<super::telemetry::Diagnostics>,
     #[cfg(test)]
     telemetry_line_limit: usize,
 }
@@ -724,8 +726,19 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
+            diagnostics: None,
             #[cfg(test)]
             telemetry_line_limit: crate::HOOKS_RECORD_MAX_INPUT_BYTES,
+        }
+    }
+
+    /// The same runtime, reporting telemetry failures (a record that could
+    /// not be written, or had nowhere to go) to `diagnostics`. Without it they
+    /// are not reported; the verdict never depends on them.
+    pub fn with_diagnostics(self, diagnostics: super::telemetry::Diagnostics) -> Self {
+        Self {
+            diagnostics: Some(diagnostics),
+            ..self
         }
     }
 
@@ -796,6 +809,7 @@ impl Runtime {
             deadline: None,
             answer_by: None,
             lock_wait: AtomicU64::new(NO_LOCK_WAIT),
+            diagnostics: None,
             #[cfg(test)]
             telemetry_line_limit: crate::HOOKS_RECORD_MAX_INPUT_BYTES,
         }
@@ -812,6 +826,7 @@ impl Runtime {
                 &self.config.rules,
                 &self.config.grants,
                 &self.config.protected_paths(),
+                &self.config.environment,
             ) {
                 Ok(engine) => self.engine = Some(engine),
                 Err(error) => self.engine_error = Some(error.code()),
@@ -884,19 +899,26 @@ impl Runtime {
                     }
                     (None, None) => String::new(),
                 };
-                eprintln!(
-                    "telltale hooks: telemetry disabled: {error}; {} record not written{what}",
-                    record.kind.as_str()
+                super::telemetry::report(
+                    self.diagnostics.as_ref(),
+                    format_args!(
+                        "telltale hooks: telemetry disabled: {error}; {} record not written{what}",
+                        record.kind.as_str()
+                    ),
                 );
                 return;
             }
         };
-        let sink = Sink::with_rotation(path, self.config.telemetry_rotation.clone());
+        let sink = Sink::with_rotation(path, self.config.telemetry_rotation.clone())
+            .with_diagnostics(self.diagnostics.clone());
         #[cfg(test)]
         let sink = sink.with_line_limit(self.telemetry_line_limit);
         if let Err(error) = sink.write(record) {
-            // Never silent; never changes the verdict already decided.
-            eprintln!("telltale hooks: telemetry write failed: {error}");
+            // Reported, never silent; never changes the verdict already decided.
+            super::telemetry::report(
+                self.diagnostics.as_ref(),
+                format_args!("telltale hooks: telemetry write failed: {error}"),
+            );
             if is_record_too_large(&error) {
                 let replacement = Record {
                     schema: record.schema,
@@ -916,7 +938,10 @@ impl Runtime {
                     telltale: Vec::new(),
                 };
                 if let Err(error) = sink.write(&replacement) {
-                    eprintln!("telltale hooks: telemetry write failed: {error}");
+                    super::telemetry::report(
+                        self.diagnostics.as_ref(),
+                        format_args!("telltale hooks: telemetry write failed: {error}"),
+                    );
                 }
             }
         }
@@ -1585,9 +1610,10 @@ impl Runtime {
         // outlives the session, whose files are closed before it is removed.
         let scratch = match self.config.resolved_state_dir() {
             Ok(_) => None,
-            Err(_) => {
-                Some(crate::hooks::state::ScratchDir::create().map_err(|_| STATE_DIR_UNRESOLVED)?)
-            }
+            Err(_) => Some(
+                crate::hooks::state::ScratchDir::create(self.config.environment.temp_dir())
+                    .map_err(|_| STATE_DIR_UNRESOLVED)?,
+            ),
         };
         let mut session = match &scratch {
             Some(scratch) => self.open_in(ctx, scratch.path())?,

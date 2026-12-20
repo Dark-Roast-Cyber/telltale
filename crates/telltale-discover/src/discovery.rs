@@ -3,7 +3,8 @@
 //! values and watch roots. The caller supplies its supported-source registry;
 //! no broad inventory entry can become a source implicitly. No files are parsed.
 
-use std::env;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,6 +49,156 @@ impl fmt::Display for DiscoveryError {
 
 impl std::error::Error for DiscoveryError {}
 
+/// A user profile the caller resolved, for discovering that user's own stores.
+///
+/// The library reads no environment: the caller supplies the profile
+/// directory and the values of the settings named by
+/// [`ProfileRoots::setting_names`] (relocations, root replacements, data-home
+/// and store-file overrides). A setting left out is unset. The home directory
+/// is the only trust anchor; a relocated or overridden location never becomes
+/// one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileRoots {
+    home: PathBuf,
+    settings: BTreeMap<String, OsString>,
+}
+
+/// Platform data-home settings profile discovery reads besides the registry's.
+const PLATFORM_DATA_HOME_SETTINGS: [&str; 3] = ["XDG_DATA_HOME", "LOCALAPPDATA", "APPDATA"];
+
+impl ProfileRoots {
+    /// A profile rooted at `home`, with every setting unset.
+    pub fn new(home: impl Into<PathBuf>) -> Self {
+        Self {
+            home: home.into(),
+            settings: BTreeMap::new(),
+        }
+    }
+
+    /// Set one named setting. Names outside [`Self::setting_names`] are kept
+    /// but never read.
+    pub fn with_setting(mut self, name: impl Into<String>, value: impl Into<OsString>) -> Self {
+        self.settings.insert(name.into(), value.into());
+        self
+    }
+
+    /// The profile directory.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// Every setting name profile discovery of `registry` can read, so a
+    /// caller can resolve exactly those values.
+    pub fn setting_names(registry: &[ClientDef]) -> BTreeSet<&'static str> {
+        let mut names = BTreeSet::from(PLATFORM_DATA_HOME_SETTINGS);
+        names.extend(
+            layout::HOME_REPLACEMENTS
+                .iter()
+                .map(|(_, replacement)| replacement.variable),
+        );
+        for source in registry.iter().flat_map(|client| client.sources) {
+            names.extend(
+                source
+                    .relocations
+                    .iter()
+                    .map(|relocation| relocation.variable),
+            );
+            if let Some(store) = layout::store_files(source) {
+                names.insert(store.data_home_variable);
+                names.insert(store.override_variable);
+            }
+        }
+        names
+    }
+
+    fn setting(&self, name: &str) -> Option<OsString> {
+        self.settings.get(name).cloned()
+    }
+}
+
+/// Where discovery looks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DiscoveryRoot {
+    /// Stores laid out below this directory, which is also the only trust
+    /// anchor. `.` is the current directory like any other relative path;
+    /// no relocation or override applies. A directory holding the synthetic
+    /// fixture layout is read as fixtures.
+    Directory(PathBuf),
+    /// A user profile with the caller's resolved settings.
+    Profile(ProfileRoots),
+}
+
+impl From<&Path> for DiscoveryRoot {
+    fn from(path: &Path) -> Self {
+        Self::Directory(path.to_path_buf())
+    }
+}
+
+impl From<&PathBuf> for DiscoveryRoot {
+    fn from(path: &PathBuf) -> Self {
+        Self::Directory(path.clone())
+    }
+}
+
+impl From<PathBuf> for DiscoveryRoot {
+    fn from(path: PathBuf) -> Self {
+        Self::Directory(path)
+    }
+}
+
+impl From<ProfileRoots> for DiscoveryRoot {
+    fn from(profile: ProfileRoots) -> Self {
+        Self::Profile(profile)
+    }
+}
+
+impl From<&ProfileRoots> for DiscoveryRoot {
+    fn from(profile: &ProfileRoots) -> Self {
+        Self::Profile(profile.clone())
+    }
+}
+
+impl From<&DiscoveryRoot> for DiscoveryRoot {
+    fn from(root: &DiscoveryRoot) -> Self {
+        root.clone()
+    }
+}
+
+impl DiscoveryRoot {
+    /// The directory itself, or the profile's home.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Directory(path) => path,
+            Self::Profile(profile) => &profile.home,
+        }
+    }
+
+    /// The profile, when this is one.
+    pub fn profile(&self) -> Option<&ProfileRoots> {
+        match self {
+            Self::Directory(_) => None,
+            Self::Profile(profile) => Some(profile),
+        }
+    }
+
+    fn is_profile(&self) -> bool {
+        self.profile().is_some()
+    }
+
+    /// A directory with the fixture layout; a profile never is one.
+    fn is_fixture(&self, registry: &[ClientDef]) -> bool {
+        match self {
+            Self::Directory(path) => is_fixture_root(path, registry),
+            Self::Profile(_) => false,
+        }
+    }
+
+    fn setting(&self, name: &str) -> Option<OsString> {
+        self.profile().and_then(|profile| profile.setting(name))
+    }
+}
+
 struct DiscoveryContext<'a> {
     root: &'a Path,
     source_id: &'static str,
@@ -84,7 +235,7 @@ fn new_source(client: ClientId, source_def: ClientSourceDef, path: PathBuf) -> S
 }
 
 pub fn discover_sources(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
     discover_sources_with_projects(root, &[], registry)
@@ -118,7 +269,7 @@ impl BoundedDiscoveryError {
 /// attribute-only handles. No session or database contents are read. Root
 /// establishment is separately limited to 256 components per candidate.
 pub fn discover_sources_bounded(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     client: ClientId,
     max_entries: usize,
     registry: &[ClientDef],
@@ -127,6 +278,7 @@ pub fn discover_sources_bounded(
     if max_entries == 0 || max_entries > 16384 {
         return Err(BoundedDiscoveryError::InvalidLimit);
     }
+    let root = &root.into();
     let anchors = trust_anchors(root);
     let mut remaining = max_entries;
     let mut sources = Vec::new();
@@ -136,7 +288,7 @@ pub fn discover_sources_bounded(
             .iter()
             .filter(|def| def.root != PathRoot::ProjectLocal)
         {
-            if let Some(store) = environment_store(root, *source_def, registry) {
+            if let Some(store) = environment_store(root, *source_def) {
                 bounded_store_paths(
                     root,
                     client,
@@ -283,12 +435,15 @@ fn bounded_node(
     Ok(())
 }
 
-pub fn discover_sources_best_effort(root: &Path, registry: &[ClientDef]) -> Vec<Source> {
+pub fn discover_sources_best_effort(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<Source> {
     discover_sources_with_projects_best_effort(root, &[], registry)
 }
 
 pub fn discover_sources_with_projects(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
@@ -296,7 +451,7 @@ pub fn discover_sources_with_projects(
 }
 
 pub fn discover_sources_with_projects_best_effort(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Vec<Source> {
@@ -305,23 +460,29 @@ pub fn discover_sources_with_projects_best_effort(
 
 /// Discover only the requested clients. An empty selection includes all clients.
 pub fn discover_sources_with_projects_for_clients(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
-    discover_sources_with_projects_impl(root, clients, projects, DiscoveryMode::Checked, registry)
+    discover_sources_with_projects_impl(
+        &root.into(),
+        clients,
+        projects,
+        DiscoveryMode::Checked,
+        registry,
+    )
 }
 
 /// Collect readable sources for the same client selection after checked discovery fails.
 pub fn discover_sources_with_projects_for_clients_best_effort(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Vec<Source> {
     discover_sources_with_projects_impl(
-        root,
+        &root.into(),
         clients,
         projects,
         DiscoveryMode::BestEffort,
@@ -331,7 +492,7 @@ pub fn discover_sources_with_projects_for_clients_best_effort(
 }
 
 fn discover_sources_with_projects_impl(
-    root: &Path,
+    root: &DiscoveryRoot,
     clients: &[ClientId],
     projects: &[crate::projects::ProjectDef],
     mode: DiscoveryMode,
@@ -351,21 +512,24 @@ fn discover_sources_with_projects_impl(
     } else {
         &[]
     };
+    // A profile's directories need not exist; an explicit directory must.
+    if mode.is_checked() && !root.is_profile() {
+        validate_root(root.path())?;
+    }
     if mode.is_checked() {
-        validate_root(root)?;
         for project in projects {
             validate_root(&project.path)?;
         }
     }
 
     let mut sources = Vec::new();
-    let fixture_root = is_fixture_root(root, registry);
+    let fixture_root = root.is_fixture(registry);
 
     for client in selected_clients() {
         for source_def in client.sources {
             if source_def.root != PathRoot::ProjectLocal || fixture_root {
                 let context = DiscoveryContext {
-                    root,
+                    root: root.path(),
                     source_id: source_def.id,
                 };
                 match discover_source(root, client.id, *source_def, &context, mode, registry) {
@@ -386,7 +550,7 @@ fn discover_sources_with_projects_impl(
                         source_id: source_def.id,
                     };
                     match discover_source(
-                        &project.path,
+                        &DiscoveryRoot::Directory(project.path.clone()),
                         client.id,
                         *source_def,
                         &context,
@@ -435,12 +599,15 @@ fn validate_root(root: &Path) -> Result<(), DiscoveryError> {
     }
 }
 
-pub fn discover_watch_roots(root: &Path, registry: &[ClientDef]) -> Vec<PathBuf> {
+pub fn discover_watch_roots(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
     discover_watch_roots_for_clients(root, &[], registry)
 }
 
 pub fn discover_watch_roots_for_clients(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
@@ -448,11 +615,12 @@ pub fn discover_watch_roots_for_clients(
 }
 
 pub fn discover_watch_roots_with_projects(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     projects: &[crate::projects::ProjectDef],
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
+    let root = &root.into();
     let mut roots = registry
         .iter()
         .filter(|client| clients.is_empty() || clients.contains(&client.id))
@@ -468,7 +636,11 @@ pub fn discover_watch_roots_with_projects(
             }
             for source_def in client.sources {
                 if source_def.root == PathRoot::ProjectLocal {
-                    roots.extend(source_watch_roots(&project.path, *source_def, registry));
+                    roots.extend(source_watch_roots(
+                        &DiscoveryRoot::Directory(project.path.clone()),
+                        *source_def,
+                        registry,
+                    ));
                 }
             }
         }
@@ -480,20 +652,20 @@ pub fn discover_watch_roots_with_projects(
 }
 
 fn source_watch_roots(
-    root: &Path,
+    root: &DiscoveryRoot,
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
-    if source_def.root == PathRoot::ProjectLocal && !is_fixture_root(root, registry) {
+    if source_def.root == PathRoot::ProjectLocal && !root.is_fixture(registry) {
         let subpath = source_def
             .project_relative_path
             .unwrap_or(source_def.relative_path);
         let context = DiscoveryContext {
-            root,
+            root: root.path(),
             source_id: source_def.id,
         };
         return discover_project_local_search_roots(
-            root,
+            root.path(),
             subpath,
             &context,
             DiscoveryMode::BestEffort,
@@ -512,9 +684,9 @@ fn source_watch_roots(
         .collect();
     }
 
-    if let Some(store) = environment_store(root, source_def, registry) {
+    if let Some(store) = environment_store(root, source_def) {
         let mut directories = store_data_directories(root, source_def, registry);
-        if let Ok(Some(path)) = store_file_override(root, registry, store)
+        if let Ok(Some(path)) = store_file_override(root, store)
             && let Some(parent) = path.parent()
         {
             directories.push(parent.to_path_buf());
@@ -551,14 +723,14 @@ fn source_watch_roots(
 }
 
 fn discover_source(
-    root: &Path,
+    root: &DiscoveryRoot,
     client: ClientId,
     source_def: ClientSourceDef,
     context: &DiscoveryContext<'_>,
     mode: DiscoveryMode,
     registry: &[ClientDef],
 ) -> Result<Vec<Source>, DiscoveryError> {
-    if let Some(store) = environment_store(root, source_def, registry) {
+    if let Some(store) = environment_store(root, source_def) {
         let mut sources = Vec::new();
         let anchors = trust_anchors(root);
         for directory in store_data_directories(root, source_def, registry) {
@@ -591,7 +763,7 @@ fn discover_source(
                     .map(|path| new_source(client, source_def, path)),
             );
         }
-        match store_file_override(root, registry, store) {
+        match store_file_override(root, store) {
             Ok(Some(path)) if path.is_file() => {
                 add_store_override(&mut sources, client, source_def, path)
             }
@@ -601,12 +773,12 @@ fn discover_source(
         return Ok(sources);
     }
     // For project-local sources, recursively search for the subpath under the project root
-    if source_def.root == PathRoot::ProjectLocal && !is_fixture_root(root, registry) {
+    if source_def.root == PathRoot::ProjectLocal && !root.is_fixture(registry) {
         let subpath = source_def
             .project_relative_path
             .unwrap_or(source_def.relative_path);
         return discover_project_local_paths(
-            root,
+            root.path(),
             subpath,
             source_def.pattern,
             source_def.recursive,
@@ -772,16 +944,17 @@ fn is_hidden_path(path: &Path) -> bool {
 
 /// Resolves a registry source definition using the same roots as source discovery.
 pub fn source_search_root(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> PathBuf {
-    if is_fixture_root(root, registry) {
-        return source_def.fixture_path(root);
+    let root = &root.into();
+    if root.is_fixture(registry) {
+        return source_def.fixture_path(root.path());
     }
 
     match source_def.root {
-        PathRoot::ProjectLocal => root.join(
+        PathRoot::ProjectLocal => root.path().join(
             source_def
                 .project_relative_path
                 .unwrap_or(source_def.relative_path),
@@ -804,37 +977,32 @@ pub fn is_fixture_root(root: &Path, registry: &[ClientDef]) -> bool {
 }
 
 fn source_search_roots(
-    root: &Path,
+    root: &DiscoveryRoot,
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
-    if is_fixture_root(root, registry) {
+    if root.is_fixture(registry) {
         return vec![source_search_root(root, source_def, registry)];
     }
     let Some(store) = layout::store_files(&source_def) else {
         let default = source_search_root(root, source_def, registry);
-        if root != Path::new(".") {
+        let Some(profile) = root.profile() else {
             return vec![default];
-        }
-        let home = environment_root_context(current_host_platform(), root).home;
-        return relocated_search_roots(default, source_def.relocations, &home, |name| {
-            env::var_os(name)
+        };
+        return relocated_search_roots(default, source_def.relocations, &profile.home, |name| {
+            profile.setting(name)
         });
     };
     let platform = current_host_platform();
-    let mut context = if root == Path::new(".") {
-        environment_root_context(platform, root)
-    } else {
-        rooted_path_context(platform, root)
+    let mut context = match root.profile() {
+        Some(profile) => profile_root_context(platform, profile),
+        None => rooted_path_context(platform, root.path()),
     };
-    let xdg_data_home = if root == Path::new(".") {
-        env::var_os(store.data_home_variable)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    } else {
-        None
-    };
-    if root == Path::new(".") && platform == HostPlatform::Linux {
+    let xdg_data_home = root
+        .setting(store.data_home_variable)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    if root.is_profile() && platform == HostPlatform::Linux {
         context.data_home = Some(
             xdg_data_home
                 .clone()
@@ -848,32 +1016,29 @@ fn source_search_roots(
         store,
         xdg_data_home.as_deref(),
     );
-    if root == Path::new(".") {
+    if root.is_profile() {
         roots.push(
             store_data_directory(store, &context.home, xdg_data_home.as_deref())
                 .join(store.default_file),
         );
-    }
-    // Also accept an explicit data-home root without classifying it as fixtures.
-    if root != Path::new(".") {
-        roots.push(root.join(source_def.relative_path));
+    } else {
+        // Also accept an explicit data-home root without classifying it as fixtures.
+        roots.push(root.path().join(source_def.relative_path));
     }
     roots.sort_unstable();
     roots.dedup();
     roots
 }
 
-/// The store-file layout environment-resolved discovery applies to this
-/// source, if any.
+/// The store-file layout profile discovery applies to this source, if any.
 fn environment_store(
-    root: &Path,
+    root: &DiscoveryRoot,
     source_def: ClientSourceDef,
-    registry: &[ClientDef],
 ) -> Option<&'static StoreFiles> {
-    if root != Path::new(".") {
+    if !root.is_profile() {
         return None;
     }
-    layout::store_files(&source_def).filter(|_| !is_fixture_root(root, registry))
+    layout::store_files(&source_def)
 }
 
 fn store_data_directory(store: &StoreFiles, home: &Path, data_home: Option<&Path>) -> PathBuf {
@@ -885,7 +1050,7 @@ fn store_data_directory(store: &StoreFiles, home: &Path, data_home: Option<&Path
 }
 
 fn store_data_directories(
-    root: &Path,
+    root: &DiscoveryRoot,
     def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
@@ -901,7 +1066,11 @@ fn store_data_directories(
 /// Fixed OpenCode directory candidates, excluding the arbitrary override's parent.
 /// This namespace list does not enumerate directories or read source bytes. It
 /// distinguishes channel directories from an arbitrary configured file's parent.
-pub fn opencode_data_directories(root: &Path, registry: &[ClientDef]) -> Vec<PathBuf> {
+pub fn opencode_data_directories(
+    root: impl Into<DiscoveryRoot>,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
+    let root = &root.into();
     registry
         .iter()
         .filter(|client| client.id == ClientId::OpenCode)
@@ -928,21 +1097,20 @@ fn store_file_name(store: &StoreFiles, path: &Path) -> bool {
 }
 
 fn resolved_store_override(
-    root: &Path,
-    registry: &[ClientDef],
+    root: &DiscoveryRoot,
     store: &StoreFiles,
 ) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
-    if root != Path::new(".") || is_fixture_root(root, registry) {
+    let Some(profile) = root.profile() else {
         return Ok(None);
-    }
-    let Some(value) = env::var_os(store.override_variable)
+    };
+    let Some(value) = profile
+        .setting(store.override_variable)
         .filter(|value| names_value(value, store.override_unset_values))
     else {
         return Ok(None);
     };
-    let context = environment_root_context(current_host_platform(), root);
-    let data_home = env::var_os(store.data_home_variable).map(PathBuf::from);
-    let path = store_data_directory(store, &context.home, data_home.as_deref()).join(value);
+    let data_home = profile.setting(store.data_home_variable).map(PathBuf::from);
+    let path = store_data_directory(store, &profile.home, data_home.as_deref()).join(value);
     normalized_store_path(&path).map(Some)
 }
 
@@ -1011,18 +1179,16 @@ fn inspect_path(
 /// directory that contains it is resolved. Watch uses this same coordinate to
 /// distinguish arbitrary names from their sidecars.
 pub fn opencode_database_override(
-    root: &Path,
-    registry: &[ClientDef],
+    root: impl Into<DiscoveryRoot>,
 ) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
-    store_file_override(root, registry, &layout::opencode::STORE_FILES)
+    store_file_override(&root.into(), &layout::opencode::STORE_FILES)
 }
 
 fn store_file_override(
-    root: &Path,
-    registry: &[ClientDef],
+    root: &DiscoveryRoot,
     store: &StoreFiles,
 ) -> Result<Option<PathBuf>, BoundedDiscoveryError> {
-    let path = resolved_store_override(root, registry, store)?;
+    let path = resolved_store_override(root, store)?;
     if let Some(path) = &path {
         let mut remaining = usize::MAX;
         inspect_path(path, &trust_anchors(root), &mut remaining, false)?;
@@ -1074,13 +1240,14 @@ fn selected_store_sources<'a>(
 /// The environment-configured store file of the selected clients, checked as
 /// [`opencode_database_override`] checks it.
 pub fn store_file_override_for_clients(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     registry: &[ClientDef],
 ) -> Result<Option<PathBuf>, InvalidStoreOverride> {
+    let root = &root.into();
     for (_, _, store) in selected_store_sources(clients, registry) {
         if let Some(path) =
-            store_file_override(root, registry, store).map_err(|error| InvalidStoreOverride {
+            store_file_override(root, store).map_err(|error| InvalidStoreOverride {
                 label: store.label,
                 error,
             })?
@@ -1092,10 +1259,11 @@ pub fn store_file_override_for_clients(
 }
 
 pub fn store_file_watch(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     clients: &[ClientId],
     registry: &[ClientDef],
 ) -> Result<StoreFileWatch, InvalidStoreOverride> {
+    let root = &root.into();
     let mut store_clients = selected_store_sources(clients, registry)
         .map(|(client, _, _)| client)
         .collect::<Vec<_>>();
@@ -1128,8 +1296,11 @@ pub fn is_store_file_source(source: &Source) -> bool {
 /// files by name afterwards, so a replacement made between this check and
 /// that open is not refused.
 #[doc(hidden)]
-pub fn check_sqlite_store(root: &Path, path: &Path) -> Result<bool, BoundedDiscoveryError> {
-    let anchors = trust_anchors(root);
+pub fn check_sqlite_store(
+    root: impl Into<DiscoveryRoot>,
+    path: &Path,
+) -> Result<bool, BoundedDiscoveryError> {
+    let anchors = trust_anchors(&root.into());
     let mut remaining = usize::MAX;
     if !inspect_path(path, &anchors, &mut remaining, false)? {
         return Ok(false);
@@ -1144,21 +1315,20 @@ pub fn check_sqlite_store(root: &Path, path: &Path) -> Result<bool, BoundedDisco
 }
 
 /// Caller-approved starting directory for no-follow traversal: an explicit
-/// root, or in environment mode the home directory. It is resolved to its real
-/// location once, so administrator aliases at or above it (a linked `/home`,
-/// macOS `/var`, a linked profile) are accepted; nothing below it is followed.
-/// Relocation variables (`CODEX_HOME`, `XDG_DATA_HOME`, ...) are not anchors: a
+/// root, or a profile's home directory. It is resolved to its real location
+/// once, so administrator aliases at or above it (a linked `/home`, macOS
+/// `/var`, a linked profile) are accepted; nothing below it is followed.
+/// Relocation settings (`CODEX_HOME`, `XDG_DATA_HOME`, ...) are not anchors: a
 /// link at or above a relocated store stays refused, inside home or outside it.
-fn trust_anchors(root: &Path) -> Vec<PathBuf> {
-    if root != Path::new(".") {
-        return vec![root.to_path_buf()];
+/// A profile home that is empty or relative (an unset or relative `HOME`) is
+/// no anchor, so every path is walked strictly: only an absolute home the
+/// caller resolved is trusted.
+fn trust_anchors(root: &DiscoveryRoot) -> Vec<PathBuf> {
+    let path = root.path();
+    if root.is_profile() && !path.is_absolute() {
+        return Vec::new();
     }
-    ["HOME", "USERPROFILE"]
-        .into_iter()
-        .filter_map(|name| env::var_os(name).filter(|value| !value.is_empty()))
-        .map(PathBuf::from)
-        .take(1)
-        .collect()
+    vec![path.to_path_buf()]
 }
 
 /// Open a source coordinate for reading under the trust anchors that bounded
@@ -1170,10 +1340,10 @@ fn trust_anchors(root: &Path) -> Vec<PathBuf> {
 /// Returns `None` when a component is absent. The caller checks that the
 /// opened object is a regular file; a FIFO opens without blocking.
 pub fn open_source_file(
-    root: &Path,
+    root: impl Into<DiscoveryRoot>,
     path: &Path,
 ) -> Result<Option<fs::File>, BoundedDiscoveryError> {
-    crate::anchored::open_file(path, &trust_anchors(root))
+    crate::anchored::open_file(path, &trust_anchors(&root.into()))
 }
 
 /// Open an already-resolved file (a canonical path, as from
@@ -1187,7 +1357,7 @@ pub fn open_resolved_file(path: &Path) -> Result<Option<fs::File>, BoundedDiscov
 }
 
 fn bounded_store_paths(
-    root: &Path,
+    root: &DiscoveryRoot,
     client: ClientId,
     def: ClientSourceDef,
     store: &StoreFiles,
@@ -1234,7 +1404,7 @@ fn bounded_store_paths(
             sources,
         )?;
     }
-    if let Some(path) = resolved_store_override(root, registry, store)?
+    if let Some(path) = resolved_store_override(root, store)?
         && let Some(node) = crate::anchored::Node::open(&path, &anchors)?
     {
         if node.kind != crate::anchored::Kind::File {
@@ -1278,11 +1448,8 @@ pub fn environment_configures_sources(
 
 /// A variable value names something: it is neither empty nor one of the
 /// values the harness treats as unset.
-fn names_value(value: &std::ffi::OsStr, unset: &[&str]) -> bool {
-    !value.is_empty()
-        && !unset
-            .iter()
-            .any(|unset| value == std::ffi::OsStr::new(unset))
+fn names_value(value: &OsStr, unset: &[&str]) -> bool {
+    !value.is_empty() && !unset.iter().any(|unset| value == OsStr::new(unset))
 }
 
 /// The default search root plus one root per set relocation variable, in
@@ -1295,7 +1462,7 @@ fn relocated_search_roots(
     default: PathBuf,
     relocations: &[Relocation],
     home: &Path,
-    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+    lookup: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<PathBuf> {
     let same = |left: &Path, right: &Path| {
         left == right
@@ -1327,11 +1494,7 @@ fn relocated_search_roots(
 /// The absolute directory a relocation value names, or `None` for a value
 /// that stays relative. `~`, `~/` and `~\` expand to `home` when the harness
 /// expands them.
-fn relocation_directory(
-    value: std::ffi::OsString,
-    expands_home: bool,
-    home: &Path,
-) -> Option<PathBuf> {
+fn relocation_directory(value: OsString, expands_home: bool, home: &Path) -> Option<PathBuf> {
     let path = match value.to_str() {
         Some("~") if expands_home => home.to_path_buf(),
         Some(text) if expands_home && (text.starts_with("~/") || text.starts_with("~\\")) => {
@@ -1386,13 +1549,11 @@ struct RootResolutionContext {
     data_home: Option<PathBuf>,
 }
 
-fn resolve_path_root(root: &Path, path_root: PathRoot) -> PathBuf {
-    let use_environment_roots = root == Path::new(".");
+fn resolve_path_root(root: &DiscoveryRoot, path_root: PathRoot) -> PathBuf {
     let platform = current_host_platform();
-    let context = if use_environment_roots {
-        environment_root_context(platform, root)
-    } else {
-        rooted_path_context(platform, root)
+    let context = match root.profile() {
+        Some(profile) => profile_root_context(platform, profile),
+        None => rooted_path_context(platform, root.path()),
     };
 
     resolve_path_root_from_context(&context, path_root)
@@ -1512,12 +1673,8 @@ fn current_host_platform() -> HostPlatform {
     }
 }
 
-fn environment_root_context(platform: HostPlatform, fallback_root: &Path) -> RootResolutionContext {
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| fallback_root.to_path_buf());
-
+fn profile_root_context(platform: HostPlatform, profile: &ProfileRoots) -> RootResolutionContext {
+    let home = profile.home.clone();
     RootResolutionContext {
         home: home.clone(),
         // An empty replacement value is unset; any other is used as given,
@@ -1525,12 +1682,13 @@ fn environment_root_context(platform: HostPlatform, fallback_root: &Path) -> Roo
         replaced_roots: layout::HOME_REPLACEMENTS
             .iter()
             .filter_map(|(root, replacement)| {
-                env::var_os(replacement.variable)
+                profile
+                    .setting(replacement.variable)
                     .filter(|value| !value.is_empty())
                     .map(|value| (*root, PathBuf::from(value)))
             })
             .collect(),
-        data_home: env_data_home(platform, &home),
+        data_home: profile_data_home(platform, profile, &home),
     }
 }
 
@@ -1543,14 +1701,20 @@ fn rooted_path_context(platform: HostPlatform, root: &Path) -> RootResolutionCon
     }
 }
 
-fn env_data_home(platform: HostPlatform, home: &Path) -> Option<PathBuf> {
+fn profile_data_home(
+    platform: HostPlatform,
+    profile: &ProfileRoots,
+    home: &Path,
+) -> Option<PathBuf> {
     match platform {
-        HostPlatform::Linux => env::var_os("XDG_DATA_HOME")
+        HostPlatform::Linux => profile
+            .setting("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| Some(default_data_home(platform, home))),
         HostPlatform::MacOs => Some(default_data_home(platform, home)),
-        HostPlatform::Windows => env::var_os("LOCALAPPDATA")
-            .or_else(|| env::var_os("APPDATA"))
+        HostPlatform::Windows => profile
+            .setting("LOCALAPPDATA")
+            .or_else(|| profile.setting("APPDATA"))
             .map(PathBuf::from)
             .or_else(|| Some(default_data_home(platform, home))),
     }

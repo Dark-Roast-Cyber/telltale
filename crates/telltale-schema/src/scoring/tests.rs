@@ -1,8 +1,7 @@
 use super::{
     MAX_RISK_RATIONALE_LENGTH, RiskAccountingError, RiskContribution, RiskContributionType,
-    RiskSeverity, RiskThresholds, ThresholdsAlreadyConfigured, assess_risk_with_thresholds,
-    canonicalize_contributions, checked_risk_sum, configure_thresholds,
-    is_canonical_contribution_id, load_thresholds,
+    RiskSeverity, RiskThresholds, assess_risk_with_thresholds, canonicalize_contributions,
+    checked_risk_sum, is_canonical_contribution_id,
 };
 
 #[test]
@@ -47,23 +46,6 @@ fn maps_scores_to_configured_low_and_medium_thresholds() {
         assess_risk_with_thresholds(30, thresholds).severity,
         RiskSeverity::Medium
     );
-}
-
-#[test]
-fn configured_thresholds_are_fixed_once_per_process() {
-    // Other tests in this binary build events with the defaults, so only
-    // the defaults are ever configured here.
-    let defaults = RiskThresholds::default();
-    configure_thresholds(defaults).expect("configure defaults");
-    configure_thresholds(defaults).expect("repeat the same values");
-    assert_eq!(
-        configure_thresholds(RiskThresholds {
-            high: 1,
-            ..defaults
-        }),
-        Err(ThresholdsAlreadyConfigured)
-    );
-    assert_eq!(load_thresholds(), defaults);
 }
 
 #[test]

@@ -88,7 +88,7 @@ uninstall:
 test:
 	cargo test $(CARGO_LOCKED)
 	cargo test $(CARGO_LOCKED) -p telltale-discover
-	cargo test $(CARGO_LOCKED) -p telltale-core --lib
+	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib
 	cargo test $(CARGO_LOCKED) -p telltale-sources --lib
 	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib
 	cargo test $(CARGO_LOCKED) --no-default-features
@@ -110,7 +110,7 @@ check-fast: fmt clippy
 	@echo "Running CLI and embedding library tests (integration/package/release gates are excluded)."
 	cargo test $(CARGO_LOCKED) --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-discover --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-core --lib --quiet
+	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-sources --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
 
@@ -122,7 +122,7 @@ check: fmt clippy test
 ci-linux-test: ci-version-consistency-check
 	cargo test $(CARGO_LOCKED) --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-discover --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-core --lib --quiet
+	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-sources --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
 	@echo "Building and testing without the default hooks feature."

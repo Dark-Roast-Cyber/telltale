@@ -316,6 +316,7 @@ fn context<'a>(
     tokenization: Option<&'a CompiledTokenization>,
 ) -> SourceContext<'a> {
     SourceContext {
+        risk_thresholds: Default::default(),
         mcp_servers: &[],
         rules: &engine.plan,
         pre_policy_rules: None,

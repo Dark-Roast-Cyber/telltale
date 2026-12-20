@@ -36,12 +36,12 @@ surface; see [What published 0.7.5 has](#what-published-075-has).
 | --- | --- | --- |
 | Supported | Every item at the `telltale_core` root in the default build, listed in the [supported item index](#supported-item-index), and the `opencode-sqlite` feature | The adoption path. Changes are deliberate and recorded in a migration guide or the [changelog](../CHANGELOG.md). |
 | Supported | `hooks_record` (re-exported `telltale_schema::hooks_record`): `HooksRecordV1`, its wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
-| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `LocalEventFeedConfig`, `LocalEventFeedError`, `LocalEventFeedErrorCode`, `FeedBatch`, `FeedLimits`, `FeedNotice`, `FeedNoticeCode`, `StartupMode`, `PathProfile` | Bounded read-only polling of a local Event 3 JSONL file; see [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling). |
+| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `LocalEventFeedConfig`, `LocalEventFeedError`, `LocalEventFeedErrorCode`, `FeedBatch`, `FeedLimits`, `FeedNotice`, `FeedNoticeCode`, `StartupMode`, `PathProfile`, `PathDefaults` | Bounded read-only polling of a local Event 3 JSONL file; see [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling). |
 | Compatibility | `discover_mcp_inventory_servers` | Raw MCP server discovery that also walks workspace configurations, for existing callers. New integrations use `collect_mcp_inventory`. |
 | Unstable | `hooks-record-feed` feature: `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` (with `FeedNotice`, `FeedNoticeCode` and `StartupMode`) | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
 | Unstable | `investigation` feature: the `investigation` module, including `OccurrenceId` | [Contextual investigation](#contextual-investigation) of an Event 3 detection. Usable, but may change or be removed with notice. |
 | Unstable | `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
-| Not an API | `hooks` (default feature) | The pre-execution engine behind `telltale hooks`. A host that only scans opts out with `default-features = false`. |
+| Not an API | `hooks` feature (off by default) | The pre-execution engine behind `telltale hooks`. The `telltale` executable enables it; a host does not. |
 | Not an API | `cli-seams` feature: `canonical_runtime`, `inventory`, `provenance`, `rule_resolution`, `windows_security` | Seams shared with the `telltale` executable. Private without the feature; never enable it in a host. |
 | Not an API | Lower-level crate modules, and the seams behind session records (`telltale_schema::event::redact_multiline_bounded` and `redact_multiline_full`, `telltale_discover::discovery::check_sqlite_store`, and in `telltale_sources::acquisition` `acquire_transcript`, `transcript_message_text`, `TranscriptReadOptions`, `TranscriptEntry`, `TranscriptBatch`, `TranscriptPositions`, `TranscriptOrderBudget` and what asks for and reports them, `MAX_TRANSCRIPT_SOURCE_BYTES`), which are public for the other crates and hidden from the API docs | Implementation seams, not a source-adapter, detector, or plugin ABI. |
 
@@ -105,13 +105,15 @@ New in 0.8 (published v0.8.0, v0.8.1, v0.8.3, v0.8.4 and v0.8.5), and not in v0.
   `Pipeline::effective_configuration` with `EffectiveConfigurationV1`, and
   `PipelineBuilder::skip_unknown_override_rules` with
   `Pipeline::skipped_overrides`.
-- The default `hooks` feature (`telltale_core::hooks`), Hooks record readback
+- The `hooks` feature (`telltale_core::hooks`), Hooks record readback
   (`HooksRecordV1`) and the unstable `HooksRecordFeed`, and the unstable
   `rule_resolution` module.
 - The `telltale-discover` crate.
 
 The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes of
-0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md).
+0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md). The
+[0.9.0 migration guide](migrations/0.9.0.md) lists the unreleased breaking
+changes.
 Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
 their records are historical (see the [changelog](../CHANGELOG.md) and the
 [v0.7.3 native verification record](release-verification-v0.7.3.md)). This
@@ -145,24 +147,14 @@ the [0.8.0 migration guide](migrations/0.8.0.md) and the
 telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>" }
 ```
 
-Default features:
+`telltale-core` enables no feature by default (`default = []`).
 
-- `hooks`: `telltale_core::hooks`, the pre-execution runtime behind
-  `telltale hooks` (see [Telltale Hooks](hooks/README.md)). It writes per-session
-  journals and telemetry JSONL and can start a long-lived local evaluator.
-  It takes typed configuration values; the CLI reads the `hooks:` settings
-  section. It also enables the `hook-journal` feature of
-  `telltale-sources` and `telltale-detect`, which compiles the host-fed
-  hook-journal identity of every client (`<client name>.hooks`, for example
-  `claude.hooks`); they are never discovered or listed, and without them acquisition reports
-  `CapabilityNotCompiled`. A host that only reads sessions opts out:
-  `telltale-core = { ..., default-features = false }`.
-
-Default-off features:
+Optional features:
 
 - `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
   The default normal dependency graph has no `rusqlite` and no `ruzstd`.
-- `local-event-feed`: `LocalEventFeed` and its types, with `PathProfile`; see
+- `local-event-feed`: `LocalEventFeed` and its types, with `PathProfile` and
+  `PathDefaults`; see
   [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling).
 - `hooks-record-feed` (unstable): `HooksRecordFeed` and its types; see
   [Hooks record feed](#hooks-record-feed).
@@ -170,6 +162,21 @@ Default-off features:
   [contextual investigation](#contextual-investigation).
 - `cli-seams` (not an API): makes the seams the `telltale` executable shares
   public. A host never enables it.
+- `hooks` (not an API): `telltale_core::hooks`, the pre-execution runtime behind
+  `telltale hooks` (see [Telltale Hooks](hooks/README.md)). It writes per-session
+  journals and telemetry JSONL and can start a long-lived local evaluator.
+  It takes typed configuration values; the CLI reads the `hooks:` settings
+  section. It also enables the `hook-journal` feature of
+  `telltale-sources` and `telltale-detect`, which compiles the host-fed
+  hook-journal identity of every client (`<client name>.hooks`, for example
+  `claude.hooks`); they are never discovered or listed, and without them
+  acquisition reports `CapabilityNotCompiled`. It serves the `telltale` CLI
+  and is not a supported embedding API. With it on, the library still reads
+  no environment and prints nothing: the caller fills `Config::environment`
+  (`HooksEnvironment`, including the temporary directory) and supplies
+  diagnostics and the evaluator's process handling (exit, abort and Unix
+  termination cleanup); the library installs no signal handler and changes
+  no working directory.
 
 Cargo features are additive, so another consumer in the same build can enable
 them through feature unification.
@@ -251,15 +258,23 @@ reporting. Package validation lives in `telltale_rules::package`
 
 What an embedder inherits:
 
-- **No ambient operational settings.** Telltale libraries do not read
-  `settings.d` or the [operational settings](install.md#operational-settings)
-  variables; the CLI resolves those. Event 3 severity bands use
-  `RiskThresholds::default()` (20/50/70/90) unless the host calls
-  `telltale_schema::scoring::configure_thresholds` once before scanning, and
-  `ProducerProvenanceOptions::default()` holds compiled defaults. Default path
-  and source discovery in `telltale-sources` still reads host variables such as
-  `HOME`, `TELLTALE_LOG_PATH`, `TELLTALE_STATE_PATH`, and
-  `TELLTALE_PROJECT_CONFIG`.
+- **No ambient process state.** Telltale libraries read no environment
+  variable, `settings.d` or [operational settings](install.md#operational-settings),
+  print nothing and never exit the process; the CLI resolves its settings and
+  environment and passes values in. Event 3 severity bands are per pipeline:
+  `RiskThresholds::default()` (20/50/70/90) unless the host sets
+  `PipelineBuilder::risk_thresholds`, validated at build time
+  (`PipelineError::InvalidRiskThresholds`). Pipelines with different bands
+  or roots can run concurrently in one process. Regex caches belong to one
+  rule build. `ProducerProvenanceOptions::default()` holds compiled defaults.
+- **Explicit roots.** Discovery takes a `DiscoveryRoot`: a directory (any
+  `&Path`; `.` is the current directory) or a `ProfileRoots` with the home
+  directory and the relocation and override settings the host chooses to
+  honor (`profile_setting_names()` lists them). Only an absolute profile home
+  anchors trust; with an empty or relative home, every link on a source path
+  is refused. Default log and state paths
+  take `PathDefaults`, install inventory an `InstallInventoryContext`, and
+  project configuration explicit paths and a home.
 
 - **Redaction stays on.** Evidence carries redacted excerpts and hashes; raw
   transcripts never appear. Do not log raw session content around the pipeline;
@@ -360,18 +375,23 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
 - If the finished sessions of an interrupted source cannot be finalized (their
   projection exceeds retained capacity, or the work budget ran out), the
   source still reports the stop, with no findings or events, rather than a
-  failure, and no smaller window is read or row quarantined. Failures that do
-  not depend on the stop, such as an unreadable source, are reported as
-  failures. A controlled scan that was not stopped fails over capacity
-  exactly as the detailed scan does, with
-  `SourceScanFailure::capacity_exceeded()`, so `scan_sessions` remains its
-  fallback; a stopped source is not a capacity failure, so retry it with
-  more time instead.
+  failure, and no smaller window is read or row quarantined. When an
+  OpenCode window genuinely exceeds capacity, control is checked again
+  before the smaller window or quarantine re-read; a stop there reports the
+  same way, with nothing more read. Failures that do not depend on the stop,
+  such as an unreadable source, are reported as failures. A controlled scan
+  that was not stopped fails over capacity exactly as the detailed scan
+  does, with `SourceScanFailure::capacity_exceeded()`, so `scan_sessions`
+  remains its fallback; a stopped source is not a capacity failure, so retry
+  it with more time instead. `scan_sessions` takes no `ScanControl`: it reads
+  the whole source again with no deadline or cancellation, so budget for it
+  outside the controlled call.
 - An interrupted scan never advances a resume token: it returns the token it
   resumed from, or none after a bootstrap read, so the next scan re-reads and
   re-evaluates the interrupted work. Findings from sessions that finished
   before the stop come back again: deduplicate them by coordinates (replay
-  identities are absent on interrupted scans).
+  identities are absent on interrupted scans). Quarantined and bounded units
+  of the re-read selection are reported again too.
 - A deadline too short for one source makes no progress: every retry stops at
   the same place with the same token. When a source is interrupted again
   without new findings or a new token, increase its deadline (for example,
@@ -496,8 +516,9 @@ each action's evidence excerpt charges the evaluation work budget with a
 conservative model that can approach the square of a long quoted or escaped
 run's length. The session projection keeps one detection event per session
 and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
-whose evidence holds a 4,054-byte path.
+Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
+calls, each an action, fails the detailed scan over capacity while its session
+scan succeeds.
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
@@ -514,6 +535,8 @@ call `Pipeline::scan_sessions(&sources)`:
   without actions.
 - `resume_token()` is always `None`, so a resumed detailed scan cannot skip
   actions this call never evaluated.
+- It is uncontrolled: it takes no `ScanControl`, so no deadline or
+  cancellation bounds the second read.
 - The session projection has its own limits (see [source size](#source-size)):
   a source over them fails here too, with no partial session. Other failures,
   such as acquisition, are not capacity failures and are not retried this way.
@@ -1449,7 +1472,7 @@ outbox guarantees do not transfer to an embedding host.
 
 | Operation | Returned categories |
 | --- | --- |
-| `build` | `InvalidConfiguration`, `EmptyRuleSet`, `Compilation` |
+| `build` | `InvalidConfiguration`, `EmptyRuleSet`, `InvalidRiskThresholds`, `Compilation` |
 | `scan_root_detailed` | `Discovery`, `Clock`, `Observation`, `InvalidOptions`, and `Compilation` only if the bundled process pack fails to load when `process_chain` is set |
 | `scan_sources_detailed`, `semantic_provenance` | `Clock`, `Observation`, `InvalidOptions`, and the same `Compilation` case |
 | `scan_sessions` | `Clock`, `Observation` |
@@ -1466,13 +1489,27 @@ Display and Debug render closed codes (`pipeline_discovery_failed`,
 `pipeline_clock_failed`, `pipeline_observation_failed`,
 `pipeline_compilation_failed`, `pipeline_no_rule_documents`,
 `pipeline_empty_rule_set`, `pipeline_invalid_options`,
-`pipeline_invalid_resume_token`, `pipeline_session_records_failed`) without
-paths, configuration, or source text. `SessionRecords` holds a
-`SessionRecordReadError` whose `code()` is the closed reason.
-`Error::source()` keeps the original cause except for `InvalidConfiguration`,
-`EmptyRuleSet`, `InvalidOptions`, and `InvalidResumeToken`. `DiscoveryError`, `RuleCompileError`, and `ObservationError`
-are re-exported from core. `Compilation`'s boxed cause is not a supported subtype
-taxonomy; do not parse strings to classify failures.
+`pipeline_invalid_resume_token`, `pipeline_session_records_failed`,
+`pipeline_invalid_risk_thresholds`) without paths, configuration, or source
+text. `PipelineError` is `Send + Sync`, and every cause is a typed, closed
+value:
+
+- `Clock(ClockError)`: displays `clock_format_failed`.
+- `Compilation(CompilationError)`: `RuleContent(RuleContentError)` for
+  supplied content, packages, overrides and policy (`code()` and the input
+  label in `document()`), `RuleCompile(RuleCompileError)` for canonical
+  compilation (including `bundled_rules_invalid` when the bundled rules that
+  decide native action profiles do not load),
+  `BundledContent(BundledContentError)` for content shipped with the build,
+  and `EffectiveConfiguration(EffectiveConfigurationError)`.
+- `SessionRecords(SessionRecordReadError)`, `Discovery(DiscoveryError)` and
+  `Observation(ObservationError)`.
+
+`Error::source()` returns the cause, except for `InvalidConfiguration`,
+`EmptyRuleSet`, `InvalidOptions`, `InvalidResumeToken` and
+`InvalidRiskThresholds`; for `Compilation` it returns the inner error
+(for example the `RuleContentError`), as before. Match the variants; do not
+parse strings to classify failures.
 
 ```rust,no_run
 use telltale_core::{DetailedEvaluationOptions, Pipeline, PipelineError};
@@ -1649,10 +1686,11 @@ the root.
   configurations and returns raw `McpServerInventory` values whose `path` is
   host-local. A config it cannot read contributes no servers, so an empty list
   does not mean no configuration. Prefer `collect_mcp_inventory`.
-- Build an explicit `InstallInventoryContext`. `InstallInventoryContext::current()`
-  reads the process environment (home, PATH, extension roots), which may not
-  describe the intended host roots; 0.9 removed the facade's
-  `collect_install_inventory`, which used it implicitly.
+- Build the `InstallInventoryContext` from host values, for example
+  `InstallInventoryContext::for_profile(home, path_list, extra_extension_root)`;
+  nothing is read from the process environment. 0.9 removed
+  `InstallInventoryContext::current()` and the facade's
+  `collect_install_inventory`, which read it.
 - `InstallInventorySnapshot` is exhaustive and directly constructible, unlike the
   `#[non_exhaustive]` signal and observation structs.
 - Projections are privacy-safe: local paths are hashed (`path_hash`), URL
@@ -1757,6 +1795,9 @@ Items behind optional features are classified in
 | `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
 | `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
+| `CompilationError` | Why compilation was rejected: rule content, canonical compilation, bundled content or effective configuration. |
+| `BundledContentError` | Content shipped with the build failed to load. |
+| `ClockError` | The batch clock could not be formatted. |
 | `RuleContentError` | Rule content `build` rejected: a closed code and the input it concerns. |
 | `RuleContentErrorCode` | The closed reasons of `RuleContentError`. |
 | `RuleCompileError` | Why canonical compilation rejected loaded rule content. |
@@ -1808,6 +1849,9 @@ Items behind optional features are classified in
 | `discover_sources` | Supported sources under a root; fails on unreadable directories. |
 | `discover_sources_best_effort` | The same, skipping what cannot be read. |
 | `discover_watch_roots_for_clients` | Directories to watch for selected clients. |
+| `DiscoveryRoot` | What discovery searches: a directory (any `&Path`) or a `ProfileRoots`. |
+| `ProfileRoots` | A user profile the host resolved: home plus the relocation and override settings to honor. Nothing is read from the environment. |
+| `profile_setting_names` | Every setting name a `ProfileRoots` can supply for the supported sources. |
 | `DiscoveryError` | Discovery failure. |
 | `Source` | One source: client, kind, source ID and path. |
 | `ClientId` | A supported client. |

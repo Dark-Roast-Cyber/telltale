@@ -76,6 +76,7 @@ pub(super) fn upload_destinations(
     recorded: &str,
     stages: &[Vec<String>],
     spans: &[Range<usize>],
+    credential: &regex::Regex,
     budget: &mut RetentionBudget,
 ) -> Result<DestinationFacts, ProcessingError> {
     let mut complete = literal_field(command, budget)?;
@@ -99,7 +100,7 @@ pub(super) fn upload_destinations(
             budget.charge(token.len())?;
         }
         complete &= !consumes_stdin_code(tokens) && !names_reroute(tokens);
-        let Some((at, reading)) = upload(tokens, budget)? else {
+        let Some((at, reading)) = upload(tokens, credential, budget)? else {
             simple.push(None);
             continue;
         };

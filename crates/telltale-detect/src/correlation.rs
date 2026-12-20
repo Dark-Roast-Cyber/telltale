@@ -18,6 +18,8 @@ pub struct CorrelationConfig {
     pub window: Duration,
     pub min_sessions: usize,
     pub min_risk_score: u64,
+    /// Severity bands for the emitted correlation events.
+    pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 impl Default for CorrelationConfig {
@@ -26,6 +28,7 @@ impl Default for CorrelationConfig {
             window: Duration::hours(1),
             min_sessions: 2,
             min_risk_score: 70,
+            risk_thresholds: telltale_schema::scoring::RiskThresholds::default(),
         }
     }
 }
@@ -145,7 +148,7 @@ pub fn correlation_events_from_detections(
 ) -> Result<Vec<Event>, telltale_schema::scoring::RiskAccountingError> {
     correlate_detection_events(events, config)
         .into_iter()
-        .map(correlation_to_event)
+        .map(|correlation| correlation_to_event(correlation, config.risk_thresholds))
         .collect()
 }
 
@@ -234,8 +237,10 @@ fn format_timestamp(timestamp: OffsetDateTime) -> String {
 
 fn correlation_to_event(
     correlation: CrossSessionCorrelation,
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<Event, telltale_schema::scoring::RiskAccountingError> {
     correlation_event(CorrelationEventInput {
+        risk_thresholds,
         client: correlation.actor.client,
         agent: correlation.actor.agent,
         model: correlation.actor.model,

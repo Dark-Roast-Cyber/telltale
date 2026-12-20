@@ -18,6 +18,7 @@ fn canonical_jsonl_sanitizes_source_hash_and_mitre_techniques() {
     let source_hash_marker = "TT_PRIVACY_JSONL_SOURCE_HASH_30";
     let mitre_marker = "TT_PRIVACY_JSONL_MITRE_30";
     let event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,

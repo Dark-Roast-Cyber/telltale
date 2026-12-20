@@ -415,7 +415,7 @@ fn openclaw_store_under_a_root_is_checked_and_a_linked_root_is_read() {
     store.user(1, "synthetic prompt");
     let (_alias, root) = linked_root(&store.source.path);
     let mut under_root = options();
-    under_root.root = Some(root.clone());
+    under_root.root = Some(root.clone().into());
     let source = Source {
         path: root.join("openclaw-agent.sqlite"),
         ..store.source.clone()

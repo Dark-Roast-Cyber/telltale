@@ -127,6 +127,7 @@ fn native_test_event(
     };
     let event = match event_type {
         "activity" => activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: client_id,
             agent: None,
             model: None,
@@ -146,6 +147,7 @@ fn native_test_event(
         })
         .expect("activity event"),
         "detection" => detection_event(DetectionEventInput {
+            risk_thresholds: Default::default(),
             client: client_id,
             agent: None,
             model: None,
@@ -166,6 +168,7 @@ fn native_test_event(
         })
         .expect("detection event"),
         "session_risk_summary" => session_risk_summary_event(SessionRiskSummaryEventInput {
+            risk_thresholds: Default::default(),
             client: client.to_string(),
             agent: None,
             model: None,
@@ -217,6 +220,7 @@ fn native_test_event(
             scanner_error_count: None,
         }),
         "process_chain" => process_chain_event(ProcessChainEventInput {
+            risk_thresholds: Default::default(),
             client: client_id,
             agent: None,
             model: None,
@@ -265,6 +269,7 @@ fn native_test_event(
         })
         .expect("process-chain event"),
         "correlation" => correlation_event(CorrelationEventInput {
+            risk_thresholds: Default::default(),
             client: client.to_string(),
             agent: None,
             model: None,
@@ -359,6 +364,7 @@ fn every_native_event_constructor_emits_schema_valid_json() {
     let events = vec![
         serde_json::to_value(
             activity_event(ActivityEventInput {
+                risk_thresholds: Default::default(),
                 client: ClientId::Codex,
                 agent: Some("codex".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -386,6 +392,7 @@ fn every_native_event_constructor_emits_schema_valid_json() {
         .expect("serialize install inventory"),
         serde_json::to_value(
             detection_event(DetectionEventInput {
+                risk_thresholds: Default::default(),
                 client: ClientId::Codex,
                 agent: Some("codex".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -409,6 +416,7 @@ fn every_native_event_constructor_emits_schema_valid_json() {
         .expect("serialize detection"),
         serde_json::to_value(
             session_risk_summary_event(SessionRiskSummaryEventInput {
+                risk_thresholds: Default::default(),
                 client: "codex".to_string(),
                 agent: Some("codex".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -458,6 +466,7 @@ fn every_native_event_constructor_emits_schema_valid_json() {
         .expect("serialize operational alert"),
         serde_json::to_value(
             process_chain_event(ProcessChainEventInput {
+                risk_thresholds: Default::default(),
                 client: ClientId::Codex,
                 agent: Some("codex".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -486,6 +495,7 @@ fn every_native_event_constructor_emits_schema_valid_json() {
         .expect("serialize process chain"),
         serde_json::to_value(
             correlation_event(CorrelationEventInput {
+                risk_thresholds: Default::default(),
                 client: "codex".to_string(),
                 agent: Some("codex".to_string()),
                 model: Some("synthetic-model".to_string()),
@@ -667,7 +677,7 @@ fn source_count_key_terminalization_remains_strict_schema_valid() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -709,7 +719,7 @@ fn telltale_version_terminalization_remains_strict_schema_valid() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -742,7 +752,7 @@ fn health_constructor_normalizes_blank_policy_names_for_schema() {
             source_inventory_change: None,
             scan_duration_ms: 0,
             rule_count: 0,
-            threshold_config: telltale_schema::scoring::load_thresholds(),
+            threshold_config: telltale_schema::scoring::RiskThresholds::default(),
             active_policy_name,
             emitted_count: 0,
             suppressed_count: 0,

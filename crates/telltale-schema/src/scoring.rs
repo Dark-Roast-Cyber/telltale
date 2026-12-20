@@ -3,7 +3,6 @@
 //! no aggregate risk model.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -472,7 +471,10 @@ fn canonicalize_contributions_with(
     Ok(canonical)
 }
 
-/// The lowest risk score of each severity.
+/// Event 3 severity bands for a risk score. Each Event 3 constructor that
+/// assesses risk takes its value from its input, so producers in one process
+/// may differ; the default is 20/50/70/90. Bands change only `severity` and
+/// the response hints, never rule points or replay identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RiskThresholds {
     /// Lowest score of `low` severity.
@@ -495,20 +497,6 @@ impl Default for RiskThresholds {
         }
     }
 }
-
-/// A process already runs with different configured thresholds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThresholdsAlreadyConfigured;
-
-impl std::fmt::Display for ThresholdsAlreadyConfigured {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("risk thresholds are already configured with different values")
-    }
-}
-
-impl std::error::Error for ThresholdsAlreadyConfigured {}
-
-static CONFIGURED_THRESHOLDS: OnceLock<RiskThresholds> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RiskSeverity {
@@ -556,24 +544,6 @@ pub fn assess_risk_with_thresholds(score: u64, thresholds: RiskThresholds) -> Ri
         high_required: score >= u64::from(thresholds.high),
         critical_required: score >= u64::from(thresholds.critical),
     }
-}
-
-/// Fix this process's Event 3 severity thresholds before any event is built.
-///
-/// The library never reads the environment: a host that resolves operator
-/// settings configures them here once, and an unconfigured process uses
-/// [`RiskThresholds::default`]. Repeating the same values is accepted.
-pub fn configure_thresholds(thresholds: RiskThresholds) -> Result<(), ThresholdsAlreadyConfigured> {
-    if *CONFIGURED_THRESHOLDS.get_or_init(|| thresholds) == thresholds {
-        Ok(())
-    } else {
-        Err(ThresholdsAlreadyConfigured)
-    }
-}
-
-/// The thresholds every Event 3 constructor in this process uses.
-pub fn load_thresholds() -> RiskThresholds {
-    CONFIGURED_THRESHOLDS.get().copied().unwrap_or_default()
 }
 
 #[cfg(test)]

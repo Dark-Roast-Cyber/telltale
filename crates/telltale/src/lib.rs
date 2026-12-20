@@ -10,18 +10,20 @@
 //! | Configure | [`Pipeline::builder`], [`PipelineBuilder`], [`Pipeline::skipped_overrides`], [`Pipeline::effective_configuration`], [`Pipeline::rule_catalog_document`], [`Pipeline::semantic_provenance`] |
 //! | Locate | [`discover_sources`], [`discover_sources_best_effort`], [`discover_watch_roots_for_clients`] |
 //! | Inspect | [`collect_install_inventory_with_context`], [`collect_mcp_inventory`], [`discover_mcp_inventory_servers`] |
-//! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`] |
+//! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`], [`Pipeline::scan_sessions`] (uncontrolled capacity fallback) |
 //! | Bound | [`Pipeline::scan_sources_controlled`], [`Pipeline::scan_root_controlled`], [`Pipeline::scan_source_resuming_controlled`] with [`ScanControl`] |
 //! | Consume | [`SourceScan`], [`ActionFinding`], [`SourceScan::action_records_v2`], [`Pipeline::read_session_records`], [`Event3Record`], [`HooksRecordV1`] |
 //!
 //! Pipeline results come back as values. Scans are stateless except for an
 //! explicit [`ResumeToken`]; the host owns delivery, persistence, retry and
-//! process exit. Replay identity is conditional, so retain coordinate
-//! fallbacks bound to exact source identity. The `*_controlled` scans stop
-//! cooperatively at a host deadline or cancellation flag and return finished
-//! work plus a [`ScanStop`] reason. Scan paths never write to stderr.
-//! `docs/embedding.md` indexes each supported item; re-exports are not a
-//! lower-level plugin ABI.
+//! process exit. No library path reads the process environment, prints or
+//! exits: hosts pass discovery roots ([`DiscoveryRoot`], [`ProfileRoots`]) and
+//! per-pipeline [`RiskThresholds`] explicitly. Replay identity is conditional,
+//! so retain coordinate fallbacks bound to exact source identity. The
+//! `*_controlled` scans stop cooperatively at a host deadline or cancellation
+//! flag and return finished work plus a [`ScanStop`] reason. Scan paths never
+//! write to stderr. `docs/embedding.md` indexes each supported item;
+//! re-exports are not a lower-level plugin ABI.
 //!
 //! Optional features add surfaces outside the default API:
 //!
@@ -32,8 +34,8 @@
 //!   JSONL polling.
 //! - `investigation` (unstable): `investigation`, read-only contextual
 //!   lookups for an Event 3 detection.
-//! - `hooks` (default, not an embedding API): `hooks`, the pre-execution
-//!   engine behind `telltale hooks`.
+//! - `hooks` (not an embedding API): `hooks`, the pre-execution engine
+//!   behind `telltale hooks`. Like every feature, it is off by default.
 //! - `cli-seams` (not an API): implementation seams shared with the
 //!   `telltale` executable.
 //!
@@ -147,7 +149,7 @@ pub use local_event_feed::{
 #[cfg(any(feature = "local-event-feed", feature = "hooks-record-feed"))]
 pub use local_event_feed::{FeedNotice, FeedNoticeCode, StartupMode};
 #[cfg(feature = "local-event-feed")]
-pub use telltale_sources::paths::PathProfile;
+pub use telltale_sources::paths::{PathDefaults, PathProfile};
 
 pub use canonical_runtime::FailureStage as SourceFailureStage;
 pub use inventory::{
@@ -181,17 +183,14 @@ pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
 };
 pub use telltale_sources::discovery::{
-    DiscoveryError, discover_sources, discover_sources_best_effort,
-    discover_watch_roots_for_clients,
+    DiscoveryError, DiscoveryRoot, ProfileRoots, discover_sources, discover_sources_best_effort,
+    discover_watch_roots_for_clients, profile_setting_names,
 };
 
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use telltale_sources::acquisition::{
     RESUMABLE_SOURCES, ResumeDescriptor, ResumePosition, resume_descriptor,
 };
-
-type BoxError = Box<dyn std::error::Error>;
 
 pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
@@ -239,21 +238,21 @@ fn current_rfc3339() -> Result<String, time::error::Format> {
 
 /// Returned failures of pipeline construction and batch scanning.
 ///
-/// Display and Debug render closed codes and never include paths, configuration,
-/// or source text. `Error::source()` retains the original cause for inspection.
+/// `Send + Sync`. Display and Debug render closed codes and never include
+/// paths, configuration, or source text. Every cause is a typed, closed value:
+/// `Error::source()` returns it ([`RuleContentError`] or [`RuleCompileError`]
+/// directly for a compilation failure).
 /// Source-processing failures instead become per-source `scanner_error` events.
 #[non_exhaustive]
 pub enum PipelineError {
     /// Checked discovery could not complete; no partial listing is scanned.
     Discovery(DiscoveryError),
     /// The batch UTC clock could not be formatted as an observation time.
-    Clock(BoxError),
+    Clock(ClockError),
     /// The batch observation time failed canonical validation, not a source failure.
     Observation(ObservationError),
     /// Rule documents, policy, or canonical compilation were rejected.
-    /// The boxed source is diagnostic only; its concrete type is not a supported
-    /// error taxonomy.
-    Compilation(BoxError),
+    Compilation(CompilationError),
     /// No rule documents were supplied after disabling bundled defaults.
     InvalidConfiguration,
     /// Accepted rule content and policy left no effective rule, so the
@@ -267,6 +266,9 @@ pub enum PipelineError {
     /// [`Pipeline::read_session_records`] failed; the error is a closed code
     /// that carries no session content or host path.
     SessionRecords(session_records::SessionRecordReadError),
+    /// [`PipelineBuilder::risk_thresholds`] bands decrease somewhere: they
+    /// must satisfy `low <= medium <= high <= critical`.
+    InvalidRiskThresholds,
 }
 
 impl std::fmt::Display for PipelineError {
@@ -281,6 +283,7 @@ impl std::fmt::Display for PipelineError {
             Self::InvalidOptions => "pipeline_invalid_options",
             Self::InvalidResumeToken => "pipeline_invalid_resume_token",
             Self::SessionRecords(_) => "pipeline_session_records_failed",
+            Self::InvalidRiskThresholds => "pipeline_invalid_risk_thresholds",
         })
     }
 }
@@ -295,13 +298,15 @@ impl std::error::Error for PipelineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Discovery(error) => Some(error),
-            Self::Clock(error) | Self::Compilation(error) => Some(error.as_ref()),
+            Self::Clock(error) => Some(error),
+            Self::Compilation(error) => Some(error.cause()),
             Self::SessionRecords(error) => Some(error),
             Self::Observation(error) => Some(error),
             Self::InvalidConfiguration
             | Self::EmptyRuleSet
             | Self::InvalidOptions
-            | Self::InvalidResumeToken => None,
+            | Self::InvalidResumeToken
+            | Self::InvalidRiskThresholds => None,
         }
     }
 }
@@ -320,15 +325,124 @@ impl From<ObservationError> for PipelineError {
 
 impl From<time::error::Format> for PipelineError {
     fn from(source: time::error::Format) -> Self {
-        Self::Clock(Box::new(source))
+        Self::Clock(ClockError(source))
     }
 }
 
 impl From<RuleCompileError> for PipelineError {
     fn from(source: RuleCompileError) -> Self {
-        Self::Compilation(Box::new(source))
+        Self::Compilation(CompilationError::RuleCompile(source))
     }
 }
+
+impl From<RuleContentError> for PipelineError {
+    fn from(source: RuleContentError) -> Self {
+        Self::Compilation(CompilationError::RuleContent(source))
+    }
+}
+
+impl From<EffectiveConfigurationError> for PipelineError {
+    fn from(source: EffectiveConfigurationError) -> Self {
+        Self::Compilation(CompilationError::EffectiveConfiguration(source))
+    }
+}
+
+impl From<BundledContentError> for PipelineError {
+    fn from(source: BundledContentError) -> Self {
+        Self::Compilation(CompilationError::BundledContent(source))
+    }
+}
+
+/// The batch clock could not be formatted as an RFC 3339 observation time.
+/// Displays the closed code `clock_format_failed`; the formatter's error is
+/// its `source()`.
+pub struct ClockError(time::error::Format);
+
+impl std::fmt::Display for ClockError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("clock_format_failed")
+    }
+}
+
+impl std::fmt::Debug for ClockError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl std::error::Error for ClockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Why compilation was rejected. Closed and content-free: no variant carries
+/// host text, rule text or a path beyond the input labels of
+/// [`RuleContentError`]. Displays the cause's closed code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompilationError {
+    /// Supplied rule content, packages, overrides or policy were rejected.
+    RuleContent(RuleContentError),
+    /// Canonical compilation rejected the loaded rule content.
+    RuleCompile(RuleCompileError),
+    /// Content shipped with this build failed to load or encode.
+    BundledContent(BundledContentError),
+    /// The effective configuration document failed its own schema.
+    EffectiveConfiguration(EffectiveConfigurationError),
+}
+
+impl CompilationError {
+    fn cause(&self) -> &(dyn std::error::Error + 'static) {
+        match self {
+            Self::RuleContent(error) => error,
+            Self::RuleCompile(error) => error,
+            Self::BundledContent(error) => error,
+            Self::EffectiveConfiguration(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for CompilationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.cause(), formatter)
+    }
+}
+
+impl std::error::Error for CompilationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause())
+    }
+}
+
+/// Content shipped with this build that failed to load or encode. A
+/// release defect, never caused by host input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BundledContentError {
+    /// The bundled process-chain rules did not load (`bundled_process_chain_invalid`).
+    ProcessChainRules,
+    /// A rule catalog would exceed its entry bound (`catalog_exceeds_bounds`).
+    CatalogExceedsBounds,
+}
+
+impl BundledContentError {
+    /// Stable text for the code, for logs and metrics.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessChainRules => "bundled_process_chain_invalid",
+            Self::CatalogExceedsBounds => "catalog_exceeds_bounds",
+        }
+    }
+}
+
+impl std::fmt::Display for BundledContentError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::error::Error for BundledContentError {}
 
 /// One source's detailed scan: canonical action findings beside its
 /// session-scoped Event 3 events, with a typed outcome.
@@ -361,8 +475,11 @@ pub struct SourceScan {
 #[non_exhaustive]
 pub struct ControlledScan {
     /// Scans of the sources processed, in input order. When `stopped` is set,
-    /// the last one may be interrupted ([`SourceScan::interruption`]); every
-    /// earlier one finished.
+    /// the last one may be interrupted ([`SourceScan::interruption`]). Every
+    /// earlier one ran to its end, which may be a failure
+    /// ([`SourceScan::failure`]); read each outcome. A later scan of an
+    /// interrupted source reads its selection again, so its findings,
+    /// quarantined and bounded units can repeat: deduplicate by coordinates.
     pub scans: Vec<SourceScan>,
     /// Why the batch stopped early; `None` when every source was processed.
     pub stopped: Option<ScanStop>,
@@ -753,6 +870,12 @@ impl SourceScan {
     }
 }
 
+/// The compiled rule plan and optional process pack one scan evaluates.
+type Semantics<'a> = (
+    &'a telltale_detect::v2::RuleV1CompatibilityPlan,
+    Option<&'a telltale_rules::process_chain::CompiledProcessChainRules>,
+);
+
 /// A compiled detection pipeline: bundled (and optional custom) rules, ready
 /// to evaluate supported session stores through canonical acquisition.
 pub struct Pipeline {
@@ -774,6 +897,8 @@ pub struct Pipeline {
     /// Override entries skipped because `skip_unknown_override_rules(true)`
     /// was set and no loaded rule or chain modifier matched their `rule_id`.
     skipped_overrides: Vec<SkippedOverride>,
+    /// Event 3 severity bands for every event this pipeline projects.
+    risk_thresholds: RiskThresholds,
 }
 
 /// Builder for [`Pipeline`]. It includes bundled core rules and the embedded
@@ -793,6 +918,7 @@ pub struct PipelineBuilder {
     custom_only: bool,
     without_community: bool,
     skip_unknown_overrides: bool,
+    risk_thresholds: RiskThresholds,
 }
 
 impl Pipeline {
@@ -800,6 +926,11 @@ impl Pipeline {
     /// package. Build once and share the immutable pipeline across threads.
     pub fn builder() -> PipelineBuilder {
         PipelineBuilder::default()
+    }
+
+    /// The Event 3 severity bands this pipeline projects with.
+    pub fn risk_thresholds(&self) -> RiskThresholds {
+        self.risk_thresholds
     }
 
     /// Number of enabled, compiled rules in this pipeline.
@@ -834,13 +965,7 @@ impl Pipeline {
     fn compile_semantics(
         &self,
         options: Option<&DetailedEvaluationOptions>,
-    ) -> Result<
-        (
-            &telltale_detect::v2::RuleV1CompatibilityPlan,
-            Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
-        ),
-        PipelineError,
-    > {
+    ) -> Result<Semantics<'_>, PipelineError> {
         if let Some(options) = options {
             options
                 .validate()
@@ -862,7 +987,7 @@ impl Pipeline {
         }
         // A failed load is not cached; the bundled pack is static content.
         let rules = telltale_rules::process_chain::load_default_process_chain_rules()
-            .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+            .map_err(|_| BundledContentError::ProcessChainRules)?;
         Ok(self.process_rules.get_or_init(|| rules))
     }
 
@@ -887,7 +1012,7 @@ impl Pipeline {
     /// opt-in and same-pass, not an investigation reread.
     pub fn scan_root_detailed(
         &self,
-        root: &Path,
+        root: impl Into<DiscoveryRoot>,
         options: &DetailedEvaluationOptions,
     ) -> Result<Vec<SourceScan>, PipelineError> {
         let sources = telltale_sources::discovery::discover_sources(root)?;
@@ -926,13 +1051,12 @@ impl Pipeline {
                     not_started: sources[index..].to_vec(),
                 });
             }
-            let result = Self::process_one(
+            let result = self.process_one(
                 source,
                 observed_at.clone(),
                 Some(options),
                 None,
-                rules,
-                process_rules,
+                (rules, process_rules),
                 Some(control),
             );
             let scan = SourceScan::from_result(source.clone(), result, None);
@@ -958,7 +1082,7 @@ impl Pipeline {
     /// [`PipelineError::Discovery`] as in [`Self::scan_root_detailed`].
     pub fn scan_root_controlled(
         &self,
-        root: &Path,
+        root: impl Into<DiscoveryRoot>,
         options: &DetailedEvaluationOptions,
         control: &ScanControl,
     ) -> Result<ControlledScan, PipelineError> {
@@ -1042,15 +1166,14 @@ impl Pipeline {
                 resumed_from.map(|(_, position)| position),
             ));
         }
-        let result = Self::process_one(
+        let result = self.process_one(
             source,
             observed_at,
             Some(options),
             // A token resumes only its own stream; the other stream reads its
             // bounded bootstrap selection instead of inheriting this position.
             resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
-            rules,
-            process_rules,
+            (rules, process_rules),
             control,
         );
         Ok(SourceScan::from_result(
@@ -1075,7 +1198,8 @@ impl Pipeline {
     /// again: the store may have changed between the two reads, and the
     /// session events do not stand in for the actions that were not evaluated.
     /// The session projection has limits of its own, so the source can fail
-    /// here too; it never returns a partial session.
+    /// here too; it never returns a partial session. It takes no
+    /// [`ScanControl`]: no deadline or cancellation bounds this read.
     pub fn scan_sessions(&self, sources: &[Source]) -> Result<Vec<SourceScan>, PipelineError> {
         let mut scans = self.scan_sources_timed(sources, None, current_rfc3339)?;
         for scan in &mut scans {
@@ -1133,13 +1257,12 @@ impl Pipeline {
         Ok(sources
             .iter()
             .map(|source| {
-                let result = Self::process_one(
+                let result = self.process_one(
                     source,
                     observed_at.clone(),
                     detailed,
                     None,
-                    rules,
-                    process_rules,
+                    (rules, process_rules),
                     None,
                 );
                 (source.clone(), result)
@@ -1151,12 +1274,12 @@ impl Pipeline {
     /// read; `None` keeps the bounded bootstrap selection. No prior baseline
     /// means no deviation history; replacement remains data.
     fn process_one(
+        &self,
         source: &Source,
         observed_at: telltale_schema::observation::ObservedAt,
         detailed: Option<&DetailedEvaluationOptions>,
         read: Option<telltale_sources::acquisition::SourceRead>,
-        rules: &telltale_detect::v2::RuleV1CompatibilityPlan,
-        process_rules: Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
+        (rules, process_rules): Semantics<'_>,
         control: Option<&ScanControl>,
     ) -> SourceOutcome {
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();
@@ -1169,6 +1292,7 @@ impl Pipeline {
             prior: &prior,
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
             tokenization: None,
+            risk_thresholds: self.risk_thresholds,
         };
         match (detailed, control) {
             (Some(options), Some(control)) => {
@@ -1308,6 +1432,16 @@ impl PipelineBuilder {
         self
     }
 
+    /// Event 3 severity bands for every event the pipeline projects, in place
+    /// of the default 20/50/70/90. Bands change `severity` and response hints
+    /// only, never rule points, findings or replay identity. Pipelines in one
+    /// process are independent. Bands that decrease fail [`Self::build`] with
+    /// [`PipelineError::InvalidRiskThresholds`]; equal bands are valid.
+    pub fn risk_thresholds(mut self, thresholds: RiskThresholds) -> Self {
+        self.risk_thresholds = thresholds;
+        self
+    }
+
     /// Resolve bundled core rules, rule packages, organization and supplied
     /// rule documents by tier, apply override documents, and compile with the
     /// optional policy, as the CLI does.
@@ -1322,8 +1456,10 @@ impl PipelineBuilder {
     /// Content that rule loading accepts but canonical compilation rejects
     /// returns [`PipelineError::Compilation`] here, not later from a scan.
     /// Content and policy that leave no effective rule return
-    /// [`PipelineError::EmptyRuleSet`].
+    /// [`PipelineError::EmptyRuleSet`]. Decreasing risk thresholds return
+    /// [`PipelineError::InvalidRiskThresholds`] before any content is read.
     pub fn build(self) -> Result<Pipeline, PipelineError> {
+        validate_risk_thresholds(self.risk_thresholds)?;
         let organization =
             labeled_sources(DocumentKindV1::Organization, self.organization_documents)?;
         let overrides = labeled_sources(DocumentKindV1::Override, self.override_documents)?;
@@ -1362,10 +1498,11 @@ impl PipelineBuilder {
             .collect::<Vec<_>>();
         // The effective configuration lists every supplied document.
         if let Some((_, name, _)) = supplied.get(MAX_SUPPLIED_DOCUMENTS) {
-            return Err(PipelineError::Compilation(Box::new(RuleContentError::new(
+            return Err(RuleContentError::new(
                 RuleContentErrorCode::ExceedsBounds,
                 Some(name.source.clone()),
-            ))));
+            )
+            .into());
         }
         let supplied_documents = supplied
             .into_iter()
@@ -1407,23 +1544,45 @@ impl PipelineBuilder {
             overrides,
             policy,
         };
-        let (resolution, skipped_overrides) = resolve_rule_content(content).map_err(|error| {
-            if error.is::<NoRuleDocuments>() {
-                PipelineError::InvalidConfiguration
-            } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
-                PipelineError::Compilation(Box::new(failure.without_message()))
-            } else {
-                PipelineError::Compilation(error)
-            }
-        })?;
-        resolution.into_pipeline().map(|pipeline| Pipeline {
-            documents: supplied_documents,
-            skipped_overrides: skipped_overrides
-                .into_iter()
-                .map(|entry| entry.into_diagnostic())
-                .collect(),
-            ..pipeline
-        })
+        let (resolution, skipped_overrides) =
+            resolve_rule_content(content, &mut telltale_rules::RegexCache::default()).map_err(
+                |error| {
+                    if error.is::<NoRuleDocuments>() {
+                        PipelineError::InvalidConfiguration
+                    } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
+                        failure.without_message().into()
+                    } else {
+                        // Resolution reports every builder failure as a content
+                        // failure; any other cause is not carried, being untyped text.
+                        RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
+                    }
+                },
+            )?;
+        resolution
+            .into_pipeline(self.risk_thresholds)
+            .map(|pipeline| Pipeline {
+                documents: supplied_documents,
+                skipped_overrides: skipped_overrides
+                    .into_iter()
+                    .map(|entry| entry.into_diagnostic())
+                    .collect(),
+                ..pipeline
+            })
+    }
+}
+
+/// Bands must not decrease; equal bands are valid.
+fn validate_risk_thresholds(thresholds: RiskThresholds) -> Result<(), PipelineError> {
+    let RiskThresholds {
+        low,
+        medium,
+        high,
+        critical,
+    } = thresholds;
+    if low <= medium && medium <= high && high <= critical {
+        Ok(())
+    } else {
+        Err(PipelineError::InvalidRiskThresholds)
     }
 }
 
@@ -1454,10 +1613,10 @@ fn labeled_sources(
     inputs: Vec<(Option<String>, String)>,
 ) -> Result<Vec<(InputName, String)>, PipelineError> {
     let invalid = || {
-        PipelineError::Compilation(Box::new(RuleContentError::new(
+        PipelineError::from(RuleContentError::new(
             RuleContentErrorCode::InvalidLabel,
             None,
-        )))
+        ))
     };
     let mut named = Vec::<(InputName, String)>::with_capacity(inputs.len());
     for (index, (label, raw)) in inputs.into_iter().enumerate() {
@@ -1487,7 +1646,9 @@ impl Pipeline {
         content: LoadedRules,
         rule_set: CompiledRuleSet,
         diagnostics: rule_resolution::RuleResolutionDiagnostics,
+        risk_thresholds: RiskThresholds,
     ) -> Result<Self, PipelineError> {
+        validate_risk_thresholds(risk_thresholds)?;
         // Modifiers only combine rule matches, so no effective rule leaves no
         // rule detection. Fail closed instead of building an empty pipeline,
         // even though opt-in process-chain detection does not use this rule set:
@@ -1495,8 +1656,7 @@ impl Pipeline {
         if rule_set.rule_count() == 0 {
             return Err(PipelineError::EmptyRuleSet);
         }
-        let canonical = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())
-            .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+        let canonical = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?;
         Ok(Pipeline {
             content,
             rule_set,
@@ -1506,6 +1666,7 @@ impl Pipeline {
             provenance: diagnostics.provenance,
             documents: Vec::new(),
             skipped_overrides: Vec::new(),
+            risk_thresholds,
         })
     }
 }

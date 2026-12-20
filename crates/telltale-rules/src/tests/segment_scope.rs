@@ -64,7 +64,7 @@ fn content(document: &str) -> super::super::RuleV1ContentMatcher {
         .expect("rules")
         .compatibility_export()
         .rules()[0]
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .expect("content matcher")
 }
 
@@ -517,7 +517,7 @@ fn recorded_exclusion_judges_a_reading_by_the_recorded_text() {
     )
     .expect("rules");
     let matcher = rules.compatibility_export().rules()[0]
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .expect("matcher");
     assert!(matcher.reads_quote_free_text());
     let find = |raw: &str| {

@@ -42,6 +42,11 @@ pub enum RuleCompileError {
     ScoreOutOfRange,
     /// The rule's metadata is not valid.
     InvalidMetadata,
+    /// A closed native interpretation predicate did not compile.
+    NativePredicate,
+    /// The bundled rules, which decide where a native action profile
+    /// applies, did not load.
+    BundledRules,
 }
 
 impl RuleCompileError {
@@ -54,6 +59,8 @@ impl RuleCompileError {
             Self::InvalidSeverity => "invalid_severity",
             Self::ScoreOutOfRange => "score_out_of_range",
             Self::InvalidMetadata => "invalid_metadata",
+            Self::NativePredicate => "native_predicate",
+            Self::BundledRules => "bundled_rules_invalid",
         }
     }
 }
@@ -70,7 +77,7 @@ impl std::error::Error for RuleCompileError {}
 pub struct RuleV1CompatibilityPlan {
     export: RuleV1CompatibilityExport,
     detectors: Vec<CompiledObservationMatchDetector>,
-    pub(crate) action_rules: Vec<super::actions::ActionRule>,
+    pub(crate) action_rules: super::actions::ActionRules,
 }
 
 #[derive(Debug)]
@@ -107,13 +114,15 @@ impl RuleV1CompatibilityPlan {
             .modifiers()
             .iter()
             .find(|modifier| modifier.id == id)
-            .map(|modifier| super::actions::modifier_semantics(modifier, options))
+            .map(|modifier| {
+                super::actions::modifier_semantics(modifier, &self.action_rules.bundled, options)
+            })
     }
     pub fn semantic_provenance_with_options(
         &self,
         options: &super::DetailedEvaluationOptions,
     ) -> super::SemanticProvenance {
-        super::actions::provenance(&self.export, options)
+        super::actions::provenance(&self.export, &self.action_rules.bundled, options)
     }
     /// Semantic provenance of an evaluation over observations tokenized
     /// under `tokenization`: [`Self::semantic_provenance_with_options`] (or
@@ -125,6 +134,7 @@ impl RuleV1CompatibilityPlan {
     ) -> super::SemanticProvenance {
         super::actions::provenance_with(
             &self.export,
+            &self.action_rules.bundled,
             options.unwrap_or(&super::DetailedEvaluationOptions::default()),
             Some(tokenization.identity()),
         )
@@ -321,13 +331,17 @@ impl RuleV1SessionEvaluation {
 pub fn compile_rule_v1(
     rules: &RuleV1CompatibilityExport,
 ) -> Result<RuleV1CompatibilityPlan, RuleCompileError> {
+    // Patterns are compiled once per plan, reusing those the rule set compiled.
+    let mut regexes = rules.regex_cache();
+    let bundled = super::actions::BundledProfiles::load(rules, &mut regexes)?;
+    let native = super::actions::NativePredicates::compile(&mut regexes)?;
     let detectors = rules
         .rules()
         .iter()
-        .map(compile_rule)
+        .map(|rule| compile_rule(rule, &bundled, &native, &mut regexes))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RuleV1CompatibilityPlan {
-        action_rules: super::actions::compile(rules)?,
+        action_rules: super::actions::compile(rules, bundled, native, &mut regexes)?,
         export: rules.clone(),
         detectors,
     })
@@ -523,58 +537,60 @@ fn aggregate_detector_session(
                     .charge(path.len())
                     .map_err(|_| RuleV1SessionError::Bounds)?;
                 let key = (occurrence, path.clone());
-                if !evidence_material.contains_key(&key) {
-                    let borrowed = if selector == super::SelectorId::CompatToolResult {
-                        super::selector::borrow_tool_result_text(observation, budget)
-                            .map_err(|_| RuleV1SessionError::Bounds)?
-                    } else {
-                        None
-                    };
-                    let resolution = if borrowed.is_some() {
-                        None
-                    } else {
-                        Some(
-                            super::SelectorRegistry::new()
-                                .try_resolve(selector, observation, budget)
-                                .map_err(|_| RuleV1SessionError::Bounds)?,
-                        )
-                    };
-                    let value = if let Some((text, _)) = borrowed {
-                        text
-                    } else if let Some(JsonValue::String(value)) =
-                        resolution.as_ref().and_then(|r| r.value())
-                    {
-                        value
-                    } else {
-                        continue;
-                    };
-                    // Event 3 detection evidence only (`event3::project_event3`).
-                    // Sanitized and rendered for output; hashed below as evaluated.
-                    let tokenized = budget.tokenized;
-                    let redacted_value =
-                        super::tokenization::sanitized(tokenized, value, &mut |text| {
-                            PrivacySanitizer::try_sanitize_event3_evidence(
-                                SanitizationContext::Evidence,
-                                text,
-                                &mut |bytes| budget.charge(bytes),
+                let material = match evidence_material.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let borrowed = if selector == super::SelectorId::CompatToolResult {
+                            super::selector::borrow_tool_result_text(observation, budget)
+                                .map_err(|_| RuleV1SessionError::Bounds)?
+                        } else {
+                            None
+                        };
+                        let resolution = if borrowed.is_some() {
+                            None
+                        } else {
+                            Some(
+                                super::SelectorRegistry::new()
+                                    .try_resolve(selector, observation, budget)
+                                    .map_err(|_| RuleV1SessionError::Bounds)?,
                             )
-                        })
-                        .map_err(|_| RuleV1SessionError::Bounds)?;
-                    super::session::RetentionBudget::validate_text(&redacted_value)
-                        .map_err(|_| RuleV1SessionError::Bounds)?;
-                    budget
-                        .charge(value.len())
-                        .map_err(|_| RuleV1SessionError::Bounds)?;
-                    // Cache only bounded sanitized material, never raw text.
-                    // Cache capacity and each rule's projection are charged
-                    // independently before retention. It lives for one session.
-                    budget
-                        .consume(1, 8 + path.len() + redacted_value.len() + 64)
-                        .map_err(|_| RuleV1SessionError::Bounds)?;
-                    evidence_material.insert(key.clone(), (redacted_value, evidence_hash(value)));
-                }
-                let (redacted_value, hash) =
-                    evidence_material.get(&key).expect("material inserted");
+                        };
+                        let value = if let Some((text, _)) = borrowed {
+                            text
+                        } else if let Some(JsonValue::String(value)) =
+                            resolution.as_ref().and_then(|r| r.value())
+                        {
+                            value
+                        } else {
+                            continue;
+                        };
+                        // Event 3 detection evidence only (`event3::project_event3`).
+                        // Sanitized and rendered for output; hashed below as evaluated.
+                        let tokenized = budget.tokenized;
+                        let redacted_value =
+                            super::tokenization::sanitized(tokenized, value, &mut |text| {
+                                PrivacySanitizer::try_sanitize_event3_evidence(
+                                    SanitizationContext::Evidence,
+                                    text,
+                                    &mut |bytes| budget.charge(bytes),
+                                )
+                            })
+                            .map_err(|_| RuleV1SessionError::Bounds)?;
+                        super::session::RetentionBudget::validate_text(&redacted_value)
+                            .map_err(|_| RuleV1SessionError::Bounds)?;
+                        budget
+                            .charge(value.len())
+                            .map_err(|_| RuleV1SessionError::Bounds)?;
+                        // Cache only bounded sanitized material, never raw text.
+                        // Cache capacity and each rule's projection are charged
+                        // independently before retention. It lives for one session.
+                        budget
+                            .consume(1, 8 + path.len() + redacted_value.len() + 64)
+                            .map_err(|_| RuleV1SessionError::Bounds)?;
+                        entry.insert((redacted_value, evidence_hash(value)))
+                    }
+                };
+                let (redacted_value, hash) = &*material;
                 let occurred_at = observation.occurred_at().map(|time| time.as_str());
                 if let Some(time) = occurred_at {
                     super::session::RetentionBudget::validate_text(time)
@@ -721,6 +737,9 @@ const MAX_RULE_MATCHERS: usize = 64;
 
 fn compile_rule(
     rule: &RuleV1CompatibilityRule,
+    bundled: &super::actions::BundledProfiles,
+    native: &super::actions::NativePredicates,
+    regexes: &mut telltale_rules::RegexCache,
 ) -> Result<CompiledObservationMatchDetector, RuleCompileError> {
     let metadata = rule_metadata(rule)?;
 
@@ -738,7 +757,7 @@ fn compile_rule(
         }
     }
     let content = rule
-        .compile_content_matcher()
+        .compile_content_matcher(regexes)
         .map_err(|_| RuleCompileError::InvalidMetadata)?;
     let mut targets = Vec::new();
     let mut families = Vec::new();
@@ -775,7 +794,7 @@ fn compile_rule(
         RuleContent {
             matcher: content,
             targets,
-            reading: super::actions::session_reading(rule),
+            reading: super::actions::session_reading(rule, bundled, native),
         },
     )
     .map_err(|_| RuleCompileError::InvalidMetadata)
@@ -786,7 +805,7 @@ fn compile_rule(
 pub(super) fn evaluate_content_matcher(
     matcher: &RuleV1ContentMatcher,
     targets: &[String],
-    reading: super::actions::SessionReading,
+    reading: &super::actions::SessionReading,
     observation: &telltale_schema::observation::CanonicalObservationV2,
     budget: &mut super::session::RetentionBudget,
     message_withheld: bool,
@@ -814,41 +833,41 @@ pub(super) fn evaluate_content_matcher(
         ));
     }
     let registry = super::SelectorRegistry::new();
-    let mut resolutions = Vec::new();
-    let mut borrowed_results = Vec::new();
+    // Each target is read once: a tool result's text borrowed whole, or a
+    // registry resolution.
+    enum Read<'a> {
+        Borrowed(&'a str, SelectorPresence),
+        Resolved(super::selector::SelectorResolution),
+    }
+    let mut reads = Vec::with_capacity(targets.len());
     let mut unknown = Vec::new();
     for target in &targets {
         let selector = super::SelectorId::parse(&format!("compat.v1.{target}"))
-            .expect("validated Rule v1 target");
+            .map_err(|_| super::session::ProcessingError::Evaluation)?;
         let borrowed = if selector == super::SelectorId::CompatToolResult {
             super::selector::borrow_tool_result_text(observation, budget)?
         } else {
             None
         };
-        resolutions.push(if borrowed.is_some() {
-            None
-        } else {
-            Some(registry.try_resolve(selector, observation, budget)?)
+        reads.push(match borrowed {
+            Some((text, presence)) => Read::Borrowed(text, presence),
+            None => Read::Resolved(registry.try_resolve(selector, observation, budget)?),
         });
-        borrowed_results.push(borrowed);
     }
     let mut fields = Vec::new();
-    for ((target, resolution), borrowed) in targets.iter().zip(&resolutions).zip(&borrowed_results)
-    {
-        let presence = borrowed.map_or_else(
-            || resolution.as_ref().expect("resolved fallback").presence(),
-            |(_, presence)| presence,
-        );
+    for (target, read) in targets.iter().zip(&reads) {
+        let presence = match read {
+            Read::Borrowed(_, presence) => *presence,
+            Read::Resolved(resolution) => resolution.presence(),
+        };
         match presence {
             SelectorPresence::UnavailableVisibility => {
                 unknown.push(NonEvaluationReason::InsufficientVisibility)
             }
             SelectorPresence::MetadataMissing => unknown.push(NonEvaluationReason::IneligibleInput),
-            SelectorPresence::Present => {
-                if let Some((text, _)) = borrowed {
-                    fields.push((target.as_str(), *text));
-                } else {
-                    let resolution = resolution.as_ref().expect("resolved fallback");
+            SelectorPresence::Present => match read {
+                Read::Borrowed(text, _) => fields.push((target.as_str(), *text)),
+                Read::Resolved(resolution) => {
                     match resolution.value() {
                         Some(JsonValue::String(value)) => {
                             fields.push((target.as_str(), value.as_str()))
@@ -860,7 +879,7 @@ pub(super) fn evaluate_content_matcher(
                         unknown.push(NonEvaluationReason::InsufficientVisibility);
                     }
                 }
-            }
+            },
             SelectorPresence::Absent => {}
         }
     }
@@ -880,9 +899,9 @@ pub(super) fn evaluate_content_matcher(
         .map(|name| format!("compat.v1.{name}"))
         .filter(|path| !paths.contains(path))
         .collect::<Vec<_>>();
-    if let Some(read) = reading.command
+    if let Some(read) = &reading.command
         && !transfer_fields.is_empty()
-        && read(observation, budget)?
+        && read.read(observation, budget)?
     {
         paths.extend(transfer_fields);
     }

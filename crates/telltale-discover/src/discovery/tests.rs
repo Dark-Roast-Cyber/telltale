@@ -18,6 +18,26 @@ use super::{
 };
 use crate::test_registry::supported_clients;
 
+/// The profile the CLI resolves from this process's environment: the first
+/// set of `HOME` and `USERPROFILE`, and every setting profile discovery reads.
+pub(super) fn env_profile() -> super::ProfileRoots {
+    let home = ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .next()
+        .unwrap_or_else(|| PathBuf::from("."));
+    super::ProfileRoots::setting_names(supported_clients())
+        .into_iter()
+        .fold(
+            super::ProfileRoots::new(home),
+            |profile, name| match std::env::var_os(name) {
+                Some(value) => profile.with_setting(name, value),
+                None => profile,
+            },
+        )
+}
+
 fn lookup_source(id: &str) -> (ClientId, ClientSourceDef) {
     supported_clients()
         .iter()
@@ -76,7 +96,7 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
     const CHILD: &str = "TELLTALE_RELOCATION_DISCOVERY_CHILD";
     if let Some(mode) = std::env::var_os(CHILD) {
         let bounded = super::discover_sources_bounded(
-            Path::new("."),
+            env_profile(),
             ClientId::OpenCode,
             16384,
             supported_clients(),
@@ -89,20 +109,20 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
             };
             assert_eq!(bounded, Err(expected));
             assert_eq!(
-                super::opencode_database_override(Path::new("."), supported_clients()),
+                super::opencode_database_override(env_profile()),
                 Err(expected)
             );
-            assert!(discover_sources(Path::new("."), supported_clients()).is_err());
+            assert!(discover_sources(env_profile(), supported_clients()).is_err());
             assert_eq!(
-                discover_sources_best_effort(Path::new("."), supported_clients()).len(),
+                discover_sources_best_effort(env_profile(), supported_clients()).len(),
                 2
             );
         } else {
-            let checked = discover_sources(Path::new("."), supported_clients()).unwrap();
+            let checked = discover_sources(env_profile(), supported_clients()).unwrap();
             assert_eq!(checked.len(), if mode == "duplicate" { 2 } else { 3 });
             assert_eq!(bounded.unwrap(), checked);
             assert_eq!(
-                discover_sources_best_effort(Path::new("."), supported_clients()),
+                discover_sources_best_effort(env_profile(), supported_clients()),
                 checked
             );
             assert!(
@@ -113,24 +133,23 @@ fn opencode_bounded_environment_discovery_preserves_scope_and_failures() {
             );
             assert_eq!(
                 super::discover_sources_bounded(
-                    Path::new("."),
+                    env_profile(),
                     ClientId::OpenCode,
                     1,
                     supported_clients()
                 ),
                 Err(super::BoundedDiscoveryError::LimitExceeded)
             );
-            let override_path =
-                super::opencode_database_override(Path::new("."), supported_clients())
-                    .unwrap()
-                    .unwrap();
+            let override_path = super::opencode_database_override(env_profile())
+                .unwrap()
+                .unwrap();
             assert_eq!(
                 super::inspect_path(&override_path, &[], &mut 1, false),
                 Err(super::BoundedDiscoveryError::LimitExceeded)
             );
             assert!(
                 super::discover_sources_bounded(
-                    Path::new("."),
+                    env_profile(),
                     ClientId::Qwen,
                     16384,
                     supported_clients()
@@ -216,12 +235,12 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         let root = home.parent().unwrap();
         let data = home.join("data/opencode");
         let bounded = super::discover_sources_bounded(
-            Path::new("."),
+            env_profile(),
             ClientId::OpenCode,
             16384,
             supported_clients(),
         );
-        let checked = discover_sources(Path::new("."), supported_clients());
+        let checked = discover_sources(env_profile(), supported_clients());
         assert_eq!(bounded, Err(super::BoundedDiscoveryError::SymlinkRoot));
         assert!(
             matches!(&checked, Err(DiscoveryError::Traversal { source_id, .. }) if source_id == "opencode.sqlite"),
@@ -238,7 +257,7 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         }
         expected.sort();
         expected_roots.sort();
-        let sources = discover_sources_best_effort(Path::new("."), supported_clients());
+        let sources = discover_sources_best_effort(env_profile(), supported_clients());
         let mut actual = sources
             .iter()
             .map(|source| source.path.clone())
@@ -247,7 +266,7 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         assert_eq!(actual, expected);
         assert_eq!(
             discover_watch_roots_for_clients(
-                Path::new("."),
+                env_profile(),
                 &[ClientId::OpenCode],
                 supported_clients()
             ),
@@ -317,6 +336,70 @@ fn opencode_environment_default_links_preserve_discovery_boundaries() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn only_an_absolute_profile_home_is_a_trust_anchor() {
+    use super::{DiscoveryRoot, ProfileRoots, trust_anchors};
+    let temp = tempdir().unwrap();
+    let absolute = temp.path().join("home");
+    let profile = |home: &Path| DiscoveryRoot::Profile(ProfileRoots::new(home));
+    assert_eq!(trust_anchors(&profile(&absolute)), [absolute]);
+    for untrusted in ["", ".", "relative/home"] {
+        assert!(
+            trust_anchors(&profile(Path::new(untrusted))).is_empty(),
+            "{untrusted:?}"
+        );
+    }
+    // A directory root is the caller's explicit choice, relative or not.
+    assert_eq!(
+        trust_anchors(&DiscoveryRoot::Directory("relative".into())),
+        [PathBuf::from("relative")]
+    );
+}
+
+/// In a child whose working directory holds `alias -> real`: a relative
+/// profile home naming the alias is no anchor, so the linked component is
+/// refused, while the same relative directory root is the caller's anchor.
+#[cfg(unix)]
+#[test]
+fn a_relative_profile_home_does_not_accept_a_linked_store() {
+    use super::{DiscoveryRoot, ProfileRoots, open_source_file};
+    const CHILD: &str = "TELLTALE_DISCOVER_RELATIVE_HOME_CHILD";
+    let linked = Path::new("alias/store/source.jsonl");
+    if std::env::var_os(CHILD).is_some() {
+        assert!(
+            open_source_file(ProfileRoots::new("alias"), linked).is_err(),
+            "a relative home must not anchor"
+        );
+        assert!(
+            open_source_file(DiscoveryRoot::Directory("alias".into()), linked)
+                .unwrap()
+                .is_some(),
+            "a relative directory root is the caller's anchor"
+        );
+        return;
+    }
+    let temp = tempdir().unwrap();
+    let real = temp.path().join("real");
+    fs::create_dir_all(real.join("store")).unwrap();
+    fs::write(real.join("store/source.jsonl"), b"{}\n").unwrap();
+    std::os::unix::fs::symlink(&real, temp.path().join("alias")).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(temp.path())
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "discovery::tests::a_relative_profile_home_does_not_accept_a_linked_store",
+            "--test-threads=1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
 }
 
 mod dedup;

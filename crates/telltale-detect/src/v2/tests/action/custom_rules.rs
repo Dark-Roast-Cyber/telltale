@@ -119,3 +119,32 @@ fn segment_scoped_download_follows_the_declared_yaml_in_sessions_and_keeps_nativ
         );
     }
 }
+
+/// Only a rule that shares a bundled name is compared with the bundled rules:
+/// a plan whose names are all its own skips loading them, with the same
+/// decisions a full load gives.
+#[test]
+fn native_profile_notices_name_only_rules_sharing_a_bundled_name() {
+    let rule = |name: &str| {
+        format!(
+            "title: synthetic\nid: 5a1cb130-ceb5-4e9f-ba17-6689869f1240\nname: {name}\n\
+             taxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\n\
+             detection:\n    selection:\n        - tool.command|re: 'needle'\n    \
+             condition: selection\nlevel: low\ntelltale:\n    category: download\n    \
+             score: 3\n    explanation: 'synthetic'\n"
+        )
+    };
+    let notices = |name: &str| {
+        let export = telltale_rules::load_rule_set_from_documents(&[&rule(name)], None)
+            .unwrap()
+            .compatibility_export();
+        compile_rule_v1(&export).unwrap();
+        crate::v2::native_profile_notices(&export)
+            .unwrap()
+            .into_iter()
+            .map(|notice| notice.rule_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notices("network.download"), ["network.download"]);
+    assert!(notices("custom.synthetic_download").is_empty());
+}

@@ -25,6 +25,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
             accounting: SourceAccounting::default(),
         },
         SourceContext {
+            risk_thresholds: Default::default(),
             mcp_servers: &[],
             rules: &effective,
             pre_policy_rules: Some(&before),
@@ -78,6 +79,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
             accounting: SourceAccounting::default(),
         },
         SourceContext {
+            risk_thresholds: Default::default(),
             mcp_servers: &[],
             rules: &effective,
             pre_policy_rules: Some(&before),
@@ -125,7 +127,8 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
     });
     let source = source("synthetic".into());
     let projected =
-        telltale_detect::mcp::project_mcp_usage(&source, &accounting, &servers).unwrap();
+        telltale_detect::mcp::project_mcp_usage(&source, &accounting, &servers, Default::default())
+            .unwrap();
     assert_eq!(projected.len(), 1);
     assert!(projected[0].evidence.iter().any(|e| {
         e.redacted_value
@@ -146,6 +149,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
                 accounting,
             },
             SourceContext {
+                risk_thresholds: Default::default(),
                 mcp_servers,
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -210,6 +214,7 @@ fn activity_failure_discards_successful_source_output() {
             accounting,
         },
         SourceContext {
+            risk_thresholds: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,
@@ -268,6 +273,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
                 progress,
             },
             SourceContext {
+                risk_thresholds: Default::default(),
                 mcp_servers: &[],
                 rules: &plan,
                 pre_policy_rules: None,
@@ -302,6 +308,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             progress,
         },
         SourceContext {
+            risk_thresholds: Default::default(),
             mcp_servers: &[],
             rules: &plan,
             pre_policy_rules: None,

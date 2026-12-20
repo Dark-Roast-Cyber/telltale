@@ -58,7 +58,7 @@ fn read(
 fn transcript(root: Option<&Path>) -> SessionRecordOptions {
     let mut value = SessionRecordOptions::default();
     value.content = SessionRecordContent::transcript_without_results();
-    value.root = root.map(Path::to_path_buf);
+    value.root = root.map(Into::into);
     value
 }
 
@@ -1229,7 +1229,7 @@ mod opencode {
         };
         let under_root = {
             let mut value = options();
-            value.root = Some(root.path().to_path_buf());
+            value.root = Some(root.path().into());
             value
         };
         assert_eq!(read(&linked, &under_root).err(), Some("non_regular_source"));
@@ -1254,7 +1254,7 @@ mod opencode {
         let (_alias, root) = linked_root(&store.source.path);
         let under_root = {
             let mut value = options();
-            value.root = Some(root.clone());
+            value.root = Some(root.clone().into());
             value
         };
         let source = Source {

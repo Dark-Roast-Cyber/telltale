@@ -6,7 +6,7 @@ use telltale_core::{SessionRecord, SessionRecordText};
 
 fn full(root: Option<&Path>) -> SessionRecordOptions {
     let mut value = SessionRecordOptions::full_transcript();
-    value.root = root.map(Path::to_path_buf);
+    value.root = root.map(Into::into);
     value
 }
 

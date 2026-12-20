@@ -376,7 +376,9 @@ fn a_copilot_request_with_a_replaced_argument_has_no_argument_text_visibility() 
         resolve("compat.v1.command").value(),
         Some(&telltale_schema::observation::JsonValue::string(COMMAND))
     );
-    let result = super::rule_detector(&["tool.arguments"], "absent").evaluate(request);
+    let result = super::rule_detector(&["tool.arguments"], "absent")
+        .evaluate(request)
+        .unwrap();
     assert_eq!(
         result.non_evaluation_reason(),
         Some(NonEvaluationReason::InsufficientVisibility)

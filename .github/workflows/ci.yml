@@ -309,7 +309,7 @@ jobs:
       - name: Test the complete Hooks corpus
         env:
           CARGO_PROFILE_DEV_OPT_LEVEL: '2'
-        run: 'cargo test --locked -p telltale-core --features opencode-sqlite --test hooks self_protection_corpus::'
+        run: 'cargo test --locked -p telltale-core --features hooks,opencode-sqlite --test hooks self_protection_corpus::'
 
   windows-release:
     name: Windows release and lifecycle (x86_64-pc-windows-msvc)

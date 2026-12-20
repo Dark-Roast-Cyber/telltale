@@ -130,6 +130,7 @@ impl CompiledTokenization {
         bindings: &[TokenizationBinding],
     ) -> Result<Self, TokenizationBindingError> {
         let rules = plan.action_export().rules();
+        let mut regexes = plan.action_export().regex_cache();
         let mut bound: BTreeMap<&str, BTreeSet<Slot>> = BTreeMap::new();
         if config.builtin_api_key() && rules.iter().any(|rule| rule.id == API_KEY_RULE_ID) {
             bound
@@ -172,7 +173,7 @@ impl CompiledTokenization {
                 Typed {
                     slots: slots.clone(),
                     matcher: rule
-                        .compile_typed_content_matcher(&fragment)
+                        .compile_typed_content_matcher(&fragment, &mut regexes)
                         .map_err(|_| TokenizationBindingError::Compile)?,
                 },
             );
@@ -180,8 +181,13 @@ impl CompiledTokenization {
                 rule.id.clone(),
                 Typed {
                     slots: slots.clone(),
-                    matcher: super::actions::compile_typed(rule, &fragment)
-                        .map_err(|_| TokenizationBindingError::Compile)?,
+                    matcher: super::actions::compile_typed(
+                        rule,
+                        &plan.action_rules.bundled,
+                        &fragment,
+                        &mut regexes,
+                    )
+                    .map_err(|_| TokenizationBindingError::Compile)?,
                 },
             );
             frame(rule.id.as_bytes());
@@ -232,12 +238,13 @@ impl<'a> SourceTokens<'a> {
             .iter()
             .enumerate()
             .map(|(index, observation)| {
-                (
-                    observation.observation_id(),
-                    tokens.report.observation(index).expect("same length"),
-                )
+                tokens
+                    .report
+                    .observation(index)
+                    .map(|report| (observation.observation_id(), report))
+                    .ok_or(ProcessingError::Evaluation)
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             compiled: tokens.compiled,
             reports,

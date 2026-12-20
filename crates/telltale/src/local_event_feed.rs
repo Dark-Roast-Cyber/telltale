@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{EVENT3_MAX_INPUT_BYTES, Event3ErrorCategory, Event3Record};
 use telltale_sources::journal::{self, JournalDiscovery, JournalFile, JournalGeneration};
-use telltale_sources::paths::{PathProfile, resolve_log_path};
+use telltale_sources::paths::{PathDefaults, PathProfile, resolve_log_path};
 
 const DEFAULT_MAX_EVENTS: usize = 256;
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;
@@ -93,14 +93,15 @@ impl LocalEventFeedConfig {
         }
     }
 
-    /// A configuration for `explicit`, or the CLI's default journal path for
-    /// `profile`, which reads the process environment.
+    /// The log path of `profile`, resolved from caller-supplied `defaults`
+    /// as the CLI resolves it; no environment is read.
     pub fn for_profile(
         profile: PathProfile,
         explicit: Option<PathBuf>,
+        defaults: &PathDefaults,
         startup: StartupMode,
     ) -> Self {
-        Self::new(resolve_log_path(profile, explicit), startup)
+        Self::new(resolve_log_path(profile, explicit, defaults), startup)
     }
 
     /// Replace the limits.
@@ -743,7 +744,7 @@ impl LocalEventFeed {
         generations: &[JournalGeneration],
         index: usize,
     ) -> bool {
-        let Some(recent) = self.recent.as_ref() else {
+        let Some(recent) = self.recent.as_mut() else {
             return true;
         };
         let generation = &generations[index];
@@ -762,7 +763,6 @@ impl LocalEventFeed {
             index + 1 == generations.len()
         };
         if allowed {
-            let recent = self.recent.as_mut().expect("recent state");
             recent.live_seen.insert(generation.identity.clone());
             recent
                 .live_seen

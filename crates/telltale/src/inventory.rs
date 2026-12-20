@@ -5,16 +5,16 @@
 //! to MCP servers, or starting a watcher. Pipeline scans do not call them, and
 //! this facade does not change CLI scan/watch activation.
 //!
-//! Pass an explicit, host-owned [`InstallInventoryContext`] to
-//! [`collect_install_inventory_with_context`]. [`InstallInventoryContext::current`]
-//! reads the process environment (home, PATH, and extension overrides), which
-//! may not describe the intended host roots. Snapshots contain signal presence
-//! and path hashes, not raw paths. The context itself contains paths; it is
-//! caller configuration, not safe telemetry.
+//! Use [`collect_install_inventory_with_context`] with an explicit, host-owned
+//! [`InstallInventoryContext`], for example from
+//! [`InstallInventoryContext::for_profile`]. Nothing here reads the process
+//! environment. Snapshots contain signal presence and path hashes, not raw
+//! paths. The context itself contains paths; it is caller configuration, not
+//! safe telemetry.
 
 use std::path::{Path, PathBuf};
 
-use crate::{Event, Source};
+use crate::{Event, RiskThresholds, Source};
 
 pub use telltale_sources::install_inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
@@ -32,7 +32,20 @@ pub use telltale_sources::mcp::{
 /// the local config path, host data like `Source.path`: hash it before it
 /// leaves the host. No server connection or command execution occurs.
 pub fn discover_mcp_inventory_servers(root: &Path) -> Vec<McpServerInventory> {
-    discover_mcp_scan(root).servers
+    telltale_sources::mcp::acquire_mcp_inventory_with_workspaces(root, &workspace_roots(root))
+        .into_iter()
+        .filter_map(|config| config.servers.ok())
+        .flatten()
+        .collect()
+}
+
+/// The workspace roots [`discover_mcp_scan`] walks for `root`.
+fn workspace_roots(root: &Path) -> Vec<PathBuf> {
+    if root.is_dir() {
+        vec![root.to_path_buf()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Internal scan composition, not an additional supported embedding interface.
@@ -45,19 +58,21 @@ pub struct McpScan {
 
 /// One bounded scan-local acquisition supplies inventory and usage inference.
 #[doc(hidden)]
-pub fn discover_mcp_scan(root: &Path) -> McpScan {
-    let workspaces = if root.is_dir() {
-        vec![root.to_path_buf()]
-    } else {
-        Vec::new()
-    };
-    discover_mcp_scan_with_workspaces(root, &workspaces)
+pub fn discover_mcp_scan(
+    root: &Path,
+    risk_thresholds: RiskThresholds,
+) -> Result<McpScan, crate::RiskAccountingError> {
+    discover_mcp_scan_with_workspaces(root, &workspace_roots(root), risk_thresholds)
 }
 
 /// Scan-local acquisition with workspace traversal explicitly scoped by the
 /// caller, independently of the root used to locate user configuration files.
 #[doc(hidden)]
-pub fn discover_mcp_scan_with_workspaces(root: &Path, workspace_roots: &[PathBuf]) -> McpScan {
+pub fn discover_mcp_scan_with_workspaces(
+    root: &Path,
+    workspace_roots: &[PathBuf],
+    risk_thresholds: RiskThresholds,
+) -> Result<McpScan, crate::RiskAccountingError> {
     use telltale_detect::mcp::{project_mcp_inventory, project_mcp_inventory_error};
 
     let mut scan = McpScan::default();
@@ -66,20 +81,22 @@ pub fn discover_mcp_scan_with_workspaces(root: &Path, workspace_roots: &[PathBuf
     {
         match config.servers {
             Ok(servers) => {
-                scan.events.extend(
-                    servers
-                        .iter()
-                        .map(|server| (config.source.clone(), project_mcp_inventory(server))),
-                );
+                for server in &servers {
+                    scan.events.push((
+                        config.source.clone(),
+                        project_mcp_inventory(server, risk_thresholds)?,
+                    ));
+                }
                 scan.servers.extend(servers);
             }
             Err(reason) => {
-                let event = project_mcp_inventory_error(config.source.client, reason);
+                let event =
+                    project_mcp_inventory_error(config.source.client, reason, risk_thresholds)?;
                 scan.events.push((config.source, event));
             }
         }
     }
-    scan
+    Ok(scan)
 }
 
 #[cfg(test)]

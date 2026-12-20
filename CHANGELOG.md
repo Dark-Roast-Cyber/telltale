@@ -35,6 +35,34 @@
   ones to retry with `scan_sessions`, whose empty `action_findings` mean
   actions were not requested, not a clean result. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md).
+- Breaking, embedding: pipelines are isolated. Risk thresholds are set per
+  pipeline with `PipelineBuilder::risk_thresholds`
+  (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
+  are removed). Regex caches belong to one rule build or to the caller that
+  passes one to the `_with` loaders; the CLI keeps the latest resolution's
+  patterns, so `watch` does not recompile them every cycle. The library crates
+  read no environment variable or temporary directory, print nothing, install
+  no signal handler, change no working directory and never exit or abort the
+  process: discovery takes a directory or a caller-resolved `ProfileRoots`
+  (only an absolute profile home anchors trust), and `.` is just the current
+  directory. `hooks` is no longer a default feature of
+  `telltale-core`: like every feature it is off by default, and it serves the
+  CLI. CLI behavior is unchanged, except that `--root .` in a directory
+  holding the synthetic fixture layout anchors trust at that directory
+  instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+- Breaking, embedding: library scan, projection and provenance paths return
+  typed errors instead of panicking. MCP event projection
+  (`telltale_detect::mcp`) returns `Result`; the bundled rules that decide native action profiles load with
+  each plan (only when a plan name is bundled) and fail as
+  `bundled_rules_invalid`; a session record that does not encode fails as
+  `session_record_encoding_failed` instead of reading as empty text. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
+- Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
+  typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
+  boxed errors; `Error::source()` still returns the same inner error and
+  codes. Conflicting rule packages now fail with `rule_content_duplicate_id`
+  instead of a message naming the packages. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#pipeline-errors-carry-typed-causes).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from

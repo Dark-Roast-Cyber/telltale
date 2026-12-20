@@ -209,10 +209,6 @@ impl ResumeToken {
     }
 }
 
-fn test_token(binding: String, coordinate: ResumeCoordinate, high_water: i64) -> ResumeToken {
-    ResumeToken::new(RESUMABLE_SOURCES[0], binding, coordinate.at(high_water))
-}
-
 mod detailed_context;
 mod hidden_commands;
 mod large_sources;

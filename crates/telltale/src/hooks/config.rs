@@ -417,6 +417,99 @@ pub struct Config {
     /// record lists them in `lifecycle.pinned_over`. Empty when nothing was
     /// pinned over. Not part of [`Self::fingerprint`].
     pub pinned_over: Vec<String>,
+    /// The process environment values hooks derive default paths and
+    /// generated self-protection rules from, resolved by the caller. Empty
+    /// by default: nothing is read from this process's environment.
+    pub environment: HooksEnvironment,
+}
+
+/// Environment variables the hooks runtime would otherwise read itself,
+/// captured by the caller (the CLI captures its own environment). Only the
+/// names in [`Self::variable_names`] are kept; empty values count as unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HooksEnvironment {
+    variables: std::collections::BTreeMap<&'static str, std::ffi::OsString>,
+    temp_dir: Option<PathBuf>,
+}
+
+impl HooksEnvironment {
+    /// Every variable hooks consult: the user profile, the state and runtime
+    /// directories, each harness's relocatable home, and the debug-build
+    /// forced-panic switch ([`crate::hooks::evaluator::FORCE_PANIC_ENV`]).
+    pub fn variable_names() -> Vec<&'static str> {
+        let mut names = vec![
+            "HOME",
+            "USERPROFILE",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
+            "LOCALAPPDATA",
+            crate::hooks::evaluator::FORCE_PANIC_ENV,
+        ];
+        names.extend(
+            Harness::ALL
+                .iter()
+                .filter_map(|harness| harness.adapter().home)
+                .map(|home| home.variable),
+        );
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The value of each of [`Self::variable_names`] that `lookup` returns.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        Self {
+            variables: Self::variable_names()
+                .into_iter()
+                .filter_map(|name| {
+                    lookup(name)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| (name, value))
+                })
+                .collect(),
+            temp_dir: None,
+        }
+    }
+
+    /// The same values with the system temporary directory, where a hook
+    /// with no resolvable state directory makes its scratch directory.
+    pub fn with_temp_dir(self, temp_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            temp_dir: Some(temp_dir.into()),
+            ..self
+        }
+    }
+
+    /// The temporary directory the caller supplied, if any. Without one, no
+    /// scratch directory is made and such a hook fails closed.
+    pub fn temp_dir(&self) -> Option<&Path> {
+        self.temp_dir.as_deref()
+    }
+
+    /// A non-empty variable as a path.
+    fn path(&self, name: &str) -> Option<PathBuf> {
+        self.variables.get(name).map(PathBuf::from)
+    }
+
+    /// Panic if [`crate::hooks::evaluator::FORCE_PANIC_ENV`] names `site`
+    /// (debug builds only).
+    #[doc(hidden)]
+    pub fn panic_if_forced(&self, site: &str) {
+        #[cfg(debug_assertions)]
+        if self
+            .variables
+            .get(crate::hooks::evaluator::FORCE_PANIC_ENV)
+            .and_then(|sites| sites.to_str())
+            .is_some_and(|sites| sites.split(',').any(|forced| forced == site))
+        {
+            panic!(
+                "{}: forced panic at {site}",
+                crate::hooks::evaluator::FORCE_PANIC_ENV
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = site;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -468,6 +561,7 @@ impl Default for Config {
             sources: Vec::new(),
             evaluator: EvaluatorSettings::default(),
             pinned_over: Vec::new(),
+            environment: HooksEnvironment::default(),
         }
     }
 }
@@ -524,11 +618,13 @@ impl Config {
     pub fn detect_only_fallback(
         state_dir: Option<PathBuf>,
         telemetry_path: Option<PathBuf>,
+        environment: HooksEnvironment,
     ) -> Self {
         let mut config = Self {
             mode: Mode::Observe,
             state_dir,
             telemetry_path,
+            environment,
             evaluator: EvaluatorSettings {
                 enabled: false,
                 ..EvaluatorSettings::default()
@@ -598,6 +694,7 @@ impl Config {
                 policy,
                 self.grants.enabled,
                 &self.protected_paths(),
+                &self.environment,
             )
         {
             return Err(ConfigError::PolicyDropsHostRule(policy.clone()));
@@ -609,7 +706,10 @@ impl Config {
         if let Some(dir) = &self.state_dir {
             return Ok(dir.clone());
         }
-        default_state_dir().ok_or(ConfigError::NoStateDir)
+        self.environment
+            .default_state_dir_source()
+            .map(|(_, dir)| dir)
+            .ok_or(ConfigError::NoStateDir)
     }
 
     /// Paths an agent must not modify: state, telemetry, the configuration
@@ -653,7 +753,11 @@ impl Config {
         #[cfg(not(unix))]
         return Ok(default);
         #[cfg(unix)]
-        Ok(short_socket_path(&state, default))
+        Ok(short_socket_path(
+            &state,
+            default,
+            self.environment.path("XDG_RUNTIME_DIR"),
+        ))
     }
 
     /// Identity of everything that changes evaluation results: the effective
@@ -678,8 +782,10 @@ impl Config {
         part("revision", identity::revision().as_bytes());
         // `pinned_over` describes one invocation's launch, not what is
         // evaluated: hooks launched differently share an evaluator.
+        // The environment counts through the paths it resolves, below.
         let evaluated = Self {
             pinned_over: Vec::new(),
+            environment: HooksEnvironment::default(),
             ..self.clone()
         };
         part("config", format!("{evaluated:?}").as_bytes());
@@ -694,8 +800,8 @@ impl Config {
             format!(
                 "{state:?}|{telemetry:?}|{socket:?}|{:?}|{:?}|{:?}",
                 self.protected_paths(),
-                harness_homes(),
-                user_home()
+                self.environment.harness_homes(),
+                self.environment.user_home()
             )
             .as_bytes(),
         );
@@ -752,15 +858,12 @@ pub const MAX_SOCKET_PATH_BYTES: usize = 100;
 /// `default`, or past [`MAX_SOCKET_PATH_BYTES`] a per-user path keyed by the
 /// state directory.
 #[cfg(unix)]
-fn short_socket_path(state: &Path, default: PathBuf) -> PathBuf {
+fn short_socket_path(state: &Path, default: PathBuf, runtime_dir: Option<PathBuf>) -> PathBuf {
     use sha2::{Digest, Sha256};
     if default.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
         return default;
     }
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = runtime_dir.unwrap_or_else(|| PathBuf::from("/tmp"));
     let digest = hex::encode(Sha256::digest(state.as_os_str().as_encoded_bytes()));
     base.join(format!("telltale-hooks-{}", current_uid()))
         .join(format!("{}.sock", &digest[..16]))
@@ -783,55 +886,6 @@ pub struct HarnessHome {
     pub path: PathBuf,
 }
 
-/// Every adapter's relocatable config home (`Adapter::home`) as the hook sees
-/// it. A harness moved there
-/// loads its hooks from that directory, and static rules can only know the
-/// variable's name and the default directory, so the engine generates rules
-/// for these literal paths. A hook inherits these from the harness, so this
-/// covers the home of the session being monitored. Relative values and whatever
-/// resolves to a root are ignored: they would match unrelated paths, or every
-/// path. Each is also listed as its canonical path when that differs (Codex
-/// canonicalizes `CODEX_HOME`).
-pub fn harness_homes() -> Vec<HarnessHome> {
-    let mut homes = Vec::new();
-    let declared = Harness::ALL
-        .iter()
-        .filter_map(|harness| harness.adapter().home);
-    for Home {
-        variable,
-        hook_files,
-    } in declared
-    {
-        let Some(path) = env_path(variable) else {
-            continue;
-        };
-        if !path.is_absolute() || !names_below_root(&path) {
-            continue;
-        }
-        let canonical = plain_canonical(&path);
-        // `/usr/..`, or a link to `/`.
-        if canonical
-            .as_deref()
-            .is_some_and(|path| !names_below_root(path))
-        {
-            continue;
-        }
-        homes.push(HarnessHome {
-            variable,
-            hook_files,
-            path: path.clone(),
-        });
-        if let Some(canonical) = canonical.filter(|canonical| *canonical != path) {
-            homes.push(HarnessHome {
-                variable,
-                hook_files,
-                path: canonical,
-            });
-        }
-    }
-    homes
-}
-
 /// `path` canonicalized, without the Windows verbatim prefix (`\\?\`): no
 /// one spells a path that way, so a rule for it would never match.
 pub fn plain_canonical(path: &Path) -> Option<PathBuf> {
@@ -843,12 +897,6 @@ pub fn plain_canonical(path: &Path) -> Option<PathBuf> {
     Some(plain.unwrap_or(canonical))
 }
 
-/// The user's home as this process sees it, which a shell also spells `~`.
-pub fn user_home() -> Option<PathBuf> {
-    env_path(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|path| path.is_absolute() && names_below_root(path))
-}
-
 /// False for `/`, `//`, `/.`, `.` and `C:\`: a rule for such a path would match
 /// any path, and so deny every write.
 pub fn names_below_root(path: &Path) -> bool {
@@ -856,32 +904,80 @@ pub fn names_below_root(path: &Path) -> bool {
         .any(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
-/// A non-empty environment variable as a path.
-fn env_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-
-fn default_state_dir() -> Option<PathBuf> {
-    default_state_dir_source().map(|(_, dir)| dir)
-}
-
-/// The state directory used when none is configured, and the environment
-/// variable that decided it. Linux and macOS: `$XDG_STATE_HOME/telltale/hooks`,
-/// else `~/.local/state/telltale/hooks`.
-#[cfg(not(windows))]
-pub fn default_state_dir_source() -> Option<(&'static str, PathBuf)> {
-    if let Some(dir) = env_path("XDG_STATE_HOME") {
-        return Some(("XDG_STATE_HOME", dir.join("telltale/hooks")));
+impl HooksEnvironment {
+    /// Every adapter's relocatable config home (`Adapter::home`) as the hook sees
+    /// it. A harness moved there
+    /// loads its hooks from that directory, and static rules can only know the
+    /// variable's name and the default directory, so the engine generates rules
+    /// for these literal paths. A hook inherits these from the harness, so this
+    /// covers the home of the session being monitored. Relative values and whatever
+    /// resolves to a root are ignored: they would match unrelated paths, or every
+    /// path. Each is also listed as its canonical path when that differs (Codex
+    /// canonicalizes `CODEX_HOME`).
+    pub fn harness_homes(&self) -> Vec<HarnessHome> {
+        let mut homes = Vec::new();
+        let declared = Harness::ALL
+            .iter()
+            .filter_map(|harness| harness.adapter().home);
+        for Home {
+            variable,
+            hook_files,
+        } in declared
+        {
+            let Some(path) = self.path(variable) else {
+                continue;
+            };
+            if !path.is_absolute() || !names_below_root(&path) {
+                continue;
+            }
+            let canonical = plain_canonical(&path);
+            // `/usr/..`, or a link to `/`.
+            if canonical
+                .as_deref()
+                .is_some_and(|path| !names_below_root(path))
+            {
+                continue;
+            }
+            homes.push(HarnessHome {
+                variable,
+                hook_files,
+                path: path.clone(),
+            });
+            if let Some(canonical) = canonical.filter(|canonical| *canonical != path) {
+                homes.push(HarnessHome {
+                    variable,
+                    hook_files,
+                    path: canonical,
+                });
+            }
+        }
+        homes
     }
-    env_path("HOME").map(|home| ("HOME", home.join(".local/state/telltale/hooks")))
-}
 
-/// Windows: `%LOCALAPPDATA%\telltale\hooks` (machine-local, never roamed).
-#[cfg(windows)]
-pub fn default_state_dir_source() -> Option<(&'static str, PathBuf)> {
-    env_path("LOCALAPPDATA").map(|dir| ("LOCALAPPDATA", dir.join("telltale").join("hooks")))
+    /// The user's home as this process sees it, which a shell also spells `~`.
+    pub fn user_home(&self) -> Option<PathBuf> {
+        self.path(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .filter(|path| path.is_absolute() && names_below_root(path))
+    }
+
+    /// The state directory used when none is configured, and the environment
+    /// variable that decided it. Linux and macOS: `$XDG_STATE_HOME/telltale/hooks`,
+    /// else `~/.local/state/telltale/hooks`.
+    #[cfg(not(windows))]
+    pub fn default_state_dir_source(&self) -> Option<(&'static str, PathBuf)> {
+        if let Some(dir) = self.path("XDG_STATE_HOME") {
+            return Some(("XDG_STATE_HOME", dir.join("telltale/hooks")));
+        }
+        self.path("HOME")
+            .map(|home| ("HOME", home.join(".local/state/telltale/hooks")))
+    }
+
+    /// Windows: `%LOCALAPPDATA%\telltale\hooks` (machine-local, never roamed).
+    #[cfg(windows)]
+    pub fn default_state_dir_source(&self) -> Option<(&'static str, PathBuf)> {
+        self.path("LOCALAPPDATA")
+            .map(|dir| ("LOCALAPPDATA", dir.join("telltale").join("hooks")))
+    }
 }
 
 #[cfg(test)]

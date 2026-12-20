@@ -48,6 +48,7 @@ fn the_typed_reading_of_an_imported_command_finds_only_an_upload() {
         );
         super::super::super::actions::observation_requests_outbound_transfer(
             &observation,
+            &regex::Regex::new(super::super::super::actions::CLOUD_CREDENTIAL_PATH).unwrap(),
             &super::super::super::session::RetentionBudget::new(),
         )
         .expect("within budget")

@@ -560,7 +560,7 @@ fn private_dirs_are_owner_only_on_unix() {
 #[test]
 fn the_scratch_dir_is_owner_only_and_removed_on_unix() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = ScratchDir::create().unwrap();
+    let scratch = ScratchDir::create(Some(&std::env::temp_dir())).unwrap();
     let path = scratch.path().to_path_buf();
     assert!(path.starts_with(std::env::temp_dir()));
     let metadata = std::fs::symlink_metadata(&path).unwrap();
@@ -610,7 +610,7 @@ fn private_dirs_are_owner_only_on_windows() {
 #[cfg(windows)]
 #[test]
 fn the_scratch_dir_is_owner_only_and_removed_on_windows() {
-    let scratch = ScratchDir::create().unwrap();
+    let scratch = ScratchDir::create(Some(&std::env::temp_dir())).unwrap();
     let path = scratch.path().to_path_buf();
     assert_eq!(
         crate::windows_security::owner_only(&path).unwrap(),
@@ -620,4 +620,18 @@ fn the_scratch_dir_is_owner_only_and_removed_on_windows() {
     std::fs::write(path.join("journal.jsonl"), b"{}\n").unwrap();
     drop(scratch);
     assert!(!path.exists());
+}
+
+#[test]
+fn no_supplied_temporary_directory_makes_no_scratch_dir() {
+    assert_eq!(
+        ScratchDir::create(None).err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        ScratchDir::create(Some(Path::new("relative-temp")))
+            .err()
+            .map(|error| error.kind()),
+        Some(std::io::ErrorKind::InvalidInput)
+    );
 }

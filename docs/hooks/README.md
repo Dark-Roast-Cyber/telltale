@@ -22,8 +22,11 @@ returns ask and deny verdicts to the harness. See
 ## Where it lives
 
 - Library: `telltale_core::hooks` (`crates/telltale/src/hooks/`), behind the
-  `hooks` Cargo feature of `telltale-core`. The feature is on by default;
-  embedders that only read sessions opt out with `default-features = false`.
+  `hooks` Cargo feature of `telltale-core`. The feature is off by default
+  and serves the CLI; it is not a supported embedding API. The library reads
+  no environment and prints nothing: the CLI supplies `HooksEnvironment`
+  (including the temporary directory), diagnostics and the evaluator's
+  process handling (exit, abort, signal cleanup and working directory).
 - CLI: `telltale hooks ...`, behind the `hooks` feature of `telltale-cli`
   (on by default; `cargo build --no-default-features` drops it).
 - Configuration is the `hooks:` section of Telltale's `settings.d` YAML, read

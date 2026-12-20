@@ -87,7 +87,7 @@ pub fn assemble_producer_provenance_manifest(
             max_scanner_errors: options.operational_alert_thresholds.max_scanner_errors,
             max_scan_duration_ms: options.operational_alert_thresholds.max_scan_duration_ms,
         },
-        allowlist.suppression_provenance(),
+        allowlist.suppression_provenance()?,
         options.features.clone(),
     )
 }

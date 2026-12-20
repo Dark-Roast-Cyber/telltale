@@ -1,7 +1,7 @@
 //! Project configuration: the project roots searched for project-local
 //! session-store discovery. No session contents are opened.
 
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -17,12 +17,18 @@ struct ProjectConfig {
     projects: Vec<ProjectDef>,
 }
 
-pub fn load_project_config(path: &Path) -> Result<Vec<ProjectDef>, Box<dyn std::error::Error>> {
+/// Load one project configuration file. `~/` in a project path expands to
+/// `home`; without a home it stays literal. The caller resolves the home
+/// directory; this reads no environment.
+pub fn load_project_config(
+    path: &Path,
+    home: Option<&Path>,
+) -> Result<Vec<ProjectDef>, Box<dyn std::error::Error>> {
     let contents = std::fs::read_to_string(path)?;
     let config: ProjectConfig = serde_yaml::from_str(&contents)?;
     let mut projects = Vec::new();
     for mut project in config.projects {
-        let expanded = expand_tilde(&project.path);
+        let expanded = expand_tilde_with_home(&project.path, home);
         if !expanded.exists() {
             return Err(format!("project path does not exist: {}", expanded.display()).into());
         }
@@ -35,25 +41,36 @@ pub fn load_project_config(path: &Path) -> Result<Vec<ProjectDef>, Box<dyn std::
     Ok(projects)
 }
 
-pub fn load_project_configs(paths: &[PathBuf]) -> Vec<ProjectDef> {
-    let mut all = Vec::new();
+/// Projects from several configuration files, loaded best effort.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProjectConfigs {
+    /// Projects of every file that loaded, in file order.
+    pub projects: Vec<ProjectDef>,
+    /// Files that failed to load and contributed nothing. Nothing is printed;
+    /// the count is the caller's diagnostic.
+    pub failed_documents: usize,
+}
+
+/// Load each file with [`load_project_config`], skipping and counting failures.
+pub fn load_project_configs(paths: &[PathBuf], home: Option<&Path>) -> ProjectConfigs {
+    let mut loaded = ProjectConfigs::default();
     for path in paths {
-        match load_project_config(path) {
-            Ok(projects) => all.extend(projects),
-            Err(_) => eprintln!("warning: failed_project_configuration"),
+        match load_project_config(path, home) {
+            Ok(projects) => loaded.projects.extend(projects),
+            Err(_) => loaded.failed_documents += 1,
         }
     }
-    all
+    loaded
 }
 
-pub fn project_config_paths_from_env() -> Vec<PathBuf> {
-    project_config_paths_from_value(std::env::var_os("TELLTALE_PROJECT_CONFIG"))
-}
-
-fn project_config_paths_from_value(value: Option<OsString>) -> Vec<PathBuf> {
+/// Split a platform-native path list, such as the value of the CLI's
+/// `TELLTALE_PROJECT_CONFIG`, into configuration paths. An empty or absent
+/// value names none.
+pub fn split_project_config_paths(value: Option<&OsStr>) -> Vec<PathBuf> {
     value
         .filter(|value| !value.is_empty())
-        .map(|value| std::env::split_paths(&value).collect())
+        .map(|value| std::env::split_paths(value).collect())
         .unwrap_or_default()
 }
 
@@ -63,14 +80,9 @@ pub fn default_project_paths() -> Vec<PathBuf> {
     vec![PathBuf::from("~/github"), PathBuf::from("~/projects")]
 }
 
-/// Loads default project paths, filtering to only those that exist.
-/// Used when no --project-config or TELLTALE_PROJECT_CONFIG is provided.
-pub fn load_default_projects() -> Vec<ProjectDef> {
-    let home = project_home();
-    load_default_projects_with_home(home.as_deref())
-}
-
-fn load_default_projects_with_home(home: Option<&Path>) -> Vec<ProjectDef> {
+/// The default project paths below `home` that exist. Without a home,
+/// `~/` stays literal, so none normally exists.
+pub fn load_default_projects(home: Option<&Path>) -> Vec<ProjectDef> {
     default_project_paths()
         .into_iter()
         .filter_map(|path| {
@@ -90,20 +102,6 @@ fn load_default_projects_with_home(home: Option<&Path>) -> Vec<ProjectDef> {
             }
         })
         .collect()
-}
-
-fn expand_tilde(path: &Path) -> PathBuf {
-    let home = project_home();
-    expand_tilde_with_home(path, home.as_deref())
-}
-
-fn project_home() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME");
-    #[cfg(windows)]
-    let home = home
-        .filter(|value| !value.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()));
-    home.map(PathBuf::from)
 }
 
 fn expand_tilde_with_home(path: &Path, home: Option<&Path>) -> PathBuf {

@@ -108,6 +108,7 @@ telltale:
         None,
     ] {
         let mut event = crate::event::detection_event(crate::event::DetectionEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,

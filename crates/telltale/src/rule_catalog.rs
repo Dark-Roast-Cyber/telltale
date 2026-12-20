@@ -241,7 +241,7 @@ pub fn rule_catalog_document(
 }
 
 fn catalog_bounds() -> PipelineError {
-    PipelineError::Compilation(Box::new(std::io::Error::other("catalog_exceeds_bounds")))
+    crate::BundledContentError::CatalogExceedsBounds.into()
 }
 
 impl Pipeline {
@@ -310,7 +310,7 @@ impl Pipeline {
         }
         if options.process_chain {
             let rules = telltale_rules::process_chain::bundled_process_chain_metadata()
-                .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+                .map_err(|_| crate::BundledContentError::ProcessChainRules)?;
             if entries.len() + rules.len() > MAX_CATALOG_ENTRIES {
                 return Err(catalog_bounds());
             }
@@ -397,7 +397,7 @@ impl Pipeline {
             .to_owned();
         let process_chain = if options.process_chain {
             telltale_rules::process_chain::bundled_process_chain_metadata()
-                .map_err(|error| PipelineError::Compilation(Box::new(error)))?
+                .map_err(|_| crate::BundledContentError::ProcessChainRules)?
         } else {
             Vec::new()
         };
@@ -486,9 +486,7 @@ impl Pipeline {
             documents: self.documents.clone(),
             definitions,
         };
-        document
-            .to_json()
-            .map_err(|error| PipelineError::Compilation(Box::new(error)))?;
+        document.to_json()?;
         Ok(document)
     }
 }

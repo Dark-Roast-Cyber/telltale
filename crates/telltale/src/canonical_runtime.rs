@@ -171,6 +171,8 @@ pub struct SourceContext<'a> {
     /// Experimental, opt-in: detect over tokenized copies of the observations.
     /// `None` everywhere except scan and watch with tokenization enabled.
     pub tokenization: Option<SourceTokenization<'a>>,
+    /// Severity bands for every Event 3 this source projects.
+    pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 /// One tokenization configuration compiled for each plan a source is
@@ -268,6 +270,8 @@ fn process_verified(
 ) -> Result<SourceResult, SourceFailure> {
     let mut read = read;
     let mut previous_window = None;
+    // The first read's progress, reported if a stop ends the attempts.
+    let mut first_progress = None;
     // One allowance for every window this scan tries.
     let transcript_order = TranscriptOrderBudget::default();
     loop {
@@ -301,11 +305,30 @@ fn process_verified(
             None => EvaluationWorkBudget::for_source(batch.source_scale),
         };
         let progress = batch.progress;
+        let first_progress = *first_progress.get_or_insert(progress);
         let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
-        if let Some(stopped) = stopped_on_capacity(&result, &work, progress, context, detailed) {
+        if let Some(stopped) =
+            stopped_on_capacity(&result, &work, first_progress, context, detailed)
+        {
             return Ok(stopped);
         }
         let over_capacity = over_capacity(&result, &work);
+        // A genuine capacity failure of a window leads to another read: a
+        // smaller window or the quarantine re-read. Once control says stop,
+        // read nothing more and report the stop; without a stop the failure
+        // keeps its handling.
+        if over_capacity && read.is_some() && window.is_some() {
+            #[cfg(test)]
+            tests::scan_control::before_reread();
+            if let Some(stop) = control.and_then(telltale_detect::v2::ScanControl::stop_reason) {
+                return Ok(stopped_without_findings(
+                    stop,
+                    first_progress,
+                    context,
+                    detailed,
+                ));
+            }
+        }
         // A window is a selection, not the whole source: when evaluating or
         // projecting it exceeds the work budget or retained capacity,
         // evaluate a smaller one. Every attempt must shrink the window, so
@@ -575,6 +598,7 @@ fn finish_batch_with_work(
         &Event3CompatibilityContext {
             source_path_hash: &hash,
             sessions: &sessions,
+            risk_thresholds: context.risk_thresholds,
         },
     )
     .map_err(|error| fail(error, FailureStage::Projection))?;
@@ -584,6 +608,7 @@ fn finish_batch_with_work(
         &hash,
         context.prior,
         context.baseline_deviation,
+        context.risk_thresholds,
     )
     .map_err(|error| fail(error, FailureStage::Activity))?;
     // Diagnostic-only comparison over the same acquisition. No second source read,
@@ -666,13 +691,18 @@ fn finish_batch_with_work(
         }
         Ok(total)
     });
-    let mcp =
-        telltale_detect::mcp::project_mcp_usage(source, &batch.accounting, context.mcp_servers)
-            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
+    let mcp = telltale_detect::mcp::project_mcp_usage(
+        source,
+        &batch.accounting,
+        context.mcp_servers,
+        context.risk_thresholds,
+    )
+    .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
     if detailed.is_some() {
-        crate::session_records::link_actions(&batch, &mut projected.action_findings);
+        crate::session_records::link_actions(&batch, &mut projected.action_findings)
+            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
     }
     Ok(SourceResult {
         action_findings: projected.action_findings,

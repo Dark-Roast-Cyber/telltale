@@ -42,15 +42,20 @@ fn capability_preflight_is_explicit_and_result_visibility_is_not_execution_visib
     // ToolCall is supported here and ToolExecution is not. No rule target
     // needs ToolExecution, so a call with no result is a no-match.
     let observation = tool("synthetic command", "cap-supported");
-    let (result, signal) =
-        rule_detector(&["message.user_text"], "shell").evaluate_to_signal(&observation);
+    let (result, signal) = rule_detector(&["message.user_text"], "shell")
+        .evaluate_to_signal(&observation)
+        .unwrap();
     assert_eq!(result.evaluation_status(), EvaluationStatus::NotApplicable);
     assert!(signal.is_none());
 
-    let result = rule_detector(&["tool.name"], "shell").evaluate(&observation);
+    let result = rule_detector(&["tool.name"], "shell")
+        .evaluate(&observation)
+        .unwrap();
     assert_eq!(result.evaluation_status(), EvaluationStatus::EvaluatedMatch);
 
-    let result = rule_detector(&["tool.result"], "synthetic").evaluate(&observation);
+    let result = rule_detector(&["tool.result"], "synthetic")
+        .evaluate(&observation)
+        .unwrap();
     assert_eq!(
         result.evaluation_status(),
         EvaluationStatus::EvaluatedNoMatch
@@ -84,7 +89,7 @@ fn capability_precedence_is_independent_of_capability_order() {
                 .with_override(CapabilityId::ToolCall, tool_call)
                 .with_override(CapabilityId::UserContext, user_context),
         );
-        let result = detector.evaluate(&observation);
+        let result = detector.evaluate(&observation).unwrap();
         assert_eq!(result.evaluation_status(), EvaluationStatus::NotEvaluated);
         assert_eq!(result.non_evaluation_reason(), Some(expected));
     }
@@ -94,7 +99,9 @@ fn capability_precedence_is_independent_of_capability_order() {
 fn missing_context_is_unknown_and_unsupported_is_not_a_no_match() {
     let observation = tool("synthetic", "missing-context");
     let detector = rule_detector(&["tool.name"], "shell");
-    let result = detector.evaluate(&observation_without_capability(&observation));
+    let result = detector
+        .evaluate(&observation_without_capability(&observation))
+        .unwrap();
     assert_eq!(result.evaluation_status(), EvaluationStatus::NotEvaluated);
     assert_eq!(
         result.non_evaluation_reason(),
@@ -106,7 +113,7 @@ fn missing_context_is_unknown_and_unsupported_is_not_a_no_match() {
         CapabilityContext::new()
             .with_override(CapabilityId::ToolCall, CapabilityAvailability::Unsupported),
     );
-    let result = detector.evaluate(&unsupported);
+    let result = detector.evaluate(&unsupported).unwrap();
     assert_eq!(result.evaluation_status(), EvaluationStatus::NotEvaluated);
     assert_eq!(
         result.non_evaluation_reason(),

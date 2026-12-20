@@ -365,7 +365,7 @@ fn rule_v1_content_on_an_omitted_searchable_text_is_not_evaluated() {
         .iter()
         .find(|rule| rule.id == "credential.api_key.pattern")
         .unwrap()
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .unwrap();
     let token = "AKIA2E0A8F3B244C9986";
     let targets = ["tool_result".to_owned(), "arguments".to_owned()];
@@ -373,7 +373,7 @@ fn rule_v1_content_on_an_omitted_searchable_text_is_not_evaluated() {
         super::super::rule_v1::evaluate_content_matcher(
             &matcher,
             &targets,
-            Default::default(),
+            &Default::default(),
             &omitted_text_call(omitted, token),
             &mut super::super::session::RetentionBudget::new(),
             false,
@@ -589,7 +589,7 @@ fn rule_v1_content_over_replaced_values_is_not_evaluated() {
             .iter()
             .find(|rule| rule.id == id)
             .unwrap()
-            .compile_content_matcher()
+            .compile_content_matcher(&mut Default::default())
             .unwrap();
         let targets = targets
             .iter()
@@ -598,7 +598,7 @@ fn rule_v1_content_over_replaced_values_is_not_evaluated() {
         super::super::rule_v1::evaluate_content_matcher(
             &matcher,
             &targets,
-            Default::default(),
+            &Default::default(),
             observation,
             &mut super::super::session::RetentionBudget::new(),
             false,

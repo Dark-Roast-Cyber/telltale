@@ -28,6 +28,8 @@ pub(crate) struct ExportConfig<'a> {
     pub(crate) format: super::ExportFormat,
     pub(crate) correlate: bool,
     pub(crate) timeline: bool,
+    /// Severity bands for correlation events.
+    pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 struct ParsedExportRange {
@@ -69,7 +71,10 @@ pub(crate) fn run_export(config: ExportConfig<'_>) -> Result<(), Box<dyn std::er
     }
 
     let correlation_events = if config.correlate {
-        Some(correlation_events_from_filtered(&filtered)?)
+        Some(correlation_events_from_filtered(
+            &filtered,
+            config.risk_thresholds,
+        )?)
     } else {
         None
     };
@@ -283,6 +288,7 @@ fn imported_rule_ids(event: &serde_json::Value) -> Result<Vec<String>, Box<dyn s
 
 fn correlation_events_from_filtered(
     filtered: &[&serde_json::Value],
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     let detection_events = filtered
         .iter()
@@ -295,7 +301,11 @@ fn correlation_events_from_filtered(
         })
         .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
 
-    correlation_events_from_detections(&detection_events, &CorrelationConfig::default())?
+    let config = CorrelationConfig {
+        risk_thresholds,
+        ..CorrelationConfig::default()
+    };
+    correlation_events_from_detections(&detection_events, &config)?
         .into_iter()
         .map(|event| serde_json::to_value(event.historical_derived()).map_err(Into::into))
         .collect()

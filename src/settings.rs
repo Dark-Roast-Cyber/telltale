@@ -356,9 +356,8 @@ struct DiagnosticsSection {
     path: Option<PathBuf>,
 }
 
-/// Discover, resolve, and apply settings for this process. Event 3 risk
-/// thresholds are process-wide, so this configures them before any event is
-/// built.
+/// Discover and resolve settings for this command. Callers pass the
+/// validated Event 3 risk thresholds to each projection explicitly.
 pub(crate) fn load(
     config_dirs: &[PathBuf],
     no_local_config: bool,
@@ -380,7 +379,6 @@ pub(crate) fn load_observing_files(
         cli,
         observe,
     )?;
-    telltale_schema::scoring::configure_thresholds(settings.risk_thresholds())?;
     Ok(settings)
 }
 
