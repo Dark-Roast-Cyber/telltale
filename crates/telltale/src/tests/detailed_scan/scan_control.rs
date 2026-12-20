@@ -377,3 +377,29 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     assert_interrupted(&bootstrap, ScanStop::Cancelled);
     assert!(bootstrap.resume_token().is_none());
 }
+
+/// A controlled scan that is not stopped fails over capacity exactly as the
+/// detailed scan does, so the session scan stays its fallback; neither the
+/// fallback nor a stop ever issues a token.
+#[test]
+fn an_unstopped_capacity_failure_matches_the_detailed_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::builder().build().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    // Enough sessions that their action findings exceed projection capacity.
+    let source = [many_sessions(root.path(), 1_500, 0)];
+    let detailed = pipeline.scan_sources_detailed(&source, &options).unwrap();
+    let failure = detailed[0].failure().expect("over capacity");
+    assert!(failure.capacity_exceeded());
+    let controlled = pipeline
+        .scan_sources_controlled(&source, &options, &ScanControl::new())
+        .unwrap();
+    assert_eq!(controlled.stopped, None);
+    assert_eq!(controlled.scans[0].interruption(), None);
+    assert_eq!(controlled.scans[0].failure(), Some(failure));
+
+    let sessions = pipeline.scan_sessions(&source).unwrap().remove(0);
+    assert!(sessions.action_findings.is_empty());
+    assert!(sessions.resume_token().is_none());
+    assert_eq!(sessions.interruption(), None);
+}

@@ -64,6 +64,7 @@ fn child_runs_every_public_scan_path() {
     let discovered = telltale_core::discover_sources(&root).expect("fixture discovery");
     assert!(!discovered.is_empty());
     for batch in [&discovered, &sources] {
+        pipeline.scan_sessions(batch).expect("scan_sessions");
         pipeline
             .scan_sources_detailed(batch, &options)
             .expect("scan_sources_detailed");
