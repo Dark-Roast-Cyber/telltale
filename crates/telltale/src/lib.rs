@@ -11,15 +11,19 @@
 //! | Locate | [`discover_sources`], [`discover_sources_best_effort`], [`discover_watch_roots_for_clients`] |
 //! | Inspect | [`collect_install_inventory_with_context`], [`collect_mcp_inventory`], [`discover_mcp_inventory_servers`] |
 //! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`] |
+//! | Bound | [`Pipeline::scan_sources_controlled`], [`Pipeline::scan_root_controlled`], [`Pipeline::scan_source_resuming_controlled`] with [`ScanControl`] |
 //! | Consume | [`SourceScan`], [`ActionFinding`], [`SourceScan::action_records_v2`], [`Pipeline::read_session_records`], [`Event3Record`], [`HooksRecordV1`] |
 //!
 //! Pipeline results come back as values. Scans are stateless except for an
 //! explicit [`ResumeToken`]; the host owns delivery, persistence, retry and
 //! process exit. No library path reads the process environment, prints or
 //! exits: hosts pass discovery roots ([`DiscoveryRoot`], [`ProfileRoots`]) and
-//! per-pipeline [`RiskThresholds`] explicitly. Replay identity is conditional, so retain coordinate
-//! fallbacks bound to exact source identity. `docs/embedding.md` indexes each
-//! supported item; re-exports are not a lower-level plugin ABI.
+//! per-pipeline [`RiskThresholds`] explicitly. Replay identity is conditional,
+//! so retain coordinate fallbacks bound to exact source identity. The
+//! `*_controlled` scans stop cooperatively at a host deadline or cancellation
+//! flag and return finished work plus a [`ScanStop`] reason. Scan paths never
+//! write to stderr. `docs/embedding.md` indexes each supported item;
+//! re-exports are not a lower-level plugin ABI.
 //!
 //! Optional features add surfaces outside the default API:
 //!
@@ -192,7 +196,8 @@ pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, CanonicalActionFinding, ContextOptions,
     DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions, EvaluationCompletion,
-    ReplayIdentity, SemanticProvenance, SessionRecordLink, Severity, VisibilityLimit,
+    ReplayIdentity, ScanControl, ScanStop, SemanticProvenance, SessionRecordLink, Severity,
+    VisibilityLimit,
 };
 mod action_record;
 mod rule_catalog;
@@ -462,6 +467,22 @@ pub struct SourceScan {
     quarantined: Vec<QuarantinedUnit>,
     bounded: Vec<BoundedUnit>,
     resume_token: Option<ResumeToken>,
+    interruption: Option<ScanStop>,
+}
+
+/// The outcome of a batch scanned under [`ScanControl`]: every source either
+/// finished, was interrupted, or was not started. A stop is not an error.
+#[non_exhaustive]
+pub struct ControlledScan {
+    /// Scans of the sources processed, in input order. When `stopped` is set,
+    /// the last one may be interrupted ([`SourceScan::interruption`]); every
+    /// earlier one finished.
+    pub scans: Vec<SourceScan>,
+    /// Why the batch stopped early; `None` when every source was processed.
+    pub stopped: Option<ScanStop>,
+    /// Sources not started because the batch stopped, in input order. Scan
+    /// them later; nothing about them was read or evaluated.
+    pub not_started: Vec<Source>,
 }
 
 /// Token family and version. The source ID of a resumable source follows,
@@ -581,6 +602,16 @@ fn resume_token(
         None => resumed_from
             .map(|resumed| ResumeToken::new(descriptor, resume_binding(source), resumed)),
     }
+}
+
+/// The token a scan resumed from, re-issued unchanged: an interrupted scan
+/// must not advance past work it did not finish.
+fn unchanged_resume_token(
+    source: &Source,
+    resumed_from: Option<ResumePosition>,
+) -> Option<ResumeToken> {
+    let descriptor = resume_descriptor(source)?;
+    resumed_from.map(|position| ResumeToken::new(descriptor, resume_binding(source), position))
 }
 
 /// Source binding for resume tokens: length-framed client, source identity, and
@@ -722,8 +753,49 @@ impl SourceScan {
     /// Position to resume this source from, after a successful scan of a
     /// resumable source; `None` for other sources, on failure, or when nothing
     /// has been read yet. Never earlier than the token the scan resumed from.
+    /// An interrupted scan returns the token it resumed from unchanged (or
+    /// `None` after a bootstrap read), so the next scan replays the
+    /// interrupted work, including sessions that finished before the stop:
+    /// deduplicate them by coordinates. A deadline too short for the source
+    /// stops at the same place every time; increase it to make progress.
     pub fn resume_token(&self) -> Option<&ResumeToken> {
         self.resume_token.as_ref()
+    }
+
+    /// Set when [`ScanControl`] stopped this source before it finished. Only
+    /// finalized work is reported: sessions evaluated before the stop keep
+    /// their findings and events, unfinished sessions report nothing,
+    /// coverage is [`SourceCoverage::Partial`], completion is
+    /// `VisibilityLimited` with [`ScanStop::visibility_limit`], no action
+    /// finding keeps a replay identity, and the resume token does not
+    /// advance. When the finished sessions cannot be finalized within
+    /// capacity, the scan still reports the stop, with no findings. A source
+    /// whose failure does not depend on the stop reports that failure instead.
+    pub fn interruption(&self) -> Option<ScanStop> {
+        self.interruption
+    }
+
+    /// A source stopped before any of it was read.
+    fn not_started(
+        source: Source,
+        stop: ScanStop,
+        semantic_provenance: SemanticProvenance,
+        resumed_from: Option<ResumePosition>,
+    ) -> Self {
+        Self {
+            events: Vec::new(),
+            action_findings: Vec::new(),
+            semantic_provenance: Some(semantic_provenance),
+            completion: Some(EvaluationCompletion::VisibilityLimited),
+            coverage: Some(SourceCoverage::Partial),
+            failure: None,
+            visibility_limits: vec![stop.visibility_limit()],
+            quarantined: Vec::new(),
+            bounded: Vec::new(),
+            resume_token: unchanged_resume_token(&source, resumed_from),
+            interruption: Some(stop),
+            source,
+        }
     }
 
     fn from_result(
@@ -765,7 +837,12 @@ impl SourceScan {
                 visibility_limits: result.visibility_limits,
                 quarantined: result.quarantined,
                 bounded: result.bounded,
-                resume_token: resume_token(&source, result.progress, resumed_from),
+                resume_token: if result.interruption.is_some() {
+                    unchanged_resume_token(&source, resumed_from)
+                } else {
+                    resume_token(&source, result.progress, resumed_from)
+                },
+                interruption: result.interruption,
                 source,
             },
             Err(error) => Self {
@@ -784,10 +861,17 @@ impl SourceScan {
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
                 resume_token: None,
+                interruption: None,
             },
         }
     }
 }
+
+/// The compiled rule plan and optional process pack one scan evaluates.
+type Semantics<'a> = (
+    &'a telltale_detect::v2::RuleV1CompatibilityPlan,
+    Option<&'a telltale_rules::process_chain::CompiledProcessChainRules>,
+);
 
 /// A compiled detection pipeline: bundled (and optional custom) rules, ready
 /// to evaluate supported session stores through canonical acquisition.
@@ -878,13 +962,7 @@ impl Pipeline {
     fn compile_semantics(
         &self,
         options: Option<&DetailedEvaluationOptions>,
-    ) -> Result<
-        (
-            &telltale_detect::v2::RuleV1CompatibilityPlan,
-            Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
-        ),
-        PipelineError,
-    > {
+    ) -> Result<Semantics<'_>, PipelineError> {
         if let Some(options) = options {
             options
                 .validate()
@@ -938,6 +1016,77 @@ impl Pipeline {
         self.scan_sources_detailed(&sources, options)
     }
 
+    /// [`Self::scan_sources_detailed`] under cooperative [`ScanControl`].
+    ///
+    /// Control is checked before each source, between evaluated sessions and
+    /// during evaluation work. It never preempts: one bounded read (a file,
+    /// or one OpenCode window) and the projection of finished sessions always
+    /// complete, and a blocked OS read can outlast a deadline. A stop is not
+    /// an error. The result holds finished scans, at most one interrupted
+    /// scan ([`SourceScan::interruption`]), the stop reason and the sources
+    /// not started, even when the stop came before the first source.
+    /// Genuine source failures are reported as in the uncontrolled scan. An
+    /// unset control behaves exactly like [`Self::scan_sources_detailed`].
+    /// Option and batch clock errors are returned before control is checked.
+    pub fn scan_sources_controlled(
+        &self,
+        sources: &[Source],
+        options: &DetailedEvaluationOptions,
+        control: &ScanControl,
+    ) -> Result<ControlledScan, PipelineError> {
+        options
+            .validate()
+            .map_err(|_| PipelineError::InvalidOptions)?;
+        let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
+        let (rules, process_rules) = self.compile_semantics(Some(options))?;
+        let mut scans = Vec::with_capacity(sources.len());
+        for (index, source) in sources.iter().enumerate() {
+            if let Some(stop) = control.stop_reason() {
+                return Ok(ControlledScan {
+                    scans,
+                    stopped: Some(stop),
+                    not_started: sources[index..].to_vec(),
+                });
+            }
+            let result = self.process_one(
+                source,
+                observed_at.clone(),
+                Some(options),
+                None,
+                (rules, process_rules),
+                Some(control),
+            );
+            let scan = SourceScan::from_result(source.clone(), result, None);
+            let interruption = scan.interruption;
+            scans.push(scan);
+            if let Some(stop) = interruption {
+                return Ok(ControlledScan {
+                    scans,
+                    stopped: Some(stop),
+                    not_started: sources[index + 1..].to_vec(),
+                });
+            }
+        }
+        Ok(ControlledScan {
+            scans,
+            stopped: None,
+            not_started: Vec::new(),
+        })
+    }
+
+    /// Discover stores under `root`, then [`Self::scan_sources_controlled`].
+    /// Discovery itself is not interrupted; its failures return
+    /// [`PipelineError::Discovery`] as in [`Self::scan_root_detailed`].
+    pub fn scan_root_controlled(
+        &self,
+        root: impl Into<DiscoveryRoot>,
+        options: &DetailedEvaluationOptions,
+        control: &ScanControl,
+    ) -> Result<ControlledScan, PipelineError> {
+        let sources = telltale_sources::discovery::discover_sources(root)?;
+        self.scan_sources_controlled(&sources, options, control)
+    }
+
     /// Detailed scan of one source, resuming a resumable source
     /// (`opencode.sqlite`) after a prior [`ResumeToken`]. Without a token it is
     /// the bounded bootstrap read of [`Self::scan_sources_detailed`]. A resumed
@@ -962,6 +1111,33 @@ impl Pipeline {
         resume: Option<&ResumeToken>,
         options: &DetailedEvaluationOptions,
     ) -> Result<SourceScan, PipelineError> {
+        self.scan_source_resuming_inner(source, resume, options, None)
+    }
+
+    /// [`Self::scan_source_detailed_resuming`] under cooperative
+    /// [`ScanControl`]. Control is checked before the source is read, between
+    /// evaluated sessions and during evaluation work; one bounded read
+    /// always completes, and a blocked OS read can outlast a deadline. A stop
+    /// is not an error: the returned scan reports
+    /// [`SourceScan::interruption`] and keeps the token it resumed from.
+    /// Token and option errors are returned before control is checked.
+    pub fn scan_source_resuming_controlled(
+        &self,
+        source: &Source,
+        resume: Option<&ResumeToken>,
+        options: &DetailedEvaluationOptions,
+        control: &ScanControl,
+    ) -> Result<SourceScan, PipelineError> {
+        self.scan_source_resuming_inner(source, resume, options, Some(control))
+    }
+
+    fn scan_source_resuming_inner(
+        &self,
+        source: &Source,
+        resume: Option<&ResumeToken>,
+        options: &DetailedEvaluationOptions,
+        control: Option<&ScanControl>,
+    ) -> Result<SourceScan, PipelineError> {
         options
             .validate()
             .map_err(|_| PipelineError::InvalidOptions)?;
@@ -979,16 +1155,23 @@ impl Pipeline {
         };
         let observed_at = telltale_schema::observation::ObservedAt::new(current_rfc3339()?)?;
         let (rules, process_rules) = self.compile_semantics(Some(options))?;
-        let result = Self::process_one(
+        if let Some(stop) = control.and_then(ScanControl::stop_reason) {
+            return Ok(SourceScan::not_started(
+                source.clone(),
+                stop,
+                rules.semantic_provenance_with_options(options),
+                resumed_from.map(|(_, position)| position),
+            ));
+        }
+        let result = self.process_one(
             source,
             observed_at,
             Some(options),
             // A token resumes only its own stream; the other stream reads its
             // bounded bootstrap selection instead of inheriting this position.
             resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
-            rules,
-            process_rules,
-            self.risk_thresholds,
+            (rules, process_rules),
+            control,
         );
         Ok(SourceScan::from_result(
             source.clone(),
@@ -1070,14 +1253,13 @@ impl Pipeline {
         Ok(sources
             .iter()
             .map(|source| {
-                let result = Self::process_one(
+                let result = self.process_one(
                     source,
                     observed_at.clone(),
                     detailed,
                     None,
-                    rules,
-                    process_rules,
-                    self.risk_thresholds,
+                    (rules, process_rules),
+                    None,
                 );
                 (source.clone(), result)
             })
@@ -1088,13 +1270,13 @@ impl Pipeline {
     /// read; `None` keeps the bounded bootstrap selection. No prior baseline
     /// means no deviation history; replacement remains data.
     fn process_one(
+        &self,
         source: &Source,
         observed_at: telltale_schema::observation::ObservedAt,
         detailed: Option<&DetailedEvaluationOptions>,
         read: Option<telltale_sources::acquisition::SourceRead>,
-        rules: &telltale_detect::v2::RuleV1CompatibilityPlan,
-        process_rules: Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
-        risk_thresholds: RiskThresholds,
+        (rules, process_rules): Semantics<'_>,
+        control: Option<&ScanControl>,
     ) -> SourceOutcome {
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();
         let process_config = telltale_detect::process_chain::ProcessChainConfig::default();
@@ -1106,17 +1288,27 @@ impl Pipeline {
             prior: &prior,
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
             tokenization: None,
-            risk_thresholds,
+            risk_thresholds: self.risk_thresholds,
         };
-        match detailed {
-            Some(options) => canonical_runtime::process_source_detailed(
+        match (detailed, control) {
+            (Some(options), Some(control)) => {
+                canonical_runtime::process_source_detailed_controlled(
+                    source,
+                    observed_at,
+                    read,
+                    context,
+                    options,
+                    control,
+                )
+            }
+            (Some(options), None) => canonical_runtime::process_source_detailed(
                 source,
                 observed_at,
                 read,
                 context,
                 options,
             ),
-            None => canonical_runtime::process_source(source, observed_at, read, context),
+            (None, _) => canonical_runtime::process_source(source, observed_at, read, context),
         }
     }
 

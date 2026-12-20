@@ -10,6 +10,7 @@ pub mod actions;
 pub mod activity;
 
 mod classification;
+pub mod control;
 pub use actions::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, ActionModifierSemantics, CanonicalActionFinding,
@@ -17,6 +18,7 @@ pub use actions::{
     NativeProfileNotice, ReplayIdentity, SemanticProvenance, SessionRecordLink,
     native_profile_notices,
 };
+pub use control::{ScanControl, ScanStop};
 pub(crate) mod destinations;
 pub mod event3;
 mod http;

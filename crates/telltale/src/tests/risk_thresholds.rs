@@ -114,6 +114,35 @@ fn pipelines_in_one_process_project_the_same_findings_with_their_own_bands() {
     );
 }
 
+/// The controlled scans run the same projection as the detailed scan, so a
+/// control that never stops changes no band.
+#[test]
+fn controlled_scans_project_with_the_pipeline_bands() {
+    let (root, source) = fixture();
+    let options = DetailedEvaluationOptions::default();
+    let control = ScanControl::new();
+    for (thresholds, severity) in [(None, "low"), (Some(NARROW), "high")] {
+        let pipeline = pipeline(thresholds);
+        let batch = pipeline
+            .scan_sources_controlled(std::slice::from_ref(&source), &options, &control)
+            .unwrap();
+        let rooted = pipeline
+            .scan_root_controlled(root.path(), &options, &control)
+            .unwrap();
+        let resuming = pipeline
+            .scan_source_resuming_controlled(&source, None, &options, &control)
+            .unwrap();
+        assert!(batch.stopped.is_none() && rooted.stopped.is_none());
+        assert_eq!(rooted.scans.len(), 1);
+        for scan in [&batch.scans[0], &rooted.scans[0], &resuming] {
+            assert!(scan.interruption.is_none());
+            let detection = event(scan, "detection");
+            assert_eq!(detection.risk_score, 40);
+            assert_eq!(detection.severity, severity);
+        }
+    }
+}
+
 #[test]
 fn activity_projection_uses_the_pipeline_bands() {
     let (_root, source) = fixture();

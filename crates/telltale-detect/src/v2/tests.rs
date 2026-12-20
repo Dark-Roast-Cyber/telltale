@@ -500,6 +500,7 @@ pub(super) mod written_path;
 mod capability_and_provenance;
 mod materialization;
 mod rule_v1_compatibility;
+mod scan_control;
 mod selector_registry;
 mod selector_views;
 mod signal_identity;
