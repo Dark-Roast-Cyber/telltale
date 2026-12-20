@@ -12,6 +12,7 @@ fn canonical_jsonl_drops_partial_truncated_url_credential_prefix() {
     );
     let retained_prefix = &tail[..INPUT_CAP - start];
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -47,6 +48,7 @@ fn canonical_jsonl_hides_sensitive_filesystem_paths_inside_urls() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("events.jsonl");
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -79,6 +81,7 @@ fn canonical_jsonl_replaces_malformed_percent_encoded_url_authorities() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("events.jsonl");
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -138,6 +141,7 @@ fn canonical_jsonl_replaces_fully_encoded_url_authority_candidates() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("events.jsonl");
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -186,6 +190,7 @@ fn canonical_jsonl_redacts_encoded_url_candidate_prefix_forms_atomically() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("events.jsonl");
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -246,6 +251,7 @@ fn canonical_jsonl_redacts_nested_encoded_urls_inside_outer_components() {
     let directory = tempdir().expect("temporary directory");
     let path = directory.path().join("events.jsonl");
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

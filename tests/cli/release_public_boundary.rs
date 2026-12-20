@@ -1509,7 +1509,7 @@ fn assert_windows_ci_gates(workflow: &serde_yaml::Value) {
     let corpus_test = workflow_step_index(corpus, "run", "cargo test");
     assert_eq!(
         corpus[corpus_test]["run"],
-        "cargo test --locked -p telltale-core --features opencode-sqlite --test hooks self_protection_corpus::"
+        "cargo test --locked -p telltale-core --features hooks,opencode-sqlite --test hooks self_protection_corpus::"
     );
     assert_default_success_gate(&corpus[corpus_test]);
 

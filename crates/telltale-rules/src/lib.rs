@@ -199,6 +199,9 @@ pub struct RuleV1CompatibilityExport {
     policy_name: Option<String>,
     rules: Vec<RuleV1CompatibilityRule>,
     modifiers: Vec<RuleV1CompatibilityModifier>,
+    /// The patterns the rule set already compiled, so plans compiled from
+    /// this export reuse them.
+    regexes: RegexCache,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,8 +294,10 @@ impl RuleV1ContentMatcher {
     }
 
     pub fn matching_fields<'a>(&self, fields: &'a [(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
-        self.try_matching_fields(fields, &mut |_| Ok::<_, std::convert::Infallible>(()))
-            .expect("infallible charge")
+        match self.try_matching_fields(fields, &mut |_| Ok::<_, std::convert::Infallible>(())) {
+            Ok(matches) => matches,
+            Err(never) => match never {},
+        }
     }
 
     /// Charge each reached scan before execution, preserving the compiled
@@ -352,7 +357,11 @@ impl RuleV1ContentMatcher {
 }
 
 impl RuleV1CompatibilityRule {
-    pub fn compile_content_matcher(&self) -> Result<RuleV1ContentMatcher, regex::Error> {
+    /// Compile the rule's matchers, reusing and extending `cache`.
+    pub fn compile_content_matcher(
+        &self,
+        cache: &mut RegexCache,
+    ) -> Result<RuleV1ContentMatcher, regex::Error> {
         Ok(RuleV1ContentMatcher {
             matchers: self
                 .matchers
@@ -360,11 +369,11 @@ impl RuleV1CompatibilityRule {
                 .map(|matcher| {
                     Ok(CompiledMatcher {
                         target: matcher.target.clone(),
-                        regex: shared_regex(&matcher.regex)?,
+                        regex: cache.compile(&matcher.regex)?,
                         exclusion_regex: matcher
                             .exclusion_regex
                             .as_deref()
-                            .map(shared_regex)
+                            .map(|pattern| cache.compile(pattern))
                             .transpose()?,
                         scope: matcher.scope,
                     })
@@ -387,6 +396,7 @@ impl RuleV1CompatibilityRule {
     pub fn compile_typed_content_matcher(
         &self,
         fragment: &str,
+        cache: &mut RegexCache,
     ) -> Result<RuleV1ContentMatcher, regex::Error> {
         Ok(RuleV1ContentMatcher {
             matchers: self
@@ -394,9 +404,9 @@ impl RuleV1CompatibilityRule {
                 .iter()
                 .map(|matcher| {
                     let regex = if TOKENIZED_CONTENT_TARGETS.contains(&matcher.target.as_str()) {
-                        shared_regex(&format!("(?:{})|{fragment}", matcher.regex))?
+                        cache.compile(&format!("(?:{})|{fragment}", matcher.regex))?
                     } else {
-                        shared_regex(&matcher.regex)?
+                        cache.compile(&matcher.regex)?
                     };
                     Ok(CompiledMatcher {
                         target: matcher.target.clone(),
@@ -404,7 +414,7 @@ impl RuleV1CompatibilityRule {
                         exclusion_regex: matcher
                             .exclusion_regex
                             .as_deref()
-                            .map(shared_regex)
+                            .map(|pattern| cache.compile(pattern))
                             .transpose()?,
                         scope: matcher.scope,
                     })
@@ -753,7 +763,29 @@ pub fn load_default_rule_set() -> Result<CompiledRuleSet, Box<dyn std::error::Er
 
 /// The bundled core rules as loaded content.
 pub fn bundled_default_rules() -> Result<LoadedRules, Box<dyn std::error::Error>> {
-    LoadedRules::parse(bundled_default_rule_yaml())
+    bundled_default_rules_with(&mut RegexCache::default())
+}
+
+/// The names of the bundled core rules and chains, read without compiling
+/// their patterns: whether any loaded definition shares a bundled name.
+pub fn bundled_default_definition_names() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+    serde_yaml::Deserializer::from_str(bundled_default_rule_yaml())
+        .map(|document| {
+            let value = serde_yaml::Value::deserialize(document)?;
+            value
+                .get("name")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "bundled definition has no name".into())
+        })
+        .collect()
+}
+
+/// [`bundled_default_rules`], compiling patterns through `regexes`.
+pub fn bundled_default_rules_with(
+    regexes: &mut RegexCache,
+) -> Result<LoadedRules, Box<dyn std::error::Error>> {
+    LoadedRules::parse_with(bundled_default_rule_yaml(), regexes)
 }
 
 /// Load and compile rule files with an optional policy document. Each file
@@ -932,10 +964,18 @@ impl CompiledRuleSet {
         modifiers: Vec<RuleV1CompatibilityModifier>,
         policy_name: Option<String>,
     ) -> Self {
+        let mut regexes = RegexCache::default();
+        for matcher in rules.iter().flat_map(|rule| &rule.matchers) {
+            regexes.insert(&matcher.regex);
+            if let Some(exclusion) = &matcher.exclusion_regex {
+                regexes.insert(exclusion);
+            }
+        }
         let content = RuleV1CompatibilityExport {
             policy_name,
             rules: rules.iter().map(|rule| rule.export.clone()).collect(),
             modifiers,
+            regexes,
         };
         Self {
             rules,
@@ -946,6 +986,12 @@ impl CompiledRuleSet {
 }
 
 impl RuleV1CompatibilityExport {
+    /// A cache holding every pattern this export's rules compiled, for a
+    /// plan compiled from it.
+    pub fn regex_cache(&self) -> RegexCache {
+        self.regexes.clone()
+    }
+
     /// Eligible modifiers for the supplied atomic matches, in declaration order.
     pub fn triggered_modifiers(
         &self,
@@ -1182,39 +1228,54 @@ fn validate_metadata_value(
     }
 }
 
-/// Patterns kept by [`shared_regex`] before it starts over.
-const SHARED_REGEX_CAPACITY: usize = 4096;
+/// Compiled rule patterns, keyed on their exact text, shared within one
+/// build. A rule load, the detection plan compiled from it and its tokenized
+/// matchers compile each distinct pattern once. A copy shares the compiled
+/// program and keeps its own match scratch space, so it behaves as a fresh
+/// compile does. Failures are not kept. The cache is a value its owner drops
+/// with the build; there is no process-wide pattern store.
+#[derive(Clone, Default)]
+pub struct RegexCache {
+    compiled: BTreeMap<String, Regex>,
+}
 
-static SHARED_REGEXES: std::sync::Mutex<BTreeMap<String, Regex>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// Only the number of patterns: a cache is an optimization, never part of
+/// what a rule set means, so it stays out of anything keyed on `Debug`.
+impl std::fmt::Debug for RegexCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RegexCache")
+            .field("patterns", &self.compiled.len())
+            .finish()
+    }
+}
 
-/// Compiles `pattern`, or returns the copy compiled earlier for the same text.
-///
-/// One process compiles each bundled pattern many times: every resolution of
-/// the rule set, the content matchers of the detection plan and, in watch
-/// mode, every scan cycle. Compiling the patterns was nearly all of a scan's
-/// startup cost. A copy shares the compiled program and keeps its own match
-/// scratch space, so it behaves as a fresh compile does. Failures are not
-/// kept. The map starts over at [`SHARED_REGEX_CAPACITY`] patterns, which
-/// bounds a long-running host that keeps loading different rules.
-fn shared_regex(pattern: &str) -> Result<Regex, regex::Error> {
-    let lock = || {
-        SHARED_REGEXES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
-    if let Some(regex) = lock().get(pattern) {
-        return Ok(regex.clone());
+impl RegexCache {
+    /// Compiles `pattern`, or returns the copy compiled earlier for the same text.
+    pub fn compile(&mut self, pattern: &str) -> Result<Regex, regex::Error> {
+        if let Some(regex) = self.compiled.get(pattern) {
+            return Ok(regex.clone());
+        }
+        let regex = Regex::new(pattern)?;
+        self.compiled.insert(pattern.to_owned(), regex.clone());
+        Ok(regex)
     }
-    // Compile outside the lock: two threads may both compile a new pattern,
-    // and either result is the same program.
-    let regex = Regex::new(pattern)?;
-    let mut compiled = lock();
-    if compiled.len() >= SHARED_REGEX_CAPACITY {
-        compiled.clear();
+
+    /// Number of distinct patterns held.
+    pub fn len(&self) -> usize {
+        self.compiled.len()
     }
-    compiled.insert(pattern.to_owned(), regex.clone());
-    Ok(regex)
+
+    /// Whether no pattern is held.
+    pub fn is_empty(&self) -> bool {
+        self.compiled.is_empty()
+    }
+
+    fn insert(&mut self, regex: &Regex) {
+        self.compiled
+            .entry(regex.as_str().to_owned())
+            .or_insert_with(|| regex.clone());
+    }
 }
 
 fn matching_field<'a>(

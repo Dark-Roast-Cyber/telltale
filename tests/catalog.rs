@@ -456,7 +456,7 @@ fn detection_model_documents_the_tested_segment_scope_example() {
     let rules = load_rule_set_from_documents(&[&example_document(SEGMENT_EXAMPLE)], None)
         .expect("the segment example loads");
     let matcher = rules.compatibility_export().rules()[0]
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .expect("content matcher");
     let matches = |command: &str| !matcher.matching_fields(&[("command", command)]).is_empty();
     assert!(matches(

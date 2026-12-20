@@ -11,7 +11,7 @@ fn credential_native_profile_characterizes_token_families_and_rule_v1_difference
         .iter()
         .find(|rule| rule.id == "credential.api_key.pattern")
         .unwrap()
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .unwrap();
     // Characterization, not credential validity or independent efficacy labels:
     // Rule v1 now shares prefix case and left boundaries for sk-/GitHub/Slack/AWS

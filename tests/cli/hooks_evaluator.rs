@@ -61,8 +61,13 @@ impl Env {
     }
 
     pub(crate) fn socket(&self) -> PathBuf {
+        // The evaluator inherits this process's environment (XDG_RUNTIME_DIR
+        // decides a long state dir's socket), so resolve it from the same.
         let config = telltale_core::hooks::config::Config {
             state_dir: Some(self.state.clone()),
+            environment: telltale_core::hooks::config::HooksEnvironment::from_lookup(|name| {
+                std::env::var_os(name)
+            }),
             ..Default::default()
         };
         config.resolved_socket_path().unwrap()

@@ -57,6 +57,7 @@ fn unsafe_short_session_terminal_expansion_is_preflight_charged() {
         .unwrap()
     };
     let context = Event3CompatibilityContext {
+        risk_thresholds: Default::default(),
         source_path_hash: &"a".repeat(64),
         sessions: &[],
     };
@@ -145,6 +146,7 @@ fn process_occurrence_projection_has_its_own_preflight_charge() {
     )
     .unwrap();
     let context = Event3CompatibilityContext {
+        risk_thresholds: Default::default(),
         source_path_hash: &"a".repeat(64),
         sessions: &[],
     };

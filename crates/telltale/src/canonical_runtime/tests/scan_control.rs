@@ -63,6 +63,7 @@ fn context<'a>(
         prior,
         baseline_deviation: Default::default(),
         tokenization: None,
+        risk_thresholds: Default::default(),
     }
 }
 

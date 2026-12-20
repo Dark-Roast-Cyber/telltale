@@ -12,7 +12,6 @@
 use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::protocol::{CONNECT_TIMEOUT, Channel, PROBE_TIMEOUT, exchange, remaining};
@@ -411,72 +410,34 @@ impl Endpoint {
         inode(&self.socket) != self.ino
     }
 
-    /// Remove the socket (if still ours) and `pid_file` on SIGTERM/SIGINT,
-    /// so a stopped evaluator leaves no stale socket and never removes a
-    /// newer one.
-    pub(super) fn on_termination(&self, pid_file: &Path) {
-        install_termination_cleanup(&self.socket, self.ino, pid_file);
+    /// What to remove on SIGTERM/SIGINT: the socket (if still ours) and
+    /// `pid_file`, so a stopped evaluator leaves no stale socket and never
+    /// removes a newer one. The host installs the handler.
+    pub(super) fn termination_targets(&self, pid_file: &Path) -> Option<super::TerminationTargets> {
+        Some(super::TerminationTargets {
+            socket: self.socket.clone(),
+            socket_inode: self.ino,
+            pid_file: pid_file.to_path_buf(),
+        })
     }
 }
 
 /// Run the evaluator until it has been idle for `idle_timeout_secs`, a client
 /// with a different fingerprint asks (it retires so the next hook starts an
 /// evaluator with the new configuration or build), or it is orphaned.
-pub fn serve(config: Config) -> Result<(), ServeError> {
+pub fn serve(config: Config, host: super::ServeHost) -> Result<(), ServeError> {
     let prepared = daemon::prepare(config)?;
     let listener = bind(&prepared.socket, &prepared.state_dir)?;
     let endpoint = Endpoint {
         ino: inode(&prepared.socket),
         socket: prepared.socket.clone(),
     };
-    let shared = daemon::start(prepared, endpoint);
+    let shared = daemon::start(prepared, endpoint, host);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         daemon::dispatch(&shared, without_sigpipe(stream));
     }
     Ok(())
-}
-
-static CLEANUP_SOCKET: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-static CLEANUP_SOCKET_INO: AtomicU64 = AtomicU64::new(0);
-static CLEANUP_PID: std::sync::OnceLock<std::ffi::CString> = std::sync::OnceLock::new();
-
-extern "C" fn on_termination(_signal: libc::c_int) {
-    // Only async-signal-safe calls: lstat(2), unlink(2), _exit(2).
-    if let Some(path) = CLEANUP_SOCKET.get() {
-        // SAFETY: stat is plain data written by lstat; the CString lives forever.
-        let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        let same = unsafe { libc::lstat(path.as_ptr(), &mut st) } == 0
-            && st.st_ino as u64 == CLEANUP_SOCKET_INO.load(Ordering::SeqCst);
-        if same {
-            // SAFETY: unlink is async-signal-safe.
-            unsafe { libc::unlink(path.as_ptr()) };
-        }
-    }
-    if let Some(path) = CLEANUP_PID.get() {
-        // SAFETY: unlink is async-signal-safe.
-        unsafe { libc::unlink(path.as_ptr()) };
-    }
-    // SAFETY: _exit is async-signal-safe and does not return.
-    unsafe { libc::_exit(0) };
-}
-
-fn install_termination_cleanup(socket: &Path, socket_ino: Option<u64>, pid_file: &Path) {
-    use std::os::unix::ffi::OsStrExt;
-    let to_c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).ok();
-    if let (Some(path), Some(ino)) = (to_c(socket), socket_ino) {
-        CLEANUP_SOCKET_INO.store(ino, Ordering::SeqCst);
-        let _ = CLEANUP_SOCKET.set(path);
-    }
-    if let Some(path) = to_c(pid_file) {
-        let _ = CLEANUP_PID.set(path);
-    }
-    let handler = on_termination as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: installing a handler that only calls async-signal-safe functions.
-    unsafe {
-        libc::signal(libc::SIGTERM, handler);
-        libc::signal(libc::SIGINT, handler);
-    }
 }
 
 #[cfg(test)]

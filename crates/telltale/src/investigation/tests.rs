@@ -15,6 +15,7 @@ fn event(source: &Source, session: &str) -> Event3Record {
 
 fn event_json(source: &Source, session: &str) -> Vec<u8> {
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: source.client,
         session_id: session.into(),
         source_path_hash: path_hash(&source.path),

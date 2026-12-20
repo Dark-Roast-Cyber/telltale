@@ -7,6 +7,7 @@ fn native_and_historical_events_hide_sensitive_filesystem_url_paths() {
     let deep_marker = "TT_PRIVACY_HISTORICAL_URL_PATH_DEEP_25";
     let authority_marker = "TT_PRIVACY_HISTORICAL_URL_AUTHORITY_25";
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -61,6 +62,7 @@ fn direct_and_historical_events_redact_nested_encoded_urls_inside_outer_componen
     let fragment =
         format!("https://outer.invalid/#next=https%3A%2F%2Finner.invalid%2523token%253D{marker}");
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -162,6 +164,7 @@ fn direct_event_serialization_replaces_malformed_percent_encoded_url_authorities
     let path_marker = "TT_PRIVACY_PATH_25";
     let query_marker = "TT_PRIVACY_QUERY_25";
     let event = activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,
@@ -223,6 +226,7 @@ fn direct_event_serialization_replaces_fully_encoded_url_authority_candidates() 
         format!("https%253A%252F%252Fexample.invalid%25252F{marker}%252Fsafe"),
     ];
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -271,6 +275,7 @@ fn direct_event_serialization_redacts_encoded_url_candidate_prefix_forms_atomica
         "%68%74%74%70%73%3A%2F%2Fexample.invalid%2Fhome%2F{path_marker}%2F.ssh%2Fid_rsa https%3A//example.invalid%252Fhome%252F{authority_marker}%252F.ssh%252Fid_rsa"
     );
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

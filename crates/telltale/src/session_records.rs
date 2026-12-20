@@ -11,8 +11,6 @@
 //! the whole redacted text for a full transcript. Both modes share cursors,
 //! keys and paging; only `text` and `truncated` differ.
 
-use std::path::PathBuf;
-
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{
     parse_event_timestamp, redact_multiline_bounded, redact_multiline_full,
@@ -53,6 +51,8 @@ pub const MAX_SESSION_RECORD_SOURCE_BYTES: usize = MAX_TRANSCRIPT_SOURCE_BYTES;
 
 /// Closed code for a cursor whose record is no longer the one returned.
 pub const SESSION_RECORD_CURSOR_CHANGED: &str = "session_record_cursor_changed";
+/// A record's structured value or key did not encode.
+const SESSION_RECORD_ENCODING_FAILED: &str = "session_record_encoding_failed";
 
 const RECORD_KEY_PREFIX: &str = "rec:v1:sha256:";
 /// `AcquisitionOptions` requires an observation time; records never carry it.
@@ -204,11 +204,12 @@ pub struct SessionRecordOptions {
     pub max_source_bytes: usize,
     /// The content classes to return; every class defaults to off.
     pub content: SessionRecordContent,
-    /// The approved discovery root the source belongs to: the source is
-    /// opened under its trust anchors, as bounded discovery does. Without a
-    /// root, the coordinate is resolved once and that path is opened without
-    /// following a link, as a scan does.
-    pub root: Option<PathBuf>,
+    /// The approved discovery root the source belongs to (a directory or a
+    /// caller-resolved profile): the source is opened under its trust
+    /// anchors, as bounded discovery does. Without a root, the coordinate is
+    /// resolved once and that path is opened without following a link, as a
+    /// scan does.
+    pub root: Option<telltale_sources::discovery::DiscoveryRoot>,
 }
 
 impl Default for SessionRecordOptions {
@@ -444,7 +445,8 @@ pub fn read_session_records(
         &resolved
     };
     let acquisition = AcquisitionOptions::new(
-        ObservedAt::new(READ_ONLY_OBSERVED_AT).expect("valid fixed observation time"),
+        ObservedAt::new(READ_ONLY_OBSERVED_AT)
+            .map_err(|_| read_error(SESSION_RECORD_ENCODING_FAILED))?,
     );
 
     let mut page = SessionRecordPage {
@@ -468,7 +470,7 @@ pub fn read_session_records(
             source,
             acquisition.clone(),
             TranscriptReadOptions {
-                root: options.root.as_deref(),
+                root: options.root.as_ref(),
                 max_source_bytes: source_bytes,
                 session_id: session.as_deref(),
                 from_position,
@@ -488,8 +490,10 @@ pub fn read_session_records(
                 if entry.position == cursor
                     && let Some(expected) = options.after_record_key.as_deref()
                 {
-                    let found = record_parts(&entry.observation, entry.harness_output)
-                        .map(|parts| redacted_record(&entry.observation, parts).1);
+                    let found = record_parts(&entry.observation, entry.harness_output)?
+                        .map(|parts| redacted_record(&entry.observation, parts))
+                        .transpose()?
+                        .map(|(_, key)| key);
                     if found.as_deref() != Some(expected) {
                         return Err(read_error(SESSION_RECORD_CURSOR_CHANGED));
                     }
@@ -524,7 +528,7 @@ pub fn read_session_records(
             {
                 continue;
             }
-            let Some(parts) = record_parts(observation, entry.harness_output) else {
+            let Some(parts) = record_parts(observation, entry.harness_output)? else {
                 continue;
             };
             if !options.content.includes(parts.kind) {
@@ -538,7 +542,7 @@ pub fn read_session_records(
             let tool_name = parts.tool_name.clone();
             let raw = parts.text.clone();
             let incomplete = parts.incomplete;
-            let ((text, truncated), record_key) = redacted_record(observation, parts);
+            let ((text, truncated), record_key) = redacted_record(observation, parts)?;
             let (text, truncated) = match options.text {
                 SessionRecordText::Full => redact_multiline_full(&raw),
                 SessionRecordText::Bounded
@@ -641,7 +645,10 @@ struct RecordParts {
 /// parts never enter it, so a result body appears only as a tool result. A
 /// message with no text but whitespace is no record; a call or result with a
 /// tool name is one even without text.
-fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> Option<RecordParts> {
+fn record_parts(
+    observation: &CanonicalObservationV2,
+    harness_output: bool,
+) -> Result<Option<RecordParts>, PipelineError> {
     let mut incomplete = false;
     let (kind, tool_name, text) = match observation.body() {
         ObservationBody::Message(message) => {
@@ -671,7 +678,10 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
                         tool_name,
                         // Never `searchable_arguments`: adapters derive
                         // that view for detection, and its form differs.
-                        tool.arguments().map(json_text).unwrap_or_default(),
+                        tool.arguments()
+                            .map(json_text)
+                            .transpose()?
+                            .unwrap_or_default(),
                     )
                 }
                 ObservationStage::ToolResultReturned => {
@@ -679,16 +689,20 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
                     (
                         SessionRecordKind::ToolResult,
                         tool_name,
-                        tool.searchable_result()
-                            .map(str::to_owned)
-                            .or_else(|| tool.result().map(json_text))
-                            .unwrap_or_default(),
+                        match tool.searchable_result() {
+                            Some(text) => text.to_owned(),
+                            None => tool
+                                .result()
+                                .map(json_text)
+                                .transpose()?
+                                .unwrap_or_default(),
+                        },
                     )
                 }
-                _ => return None,
+                _ => return Ok(None),
             }
         }
-        _ => return None,
+        _ => return Ok(None),
     };
     let empty = match kind {
         SessionRecordKind::ToolCall | SessionRecordKind::ToolResult => {
@@ -696,21 +710,21 @@ fn record_parts(observation: &CanonicalObservationV2, harness_output: bool) -> O
         }
         _ => text.trim().is_empty(),
     };
-    (!empty).then_some(RecordParts {
+    Ok((!empty).then_some(RecordParts {
         kind,
         tool_name,
         text,
         incomplete,
-    })
+    }))
 }
 
-fn json_text(value: &JsonValue) -> String {
+fn json_text(value: &JsonValue) -> Result<String, PipelineError> {
     match value {
-        JsonValue::String(text) => text.clone(),
+        JsonValue::String(text) => Ok(text.clone()),
         other => canonical_identity_json(other)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default(),
+            .ok_or_else(|| read_error(SESSION_RECORD_ENCODING_FAILED)),
     }
 }
 
@@ -719,7 +733,7 @@ fn json_text(value: &JsonValue) -> String {
 fn redacted_record(
     observation: &CanonicalObservationV2,
     parts: RecordParts,
-) -> ((String, bool), String) {
+) -> Result<((String, bool), String), PipelineError> {
     let (text, truncated) = redact_multiline_bounded(&parts.text, MAX_SESSION_RECORD_BYTES);
     let occurred_at = observation.occurred_at().map(|time| time.as_str());
     let key = record_key(
@@ -728,8 +742,8 @@ fn redacted_record(
         &text,
         occurred_at,
         is_imported(observation),
-    );
-    ((text, truncated), key)
+    )?;
+    Ok(((text, truncated), key))
 }
 
 fn is_imported(observation: &CanonicalObservationV2) -> bool {
@@ -745,7 +759,7 @@ fn record_key(
     redacted_text: &str,
     occurred_at: Option<&str>,
     imported: bool,
-) -> String {
+) -> Result<String, PipelineError> {
     let parts = JsonValue::Array(vec![
         JsonValue::string("telltale:session-record-v1"),
         JsonValue::string(kind.as_str()),
@@ -754,6 +768,10 @@ fn record_key(
         occurred_at.map_or(JsonValue::Null, JsonValue::string),
         JsonValue::Bool(imported),
     ]);
-    let bytes = canonical_identity_json(&parts).expect("strings, booleans and nulls encode");
-    format!("{RECORD_KEY_PREFIX}{}", hex::encode(Sha256::digest(bytes)))
+    let bytes =
+        canonical_identity_json(&parts).map_err(|_| read_error(SESSION_RECORD_ENCODING_FAILED))?;
+    Ok(format!(
+        "{RECORD_KEY_PREFIX}{}",
+        hex::encode(Sha256::digest(bytes))
+    ))
 }

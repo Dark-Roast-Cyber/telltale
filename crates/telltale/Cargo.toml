@@ -15,9 +15,9 @@ categories = ["development-tools"]
 include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/examples/**", "/src/**"]
 
 [features]
-default = ["hooks"]
-# Pre-execution hooks for agent harnesses (`telltale_core::hooks`). Embedders
-# that only read sessions opt out with `default-features = false`.
+default = []
+# Pre-execution hooks for the `telltale` CLI (`telltale_core::hooks`). Not a
+# supported embedding API; the CLI enables it.
 hooks = ["dep:getrandom", "dep:libc", "dep:regex", "dep:serde_json", "dep:unicode-normalization", "telltale-sources/hook-journal", "telltale-detect/hook-journal"]
 opencode-sqlite = ["telltale-sources/opencode-sqlite"]
 # `LocalEventFeed`: bounded, read-only reads of a local Event 3 JSONL file.

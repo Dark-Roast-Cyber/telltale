@@ -15,6 +15,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
         rule_id: Some("rule.privacy".to_string()),
     };
     let detection = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some(marker.to_string()),
         model: Some(marker.to_string()),
@@ -45,6 +46,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
     assert!(detection.evidence[0].redacted_value.contains("API_KEY"));
 
     let activity = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -76,7 +78,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
         source_inventory_change: None,
         scan_duration_ms: 1,
         rule_count: 1,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: Some(marker),
         emitted_count: 0,
         suppressed_count: 0,
@@ -108,6 +110,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
     });
 
     let session_summary = session_risk_summary_event(SessionRiskSummaryEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -133,6 +136,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
     .expect("session summary event");
 
     let correlation = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -167,6 +171,7 @@ fn serialized_privacy_corpus_covers_all_current_event_families() {
     );
 
     let process_chain = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -351,6 +356,7 @@ fn direct_event_serialization_sanitizes_raw_text_and_preserves_fields() {
     )
     .expect("synthetic contribution");
     let mut event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some(agent_marker.to_string()),
         model: Some(model_marker.to_string()),
@@ -564,7 +570,7 @@ fn direct_event_serialization_sanitizes_raw_text_and_preserves_fields() {
         source_inventory_change: None,
         scan_duration_ms: 1,
         rule_count: 1,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: Some(policy_marker),
         emitted_count: 0,
         suppressed_count: 0,
@@ -609,6 +615,7 @@ fn serialized_evidence_masks_tokens_after_an_escape() {
         // One field for each sanitizer context terminal evidence selects.
         let fields = ["text", "arguments", "error", "file_path", "url"];
         let event = activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Claude,
             agent: None,
             model: None,

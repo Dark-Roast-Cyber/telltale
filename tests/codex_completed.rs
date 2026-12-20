@@ -1059,7 +1059,7 @@ fn search_records(values: &[Value]) -> (Vec<SearchRecord>, usize) {
     command_session(temp.path(), values);
     let mut options = telltale_core::SessionRecordOptions::default();
     options.content = telltale_core::SessionRecordContent::all();
-    options.root = Some(temp.path().to_path_buf());
+    options.root = Some(temp.path().into());
     let page = Pipeline::builder()
         .without_bundled_defaults()
         .rules_document(SEARCH_RULES)

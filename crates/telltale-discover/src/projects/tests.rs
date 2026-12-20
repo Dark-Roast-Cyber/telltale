@@ -4,7 +4,7 @@ use super::*;
 use tempfile::tempdir;
 
 #[test]
-fn bulk_loader_diagnostics_are_fixed_and_best_effort() {
+fn bulk_loader_counts_failures_best_effort_without_printing() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("PRIVATE_PROJECT_PATH_CANARY");
     fs::create_dir(&root).expect("synthetic root");
@@ -21,8 +21,8 @@ fn bulk_loader_diagnostics_are_fixed_and_best_effort() {
     assert!(output.status.success(), "diagnostic worker failed");
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
     assert!(
-        output.stderr == b"warning: failed_project_configuration\n".repeat(4),
-        "project configuration stderr must contain only fixed classifications"
+        output.stderr.is_empty(),
+        "the project configuration loader must not print"
     );
 }
 
@@ -64,18 +64,23 @@ fn bulk_loader_diagnostic_worker() {
         ),
     )
     .expect("non-directory config");
-    let expected = load_project_config(&good).expect("valid project");
-    assert!(load_project_configs(&[]).is_empty());
-    assert_eq!(load_project_configs(std::slice::from_ref(&good)), expected);
-    let loaded = load_project_configs(&[
-        good.clone(),
-        scalar,
-        root.join("MISSING_CONFIG_PATH_CANARY.yaml"),
-        missing_project,
-        non_directory,
-        good,
-    ]);
-    assert_eq!(loaded, [expected.clone(), expected].concat());
+    let expected = load_project_config(&good, None).expect("valid project");
+    assert_eq!(load_project_configs(&[], None), ProjectConfigs::default());
+    let one = load_project_configs(std::slice::from_ref(&good), None);
+    assert_eq!((one.projects, one.failed_documents), (expected.clone(), 0));
+    let loaded = load_project_configs(
+        &[
+            good.clone(),
+            scalar,
+            root.join("MISSING_CONFIG_PATH_CANARY.yaml"),
+            missing_project,
+            non_directory,
+            good,
+        ],
+        None,
+    );
+    assert_eq!(loaded.projects, [expected.clone(), expected].concat());
+    assert_eq!(loaded.failed_documents, 4);
 }
 
 #[test]
@@ -92,7 +97,7 @@ fn loads_valid_yaml() {
         ),
     )
     .expect("write");
-    let projects = load_project_config(&path).expect("load");
+    let projects = load_project_config(&path, None).expect("load");
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "test");
     assert_eq!(
@@ -116,7 +121,7 @@ fn rejects_missing_path() {
     let temp = tempdir().expect("tempdir");
     let path = temp.path().join("projects.yaml");
     fs::write(&path, "projects:\n  - name: test\n    path: /nonexistent\n").expect("write");
-    assert!(load_project_config(&path).is_err());
+    assert!(load_project_config(&path, None).is_err());
 }
 
 #[test]
@@ -124,20 +129,20 @@ fn rejects_empty_file() {
     let temp = tempdir().expect("tempdir");
     let path = temp.path().join("projects.yaml");
     fs::write(&path, "").expect("write");
-    assert!(load_project_config(&path).is_err());
+    assert!(load_project_config(&path, None).is_err());
 }
 
 #[test]
 fn parses_platform_native_path_list() {
     let joined = std::env::join_paths([PathBuf::from("a.yaml"), PathBuf::from("b.yaml")])
         .expect("join paths");
-    let paths = project_config_paths_from_value(Some(joined));
+    let paths = split_project_config_paths(Some(&joined));
     assert_eq!(
         paths,
         vec![PathBuf::from("a.yaml"), PathBuf::from("b.yaml")]
     );
-    assert!(project_config_paths_from_value(None).is_empty());
-    assert!(project_config_paths_from_value(Some(OsString::new())).is_empty());
+    assert!(split_project_config_paths(None).is_empty());
+    assert!(split_project_config_paths(Some(OsStr::new(""))).is_empty());
 }
 
 #[test]
@@ -147,7 +152,7 @@ fn load_default_projects_filters_nonexistent() {
     fs::create_dir_all(&home).expect("home dir");
     // Create only ~/github, not ~/projects
     fs::create_dir_all(home.join("github")).expect("github dir");
-    let projects = load_default_projects_with_home(Some(&home));
+    let projects = load_default_projects(Some(&home));
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "github");
 }
@@ -178,13 +183,14 @@ fn windows_project_profile_worker() {
     let project = profile.join("github");
     fs::create_dir(&project).expect("github dir");
     let project = project.canonicalize().expect("canonical project path");
-    let defaults = load_default_projects();
+    let defaults = load_default_projects(Some(&profile));
     assert_eq!(defaults.len(), 1);
     assert_eq!(defaults[0].path, project);
 
     let config = profile.join("projects.yaml");
     fs::write(&config, "projects:\n  - name: custom\n    path: ~/github\n").expect("write config");
-    let projects = load_project_config(&config).expect("expand configured project path");
+    let projects =
+        load_project_config(&config, Some(&profile)).expect("expand configured project path");
     assert_eq!(projects[0].path, project);
 }
 
@@ -199,7 +205,7 @@ fn load_default_projects_returns_every_default_that_exists() {
     fs::create_dir_all(&home).expect("home dir");
     fs::create_dir_all(home.join("github")).expect("github dir");
     fs::create_dir_all(home.join("projects")).expect("projects dir");
-    let projects = load_default_projects_with_home(Some(&home));
+    let projects = load_default_projects(Some(&home));
     assert_eq!(
         projects,
         vec![

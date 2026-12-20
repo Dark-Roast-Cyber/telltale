@@ -568,6 +568,7 @@ fn compile_pack(pack: ProcessChainPack) -> Result<CompiledProcessChainRules, Pro
     let mut chain_rules = Vec::with_capacity(pack.rules.len());
     let mut standalone_rules = Vec::with_capacity(pack.standalone.len());
     let mut correlations = Vec::with_capacity(pack.correlations.len());
+    let mut regexes = crate::RegexCache::default();
 
     for definition in pack.rules {
         if !definition.enabled.unwrap_or(pack.defaults.enabled) {
@@ -586,10 +587,18 @@ fn compile_pack(pack: ProcessChainPack) -> Result<CompiledProcessChainRules, Pro
             )
         });
         chain_rules.push(CompiledChainRule {
-            command_line_any: compile_all(&definition.id, &definition.child_command_line_any)?,
-            command_line_none: compile_all(&definition.id, &definition.child_command_line_none)?,
-            path_any: compile_all(&definition.id, &definition.child_path_any)?,
-            path_none: compile_all(&definition.id, &definition.child_path_none)?,
+            command_line_any: compile_all(
+                &definition.id,
+                &definition.child_command_line_any,
+                &mut regexes,
+            )?,
+            command_line_none: compile_all(
+                &definition.id,
+                &definition.child_command_line_none,
+                &mut regexes,
+            )?,
+            path_any: compile_all(&definition.id, &definition.child_path_any, &mut regexes)?,
+            path_none: compile_all(&definition.id, &definition.child_path_none, &mut regexes)?,
             detection_class: metadata.detection_class.clone(),
             analytic_intent: metadata.analytic_intent.clone(),
             investigation_fields: metadata.investigation_fields.clone(),
@@ -620,8 +629,8 @@ fn compile_pack(pack: ProcessChainPack) -> Result<CompiledProcessChainRules, Pro
             }
         };
         standalone_rules.push(CompiledStandaloneRule {
-            patterns: compile_all(&definition.id, &definition.patterns)?,
-            exclude: compile_all(&definition.id, &definition.exclude)?,
+            patterns: compile_all(&definition.id, &definition.patterns, &mut regexes)?,
+            exclude: compile_all(&definition.id, &definition.exclude, &mut regexes)?,
             detection_class: metadata.detection_class.clone(),
             analytic_intent: metadata.analytic_intent.clone(),
             investigation_fields: metadata.investigation_fields.clone(),
@@ -754,16 +763,20 @@ fn validate_score_band(rule_id: &str, severity: &str, score: u64) -> Result<(), 
     Ok(())
 }
 
-fn compile_all(rule_id: &str, patterns: &[String]) -> Result<Vec<Regex>, ProcessChainError> {
+fn compile_all(
+    rule_id: &str,
+    patterns: &[String],
+    regexes: &mut crate::RegexCache,
+) -> Result<Vec<Regex>, ProcessChainError> {
     patterns
         .iter()
         .map(|pattern| {
-            crate::shared_regex(&format!("(?i:{pattern})")).map_err(|error| {
-                ProcessChainError::InvalidRegex {
+            regexes
+                .compile(&format!("(?i:{pattern})"))
+                .map_err(|error| ProcessChainError::InvalidRegex {
                     rule_id: rule_id.to_string(),
                     message: error.to_string(),
-                }
-            })
+                })
         })
         .collect()
 }

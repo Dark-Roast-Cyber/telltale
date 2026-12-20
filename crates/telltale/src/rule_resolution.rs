@@ -20,12 +20,14 @@ use crate::rule_catalog::MAX_CATALOG_ENTRIES;
 use crate::{Pipeline, PipelineError};
 use serde::Serialize;
 use telltale_rules::package::{
-    CommunityRules, PackageOrigin, RulePackage, RulePackageSummary, resolve_rule_packages,
+    CommunityRules, PackageOrigin, RulePackage, RulePackageResolutionError, RulePackageSummary,
+    resolve_rule_packages_with,
 };
 use telltale_rules::process_chain::BUNDLED_PROCESS_CHAIN_RULE_COUNT;
 use telltale_rules::{
-    CompiledRuleSet, DefinitionKind, LoadedDefinition, LoadedRules, RuleLoadMode, RuleLoadNotice,
-    RuleOverrideDocument, RuleOverrideError, bundled_default_rules, parse_rule_policy,
+    CompiledRuleSet, DefinitionKind, LoadedDefinition, LoadedRules, RegexCache, RuleLoadMode,
+    RuleLoadNotice, RuleOverrideDocument, RuleOverrideError, bundled_default_rules_with,
+    parse_rule_policy,
 };
 
 /// Managed rule content: tiered rule files, installed rule packages, and
@@ -84,8 +86,18 @@ pub(crate) const HOOKS_RULE_PREFIXES: &[&str] = &["tth.tamper.", "tth.test."];
 impl RuleResolution {
     /// A pipeline over the effective set, which keeps [`Self::content`] for
     /// its rule catalog.
-    pub fn into_pipeline(self) -> Result<Pipeline, PipelineError> {
-        Pipeline::from_compiled(self.content, self.rule_set, self.diagnostics)
+    /// Compile into a [`Pipeline`] projecting Event 3 with `risk_thresholds`.
+    /// Decreasing bands return [`PipelineError::InvalidRiskThresholds`].
+    pub fn into_pipeline(
+        self,
+        risk_thresholds: crate::RiskThresholds,
+    ) -> Result<Pipeline, PipelineError> {
+        Pipeline::from_compiled(
+            self.content,
+            self.rule_set,
+            self.diagnostics,
+            risk_thresholds,
+        )
     }
 
     /// Every definition as it takes effect, in content order: the view the
@@ -343,6 +355,35 @@ impl std::fmt::Display for ContentFailure {
 
 impl std::error::Error for ContentFailure {}
 
+/// Content shipped with this build failed to load: a closed code for the
+/// builder and the full message for the CLI.
+#[derive(Debug)]
+pub(crate) struct BundledFailure {
+    code: crate::BundledContentError,
+    message: String,
+}
+
+impl BundledFailure {
+    pub(crate) fn new(code: crate::BundledContentError, error: &dyn std::error::Error) -> Self {
+        Self {
+            code,
+            message: error.to_string(),
+        }
+    }
+
+    pub(crate) fn code(&self) -> crate::BundledContentError {
+        self.code
+    }
+}
+
+impl std::fmt::Display for BundledFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for BundledFailure {}
+
 /// No tier supplied any rule document.
 #[derive(Debug)]
 pub(crate) struct NoRuleDocuments;
@@ -414,7 +455,9 @@ impl InputName {
 /// An override entry that names no loaded rule or chain modifier is left out,
 /// not an error, and the rule set gets a
 /// [`RuleLoadNotice::OVERRIDE_LEFT_OUT`] notice for it, unless its `rule_id`
-/// names a rule Telltale Hooks owns (`tth.tamper.`, `tth.test.`).
+/// names a rule Telltale Hooks owns (`tth.tamper.`, `tth.test.`). Patterns
+/// compile through `regexes`, reusing those it holds.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_rule_set(
     pack_paths: &RulePackPaths,
     explicit_rule_paths: &[PathBuf],
@@ -423,6 +466,7 @@ pub fn resolve_rule_set(
     mode: RuleLoadMode,
     override_paths: &[PathBuf],
     replacements: &[(PathBuf, &str)],
+    regexes: &mut RegexCache,
 ) -> Result<RuleResolution, Box<dyn std::error::Error>> {
     resolve_rule_set_with_host(
         pack_paths,
@@ -433,6 +477,7 @@ pub fn resolve_rule_set(
         mode,
         override_paths,
         replacements,
+        regexes,
     )
     .map(|(mut resolution, skipped)| {
         for rule_id in skipped {
@@ -473,6 +518,7 @@ pub(crate) fn resolve_rule_set_with_host(
     mode: RuleLoadMode,
     override_paths: &[PathBuf],
     replacements: &[(PathBuf, &str)],
+    regexes: &mut RegexCache,
 ) -> Result<(RuleResolution, Vec<String>), Box<dyn std::error::Error>> {
     // Keyed by the path as given and by its canonical form: a caller that
     // supplies every file it names (hooks) is found by the exact path, with no
@@ -514,30 +560,33 @@ pub(crate) fn resolve_rule_set_with_host(
             ))
         })
         .collect::<std::io::Result<Vec<_>>>()?;
-    resolve_rule_content(RuleContent {
-        mode,
-        community: pack_paths.community,
-        packages,
-        files,
-        documents: documents
-            .into_iter()
-            .map(|(source, rules)| (InputName::unlabeled(source), rules))
-            .collect(),
-        host_documents: host_documents
-            .into_iter()
-            .map(|(source, rules)| (InputName::unlabeled(source), rules))
-            .collect(),
-        overrides,
-        skip_unknown_overrides: true,
-        policy: policy_path
-            .map(|path| {
-                Ok::<_, std::io::Error>((
-                    InputName::unlabeled(path.display().to_string()),
-                    read(path)?,
-                ))
-            })
-            .transpose()?,
-    })
+    resolve_rule_content(
+        RuleContent {
+            mode,
+            community: pack_paths.community,
+            packages,
+            files,
+            documents: documents
+                .into_iter()
+                .map(|(source, rules)| (InputName::unlabeled(source), rules))
+                .collect(),
+            host_documents: host_documents
+                .into_iter()
+                .map(|(source, rules)| (InputName::unlabeled(source), rules))
+                .collect(),
+            overrides,
+            skip_unknown_overrides: true,
+            policy: policy_path
+                .map(|path| {
+                    Ok::<_, std::io::Error>((
+                        InputName::unlabeled(path.display().to_string()),
+                        read(path)?,
+                    ))
+                })
+                .transpose()?,
+        },
+        regexes,
+    )
     .map(|(resolution, skipped)| {
         (
             resolution,
@@ -553,6 +602,7 @@ pub(crate) fn resolve_rule_set_with_host(
 /// where the content's `skip_unknown_overrides` is set.
 pub(crate) fn resolve_rule_content(
     content: RuleContent,
+    regexes: &mut RegexCache,
 ) -> Result<(RuleResolution, Vec<SkippedOverrideEntry>), Box<dyn std::error::Error>> {
     let RuleContent {
         mode,
@@ -565,8 +615,15 @@ pub(crate) fn resolve_rule_content(
         skip_unknown_overrides,
         policy,
     } = content;
-    let (documents, packages) =
-        load_rule_documents(mode, community, packages, files, documents, host_documents)?;
+    let (documents, packages) = load_rule_documents(
+        mode,
+        community,
+        packages,
+        files,
+        documents,
+        host_documents,
+        regexes,
+    )?;
     if documents.is_empty() {
         return Err(Box::new(NoRuleDocuments));
     }
@@ -666,6 +723,7 @@ fn load_rule_documents(
     files: Vec<(RuleTier, InputName, String)>,
     extra_documents: Vec<(InputName, LoadedRules)>,
     host_documents: Vec<(InputName, LoadedRules)>,
+    regexes: &mut RegexCache,
 ) -> Result<(Vec<RuleDocument>, Vec<RulePackageSummary>), Box<dyn std::error::Error>> {
     let mut documents = Vec::new();
     if matches!(mode, RuleLoadMode::IncludeDefault) {
@@ -673,7 +731,9 @@ fn load_rule_documents(
             tier: RuleTier::Builtin,
             source: "builtin:telltale.default".to_string(),
             label: None,
-            rules: bundled_default_rules()?,
+            rules: bundled_default_rules_with(regexes).map_err(|error| {
+                BundledFailure::new(crate::BundledContentError::DefaultRules, error.as_ref())
+            })?,
         });
     }
     for (InputName { source, label }, rules) in host_documents {
@@ -684,9 +744,9 @@ fn load_rule_documents(
             rules,
         });
     }
-    let packages = load_package_documents(mode, community, packages, &mut documents)?;
+    let packages = load_package_documents(mode, community, packages, &mut documents, regexes)?;
     for (tier, InputName { source, label }, raw) in files {
-        let rules = LoadedRules::parse(&raw).map_err(|error| {
+        let rules = LoadedRules::parse_with(&raw, regexes).map_err(|error| {
             ContentFailure::new(
                 RuleContentErrorCode::InvalidDocument,
                 Some(&source),
@@ -711,6 +771,25 @@ fn load_rule_documents(
     Ok((documents, packages))
 }
 
+/// A colliding package ID or namespace is supplied content; the embedded
+/// community package failing to load is a defect of this build. The message
+/// is the CLI's either way.
+pub(crate) fn package_resolution_failure(
+    error: RulePackageResolutionError,
+) -> Box<dyn std::error::Error> {
+    match error {
+        RulePackageResolutionError::EmbeddedCommunity(_) => Box::new(BundledFailure::new(
+            crate::BundledContentError::CommunityPackage,
+            &error,
+        )),
+        _ => Box::new(ContentFailure::new(
+            RuleContentErrorCode::DuplicateId,
+            None,
+            error.to_string(),
+        )),
+    }
+}
+
 /// Add the effective packages' documents at the package tier. Without bundled
 /// defaults, the embedded community snapshot is omitted but an installed
 /// community package still loads, like any other managed content.
@@ -719,25 +798,24 @@ fn load_package_documents(
     community: CommunityRules,
     packages: Vec<(String, String)>,
     documents: &mut Vec<RuleDocument>,
+    regexes: &mut RegexCache,
 ) -> Result<Vec<RulePackageSummary>, Box<dyn std::error::Error>> {
     let community = match (mode, community) {
         (RuleLoadMode::CustomOnly, CommunityRules::Embedded) => CommunityRules::SuppliedOnly,
         (_, community) => community,
     };
-    let installed = packages
-        .iter()
-        .enumerate()
-        .map(|(index, (location, raw))| {
-            RulePackage::parse(raw).map_err(|error| {
-                ContentFailure::new(
-                    RuleContentErrorCode::InvalidDocument,
-                    Some(&package_input(index)),
-                    format!("invalid rule package '{location}': {error}"),
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let resolved = resolve_rule_packages(community, installed)?;
+    let mut installed = Vec::with_capacity(packages.len());
+    for (index, (location, raw)) in packages.iter().enumerate() {
+        installed.push(RulePackage::parse_with(raw, regexes).map_err(|error| {
+            ContentFailure::new(
+                RuleContentErrorCode::InvalidDocument,
+                Some(&package_input(index)),
+                format!("invalid rule package '{location}': {error}"),
+            )
+        })?);
+    }
+    let resolved = resolve_rule_packages_with(community, installed, regexes)
+        .map_err(package_resolution_failure)?;
     if let Some(extra) = resolved.get(MAX_RULE_PACKAGES) {
         let source = match extra.origin {
             PackageOrigin::Supplied(index) => Some(package_input(index)),

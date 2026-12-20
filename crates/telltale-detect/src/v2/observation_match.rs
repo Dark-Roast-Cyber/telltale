@@ -106,20 +106,12 @@ impl CompiledObservationMatchDetector {
         self.required_capabilities.iter().copied()
     }
 
-    pub fn evaluate(&self, observation: &CanonicalObservationV2) -> DetectorResult {
+    /// Evaluate one observation under a fresh retention budget.
+    pub fn evaluate(
+        &self,
+        observation: &CanonicalObservationV2,
+    ) -> Result<DetectorResult, super::session::ProcessingError> {
         self.try_evaluate(observation, &mut super::session::RetentionBudget::new())
-            .unwrap_or_else(|_| {
-                DetectorResult::detector_error(
-                    self.detector.clone(),
-                    self.metadata.clone(),
-                    super::Diagnostic::new(
-                        super::DiagnosticKind::RuntimeDetectorError,
-                        "evaluation_byte_budget",
-                    )
-                    .expect("closed diagnostic"),
-                )
-                .expect("validated detector metadata")
-            })
     }
 
     pub(crate) fn try_evaluate(
@@ -166,10 +158,10 @@ impl CompiledObservationMatchDetector {
                 capability_context,
                 Vec::new(),
             )
-            .expect("validated detector metadata remains valid");
-            return Ok(result
+            .map_err(|_| super::session::ProcessingError::Evaluation)?;
+            return result
                 .with_match_surface(self.match_surface.as_str())
-                .expect("validated match surface remains valid"));
+                .map_err(|_| super::session::ProcessingError::Evaluation);
         }
         if let Some(reason) = preflight_required_capabilities(
             &self.required_capabilities,
@@ -184,16 +176,16 @@ impl CompiledObservationMatchDetector {
                 capability_context,
                 Vec::new(),
             )
-            .expect("validated detector metadata remains valid");
-            return Ok(result
+            .map_err(|_| super::session::ProcessingError::Evaluation)?;
+            return result
                 .with_match_surface(self.match_surface.as_str())
-                .expect("validated match surface remains valid"));
+                .map_err(|_| super::session::ProcessingError::Evaluation);
         }
 
         let (state, paths) = super::rule_v1::evaluate_content_matcher(
             matcher.unwrap_or(&self.content.matcher),
             &self.content.targets,
-            self.content.reading,
+            &self.content.reading,
             observation,
             budget,
             message_withheld,
@@ -214,19 +206,22 @@ impl CompiledObservationMatchDetector {
             capability_context,
             paths,
         )
-        .expect("validated detector metadata remains valid");
-        Ok(result
+        .map_err(|_| super::session::ProcessingError::Evaluation)?;
+        result
             .with_match_surface(self.match_surface.as_str())
-            .expect("validated match surface remains valid"))
+            .map_err(|_| super::session::ProcessingError::Evaluation)
     }
 
     pub fn evaluate_to_signal(
         &self,
         observation: &CanonicalObservationV2,
-    ) -> (DetectorResult, Option<super::types::Signal>) {
-        let result = self.evaluate(observation);
-        let signal = result.signal().expect("evaluated result identity is valid");
-        (result, signal)
+    ) -> Result<(DetectorResult, Option<super::types::Signal>), super::session::ProcessingError>
+    {
+        let result = self.evaluate(observation)?;
+        let signal = result
+            .signal()
+            .map_err(|_| super::session::ProcessingError::Evaluation)?;
+        Ok((result, signal))
     }
 }
 

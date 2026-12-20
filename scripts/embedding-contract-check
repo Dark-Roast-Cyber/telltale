@@ -37,12 +37,10 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target/$target"}
 printf 'External embedding contracts: '
 cargo --version
 
-# `telltale-core` enables `hooks` by default: embedders get it unless they write
-# `default-features = false`, which is how this consumer depends on it. `''` is
-# that opt-out with nothing enabled; `hooks` is the same dependency with the
-# default feature set explicitly enabled.
-grep -q '^default = \["hooks"\]$' "$root/crates/telltale/Cargo.toml" || {
-    echo 'telltale-core no longer enables hooks by default' >&2
+# `telltale-core` enables no feature by default: `hooks` serves the CLI and is
+# not a supported embedding API. `''` is the default set; `hooks` opts in.
+grep -q '^default = \[\]$' "$root/crates/telltale/Cargo.toml" || {
+    echo 'telltale-core must not enable a feature by default' >&2
     exit 1
 }
 # Exact feature names: `hooks-record-feed` does not request `hooks`.

@@ -12,7 +12,7 @@ pub(crate) fn source_events(pipeline: &Pipeline, sources: &[Source]) -> Vec<(Sou
 }
 
 /// [`source_events`] for the sources discovered under `root`.
-pub(crate) fn root_events(pipeline: &Pipeline, root: &Path) -> Vec<(Source, Event)> {
+pub(crate) fn root_events(pipeline: &Pipeline, root: &std::path::Path) -> Vec<(Source, Event)> {
     flatten(
         pipeline
             .scan_root_detailed(root, &DetailedEvaluationOptions::default())
@@ -137,10 +137,10 @@ fn rule_v1_documents_and_packages_fail_as_invalid_documents() {
         "defaults: {case_insensitive: true, enabled: true}\nrules: []\nmodifiers: []\n",
     );
     let content_error = |error: PipelineError| {
-        let PipelineError::Compilation(cause) = error else {
-            panic!("compilation error, got {error:?}");
+        let PipelineError::Compilation(CompilationError::RuleContent(cause)) = error else {
+            panic!("rule content error, got {error:?}");
         };
-        cause.downcast_ref::<RuleContentError>().cloned().unwrap()
+        cause
     };
     let document = content_error(
         Pipeline::builder()
@@ -354,3 +354,6 @@ mod detailed_scan;
 
 #[cfg(test)]
 mod rule_content;
+
+#[cfg(test)]
+mod risk_thresholds;

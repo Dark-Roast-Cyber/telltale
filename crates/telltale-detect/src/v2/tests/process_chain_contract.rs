@@ -66,6 +66,7 @@ fn events_for(commands: &[(&str, &str)]) -> Vec<telltale_schema::event::Event> {
     project_event3(
         &evaluation,
         &Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             source_path_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             sessions: &[],
         },

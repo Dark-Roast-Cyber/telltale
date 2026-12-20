@@ -104,8 +104,13 @@ pub(super) fn prepare(config: Config) -> Result<Prepared, ServeError> {
     // If a rule file changes during the build, build again.
     for _ in 0..3 {
         let before = config.fingerprint();
-        let engine = Engine::new(&config.rules, &config.grants, &config.protected_paths())
-            .map_err(ServeError::Engine)?;
+        let engine = Engine::new(
+            &config.rules,
+            &config.grants,
+            &config.protected_paths(),
+            &config.environment,
+        )
+        .map_err(ServeError::Engine)?;
         if config.fingerprint() == before {
             return Ok(Prepared {
                 config,
@@ -122,7 +127,7 @@ pub(super) fn prepare(config: Config) -> Result<Prepared, ServeError> {
 /// Start serving on a bound `endpoint`: write the pid file, keep the runtime
 /// and start the watchdog. The transport's accept loop then hands each
 /// connection to [`dispatch`].
-pub(super) fn start(prepared: Prepared, endpoint: Endpoint) -> Arc<Shared> {
+pub(super) fn start(prepared: Prepared, endpoint: Endpoint, host: super::ServeHost) -> Arc<Shared> {
     let Prepared {
         config,
         state_dir,
@@ -134,8 +139,13 @@ pub(super) fn start(prepared: Prepared, endpoint: Endpoint) -> Arc<Shared> {
     let pid_file = state_dir.join("evaluator.pid");
     let _ = crate::hooks::state::create_fresh(&pid_file)
         .and_then(|mut file| file.write_all(std::process::id().to_string().as_bytes()));
-    endpoint.on_termination(&pid_file);
+    if let Some(targets) = endpoint.termination_targets(&pid_file) {
+        (host.on_termination)(&targets);
+    }
     let mut runtime = Runtime::with_engine(config, engine);
+    if let Some(diagnostics) = host.diagnostics {
+        runtime = runtime.with_diagnostics(diagnostics);
+    }
     runtime.set_evaluator("daemon", None);
     let shared = Arc::new(Shared {
         runtime: Mutex::new(runtime),
@@ -148,7 +158,8 @@ pub(super) fn start(prepared: Prepared, endpoint: Endpoint) -> Arc<Shared> {
     });
     {
         let shared = Arc::clone(&shared);
-        std::thread::spawn(move || watchdog(&shared, &state_dir, idle));
+        let exit = host.exit;
+        std::thread::spawn(move || watchdog(&shared, &state_dir, idle, exit));
     }
     shared
 }
@@ -266,14 +277,14 @@ impl Drop for Connection {
     }
 }
 
-fn watchdog(shared: &Shared, state_dir: &Path, idle: u64) {
+fn watchdog(shared: &Shared, state_dir: &Path, idle: u64, exit: fn() -> !) {
     loop {
         std::thread::sleep(Duration::from_millis(500));
         let active = shared.active.load(Ordering::SeqCst);
         if shared.is_retiring() {
             if active == 0 {
                 shared.retired();
-                std::process::exit(0);
+                exit();
             }
             continue;
         }
@@ -283,7 +294,7 @@ fn watchdog(shared: &Shared, state_dir: &Path, idle: u64) {
         let idle_for = now_secs().saturating_sub(shared.last_activity.load(Ordering::Relaxed));
         if orphaned || (active == 0 && idle_for >= idle) {
             shared.release();
-            std::process::exit(0);
+            exit();
         }
     }
 }
@@ -392,7 +403,7 @@ pub(super) fn handle(
     payload: &[u8],
     answer_by: u64,
 ) -> Result<Option<Value>, &'static str> {
-    super::panic_if_forced("daemon");
+    runtime.config().environment.panic_if_forced("daemon");
     let Parsed::Event(ctx, event) = harness.parse(payload) else {
         return Err("bad_request");
     };

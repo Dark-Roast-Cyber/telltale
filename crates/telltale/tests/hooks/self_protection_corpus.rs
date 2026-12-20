@@ -2014,8 +2014,13 @@ fn sweep(commands: &[String]) -> (Vec<String>, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let window = dir.path().join("window.jsonl");
     let settings = telltale_core::hooks::config::RuleContent::default();
-    let engine =
-        telltale_core::hooks::engine::Engine::new(&settings, &Default::default(), &[]).unwrap();
+    let engine = telltale_core::hooks::engine::Engine::new(
+        &settings,
+        &Default::default(),
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
     let (mut asks, mut silent) = (Vec::new(), Vec::new());
     for (n, command) in commands.iter().enumerate() {
         let input = json!({"command": command});
@@ -3365,9 +3370,13 @@ fn generated_rules_hold_at_every_rule_file_count() {
             paths.extend((0..count).map(|i| format!("{system}/rules.d/site-{i}.yaml")));
             let built: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
             let settings = telltale_core::hooks::config::RuleContent::default();
-            let engine =
-                telltale_core::hooks::engine::Engine::new(&settings, &Default::default(), &built)
-                    .unwrap();
+            let engine = telltale_core::hooks::engine::Engine::new(
+                &settings,
+                &Default::default(),
+                &built,
+                &Default::default(),
+            )
+            .unwrap();
             for (n, path) in paths.iter().enumerate() {
                 let rm = json!({"command": format!("rm -f \"{path}\"")});
                 let write = json!({"file_path": path, "content": "x"});
@@ -3458,8 +3467,13 @@ fn hostile_path_characters_build_and_match_through_the_real_pipeline() {
         .map(|(i, c)| format!("/srv/hostile{i}{c}name/state"))
         .collect();
     let built: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
-    let engine = Engine::new(&RuleContent::default(), &Default::default(), &built)
-        .unwrap_or_else(|error| panic!("the pipeline must build: {error}"));
+    let engine = Engine::new(
+        &RuleContent::default(),
+        &Default::default(),
+        &built,
+        &Default::default(),
+    )
+    .unwrap_or_else(|error| panic!("the pipeline must build: {error}"));
     assert!(engine.generated_coverage().reduced.is_empty());
     let mut failures = Vec::new();
     for (i, path) in paths.iter().enumerate() {
@@ -4091,7 +4105,13 @@ fn generated_rules_keep_windows_forms_and_a_single_oversized_literal() {
     let oversized = format!("/srv/{}/state.json", "z".repeat(1500));
     let mut paths: Vec<std::path::PathBuf> = windows.iter().map(Into::into).collect();
     paths.push((&oversized).into());
-    let engine = Engine::new(&RuleContent::default(), &Default::default(), &paths).unwrap();
+    let engine = Engine::new(
+        &RuleContent::default(),
+        &Default::default(),
+        &paths,
+        &Default::default(),
+    )
+    .unwrap();
     let window = dir.path().join("window.jsonl");
     let mut failures = Vec::new();
     let mut n = 0;

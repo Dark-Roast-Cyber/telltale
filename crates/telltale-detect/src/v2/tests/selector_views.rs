@@ -106,7 +106,7 @@ fn canonical_fields_cover_tool_lifecycle_and_governed_facets() {
             tool_with_stage(stage, "synthetic arguments", native_id)
         };
         assert_eq!(
-            detector.evaluate(&observation).evaluation_status(),
+            detector.evaluate(&observation).unwrap().evaluation_status(),
             EvaluationStatus::EvaluatedMatch,
             "{}",
             stage.as_str()
@@ -459,7 +459,9 @@ fn tool_status_selectors_read_the_reported_exit_code_and_error() {
 #[test]
 fn session_scope_is_copied_to_result_and_signal_when_known() {
     let detector = rule_detector(&["message.assistant_text"], "synthetic");
-    let result = detector.evaluate(&message_with_session("synthetic", "session-result"));
+    let result = detector
+        .evaluate(&message_with_session("synthetic", "session-result"))
+        .unwrap();
     assert_eq!(result.session_id(), Some("session:synthetic"));
     let signal = result.signal().expect("signal").expect("match");
     assert_eq!(signal.session_id(), Some("session:synthetic"));
@@ -482,7 +484,7 @@ fn result_visibility_does_not_claim_tool_execution() {
                 .with_override(CapabilityId::ToolExecution, tool_execution),
         );
         assert_eq!(
-            detector.evaluate(&observation).evaluation_status(),
+            detector.evaluate(&observation).unwrap().evaluation_status(),
             EvaluationStatus::EvaluatedMatch
         );
     }

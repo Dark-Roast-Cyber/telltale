@@ -715,3 +715,5 @@ harness's entry.
 - 2026-12-17: documented the limit on outcome correlation when switching builds mid-session. Docs only; no harness stage changed.
 - 2026-12-17: capped session ledgers at 16 MiB on read and save. Synthetic Linux tests only; no harness stage changed.
 - 2026-12-19: `HooksRecordFeed` is behind the `hooks-record-feed` embedding feature. Docs only; no harness stage changed.
+- 2026-12-19: the hooks runtime takes its environment, diagnostics and process exit from the CLI, and `hooks` is no longer a default feature of `telltale-core`. Synthetic tests only; no harness stage changed.
+- 2026-12-19: the CLI also owns the hooks temporary directory (an unset or relative one fails closed), the evaluator's Unix termination cleanup, the Windows working-directory change and the impersonation abort. Synthetic Linux tests and a Windows `cargo check`/clippy of the library only; no harness stage changed.

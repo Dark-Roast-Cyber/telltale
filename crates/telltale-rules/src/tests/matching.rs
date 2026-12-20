@@ -20,7 +20,9 @@ fn content_owner_matches_excludes_and_scores_once_per_session() {
         chain("chain.both", "rules: [test.alpha, test.beta]", "").replace("score: 7", "score: 9");
     let documents = [alpha, beta, both];
     let export = compile(&documents).compatibility_export();
-    let matcher = export.rules()[0].compile_content_matcher().unwrap();
+    let matcher = export.rules()[0]
+        .compile_content_matcher(&mut Default::default())
+        .unwrap();
     let mut visits = Vec::new();
     let fields = [
         ("command", "needle"),
@@ -398,9 +400,11 @@ fn a_typed_matcher_also_matches_its_fragment_and_keeps_exclusions_and_identity()
     let export = compile(&documents).compatibility_export();
     let fingerprint = export.fingerprint();
     let typed = export.rules()[0]
-        .compile_typed_content_matcher(r"[\x{FDD0}]")
+        .compile_typed_content_matcher(r"[\x{FDD0}]", &mut Default::default())
         .unwrap();
-    let plain = export.rules()[0].compile_content_matcher().unwrap();
+    let plain = export.rules()[0]
+        .compile_content_matcher(&mut Default::default())
+        .unwrap();
     let fields = [
         ("command", "needle"),
         ("command", "token \u{FDD0}"),
@@ -430,7 +434,7 @@ fn a_typed_matcher_never_adds_its_fragment_to_an_identity_target() {
         )];
         let export = compile(&documents).compatibility_export();
         let typed = export.rules()[0]
-            .compile_typed_content_matcher(r"[\x{FDD0}]")
+            .compile_typed_content_matcher(r"[\x{FDD0}]", &mut Default::default())
             .unwrap();
         assert!(
             typed

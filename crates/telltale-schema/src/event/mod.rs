@@ -17,7 +17,7 @@ use crate::clients::ClientId;
 use crate::scoring::{
     RiskAccountingError, RiskContribution, RiskContributionType, RiskThresholds,
     assess_risk_with_thresholds, canonicalize_contributions, canonicalize_terminal_contributions,
-    checked_risk_sum, checked_terminal_risk_sum, load_thresholds,
+    checked_risk_sum, checked_terminal_risk_sum,
 };
 use crate::source::{Source, SourceInventoryChangeSummary};
 
@@ -2386,6 +2386,8 @@ pub struct DetectionEventInput {
     pub evidence: Vec<Evidence>,
     pub risk_contributions: Vec<RiskContribution>,
     pub event_time: Option<String>,
+    /// Severity bands for this event's risk score.
+    pub risk_thresholds: RiskThresholds,
 }
 
 #[derive(Debug)]
@@ -2401,6 +2403,8 @@ pub struct ActivityEventInput {
     pub evidence: Vec<Evidence>,
     pub risk_contributions: Vec<RiskContribution>,
     pub event_time: Option<String>,
+    /// Severity bands for this event's risk score.
+    pub risk_thresholds: RiskThresholds,
 }
 
 #[derive(Debug)]
@@ -2421,6 +2425,8 @@ pub struct SessionRiskSummaryEventInput {
     pub evidence: Vec<Evidence>,
     pub risk_contributions: Vec<RiskContribution>,
     pub event_time: Option<String>,
+    /// Severity bands for this event's risk score.
+    pub risk_thresholds: RiskThresholds,
 }
 
 #[derive(Debug)]
@@ -2461,6 +2467,8 @@ pub struct CorrelationEventInput {
     pub window_start: String,
     pub window_end: String,
     pub max_risk_score: u64,
+    /// Severity bands for this event's risk score.
+    pub risk_thresholds: RiskThresholds,
 }
 
 #[derive(Debug)]
@@ -3075,8 +3083,7 @@ pub fn detection_event(
     let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
     validate_risk_accounting_scope("detection", &input.rule_ids, &risk_contributions)?;
     let risk_score = score_for_contributions(&risk_contributions)?;
-    let thresholds = load_thresholds();
-    let assessment = assess_risk_with_thresholds(risk_score, thresholds);
+    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
     let response = time::response_metadata(
         assessment.severity.as_str(),
         &input.rule_ids,
@@ -3146,6 +3153,8 @@ pub struct ProcessChainEventInput {
     pub risk_entity_type: String,
     pub risk_entity_value: Option<String>,
     pub process: ProcessContext,
+    /// Severity bands for this event's risk score.
+    pub risk_thresholds: RiskThresholds,
 }
 
 /// Builds a `process_chain` event.
@@ -3211,8 +3220,7 @@ pub fn process_chain_event(
     // regular detection.
     validate_risk_accounting_scope("detection", &input.rule_ids, &risk_contributions)?;
     let risk_score = score_for_contributions(&risk_contributions)?;
-    let thresholds = load_thresholds();
-    let assessment = assess_risk_with_thresholds(risk_score, thresholds);
+    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
     let response = time::response_metadata(
         assessment.severity.as_str(),
         &input.rule_ids,
@@ -3284,8 +3292,7 @@ pub fn activity_event(
     let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
     validate_risk_accounting_scope("activity", &[], &risk_contributions)?;
     let risk_score = score_for_contributions(&risk_contributions)?;
-    let thresholds = load_thresholds();
-    let assessment = assess_risk_with_thresholds(risk_score, thresholds);
+    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
     Ok(EventBuilder {
         constructor_family: CONSTRUCTOR_FAMILY_STANDARD_ACTIVITY,
         event_time: input.event_time,
@@ -3443,8 +3450,7 @@ pub fn session_risk_summary_event(
     let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
     validate_risk_accounting_scope("session_risk_summary", &input.rule_ids, &risk_contributions)?;
     let risk_score = score_for_contributions(&risk_contributions)?;
-    let thresholds = load_thresholds();
-    let assessment = assess_risk_with_thresholds(risk_score, thresholds);
+    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
     Ok(EventBuilder {
         constructor_family: CONSTRUCTOR_FAMILY_SESSION_RISK_SUMMARY,
         event_time: input.event_time,
@@ -3495,8 +3501,7 @@ pub fn correlation_event(
     )?;
     validate_rule_ids(&input.shared_rule_ids)?;
     validate_correlation_input(&input)?;
-    let thresholds = load_thresholds();
-    let assessment = assess_risk_with_thresholds(input.max_risk_score, thresholds);
+    let assessment = assess_risk_with_thresholds(input.max_risk_score, input.risk_thresholds);
     let mut evidence = vec![
         Evidence {
             field: "shared_rule_ids".to_string(),

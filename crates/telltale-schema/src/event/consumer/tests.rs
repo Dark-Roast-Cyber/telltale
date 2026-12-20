@@ -10,7 +10,7 @@ use crate::event::{
     health_event_with_metadata, install_inventory_event, operational_alert_event,
     process_chain_event, scanner_error_event, session_risk_summary_event,
 };
-use crate::scoring::{RiskContribution, RiskContributionType, load_thresholds};
+use crate::scoring::{RiskContribution, RiskContributionType, RiskThresholds};
 use crate::source::Source;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,7 +22,7 @@ fn health_bytes() -> Vec<u8> {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: load_thresholds(),
+        threshold_config: RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -49,6 +49,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
         .expect("contribution"),
     ];
     let mut detection = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some("codex".to_string()),
         model: Some("gpt-4o".to_string()),
@@ -84,6 +85,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
     }];
 
     let summary = session_risk_summary_event(SessionRiskSummaryEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: Some("codex".to_string()),
         model: Some("gpt-4o".to_string()),
@@ -112,6 +114,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
     .expect("summary");
 
     let process = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some("codex".to_string()),
         model: Some("gpt-4o".to_string()),
@@ -174,6 +177,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
     .expect("process chain");
 
     let correlation = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: Some("codex".to_string()),
         model: Some("gpt-4o".to_string()),
@@ -212,6 +216,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
         (
             "activity_standard",
             activity_event(ActivityEventInput {
+                risk_thresholds: Default::default(),
                 client: ClientId::Codex,
                 agent: None,
                 model: None,
@@ -249,7 +254,7 @@ fn positive_constructor_corpus() -> Vec<(&'static str, crate::event::Event)> {
                 source_inventory_change: None,
                 scan_duration_ms: 1,
                 rule_count: 2,
-                threshold_config: load_thresholds(),
+                threshold_config: RiskThresholds::default(),
                 active_policy_name: Some("synthetic-policy"),
                 emitted_count: 1,
                 suppressed_count: 0,

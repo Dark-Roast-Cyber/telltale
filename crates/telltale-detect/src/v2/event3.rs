@@ -23,6 +23,8 @@ use telltale_schema::scoring::{RiskContribution, RiskContributionType};
 pub struct Event3CompatibilityContext<'a> {
     pub source_path_hash: &'a str,
     pub sessions: &'a [Event3SessionMetadata<'a>],
+    /// Severity bands for every projected event.
+    pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 /// Caller-attested metadata is scoped to the exact canonical session, including
@@ -616,6 +618,7 @@ pub fn project_event3(
                 )?);
             }
             let mut event = detection_event(DetectionEventInput {
+                risk_thresholds: context.risk_thresholds,
                 client: evaluation.client,
                 agent: agent.clone(),
                 model: model.clone(),
@@ -829,6 +832,7 @@ pub fn project_event3(
                         .to_owned();
                 }
                 let event = process_chain_event(ProcessChainEventInput {
+                    risk_thresholds: context.risk_thresholds,
                     client: evaluation.client,
                     agent: agent.clone(),
                     model: model.clone(),

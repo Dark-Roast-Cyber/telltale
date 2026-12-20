@@ -93,10 +93,13 @@ impl Fixture {
         let value = serde_json::json!({});
         let process_chain =
             telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+        let discovery_root = crate::discovery::DiscoveryRoot::from(self.dir.path());
         let config = ScanConfig {
             history: false,
             execution: ScanExecutionConfig {
+                risk_thresholds: Default::default(),
                 root: self.dir.path(),
+                discovery_root: &discovery_root,
                 log_path: &self.log,
                 sinks,
                 state_path: &self.state,
@@ -223,7 +226,7 @@ impl ThresholdHarness {
         .expect("malformed fixture");
         let clients = vec![ClientId::Codex];
         let (sources, _) = discover_operational_sources(
-            dir.path(),
+            &dir.path().into(),
             &clients,
             None,
             &[],
@@ -254,10 +257,13 @@ impl ThresholdHarness {
                 crate::sink::RotationConfig::disabled(),
             )),
         );
+        let discovery_root = crate::discovery::DiscoveryRoot::from(self.dir.path());
         let config = ScanConfig {
             history: false,
             execution: ScanExecutionConfig {
+                risk_thresholds: Default::default(),
                 root: self.dir.path(),
+                discovery_root: &discovery_root,
                 log_path: &self.log,
                 sinks: &sinks,
                 state_path: &self.state,

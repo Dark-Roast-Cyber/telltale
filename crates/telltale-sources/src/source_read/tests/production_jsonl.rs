@@ -122,8 +122,9 @@ fn mapped_jsonl_lengths_exclude_line_feeds_on_production_and_direct_reads() {
     let long = format!("{{\"p\":\"{}\"}}", "x".repeat(20_000));
     let text = format!("{{\"a\":1}}\n\n  \n{{\"b\":\"xy\"}}\r\n{long}\n{{\"c\":[1,2]}}");
     fs::write(&source.path, &text).unwrap();
+    let root = telltale_discover::discovery::DiscoveryRoot::from(dir.path());
     let direct = SourceAccess::Direct(DirectRead {
-        root: dir.path(),
+        root: &root,
         limits: DirectReadLimits {
             bytes: 64 * 1024,
             ..DirectReadLimits::default()

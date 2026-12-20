@@ -140,23 +140,30 @@ fn startup_beginning_walks_rotated_generations_oldest_to_newest() {
 
 #[test]
 fn api_profile_path_matches_resolver_without_creating_override() {
-    let user_path = resolve_log_path(PathProfile::User, None);
-    let user_existed = user_path.exists();
-    let user = LocalEventFeedConfig::for_profile(PathProfile::User, None, StartupMode::Beginning);
-    assert_eq!(user.path, user_path);
-    assert_eq!(user.path.exists(), user_existed);
-
     let directory = tempdir().expect("tempdir");
+    let mut defaults = PathDefaults::default();
+    defaults.home = Some(directory.path().join("home"));
+    defaults.xdg_state_home = Some(directory.path().join("state"));
+    defaults.local_app_data = Some(directory.path().join("local"));
+    let user_path = resolve_log_path(PathProfile::User, None, &defaults);
+    assert!(user_path.starts_with(directory.path()));
+    let user = LocalEventFeedConfig::for_profile(
+        PathProfile::User,
+        None,
+        &defaults,
+        StartupMode::Beginning,
+    );
+    assert_eq!(user.path, user_path);
+    assert!(!user.path.exists());
+
     let explicit = directory.path().join("missing/events.jsonl");
     let config = LocalEventFeedConfig::for_profile(
         PathProfile::User,
         Some(explicit.clone()),
+        &defaults,
         StartupMode::Beginning,
     );
-    assert_eq!(
-        config.path,
-        resolve_log_path(PathProfile::User, Some(explicit.clone()))
-    );
+    assert_eq!(config.path, explicit);
     assert!(!explicit.exists());
     assert!(!explicit.parent().expect("explicit parent").exists());
 }

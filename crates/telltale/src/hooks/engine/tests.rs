@@ -2,7 +2,7 @@ use super::same_instant;
 
 fn own_state_document(paths: &[std::path::PathBuf]) -> (String, super::GeneratedCoverage) {
     let mut coverage = super::GeneratedCoverage::default();
-    let family = super::own_state_family(paths, &mut coverage);
+    let family = super::own_state_family(paths, None, &mut coverage);
     let document = super::family_document(&family, &mut coverage).unwrap_or_default();
     (document, coverage)
 }
@@ -189,20 +189,22 @@ fn generated_rule_documents_load_and_compile_in_every_shape() {
         })
         .collect();
     assert!(!homes.is_empty());
-    let [home_files, home_dirs] = super::harness_home_families(&homes, &mut coverage);
+    let [home_files, home_dirs] = super::harness_home_families(&homes, None, &mut coverage);
     let families = [
         super::own_state_family(
             &[
                 PathBuf::from("/srv/tth/state"),
                 PathBuf::from("/srv/tth/it's here/telemetry.jsonl"),
             ],
+            None,
             &mut coverage,
         ),
-        super::own_state_family(&many, &mut coverage),
+        super::own_state_family(&many, None, &mut coverage),
         home_files,
         home_dirs,
         super::installed_binary_family(
             Some(std::path::Path::new("/srv/synthetic/bin/telltale")),
+            None,
             &mut coverage,
         ),
     ];
@@ -443,8 +445,11 @@ fn every_bundled_rules_file_is_a_listed_document() {
 #[test]
 fn every_host_and_generated_rule_is_in_the_reserved_namespace() {
     let mut coverage = super::GeneratedCoverage::default();
-    let generated =
-        super::generated_documents(&[std::path::PathBuf::from("/srv/tth/state")], &mut coverage);
+    let generated = super::generated_documents(
+        &[std::path::PathBuf::from("/srv/tth/state")],
+        &crate::hooks::config::HooksEnvironment::default(),
+        &mut coverage,
+    );
     assert!(!generated.is_empty());
     let host = super::host_rule_documents()
         .iter()

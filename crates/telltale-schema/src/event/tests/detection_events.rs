@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn detection_event_scored_90_is_critical_and_keeps_its_source_time() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -36,6 +37,7 @@ fn detection_event_scored_90_is_critical_and_keeps_its_source_time() {
 #[test]
 fn detection_event_without_contributions_is_informational() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -62,6 +64,7 @@ fn detection_event_without_contributions_is_informational() {
 #[test]
 fn detection_event_populates_response_metadata() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -112,6 +115,7 @@ fn detection_event_populates_response_metadata() {
 #[test]
 fn event_builder_sanitizes_null_string_tool_name() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -138,6 +142,7 @@ fn event_builder_sanitizes_null_string_tool_name() {
 #[test]
 fn detection_event_falls_back_to_observed_time_for_future_source_timestamp() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -175,6 +180,7 @@ fn detection_event_falls_back_to_observed_time_for_future_source_timestamp() {
 #[test]
 fn detection_event_falls_back_to_observed_time_for_missing_source_timestamp() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -209,6 +215,7 @@ fn detection_event_falls_back_to_observed_time_for_missing_source_timestamp() {
 #[test]
 fn detection_event_normalizes_non_utc_source_timestamp() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

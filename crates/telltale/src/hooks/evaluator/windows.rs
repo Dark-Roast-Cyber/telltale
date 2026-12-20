@@ -238,19 +238,27 @@ fn new_event() -> io::Result<OwnedHandle> {
 pub(super) struct Pipe {
     handle: OwnedHandle,
     event: OwnedHandle,
-    server: bool,
+    role: Role,
     /// Bytes read to identify the client, still to be returned by `read_by`.
     pending: Vec<u8>,
 }
 
+/// Which end a [`Pipe`] is. A server end impersonates its client, and ends
+/// the process through the host's `fatal` if it cannot stop.
+#[derive(Clone, Copy)]
+enum Role {
+    Client,
+    Server { fatal: fn() -> ! },
+}
+
 impl Pipe {
-    fn new(handle: HANDLE, server: bool) -> io::Result<Self> {
+    fn new(handle: HANDLE, role: Role) -> io::Result<Self> {
         // SAFETY: a new handle this process owns, closed on drop.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         Ok(Self {
             handle,
             event: new_event()?,
-            server,
+            role,
             pending: Vec::new(),
         })
     }
@@ -318,7 +326,11 @@ impl Pipe {
     /// The client's token. A named pipe can be impersonated only once data
     /// was read from it, so the first byte is read here (before `deadline`)
     /// and kept for `read_by`.
-    fn client_identity(&mut self, deadline: Instant) -> io::Result<TokenIdentity> {
+    fn client_identity(
+        &mut self,
+        deadline: Instant,
+        fatal: fn() -> !,
+    ) -> io::Result<TokenIdentity> {
         if self.pending.is_empty() {
             let mut first = [0_u8; 1];
             if self.read_by(&mut first, deadline)? == 0 {
@@ -334,7 +346,7 @@ impl Pipe {
         // SAFETY: ends this thread's impersonation.
         if unsafe { RevertToSelf() } == 0 {
             // Serving on under the client's token is never acceptable.
-            std::process::abort();
+            fatal();
         }
         identity
     }
@@ -362,10 +374,9 @@ impl Channel for Pipe {
         let Ok(me) = TokenIdentity::current() else {
             return false;
         };
-        let peer = if self.server {
-            self.client_identity(deadline)
-        } else {
-            self.server_identity()
+        let peer = match self.role {
+            Role::Server { fatal } => self.client_identity(deadline, fatal),
+            Role::Client => self.server_identity(),
         };
         peer.is_ok_and(|peer| peer.trusted_by(&me))
     }
@@ -432,7 +443,7 @@ fn connect(name: &Path, timeout: Duration) -> io::Result<Pipe> {
             )
         };
         if handle != INVALID_HANDLE_VALUE {
-            return Pipe::new(handle, false);
+            return Pipe::new(handle, Role::Client);
         }
         let error = io::Error::last_os_error();
         if !last_error_is(&error, ERROR_PIPE_BUSY) {
@@ -627,6 +638,8 @@ pub(super) struct Listener {
     /// This process's token, which every instance is checked against.
     me: TokenIdentity,
     listening: Option<Pipe>,
+    /// The host's `ServeHost::fatal`, for every server instance.
+    fatal: fn() -> !,
 }
 
 impl Listener {
@@ -656,7 +669,7 @@ impl Listener {
         if handle == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        let pipe = Pipe::new(handle, true)?;
+        let pipe = Pipe::new(handle, Role::Server { fatal: self.fatal })?;
         if !pipe.private(&self.me) {
             return Err(io::Error::other(
                 "the evaluator pipe is not private to this user",
@@ -740,7 +753,7 @@ fn wait_for_client(pipe: &Pipe, retiring: &impl Fn() -> bool) -> io::Result<bool
 /// evaluator retiring after its last requests) is waited for up to
 /// [`BIND_WAIT`], then fails as `ResourceBusy`. A name held by anything else
 /// fails at once.
-fn bind(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
+fn bind(socket: &Path, state_dir: &Path, fatal: fn() -> !) -> Result<Listener, ServeError> {
     // A vanished state dir means nobody needs this evaluator.
     if !state_dir.is_dir() {
         return Err(ServeError::Bind(io::Error::other(
@@ -753,6 +766,7 @@ fn bind(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
         descriptor: SecurityDescriptor::user_only_pipe().map_err(ServeError::Bind)?,
         me: TokenIdentity::current().map_err(ServeError::Bind)?,
         listening: None,
+        fatal,
     };
     let deadline = Instant::now() + BIND_WAIT;
     loop {
@@ -791,8 +805,12 @@ fn bind(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
 /// if, and only if, an evaluator here is retiring: a busy pipe cannot be
 /// inspected, and a squatter that keeps its own instance connected looks
 /// the same from outside.
-fn bind_or_back_off(socket: &Path, state_dir: &Path) -> Result<Listener, ServeError> {
-    let bound = bind(socket, state_dir);
+fn bind_or_back_off(
+    socket: &Path,
+    state_dir: &Path,
+    fatal: fn() -> !,
+) -> Result<Listener, ServeError> {
+    let bound = bind(socket, state_dir, fatal);
     if let Err(ServeError::Bind(error)) = &bound
         && error.kind() == io::ErrorKind::ResourceBusy
     {
@@ -819,25 +837,24 @@ impl Endpoint {
         false
     }
 
-    pub(super) fn on_termination(&self, _pid_file: &Path) {}
+    pub(super) fn termination_targets(
+        &self,
+        _pid_file: &Path,
+    ) -> Option<super::TerminationTargets> {
+        None
+    }
 }
 
 /// Run the evaluator until it has been idle for `idle_timeout_secs`, a client
 /// with a different fingerprint asks (it retires so the next hook starts an
 /// evaluator with the new configuration or build), or its state dir goes.
-pub fn serve(config: Config) -> Result<(), ServeError> {
+pub fn serve(config: Config, host: super::ServeHost) -> Result<(), ServeError> {
+    // Every configured path is absolute; the host leaves the hook's working
+    // directory (usually a project), which a running process keeps from
+    // being removed, before serving.
     let prepared = daemon::prepare(config)?;
-    // Built, with every configured path already absolute: leave the hook's
-    // working directory (usually a project), which a running process keeps
-    // from being removed.
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        let _ = std::env::set_current_dir(dir);
-    }
-    let mut listener = bind_or_back_off(&prepared.socket, &prepared.state_dir)?;
-    let shared = daemon::start(prepared, Endpoint);
+    let mut listener = bind_or_back_off(&prepared.socket, &prepared.state_dir, host.fatal)?;
+    let shared = daemon::start(prepared, Endpoint, host);
     while let Some(pipe) = listener.accept(|| shared.is_retiring()) {
         daemon::dispatch(&shared, pipe);
     }

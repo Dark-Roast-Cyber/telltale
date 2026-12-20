@@ -282,6 +282,7 @@ fn canonical_events(
     let events = project_event3(
         &evaluation,
         &Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             source_path_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             sessions: &[],
         },

@@ -174,7 +174,10 @@ fn run_transcript(args: TranscriptArgs) -> Result<(), Box<dyn std::error::Error>
         value.max_record_bytes = args.max_record_bytes;
         value.max_source_bytes = args.max_source_bytes;
         value.content = content;
-        value.root = args.root.clone();
+        value.root = args
+            .root
+            .as_deref()
+            .map(crate::host_environment::discovery_root);
         value
     };
     let source = resolve_source(&args, &options)?;
@@ -278,7 +281,7 @@ fn resolve_source(
         value
     };
     let mut matching = Vec::new();
-    for candidate in discover_sources(root)? {
+    for candidate in discover_sources(crate::host_environment::discovery_root(root))? {
         if client.is_some_and(|client| candidate.client != client)
             || args
                 .source_id

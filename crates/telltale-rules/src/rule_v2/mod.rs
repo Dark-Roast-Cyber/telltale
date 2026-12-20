@@ -113,7 +113,10 @@ pub(crate) enum Body {
 }
 
 /// Read one rule file: every document must be a Rule v2 rule or chain.
-pub(crate) fn read_file(raw: &str) -> Result<Vec<Definition>, Box<dyn Error>> {
+pub(crate) fn read_file(
+    raw: &str,
+    regexes: &mut crate::RegexCache,
+) -> Result<Vec<Definition>, Box<dyn Error>> {
     let documents = serde_yaml::Deserializer::from_str(raw)
         .map(Value::deserialize)
         .collect::<Result<Vec<_>, _>>()?;
@@ -129,7 +132,7 @@ pub(crate) fn read_file(raw: &str) -> Result<Vec<Definition>, Box<dyn Error>> {
         .into_iter()
         .enumerate()
         .map(|(index, document)| {
-            read_document(document)
+            read_document(document, regexes)
                 .map_err(|error| format!("rule document {}: {error}", index + 1).into())
         })
         .collect()
@@ -238,7 +241,11 @@ pub(crate) fn reject_redefined_anchors(document: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn read_document(document: Value) -> Result<Definition, Box<dyn Error>> {
+/// `regexes` deduplicates patterns across the documents of one load.
+pub(crate) fn read_document(
+    document: Value,
+    regexes: &mut crate::RegexCache,
+) -> Result<Definition, Box<dyn Error>> {
     let Value::Mapping(map) = &document else {
         return Err(format!("a rule document must be a YAML mapping; {DOCS}").into());
     };
@@ -256,7 +263,7 @@ pub(crate) fn read_document(document: Value) -> Result<Definition, Box<dyn Error
         map.contains_key("detection"),
         map.contains_key("correlation"),
     ) {
-        (true, true, false) => read_rule(serde_yaml::from_value(document)?),
+        (true, true, false) => read_rule(serde_yaml::from_value(document)?, regexes),
         (true, false, true) => read_chain(serde_yaml::from_value(document)?),
         (true, true, true) => Err(
             "a document may hold `detection` (a rule) or `correlation` (a chain), not both".into(),
@@ -484,7 +491,10 @@ enum ChainOrder {
     Any,
 }
 
-fn read_rule(document: RuleDocument) -> Result<Definition, Box<dyn Error>> {
+fn read_rule(
+    document: RuleDocument,
+    regexes: &mut crate::RegexCache,
+) -> Result<Definition, Box<dyn Error>> {
     let atlas_tags = check_common(&CommonMetadata {
         title: &document.title,
         id: &document.id,
@@ -522,7 +532,7 @@ fn read_rule(document: RuleDocument) -> Result<Definition, Box<dyn Error>> {
         single_line("telltale.tags", tag, MAX_TITLE_CHARS).map_err(in_rule)?;
     }
 
-    let lowered = detection::lower(name, &document.detection).map_err(in_rule)?;
+    let lowered = detection::lower(name, &document.detection, regexes).map_err(in_rule)?;
     check_logsource(&document.logsource, lowered.uses_tool, lowered.uses_message)
         .map_err(in_rule)?;
 

@@ -42,8 +42,8 @@ The CLI sets these thresholds from the `risk_thresholds` operational setting
 [operational settings](install.md#operational-settings)). The merged values
 must satisfy `low <= medium <= high <= critical`, or the command fails before
 it scans. Unknown inherited variables do not affect threshold resolution, and
-Telltale libraries never read them. An embedding host that calls
-`configure_thresholds` owns that check.
+Telltale libraries never read them. An embedding host sets bands per pipeline
+with `PipelineBuilder::risk_thresholds`, which applies the same check.
 
 ## Rule Categories
 

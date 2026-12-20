@@ -14,6 +14,7 @@ fn canonical_source_hash_is_required_without_normalization() {
     let projected = super::super::super::event3::project_event3(
         &evaluation,
         &super::super::super::event3::Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             source_path_hash: canonical,
             sessions: &[],
         },
@@ -32,6 +33,7 @@ fn canonical_source_hash_is_required_without_normalization() {
             super::super::super::event3::project_event3(
                 &evaluation,
                 &super::super::super::event3::Event3CompatibilityContext {
+                    risk_thresholds: Default::default(),
                     source_path_hash: invalid,
                     sessions: &[],
                 }

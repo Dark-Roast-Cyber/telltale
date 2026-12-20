@@ -1,9 +1,9 @@
 use super::*;
 
-fn env_with_home(home: &str) -> PathEnvironment {
-    PathEnvironment {
+fn env_with_home(home: &str) -> PathDefaults {
+    PathDefaults {
         home: Some(PathBuf::from(home)),
-        ..PathEnvironment::default()
+        ..PathDefaults::default()
     }
 }
 

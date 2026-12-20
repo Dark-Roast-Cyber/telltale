@@ -370,7 +370,9 @@ telltale:
     assert_eq!(export.rules()[0].matchers[0].regex, "(?i:SHELL)");
     assert_eq!(export.rules()[0].score, 25);
     let plan = compile_rule_v1(&export).expect("compatible rule");
-    let result = plan.detectors()[0].evaluate(&tool("synthetic", "rule-match"));
+    let result = plan.detectors()[0]
+        .evaluate(&tool("synthetic", "rule-match"))
+        .unwrap();
     assert_eq!(result.evaluation_status(), EvaluationStatus::EvaluatedMatch);
     assert_eq!(result.finding_kind(), FindingKind::SecurityDetection);
     assert_eq!(result.risk_points(), Some(25));
@@ -464,21 +466,25 @@ telltale:
     );
 
     let plan = compile_rule_v1(&export).expect("compatibility plan");
-    let excluded = plan.detectors()[0].evaluate(&message(
-        MessageRole::Assistant,
-        "needle in a quoted example",
-        "synthetic-excluded",
-    ));
+    let excluded = plan.detectors()[0]
+        .evaluate(&message(
+            MessageRole::Assistant,
+            "needle in a quoted example",
+            "synthetic-excluded",
+        ))
+        .unwrap();
     assert_eq!(
         excluded.evaluation_status(),
         EvaluationStatus::EvaluatedNoMatch
     );
 
-    let retained = plan.detectors()[0].evaluate(&message(
-        MessageRole::Assistant,
-        "needle retained",
-        "synthetic-retained",
-    ));
+    let retained = plan.detectors()[0]
+        .evaluate(&message(
+            MessageRole::Assistant,
+            "needle retained",
+            "synthetic-retained",
+        ))
+        .unwrap();
     assert_eq!(
         retained.evaluation_status(),
         EvaluationStatus::EvaluatedMatch

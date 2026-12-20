@@ -171,6 +171,8 @@ pub struct SourceContext<'a> {
     /// Experimental, opt-in: detect over tokenized copies of the observations.
     /// `None` everywhere except scan and watch with tokenization enabled.
     pub tokenization: Option<SourceTokenization<'a>>,
+    /// Severity bands for every Event 3 this source projects.
+    pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 /// One tokenization configuration compiled for each plan a source is
@@ -596,6 +598,7 @@ fn finish_batch_with_work(
         &Event3CompatibilityContext {
             source_path_hash: &hash,
             sessions: &sessions,
+            risk_thresholds: context.risk_thresholds,
         },
     )
     .map_err(|error| fail(error, FailureStage::Projection))?;
@@ -605,6 +608,7 @@ fn finish_batch_with_work(
         &hash,
         context.prior,
         context.baseline_deviation,
+        context.risk_thresholds,
     )
     .map_err(|error| fail(error, FailureStage::Activity))?;
     // Diagnostic-only comparison over the same acquisition. No second source read,
@@ -687,13 +691,18 @@ fn finish_batch_with_work(
         }
         Ok(total)
     });
-    let mcp =
-        telltale_detect::mcp::project_mcp_usage(source, &batch.accounting, context.mcp_servers)
-            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
+    let mcp = telltale_detect::mcp::project_mcp_usage(
+        source,
+        &batch.accounting,
+        context.mcp_servers,
+        context.risk_thresholds,
+    )
+    .map_err(|_| fail(ProcessingError::Projection, FailureStage::Activity))?;
     projected.events.extend(activity.events);
     projected.events.extend(mcp);
     if detailed.is_some() {
-        crate::session_records::link_actions(&batch, &mut projected.action_findings);
+        crate::session_records::link_actions(&batch, &mut projected.action_findings)
+            .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
     }
     Ok(SourceResult {
         action_findings: projected.action_findings,

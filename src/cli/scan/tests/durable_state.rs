@@ -68,10 +68,13 @@ fn durable_scan_with_a_shared_outbox_parent_rejects_before_state_progress_or_fal
     let runtime = serde_json::json!({});
     let effective_configuration = serde_json::json!({});
     let process_chain = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    let discovery_root = crate::discovery::DiscoveryRoot::from(&root);
     let config = ScanConfig {
         history: false,
         execution: ScanExecutionConfig {
+            risk_thresholds: Default::default(),
             root: &root,
+            discovery_root: &discovery_root,
             log_path: &log_path,
             sinks: &sinks,
             state_path: &state_path,

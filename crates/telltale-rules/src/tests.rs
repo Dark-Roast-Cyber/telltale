@@ -184,3 +184,16 @@ mod matching;
 mod metadata;
 mod overrides;
 mod policy;
+
+/// The names read without compiling are the names the bundled rules load.
+#[test]
+fn bundled_definition_names_match_the_loaded_bundled_rules() {
+    let loaded = super::bundled_default_rules()
+        .unwrap()
+        .definitions()
+        .iter()
+        .map(|definition| definition.id().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(!loaded.is_empty());
+    assert_eq!(super::bundled_default_definition_names().unwrap(), loaded);
+}

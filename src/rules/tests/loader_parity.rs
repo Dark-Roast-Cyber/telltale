@@ -248,7 +248,7 @@ fn config_root_and_builder_agree_on_identity_and_action_records() {
         &[],
     )
     .expect("CLI resolution")
-    .into_pipeline()
+    .into_pipeline(Default::default())
     .expect("CLI pipeline");
 
     let read = |path: &PathBuf| fs::read_to_string(path).expect("document text");
