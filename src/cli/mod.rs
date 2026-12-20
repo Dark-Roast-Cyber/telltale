@@ -622,6 +622,7 @@ struct SplunkCliOverrides<'a> {
 
 struct PreparedScanExecution {
     root: PathBuf,
+    discovery_root: crate::discovery::DiscoveryRoot,
     log_path: PathBuf,
     sink_set: crate::sink::SinkSet,
     state_path: PathBuf,
@@ -646,8 +647,9 @@ impl ScanExecutionArgs {
         let path_profile = self.path_profile.into();
         let log_origin = path_origin(self.log_path.as_deref(), paths::LOG_PATH_ENV);
         let state_origin = path_origin(self.state_path.as_deref(), paths::STATE_PATH_ENV);
-        let log_path = paths::resolve_log_path(path_profile, self.log_path);
-        let state_path = paths::resolve_state_path(path_profile, self.state_path);
+        let path_defaults = crate::host_environment::path_defaults();
+        let log_path = paths::resolve_log_path(path_profile, self.log_path, &path_defaults);
+        let state_path = paths::resolve_state_path(path_profile, self.state_path, &path_defaults);
         let settings = self.rules.load_settings(crate::settings::CliSettings {
             log_rotate_max_size: self.log_rotate_max_size,
             log_rotate_keep: self.log_rotate_keep,
@@ -663,7 +665,7 @@ impl ScanExecutionArgs {
         let process_chain = scan::load_process_chain_pack(settings.process_chain.value)?;
         let rotation = settings.rotation();
         let project_config_paths = if self.project_config_paths.is_empty() {
-            crate::projects::project_config_paths_from_env()
+            crate::host_environment::project_config_paths()
         } else {
             self.project_config_paths
         };
@@ -715,6 +717,7 @@ impl ScanExecutionArgs {
         effective_configuration["settings"] = settings.to_json();
 
         Ok(PreparedScanExecution {
+            discovery_root: crate::host_environment::discovery_root(&self.root),
             root: self.root,
             log_path,
             sink_set,
@@ -746,6 +749,7 @@ impl PreparedScanExecution {
     fn config<'a>(&'a self, runtime: &'a serde_json::Value) -> scan::ScanExecutionConfig<'a> {
         scan::ScanExecutionConfig {
             root: &self.root,
+            discovery_root: &self.discovery_root,
             log_path: &self.log_path,
             sinks: &self.sink_set,
             state_path: &self.state_path,
@@ -767,6 +771,7 @@ impl PreparedScanExecution {
             runtime,
             effective_configuration: &self.effective_configuration,
             tokenization: self.settings.tokenization.request(),
+            risk_thresholds: self.settings.risk_thresholds(),
         }
     }
 }
@@ -1377,11 +1382,20 @@ impl RuleConfigCliArgs {
     /// The rule inputs of a `rules` command, which reads no allowlists or
     /// outputs.
     fn rule_inputs(&self) -> Result<RuleInputs, Box<dyn std::error::Error>> {
+        Ok(self.rule_inputs_with_thresholds()?.0)
+    }
+
+    /// The rule inputs and the settings' Event 3 severity bands, for a
+    /// command that projects events.
+    fn rule_inputs_with_thresholds(
+        &self,
+    ) -> Result<(RuleInputs, telltale_schema::scoring::RiskThresholds), Box<dyn std::error::Error>>
+    {
         let settings = self.load_settings(Default::default())?;
         let community = community_rules(settings.community_rules.value);
         let (_, rules) =
             self.discover(crate::config::LocalConfigDiscoveryKind::Rules, community)?;
-        Ok(rules)
+        Ok((rules, settings.risk_thresholds()))
     }
 
     fn resolve_rule_set(&self) -> Result<crate::rules::RuleResolution, Box<dyn std::error::Error>> {
@@ -1921,9 +1935,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             RulesCommand::Catalog { config } => {
-                let document = config
-                    .resolve_rule_set()?
-                    .into_pipeline()
+                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                let document = inputs
+                    .resolve()?
+                    .into_pipeline(risk_thresholds)
                     .and_then(|pipeline| {
                         pipeline.rule_catalog_document(
                             &telltale_core::DetailedEvaluationOptions::default(),
@@ -1937,7 +1952,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 print!("{}", show_rule(&resolution, &name)?);
             }
             RulesCommand::Test { fixture, config } => {
-                let resolution = config.resolve_rule_set()?;
+                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                let resolution = inputs.resolve()?;
                 let source = Source {
                     client: ClientId::Codex,
                     kind: SourceKind::Jsonl,
@@ -1963,6 +1979,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         prior: &crate::baseline::BaselineSnapshotStore::default(),
                         baseline_deviation: Default::default(),
                         tokenization: None,
+                        risk_thresholds,
                     },
                 )
                 .map_err(|error| format!("rules test failed: {error}"))?;
@@ -1988,7 +2005,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             RulesCommand::Coverage { root, config } => {
-                coverage::run_rules_coverage(&root, &config.rule_inputs()?)?;
+                let (inputs, risk_thresholds) = config.rule_inputs_with_thresholds()?;
+                coverage::run_rules_coverage(
+                    &root,
+                    &crate::host_environment::discovery_root(&root),
+                    &inputs,
+                    risk_thresholds,
+                )?;
             }
             RulesCommand::ExportDefault { output, force } => {
                 run_rules_export_default(output.as_deref(), force)?;
@@ -2067,8 +2090,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             outbox_path,
         } => {
             let path_profile = path_profile.into();
-            let log_path = paths::resolve_log_path(path_profile, log_path);
-            let state_path = paths::resolve_state_path(path_profile, state_path);
+            let path_defaults = crate::host_environment::path_defaults();
+            let log_path = paths::resolve_log_path(path_profile, log_path, &path_defaults);
+            let state_path = paths::resolve_state_path(path_profile, state_path, &path_defaults);
             let durable_health = outbox_path
                 .as_deref()
                 .map(|path| crate::sink::durable_health_json_from_path(path, &[]))
@@ -2093,11 +2117,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             correlate,
             timeline,
         } => {
-            let log_path = paths::resolve_log_path(path_profile.into(), log_path);
-            if correlate {
-                // Correlation events carry Event 3 severity bands.
-                LocalConfigCliArgs::default().load_settings(Default::default())?;
-            }
+            let log_path = paths::resolve_log_path(
+                path_profile.into(),
+                log_path,
+                &crate::host_environment::path_defaults(),
+            );
+            // Correlation events carry Event 3 severity bands.
+            let risk_thresholds = if correlate {
+                LocalConfigCliArgs::default()
+                    .load_settings(Default::default())?
+                    .risk_thresholds()
+            } else {
+                Default::default()
+            };
             export::run_export(export::ExportConfig {
                 log_path: &log_path,
                 severities: &severities,
@@ -2109,6 +2141,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 format,
                 correlate,
                 timeline,
+                risk_thresholds,
             })?;
         }
     }

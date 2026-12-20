@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{EVENT3_MAX_INPUT_BYTES, Event3ErrorCategory, Event3Record};
 use telltale_sources::journal::{self, JournalDiscovery, JournalFile, JournalGeneration};
-use telltale_sources::paths::{PathProfile, resolve_log_path};
+use telltale_sources::paths::{PathDefaults, PathProfile, resolve_log_path};
 
 const DEFAULT_MAX_EVENTS: usize = 256;
 const DEFAULT_MAX_BYTES: usize = 1024 * 1024;
@@ -73,12 +73,15 @@ impl LocalEventFeedConfig {
         }
     }
 
+    /// The log path of `profile`, resolved from caller-supplied `defaults`
+    /// as the CLI resolves it; no environment is read.
     pub fn for_profile(
         profile: PathProfile,
         explicit: Option<PathBuf>,
+        defaults: &PathDefaults,
         startup: StartupMode,
     ) -> Self {
-        Self::new(resolve_log_path(profile, explicit), startup)
+        Self::new(resolve_log_path(profile, explicit, defaults), startup)
     }
 
     pub fn with_limits(mut self, limits: FeedLimits) -> Self {

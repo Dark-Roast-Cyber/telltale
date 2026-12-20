@@ -48,6 +48,7 @@ pub(super) struct CanonicalProcessingResult {
 #[derive(Default)]
 pub(super) struct CanonicalProcessingOptions<'a> {
     pub mcp_servers: &'a [telltale_core::inventory::McpServerInventory],
+    pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
     pub backfill: bool,
     /// Forensic history: read windowed streams (OpenCode v2 stores) from their
     /// earliest entry and drain without a window limit. Scan state is neither
@@ -125,6 +126,7 @@ pub(super) fn process_canonical_source(
         prior: &state.baseline_snapshots,
         baseline_deviation: processing.baseline_deviation,
         tokenization: processing.tokenization,
+        risk_thresholds: processing.risk_thresholds,
     };
     let process_window = |sqlite| {
         telltale_core::canonical_runtime::process_source(

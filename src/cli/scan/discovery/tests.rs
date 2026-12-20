@@ -26,9 +26,9 @@ fn repeated_project_configs_do_not_consume_distinct_source_cap() {
     assert_eq!(configuration.document_success_count, 2);
     assert_eq!(configuration.loaded_project_count, 4);
     let (all, all_accounting) =
-        discover_operational_sources(&home, &[ClientId::Copilot], None, &projects, &configuration);
+        discover_operational_sources(&(&home).into(), &[ClientId::Copilot], None, &projects, &configuration);
     let (capped, accounting) = discover_operational_sources(
-        &home,
+        &(&home).into(),
         &[ClientId::Copilot],
         Some(2),
         &projects,

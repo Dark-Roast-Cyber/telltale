@@ -412,7 +412,7 @@ fn explicit_root_ignores_claude_config_dir() {
     let temp = tempdir().unwrap();
     // Environment-independent: an explicit root never consults the variable.
     assert_eq!(
-        super::super::source_search_roots(temp.path(), def, supported_clients()),
+        super::super::source_search_roots(&temp.path().into(), def, supported_clients()),
         vec![temp.path().join(".claude/projects")]
     );
 }

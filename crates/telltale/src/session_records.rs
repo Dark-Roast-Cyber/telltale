@@ -11,7 +11,6 @@
 //! the whole redacted text for a full transcript. Both modes share cursors,
 //! keys and paging; only `text` and `truncated` differ.
 
-use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use telltale_schema::event::{
@@ -192,11 +191,12 @@ pub struct SessionRecordOptions {
     /// windows stops there and reports the page incomplete.
     pub max_source_bytes: usize,
     pub content: SessionRecordContent,
-    /// The approved discovery root the source belongs to: the source is
-    /// opened under its trust anchors, as bounded discovery does. Without a
-    /// root, the coordinate is resolved once and that path is opened without
-    /// following a link, as a scan does.
-    pub root: Option<PathBuf>,
+    /// The approved discovery root the source belongs to (a directory or a
+    /// caller-resolved profile): the source is opened under its trust
+    /// anchors, as bounded discovery does. Without a root, the coordinate is
+    /// resolved once and that path is opened without following a link, as a
+    /// scan does.
+    pub root: Option<telltale_sources::discovery::DiscoveryRoot>,
 }
 
 impl Default for SessionRecordOptions {
@@ -453,7 +453,7 @@ pub fn read_session_records(
             source,
             acquisition.clone(),
             TranscriptReadOptions {
-                root: options.root.as_deref(),
+                root: options.root.as_ref(),
                 max_source_bytes: source_bytes,
                 session_id: session.as_deref(),
                 from_position,

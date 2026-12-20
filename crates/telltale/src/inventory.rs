@@ -4,21 +4,20 @@
 //! to MCP servers, or starting a watcher. Pipeline scans do not call them, and
 //! this facade does not change CLI scan/watch activation.
 //!
-//! Prefer [`collect_install_inventory_with_context`] with an explicit,
-//! host-owned [`InstallInventoryContext`]. [`InstallInventoryContext::current`]
-//! and [`collect_install_inventory`] read the process environment (home, PATH,
-//! and extension overrides), which may not describe the intended host roots.
-//! Snapshots contain signal presence and path hashes, not raw paths. The
-//! context itself contains paths; it is caller configuration, not safe telemetry.
+//! Use [`collect_install_inventory_with_context`] with an explicit, host-owned
+//! [`InstallInventoryContext`], for example from
+//! [`InstallInventoryContext::for_profile`]. Nothing here reads the process
+//! environment. Snapshots contain signal presence and path hashes, not raw
+//! paths. The context itself contains paths; it is caller configuration, not
+//! safe telemetry.
 
 use std::path::{Path, PathBuf};
 
-use crate::{Event, Source};
+use crate::{Event, RiskThresholds, Source};
 
 pub use telltale_sources::install_inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
-    InstallPlatform, InstallSignal, collect_install_inventory,
-    collect_install_inventory_for_platform, collect_install_inventory_with_context,
+    InstallPlatform, InstallSignal, collect_install_inventory_for_platform, collect_install_inventory_with_context,
     collect_install_inventory_with_sources, install_inventory_due, snapshot_to_event,
 };
 
@@ -32,8 +31,10 @@ pub use telltale_sources::mcp::{
 /// No server connection, command execution, or rule compilation occurs.
 /// `Source.path` retains the local config path for caller correlation; only the
 /// returned `Event` is the telemetry projection. No raw MCP inventory is exposed.
-pub fn discover_mcp_inventory(root: &Path) -> Vec<(Source, Event)> {
-    discover_mcp_scan(root).events
+/// `risk_thresholds` sets the events' severity bands, normally
+/// [`crate::Pipeline::risk_thresholds`].
+pub fn discover_mcp_inventory(root: &Path, risk_thresholds: RiskThresholds) -> Vec<(Source, Event)> {
+    discover_mcp_scan(root, risk_thresholds).events
 }
 
 /// The same bounded static discovery as [`discover_mcp_inventory`], returned as
@@ -41,7 +42,7 @@ pub fn discover_mcp_inventory(root: &Path) -> Vec<(Source, Event)> {
 /// the local config path, host data like `Source.path`: hash it before it
 /// leaves the host. No server connection or command execution occurs.
 pub fn discover_mcp_inventory_servers(root: &Path) -> Vec<McpServerInventory> {
-    discover_mcp_scan(root).servers
+    discover_mcp_scan(root, RiskThresholds::default()).servers
 }
 
 /// Internal scan composition, not an additional supported embedding interface.
@@ -54,19 +55,23 @@ pub struct McpScan {
 
 /// One bounded scan-local acquisition supplies inventory and usage inference.
 #[doc(hidden)]
-pub fn discover_mcp_scan(root: &Path) -> McpScan {
+pub fn discover_mcp_scan(root: &Path, risk_thresholds: RiskThresholds) -> McpScan {
     let workspaces = if root.is_dir() {
         vec![root.to_path_buf()]
     } else {
         Vec::new()
     };
-    discover_mcp_scan_with_workspaces(root, &workspaces)
+    discover_mcp_scan_with_workspaces(root, &workspaces, risk_thresholds)
 }
 
 /// Scan-local acquisition with workspace traversal explicitly scoped by the
 /// caller, independently of the root used to locate user configuration files.
 #[doc(hidden)]
-pub fn discover_mcp_scan_with_workspaces(root: &Path, workspace_roots: &[PathBuf]) -> McpScan {
+pub fn discover_mcp_scan_with_workspaces(
+    root: &Path,
+    workspace_roots: &[PathBuf],
+    risk_thresholds: RiskThresholds,
+) -> McpScan {
     use telltale_detect::mcp::{project_mcp_inventory, project_mcp_inventory_error};
 
     let mut scan = McpScan::default();
@@ -78,12 +83,18 @@ pub fn discover_mcp_scan_with_workspaces(root: &Path, workspace_roots: &[PathBuf
                 scan.events.extend(
                     servers
                         .iter()
-                        .map(|server| (config.source.clone(), project_mcp_inventory(server))),
+                        .map(|server| {
+                            (
+                                config.source.clone(),
+                                project_mcp_inventory(server, risk_thresholds),
+                            )
+                        }),
                 );
                 scan.servers.extend(servers);
             }
             Err(reason) => {
-                let event = project_mcp_inventory_error(config.source.client, reason);
+                let event =
+                    project_mcp_inventory_error(config.source.client, reason, risk_thresholds);
                 scan.events.push((config.source, event));
             }
         }

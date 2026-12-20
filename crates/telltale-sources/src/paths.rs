@@ -1,12 +1,14 @@
-//! Default JSONL log and scanner state paths per path profile and platform,
-//! with `TELLTALE_LOG_PATH` and `TELLTALE_STATE_PATH` overrides. Embedding
-//! hosts and the local event feed reuse this resolver instead of copying
-//! defaults.
+//! Default JSONL log and scanner state paths per path profile and platform.
+//! Embedding hosts and the local event feed reuse this resolver instead of
+//! copying defaults. The library reads no environment: the caller supplies
+//! [`PathDefaults`]; the CLI fills them from its environment, including the
+//! `TELLTALE_LOG_PATH` and `TELLTALE_STATE_PATH` overrides.
 
-use std::env;
 use std::path::PathBuf;
 
+/// The CLI's log path override variable.
 pub const LOG_PATH_ENV: &str = "TELLTALE_LOG_PATH";
+/// The CLI's state path override variable.
 pub const STATE_PATH_ENV: &str = "TELLTALE_STATE_PATH";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,54 +25,52 @@ enum HostPlatform {
     Windows,
 }
 
-#[derive(Debug, Default)]
-struct PathEnvironment {
-    home: Option<PathBuf>,
-    xdg_state_home: Option<PathBuf>,
-    local_app_data: Option<PathBuf>,
-    app_data: Option<PathBuf>,
-    program_data: Option<PathBuf>,
-    log_path: Option<PathBuf>,
-    state_path: Option<PathBuf>,
+/// Caller-resolved directories the default paths derive from. An unset
+/// directory falls back to the platform layout under `home`, and an unset
+/// home to the current directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PathDefaults {
+    /// The user profile directory.
+    pub home: Option<PathBuf>,
+    /// Linux user state directory (`XDG_STATE_HOME`).
+    pub xdg_state_home: Option<PathBuf>,
+    /// Windows local application data (`LOCALAPPDATA`).
+    pub local_app_data: Option<PathBuf>,
+    /// Windows roaming application data (`APPDATA`), used without local data.
+    pub app_data: Option<PathBuf>,
+    /// Windows machine data (`ProgramData`) for the system profile.
+    pub program_data: Option<PathBuf>,
+    /// A log path that replaces every profile default.
+    pub log_path: Option<PathBuf>,
+    /// A state path that replaces every profile default.
+    pub state_path: Option<PathBuf>,
 }
 
-impl PathEnvironment {
-    fn current() -> Self {
-        Self {
-            home: env_path("HOME").or_else(|| env_path("USERPROFILE")),
-            xdg_state_home: env_path("XDG_STATE_HOME"),
-            local_app_data: env_path("LOCALAPPDATA"),
-            app_data: env_path("APPDATA"),
-            program_data: env_path("ProgramData"),
-            log_path: env_path(LOG_PATH_ENV),
-            state_path: env_path(STATE_PATH_ENV),
-        }
-    }
+/// The JSONL log path: `explicit`, else the defaults' override, else the
+/// profile's platform default.
+pub fn resolve_log_path(
+    profile: PathProfile,
+    explicit: Option<PathBuf>,
+    defaults: &PathDefaults,
+) -> PathBuf {
+    resolve_log_path_with_env(profile, explicit, current_host_platform(), defaults)
 }
 
-pub fn resolve_log_path(profile: PathProfile, explicit: Option<PathBuf>) -> PathBuf {
-    resolve_log_path_with_env(
-        profile,
-        explicit,
-        current_host_platform(),
-        &PathEnvironment::current(),
-    )
-}
-
-pub fn resolve_state_path(profile: PathProfile, explicit: Option<PathBuf>) -> PathBuf {
-    resolve_state_path_with_env(
-        profile,
-        explicit,
-        current_host_platform(),
-        &PathEnvironment::current(),
-    )
+/// The scanner state path, resolved as [`resolve_log_path`] is.
+pub fn resolve_state_path(
+    profile: PathProfile,
+    explicit: Option<PathBuf>,
+    defaults: &PathDefaults,
+) -> PathBuf {
+    resolve_state_path_with_env(profile, explicit, current_host_platform(), defaults)
 }
 
 fn resolve_log_path_with_env(
     profile: PathProfile,
     explicit: Option<PathBuf>,
     platform: HostPlatform,
-    env: &PathEnvironment,
+    env: &PathDefaults,
 ) -> PathBuf {
     explicit
         .or_else(|| env.log_path.clone())
@@ -81,7 +81,7 @@ fn resolve_state_path_with_env(
     profile: PathProfile,
     explicit: Option<PathBuf>,
     platform: HostPlatform,
-    env: &PathEnvironment,
+    env: &PathDefaults,
 ) -> PathBuf {
     explicit
         .or_else(|| env.state_path.clone())
@@ -91,7 +91,7 @@ fn resolve_state_path_with_env(
 fn default_log_path(
     profile: PathProfile,
     platform: HostPlatform,
-    env: &PathEnvironment,
+    env: &PathDefaults,
 ) -> PathBuf {
     match profile {
         PathProfile::Project => PathBuf::from("logs/telltale-events.jsonl"),
@@ -115,7 +115,7 @@ fn default_log_path(
 fn default_state_path(
     profile: PathProfile,
     platform: HostPlatform,
-    env: &PathEnvironment,
+    env: &PathDefaults,
 ) -> PathBuf {
     match profile {
         PathProfile::Project => PathBuf::from("state/telltale-state.json"),
@@ -138,26 +138,26 @@ fn default_state_path(
     }
 }
 
-fn linux_user_state_root(env: &PathEnvironment) -> PathBuf {
+fn linux_user_state_root(env: &PathDefaults) -> PathBuf {
     env.xdg_state_home
         .clone()
         .unwrap_or_else(|| home(env).join(".local/state"))
 }
 
-fn windows_user_data_root(env: &PathEnvironment) -> PathBuf {
+fn windows_user_data_root(env: &PathDefaults) -> PathBuf {
     env.local_app_data
         .clone()
         .or_else(|| env.app_data.clone())
         .unwrap_or_else(|| home(env).join("AppData/Local"))
 }
 
-fn program_data(env: &PathEnvironment) -> PathBuf {
+fn program_data(env: &PathDefaults) -> PathBuf {
     env.program_data
         .clone()
         .unwrap_or_else(|| PathBuf::from("C:/ProgramData"))
 }
 
-fn home(env: &PathEnvironment) -> PathBuf {
+fn home(env: &PathDefaults) -> PathBuf {
     env.home.clone().unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -169,12 +169,6 @@ fn current_host_platform() -> HostPlatform {
     } else {
         HostPlatform::Linux
     }
-}
-
-fn env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .filter(|value| !value.as_os_str().is_empty())
-        .map(PathBuf::from)
 }
 
 #[cfg(test)]

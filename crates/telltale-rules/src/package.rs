@@ -529,8 +529,9 @@ fn read_documents(
     let prefix = format!("{namespace}.");
     let mut previous: Option<String> = None;
     let mut loaded = Vec::new();
+    let mut regexes = crate::RegexCache::default();
     for (index, document) in documents.enumerate() {
-        let definition = rule_v2::read_document(document)
+        let definition = rule_v2::read_document(document, &mut regexes)
             .map(LoadedDefinition::from_v2)
             .map_err(|error| format!("document {}: {error}", index + 2))?;
         let name = definition.id();

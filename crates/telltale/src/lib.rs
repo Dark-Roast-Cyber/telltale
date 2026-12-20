@@ -92,7 +92,7 @@ pub use telltale_schema::provenance::{
     ProducerProvenanceError, ProducerProvenanceManifestV1, ProducerRiskThresholds,
     ProducerRuleProvenance, ProducerSuppressionProvenance, ProducerSuppressionState,
 };
-pub use telltale_schema::scoring::{RiskContribution, RiskContributionType};
+pub use telltale_schema::scoring::{RiskContribution, RiskContributionType, RiskThresholds};
 pub use telltale_schema::source::Source;
 pub use telltale_sources::acquisition::{
     AcquisitionError, BoundedReadError, BoundedUnit, QuarantinedUnit,
@@ -101,7 +101,7 @@ pub use telltale_sources::discovery::{
     DiscoveryError, discover_sources, discover_sources_best_effort,
     discover_watch_roots_for_clients,
 };
-pub use telltale_sources::paths::PathProfile;
+pub use telltale_sources::paths::{PathDefaults, PathProfile};
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -182,6 +182,9 @@ pub enum PipelineError {
     /// [`Pipeline::read_session_records`] failed; the error is a closed code
     /// that carries no session content or host path.
     SessionRecords(session_records::SessionRecordReadError),
+    /// [`PipelineBuilder::risk_thresholds`] bands decrease somewhere: they
+    /// must satisfy `low <= medium <= high <= critical`.
+    InvalidRiskThresholds,
 }
 
 impl std::fmt::Display for PipelineError {
@@ -196,6 +199,7 @@ impl std::fmt::Display for PipelineError {
             Self::InvalidOptions => "pipeline_invalid_options",
             Self::InvalidResumeToken => "pipeline_invalid_resume_token",
             Self::SessionRecords(_) => "pipeline_session_records_failed",
+            Self::InvalidRiskThresholds => "pipeline_invalid_risk_thresholds",
         })
     }
 }
@@ -216,7 +220,8 @@ impl std::error::Error for PipelineError {
             Self::InvalidConfiguration
             | Self::EmptyRuleSet
             | Self::InvalidOptions
-            | Self::InvalidResumeToken => None,
+            | Self::InvalidResumeToken
+            | Self::InvalidRiskThresholds => None,
         }
     }
 }
@@ -642,6 +647,8 @@ pub struct Pipeline {
     /// Override entries skipped because `skip_unknown_override_rules(true)`
     /// was set and no loaded rule or chain modifier matched their `rule_id`.
     skipped_overrides: Vec<SkippedOverride>,
+    /// Event 3 severity bands for every event this pipeline projects.
+    risk_thresholds: RiskThresholds,
 }
 
 /// Builder for [`Pipeline`]. It includes bundled core rules and the embedded
@@ -661,11 +668,17 @@ pub struct PipelineBuilder {
     custom_only: bool,
     without_community: bool,
     skip_unknown_overrides: bool,
+    risk_thresholds: RiskThresholds,
 }
 
 impl Pipeline {
     pub fn builder() -> PipelineBuilder {
         PipelineBuilder::default()
+    }
+
+    /// The Event 3 severity bands this pipeline projects with.
+    pub fn risk_thresholds(&self) -> RiskThresholds {
+        self.risk_thresholds
     }
 
     /// Number of enabled, compiled rules in this pipeline.
@@ -854,6 +867,7 @@ impl Pipeline {
             resumed_from.map(|(descriptor, position)| descriptor.resume(&[position])),
             rules,
             process_rules,
+            self.risk_thresholds,
         );
         Ok(SourceScan::from_result(
             source.clone(),
@@ -918,6 +932,7 @@ impl Pipeline {
                     None,
                     rules,
                     process_rules,
+                    self.risk_thresholds,
                 );
                 (source.clone(), result)
             })
@@ -934,6 +949,7 @@ impl Pipeline {
         read: Option<telltale_sources::acquisition::SourceRead>,
         rules: &telltale_detect::v2::RuleV1CompatibilityPlan,
         process_rules: Option<&telltale_rules::process_chain::CompiledProcessChainRules>,
+        risk_thresholds: RiskThresholds,
     ) -> SourceOutcome {
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();
         let process_config = telltale_detect::process_chain::ProcessChainConfig::default();
@@ -945,6 +961,7 @@ impl Pipeline {
             prior: &prior,
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
             tokenization: None,
+            risk_thresholds,
         };
         match detailed {
             Some(options) => canonical_runtime::process_source_detailed(
@@ -1074,6 +1091,16 @@ impl PipelineBuilder {
         self
     }
 
+    /// Event 3 severity bands for every event the pipeline projects, in place
+    /// of the default 20/50/70/90. Bands change `severity` and response hints
+    /// only, never rule points, findings or replay identity. Pipelines in one
+    /// process are independent. Bands that decrease fail [`Self::build`] with
+    /// [`PipelineError::InvalidRiskThresholds`]; equal bands are valid.
+    pub fn risk_thresholds(mut self, thresholds: RiskThresholds) -> Self {
+        self.risk_thresholds = thresholds;
+        self
+    }
+
     /// Resolve bundled core rules, rule packages, organization and supplied
     /// rule documents by tier, apply override documents, and compile with the
     /// optional policy, as the CLI does.
@@ -1088,8 +1115,10 @@ impl PipelineBuilder {
     /// Content that rule loading accepts but canonical compilation rejects
     /// returns [`PipelineError::Compilation`] here, not later from a scan.
     /// Content and policy that leave no effective rule return
-    /// [`PipelineError::EmptyRuleSet`].
+    /// [`PipelineError::EmptyRuleSet`]. Decreasing risk thresholds return
+    /// [`PipelineError::InvalidRiskThresholds`] before any content is read.
     pub fn build(self) -> Result<Pipeline, PipelineError> {
+        validate_risk_thresholds(self.risk_thresholds)?;
         let organization =
             labeled_sources(DocumentKindV1::Organization, self.organization_documents)?;
         let overrides = labeled_sources(DocumentKindV1::Override, self.override_documents)?;
@@ -1182,7 +1211,7 @@ impl PipelineBuilder {
                 PipelineError::Compilation(error)
             }
         })?;
-        resolution.into_pipeline().map(|pipeline| Pipeline {
+        resolution.into_pipeline(self.risk_thresholds).map(|pipeline| Pipeline {
             documents: supplied_documents,
             skipped_overrides: skipped_overrides
                 .into_iter()
@@ -1190,6 +1219,21 @@ impl PipelineBuilder {
                 .collect(),
             ..pipeline
         })
+    }
+}
+
+/// Bands must not decrease; equal bands are valid.
+fn validate_risk_thresholds(thresholds: RiskThresholds) -> Result<(), PipelineError> {
+    let RiskThresholds {
+        low,
+        medium,
+        high,
+        critical,
+    } = thresholds;
+    if low <= medium && medium <= high && high <= critical {
+        Ok(())
+    } else {
+        Err(PipelineError::InvalidRiskThresholds)
     }
 }
 
@@ -1253,7 +1297,9 @@ impl Pipeline {
         content: LoadedRules,
         rule_set: CompiledRuleSet,
         diagnostics: rule_resolution::RuleResolutionDiagnostics,
+        risk_thresholds: RiskThresholds,
     ) -> Result<Self, PipelineError> {
+        validate_risk_thresholds(risk_thresholds)?;
         // Modifiers only combine rule matches, so no effective rule leaves no
         // rule detection. Fail closed instead of building an empty pipeline,
         // even though opt-in process-chain detection does not use this rule set:
@@ -1272,6 +1318,7 @@ impl Pipeline {
             provenance: diagnostics.provenance,
             documents: Vec::new(),
             skipped_overrides: Vec::new(),
+            risk_thresholds,
         })
     }
 }

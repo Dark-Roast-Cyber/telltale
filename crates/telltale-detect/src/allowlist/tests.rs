@@ -20,6 +20,7 @@ fn source() -> Source {
 
 fn event() -> telltale_schema::event::Event {
     detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

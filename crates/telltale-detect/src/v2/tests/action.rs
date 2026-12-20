@@ -389,6 +389,7 @@ fn projected(evaluation: &CanonicalSourceEvaluation) -> ProjectedSource {
     project_event3(
         evaluation,
         &Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             source_path_hash: &"a".repeat(64),
             sessions: &[],
         },

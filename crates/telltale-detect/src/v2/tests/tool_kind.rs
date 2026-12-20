@@ -265,7 +265,7 @@ fn custom_rules_select_on_tool_name_and_on_tool_kind_in_both_consumers() {
         .unwrap()
         .compatibility_export();
     let plan = compile_rule_v1(&export).unwrap();
-    let compiled = actions::compile(&export).unwrap();
+    let compiled = actions::compile(&export, &mut export.regex_cache()).unwrap();
     let cases = [
         (call("probe", None), vec!["synthetic.by_name"]),
         (

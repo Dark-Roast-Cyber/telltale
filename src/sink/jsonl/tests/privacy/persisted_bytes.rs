@@ -4,6 +4,7 @@ use super::*;
 fn canonical_jsonl_persists_only_sanitized_event_bytes() {
     let marker = "TT_PRIVACY_JSONL_25";
     let mut event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -56,6 +57,7 @@ fn canonical_jsonl_persists_only_sanitized_event_bytes() {
 fn canonical_jsonl_stores_the_terminal_emission_bytes() {
     let marker = "TT_PRIVACY_JSONL_STORED_BYTES_26";
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -114,7 +116,7 @@ fn canonical_jsonl_preserves_source_count_values_across_key_collisions() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -172,7 +174,7 @@ fn canonical_jsonl_persists_the_trusted_telltale_version() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -202,6 +204,7 @@ fn canonical_jsonl_persists_the_trusted_telltale_version() {
 fn canonical_jsonl_terminalizes_invalid_event_time_without_leaking_it() {
     let marker = "TT_PRIVACY_JSONL_EVENT_TIME_32";
     let event = crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

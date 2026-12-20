@@ -8,7 +8,7 @@ use telltale_schema::event::{
     ActivityEventInput, Event, Evidence, PrivacySanitizer, SanitizationContext, activity_event,
     evidence_hash, path_hash,
 };
-use telltale_schema::scoring::RiskAccountingError;
+use telltale_schema::scoring::{RiskAccountingError, RiskThresholds};
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::SourceAccounting;
 use telltale_sources::mcp::McpServerInventory;
@@ -20,6 +20,7 @@ pub fn project_mcp_usage(
     source: &Source,
     accounting: &SourceAccounting,
     servers: &[McpServerInventory],
+    risk_thresholds: RiskThresholds,
 ) -> Result<Vec<Event>, RiskAccountingError> {
     let tool_index = McpToolIndex::from_servers(servers);
     if tool_index.is_empty() {
@@ -81,7 +82,7 @@ pub fn project_mcp_usage(
             usage.event_time = times.remove(name).map(|(_, time)| time);
         }
         for usage in session.servers.values() {
-            events.push(mcp_usage_event(source, &session, usage));
+            events.push(mcp_usage_event(source, &session, usage, risk_thresholds));
         }
     }
 
@@ -216,7 +217,7 @@ impl McpServerUsage {
     }
 }
 
-pub fn project_mcp_inventory(server: &McpServerInventory) -> Event {
+pub fn project_mcp_inventory(server: &McpServerInventory, risk_thresholds: RiskThresholds) -> Event {
     let mut tags = vec![
         "activity".to_string(),
         "mcp".to_string(),
@@ -232,6 +233,7 @@ pub fn project_mcp_inventory(server: &McpServerInventory) -> Event {
     tags.dedup();
 
     activity_event(ActivityEventInput {
+        risk_thresholds,
         client: server.client,
         agent: Some(server.client.as_str().to_string()),
         model: None,
@@ -247,8 +249,14 @@ pub fn project_mcp_inventory(server: &McpServerInventory) -> Event {
     .expect("MCP inventory activity has no risk contributions")
 }
 
-fn mcp_usage_event(source: &Source, session: &McpSessionUsage, usage: &McpServerUsage) -> Event {
+fn mcp_usage_event(
+    source: &Source,
+    session: &McpSessionUsage,
+    usage: &McpServerUsage,
+    risk_thresholds: RiskThresholds,
+) -> Event {
     activity_event(ActivityEventInput {
+        risk_thresholds,
         client: source.client,
         agent: session.agent.clone(),
         model: session.model.clone(),
@@ -321,8 +329,13 @@ fn mcp_usage_evidence(session: &McpSessionUsage, usage: &McpServerUsage) -> Vec<
     ]
 }
 
-pub fn project_mcp_inventory_error(client: ClientId, reason: &str) -> Event {
+pub fn project_mcp_inventory_error(
+    client: ClientId,
+    reason: &str,
+    risk_thresholds: RiskThresholds,
+) -> Event {
     activity_event(ActivityEventInput {
+        risk_thresholds,
         client,
         agent: Some(client.as_str().to_string()),
         model: None,

@@ -10,7 +10,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -24,7 +24,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -38,7 +38,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -52,7 +52,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -66,7 +66,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -80,7 +80,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -94,7 +94,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -108,7 +108,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -118,6 +118,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     cases.push(("analytic_intents", marker("analytic_intents"), event));
 
     let mut event = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -152,6 +153,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     ));
 
     let mut process_event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,
@@ -203,6 +205,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     cases.push(("confidence", marker("confidence"), process_event));
 
     let mut process_event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,
@@ -258,6 +261,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     ));
 
     let mut process_event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,
@@ -317,6 +321,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     ));
 
     let mut process_event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,
@@ -376,6 +381,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
     ));
 
     let mut process_event = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: telltale_schema::clients::ClientId::Codex,
         agent: None,
         model: None,
@@ -435,7 +441,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -449,7 +455,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -463,7 +469,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -529,7 +535,7 @@ fn canonical_jsonl_rejects_invalid_event_identity_and_timestamps_before_opening_
             source_inventory_change: None,
             scan_duration_ms: 0,
             rule_count: 0,
-            threshold_config: telltale_schema::scoring::load_thresholds(),
+            threshold_config: telltale_schema::scoring::RiskThresholds::default(),
             active_policy_name: None,
             emitted_count: 0,
             suppressed_count: 0,
@@ -554,7 +560,7 @@ fn canonical_jsonl_rejects_invalid_event_identity_and_timestamps_before_opening_
             source_inventory_change: None,
             scan_duration_ms: 0,
             rule_count: 0,
-            threshold_config: telltale_schema::scoring::load_thresholds(),
+            threshold_config: telltale_schema::scoring::RiskThresholds::default(),
             active_policy_name: None,
             emitted_count: 0,
             suppressed_count: 0,
@@ -584,6 +590,7 @@ fn canonical_jsonl_batch_rejects_unreviewed_response_playbooks_before_opening_fi
 
     for (playbook, case_name) in cases {
         let mut event = process_chain_event(ProcessChainEventInput {
+            risk_thresholds: Default::default(),
             client: telltale_schema::clients::ClientId::Codex,
             agent: None,
             model: None,

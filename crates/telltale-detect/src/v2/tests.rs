@@ -513,7 +513,7 @@ fn a_withheld_message_is_not_visible_only_to_message_targets() {
         .iter()
         .find(|rule| rule.id == "credential.api_key.pattern")
         .unwrap()
-        .compile_content_matcher()
+        .compile_content_matcher(&mut Default::default())
         .unwrap();
     let observation = message(MessageRole::Assistant, "plain", "withheld");
     let evaluate = |targets: &[&str], withheld| {

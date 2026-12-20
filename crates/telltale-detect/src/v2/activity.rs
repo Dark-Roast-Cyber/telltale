@@ -34,6 +34,7 @@ pub fn evaluate_activity(
     source_path_hash: &str,
     prior: &BaselineSnapshotStore,
     config: BaselineDeviationConfig,
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<ActivityBaselineResult, ProcessingError> {
     if !is_canonical_sha256_hex(source_path_hash) {
         return Err(ProcessingError::Projection);
@@ -108,6 +109,7 @@ pub fn evaluate_activity(
         events.push(
             activity_from_counts(
                 ActivityEventInput {
+                    risk_thresholds,
                     client: evaluation.client,
                     agent: metadata.agent.known().map(str::to_owned),
                     model: metadata.model.known().map(str::to_owned),

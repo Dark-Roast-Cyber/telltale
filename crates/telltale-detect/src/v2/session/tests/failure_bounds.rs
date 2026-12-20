@@ -78,6 +78,7 @@ fn overflow_and_projection_failure_never_return_partial_success() {
     ));
     let evaluation = evaluate(&observations[..1], &plan(0)).unwrap();
     let invalid = super::super::super::event3::Event3CompatibilityContext {
+        risk_thresholds: Default::default(),
         source_path_hash: "",
         ..context()
     };
@@ -129,6 +130,7 @@ fn caller_controlled_identity_and_metadata_bounds_fail_without_content_leaks() {
     let error = match super::super::super::event3::project_event3(
         &evaluation,
         &super::super::super::event3::Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             sessions: &metadata,
             ..context()
         },

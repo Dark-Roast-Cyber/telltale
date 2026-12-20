@@ -1,12 +1,14 @@
 use super::*;
 
 #[test]
-fn shared_regex_matches_a_fresh_compile_and_keeps_no_failure() {
+fn regex_cache_matches_a_fresh_compile_and_keeps_no_failure() {
     let pattern = r"(?i:shared-regex-test\s+(\d+))";
+    let mut cache = super::super::RegexCache::default();
     let (first, again) = (
-        super::super::shared_regex(pattern).unwrap(),
-        super::super::shared_regex(pattern).unwrap(),
+        cache.compile(pattern).unwrap(),
+        cache.compile(pattern).unwrap(),
     );
+    assert_eq!(cache.len(), 1);
     let fresh = regex::Regex::new(pattern).unwrap();
     for text in ["Shared-Regex-Test 42", "shared-regex-test", ""] {
         let expected = fresh.find(text).map(|found| found.range());
@@ -17,35 +19,26 @@ fn shared_regex_matches_a_fresh_compile_and_keeps_no_failure() {
     let invalid = String::from("(unclosed");
     let expected = regex::Regex::new(&invalid).unwrap_err().to_string();
     for _ in 0..2 {
-        assert_eq!(
-            super::super::shared_regex(&invalid)
-                .unwrap_err()
-                .to_string(),
-            expected
-        );
+        assert_eq!(cache.compile(&invalid).unwrap_err().to_string(), expected);
     }
+    assert_eq!(cache.len(), 1);
 }
 
 #[test]
-fn shared_regex_map_starts_over_at_capacity() {
-    let first = "bounded-first-pattern";
-    assert!(super::super::shared_regex(first).unwrap().is_match(first));
-    // Enough new patterns to pass the capacity whatever else is in the map.
-    for index in 0..super::super::SHARED_REGEX_CAPACITY {
-        let pattern = format!("bounded-{index}x");
-        assert!(
-            super::super::shared_regex(&pattern)
-                .unwrap()
-                .is_match(&pattern)
-        );
-    }
-    {
-        let compiled = super::super::SHARED_REGEXES.lock().unwrap();
-        assert!(compiled.len() <= super::super::SHARED_REGEX_CAPACITY);
-        assert!(!compiled.contains_key(first), "the map did not start over");
-    }
-    // A dropped pattern compiles again and matches as before.
-    assert!(super::super::shared_regex(first).unwrap().is_match(first));
+fn regex_caches_are_independent_values() {
+    let mut first = super::super::RegexCache::default();
+    first.compile("independent-cache-a").unwrap();
+    let second = super::super::RegexCache::default();
+    assert!(second.is_empty());
+    // A rule set seeds its export's cache with the patterns it compiled.
+    let rules = super::super::load_default_rule_set().unwrap();
+    let export = rules.compatibility_export();
+    let seeded = export.regex_cache();
+    assert!(!seeded.is_empty());
+    let rule = &export.rules()[0];
+    let mut plan_cache = seeded.clone();
+    rule.compile_content_matcher(&mut plan_cache).unwrap();
+    assert_eq!(plan_cache.len(), seeded.len(), "a plan reuses the load's patterns");
 }
 
 #[test]
@@ -101,7 +94,7 @@ fn rule_yaml_preserves_aliases_and_rejects_ambiguous_documents() {
         .expect("offline rules support YAML anchors and aliases");
     let export = compiled.compatibility_export();
     assert_eq!(export.rules()[0].explanation, "^needle$");
-    let matcher = export.rules()[0].compile_content_matcher().unwrap();
+    let matcher = export.rules()[0].compile_content_matcher(&mut Default::default()).unwrap();
     assert_eq!(
         matcher.matching_fields(&[("command", "needle"), ("command", "not needle")]),
         [("command", "needle")]

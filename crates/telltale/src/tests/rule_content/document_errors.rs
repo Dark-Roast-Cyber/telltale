@@ -286,7 +286,7 @@ fn a_pipeline_over_rule_files_reports_no_document_labels() {
         &[],
     )
     .unwrap()
-    .into_pipeline()
+    .into_pipeline(Default::default())
     .unwrap()
     .effective_configuration(&DetailedEvaluationOptions::default())
     .unwrap();

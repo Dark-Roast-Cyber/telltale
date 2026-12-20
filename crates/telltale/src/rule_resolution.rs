@@ -84,8 +84,10 @@ pub(crate) const HOOKS_RULE_PREFIXES: &[&str] = &["tth.tamper.", "tth.test."];
 impl RuleResolution {
     /// A pipeline over the effective set, which keeps [`Self::content`] for
     /// its rule catalog.
-    pub fn into_pipeline(self) -> Result<Pipeline, PipelineError> {
-        Pipeline::from_compiled(self.content, self.rule_set, self.diagnostics)
+    /// Compile into a [`Pipeline`] projecting Event 3 with `risk_thresholds`.
+    /// Decreasing bands return [`PipelineError::InvalidRiskThresholds`].
+    pub fn into_pipeline(self, risk_thresholds: crate::RiskThresholds) -> Result<Pipeline, PipelineError> {
+        Pipeline::from_compiled(self.content, self.rule_set, self.diagnostics, risk_thresholds)
     }
 
     /// Every definition as it takes effect, in content order: the view the

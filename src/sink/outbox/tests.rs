@@ -42,6 +42,7 @@ fn record_delivery_for_test(
 
 fn marked_event(marker: &str) -> crate::event::Event {
     crate::event::activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

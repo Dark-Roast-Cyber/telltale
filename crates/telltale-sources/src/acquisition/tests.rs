@@ -55,7 +55,7 @@ fn only_a_limit_keeps_its_bounded_class_on_a_production_read() {
                 }
             );
         }
-        let root = std::path::Path::new("synthetic-root");
+        let root = &telltale_discover::discovery::DiscoveryRoot::from(std::path::Path::new("synthetic-root"));
         for bounded in [
             super::SourceAccess::Direct(super::DirectRead {
                 root,

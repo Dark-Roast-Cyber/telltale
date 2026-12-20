@@ -109,6 +109,7 @@ mod pinned_read {
             clock(),
             None,
             SourceContext {
+                risk_thresholds: Default::default(),
                 mcp_servers: &[],
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -213,6 +214,7 @@ mod pinned_read {
                 clock(),
                 None,
                 SourceContext {
+                    risk_thresholds: Default::default(),
                     mcp_servers: &[],
                     rules: &rules,
                     pre_policy_rules: None,

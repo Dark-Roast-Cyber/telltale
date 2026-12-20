@@ -384,7 +384,10 @@ impl Engine {
                 format!("the policy removes the self-protection rule {id}").into(),
             )));
         }
-        let pipeline = resolution.into_pipeline().map_err(EngineError::Build)?;
+        // Verdicts read action findings, never Event 3 severity bands.
+        let pipeline = resolution
+            .into_pipeline(crate::RiskThresholds::default())
+            .map_err(EngineError::Build)?;
         let mut options = DetailedEvaluationOptions::default();
         options.process_chain = rules.process_chain;
         let semantic_identity = pipeline

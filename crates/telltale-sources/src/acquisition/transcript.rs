@@ -4,6 +4,7 @@
 //! is the one place that dispatches to them.
 
 use std::collections::BTreeSet;
+#[cfg(feature = "opencode-sqlite")]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,7 +34,7 @@ pub struct TranscriptReadOptions<'a> {
     /// The approved discovery root: the store is opened under its trust
     /// anchors, as bounded discovery does. With `None`, `source.path` must be
     /// already resolved, and it is walked strictly from the filesystem root.
-    pub root: Option<&'a Path>,
+    pub root: Option<&'a telltale_discover::discovery::DiscoveryRoot>,
     /// Source bytes this read may load, `1..=MAX_TRANSCRIPT_SOURCE_BYTES`. A
     /// whole-source read over it fails as `source_limit_exceeded`; a windowed
     /// read stops after the row that reaches it.
@@ -597,7 +598,10 @@ fn store_position(seq: u64, within_row: u64) -> Option<u64> {
 /// before SQLite opens them by name, and the path to open
 /// ([`path_to_open`]).
 #[cfg(feature = "opencode-sqlite")]
-fn store_path_under_root(root: &Path, path: &Path) -> Result<std::path::PathBuf, AcquisitionError> {
+fn store_path_under_root(
+    root: &telltale_discover::discovery::DiscoveryRoot,
+    path: &Path,
+) -> Result<std::path::PathBuf, AcquisitionError> {
     use telltale_discover::discovery::{BoundedDiscoveryError, check_sqlite_store};
     let reason = match check_sqlite_store(root, path) {
         Ok(true) => return path_to_open(root, path),
@@ -618,7 +622,12 @@ fn store_path_under_root(root: &Path, path: &Path) -> Result<std::path::PathBuf,
 /// appears there after the check is refused at the open. A path that does
 /// not lie under the root is opened as given, resolving nothing.
 #[cfg(feature = "opencode-sqlite")]
-fn path_to_open(root: &Path, path: &Path) -> Result<std::path::PathBuf, AcquisitionError> {
+fn path_to_open(root: &telltale_discover::discovery::DiscoveryRoot, path: &Path) -> Result<std::path::PathBuf, AcquisitionError> {
+    // A profile's anchor is its home; its stores are opened as given.
+    let root = match root {
+        telltale_discover::discovery::DiscoveryRoot::Directory(root) => root.as_path(),
+        _ => return Ok(path.to_path_buf()),
+    };
     let Ok(below) = path.strip_prefix(root) else {
         return Ok(path.to_path_buf());
     };

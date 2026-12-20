@@ -2,7 +2,6 @@
 //! storage signals per agent, reported as hashed evidence. This is presence
 //! evidence, not session activity.
 
-use std::env;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -71,14 +70,21 @@ impl InstallPlatform {
 }
 
 impl InstallInventoryContext {
-    pub fn current() -> Self {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("."));
+    /// The standard roots below `home`, the launcher directories of a
+    /// platform-native `PATH` list, and an optional extra editor extension
+    /// directory (the CLI passes `VSCODE_EXTENSIONS`). The caller supplies
+    /// every value; nothing is read from the environment.
+    pub fn for_profile(
+        home: impl Into<PathBuf>,
+        path_list: Option<&std::ffi::OsStr>,
+        extra_extension_root: Option<PathBuf>,
+    ) -> Self {
+        let home = home.into();
+        let mut extension_roots = extension_roots(&home);
+        extension_roots.extend(extra_extension_root);
         Self {
-            path_dirs: env_path_dirs(),
-            extension_roots: extension_roots(&home),
+            path_dirs: path_list.map(split_path_dirs).unwrap_or_default(),
+            extension_roots,
             global_storage_roots: global_storage_roots(&home),
             node_roots: node_roots(&home),
             home,
@@ -96,10 +102,6 @@ pub(crate) struct AgentInstallDef {
     pub(crate) node_packages: &'static [&'static str],
     pub(crate) extension_ids: &'static [&'static str],
     pub(crate) global_storage_ids: &'static [&'static str],
-}
-
-pub fn collect_install_inventory(observed_at_unix_ms: u64) -> InstallInventorySnapshot {
-    collect_install_inventory_with_context(&InstallInventoryContext::current(), observed_at_unix_ms)
 }
 
 pub fn collect_install_inventory_with_context(
@@ -407,17 +409,14 @@ fn path_hash(path: &Path) -> String {
     evidence_hash(&path.to_string_lossy())
 }
 
-fn env_path_dirs() -> Vec<PathBuf> {
-    let Some(path) = env::var_os("PATH") else {
-        return Vec::new();
-    };
+fn split_path_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
     if cfg!(windows)
         && let Some(text) = path.to_str()
         && let Some(dirs) = split_unbalanced_windows_path(text)
     {
         return dirs;
     }
-    env::split_paths(&path).collect()
+    std::env::split_paths(path).collect()
 }
 
 /// Windows `split_paths` treats `"` as a quote toggle, so one stray quote (for
@@ -438,7 +437,7 @@ fn split_unbalanced_windows_path(text: &str) -> Option<Vec<PathBuf>> {
 }
 
 fn extension_roots(home: &Path) -> Vec<PathBuf> {
-    let mut roots = vec![
+    vec![
         home.join(".vscode/extensions"),
         home.join(".vscode-server/extensions"),
         home.join(".vscode-oss/extensions"),
@@ -446,11 +445,7 @@ fn extension_roots(home: &Path) -> Vec<PathBuf> {
         home.join(".cursor-server/extensions"),
         home.join(".windsurf/extensions"),
         home.join(".windsurf-server/extensions"),
-    ];
-    if let Some(custom) = env::var_os("VSCODE_EXTENSIONS") {
-        roots.push(PathBuf::from(custom));
-    }
-    roots
+    ]
 }
 
 fn global_storage_roots(home: &Path) -> Vec<PathBuf> {

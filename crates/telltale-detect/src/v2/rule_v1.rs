@@ -35,6 +35,8 @@ pub enum RuleCompileError {
     InvalidSeverity,
     ScoreOutOfRange,
     InvalidMetadata,
+    /// A closed native interpretation predicate did not compile.
+    NativePredicate,
 }
 
 impl RuleCompileError {
@@ -46,6 +48,7 @@ impl RuleCompileError {
             Self::InvalidSeverity => "invalid_severity",
             Self::ScoreOutOfRange => "score_out_of_range",
             Self::InvalidMetadata => "invalid_metadata",
+            Self::NativePredicate => "native_predicate",
         }
     }
 }
@@ -62,7 +65,7 @@ impl std::error::Error for RuleCompileError {}
 pub struct RuleV1CompatibilityPlan {
     export: RuleV1CompatibilityExport,
     detectors: Vec<CompiledObservationMatchDetector>,
-    pub(crate) action_rules: Vec<super::actions::ActionRule>,
+    pub(crate) action_rules: super::actions::ActionRules,
 }
 
 #[derive(Debug)]
@@ -313,13 +316,15 @@ impl RuleV1SessionEvaluation {
 pub fn compile_rule_v1(
     rules: &RuleV1CompatibilityExport,
 ) -> Result<RuleV1CompatibilityPlan, RuleCompileError> {
+    // Patterns are compiled once per plan, reusing those the rule set compiled.
+    let mut regexes = rules.regex_cache();
     let detectors = rules
         .rules()
         .iter()
-        .map(compile_rule)
+        .map(|rule| compile_rule(rule, &mut regexes))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RuleV1CompatibilityPlan {
-        action_rules: super::actions::compile(rules)?,
+        action_rules: super::actions::compile(rules, &mut regexes)?,
         export: rules.clone(),
         detectors,
     })
@@ -713,6 +718,7 @@ const MAX_RULE_MATCHERS: usize = 64;
 
 fn compile_rule(
     rule: &RuleV1CompatibilityRule,
+    regexes: &mut telltale_rules::RegexCache,
 ) -> Result<CompiledObservationMatchDetector, RuleCompileError> {
     let metadata = rule_metadata(rule)?;
 
@@ -730,7 +736,7 @@ fn compile_rule(
         }
     }
     let content = rule
-        .compile_content_matcher()
+        .compile_content_matcher(regexes)
         .map_err(|_| RuleCompileError::InvalidMetadata)?;
     let mut targets = Vec::new();
     let mut families = Vec::new();

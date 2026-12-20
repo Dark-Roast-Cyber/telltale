@@ -21,8 +21,8 @@ use std::error::Error;
 use serde_yaml::{Mapping, Value};
 
 use crate::{
-    CompiledMatcher, MAX_PATTERN_BYTES, MatchScope, RuleLoadNotice, SEGMENT_SCOPE_TARGETS,
-    shared_regex,
+    CompiledMatcher, MAX_PATTERN_BYTES, MatchScope, RegexCache, RuleLoadNotice,
+    SEGMENT_SCOPE_TARGETS,
 };
 
 /// Rule v2 fields and the Rule v1 target each compiles to.
@@ -113,7 +113,11 @@ pub(super) struct Lowered {
     pub(super) notices: Vec<RuleLoadNotice>,
 }
 
-pub(super) fn lower(rule: &str, detection: &Mapping) -> Result<Lowered, Box<dyn Error>> {
+pub(super) fn lower(
+    rule: &str,
+    detection: &Mapping,
+    regexes: &mut RegexCache,
+) -> Result<Lowered, Box<dyn Error>> {
     let mut condition = None;
     let mut selections = Vec::new();
     let mut filters = Vec::new();
@@ -172,11 +176,11 @@ pub(super) fn lower(rule: &str, detection: &Mapping) -> Result<Lowered, Box<dyn 
         for item in &selection.items {
             let scope = item.modifiers.scope.unwrap_or_default();
             let exclusion_regex = filter
-                .map(|filter| compile_item(rule, &filter.name, &filter.items[0]))
+                .map(|filter| compile_item(rule, &filter.name, &filter.items[0], regexes))
                 .transpose()?;
             matchers.push(CompiledMatcher {
                 target: item.target.to_owned(),
-                regex: compile_item(rule, &selection.name, item)?,
+                regex: compile_item(rule, &selection.name, item, regexes)?,
                 exclusion_regex,
                 scope,
             });
@@ -514,7 +518,12 @@ fn pair_notice(
 }
 
 /// Lower one item's values to its compiled regex.
-fn compile_item(rule: &str, identifier: &str, item: &Item) -> Result<regex::Regex, Box<dyn Error>> {
+fn compile_item(
+    rule: &str,
+    identifier: &str,
+    item: &Item,
+    regexes: &mut RegexCache,
+) -> Result<regex::Regex, Box<dyn Error>> {
     let modifiers = &item.modifiers;
     let flags = modifiers.flags();
     let flagged = |pattern: &str| {
@@ -569,7 +578,7 @@ fn compile_item(rule: &str, identifier: &str, item: &Item) -> Result<regex::Rege
         )
         .into());
     }
-    Ok(shared_regex(&pattern).map_err(invalid)?)
+    Ok(regexes.compile(&pattern).map_err(invalid)?)
 }
 
 /// A Sigma string with `*` and `?` wildcards as a regex: `\*`, `\?` and `\\`

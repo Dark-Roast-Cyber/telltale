@@ -326,3 +326,6 @@ mod detailed_scan;
 
 #[cfg(test)]
 mod rule_content;
+
+#[cfg(test)]
+mod risk_thresholds;

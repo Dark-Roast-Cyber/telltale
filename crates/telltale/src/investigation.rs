@@ -2,7 +2,6 @@
 //! current source context and indexes are neither immutable history nor fuzzy matches.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 use telltale_detect::timeline::{ExportedSessionTimeline, build_content_free_canonical_timeline};
 use telltale_schema::event::{
     Event3Activity, Event3Family, Event3Record, path_hash, terminal_session_id,
@@ -41,14 +40,16 @@ impl Default for InvestigationLimits {
 /// in-memory snapshot from an earlier discovery, not a persisted index. They
 /// distinguish lost sources from events that have never been locally resolvable.
 pub struct InvestigationConfig {
-    pub root: PathBuf,
+    /// The discovery root sources are found and opened under: a directory,
+    /// or a caller-resolved user profile.
+    pub root: telltale_sources::discovery::DiscoveryRoot,
     pub known_sources: Vec<Source>,
     pub limits: InvestigationLimits,
 }
 impl InvestigationConfig {
-    pub fn new(root: impl AsRef<Path>) -> Self {
+    pub fn new(root: impl Into<telltale_sources::discovery::DiscoveryRoot>) -> Self {
         Self {
-            root: root.as_ref().to_owned(),
+            root: root.into(),
             known_sources: Vec::new(),
             limits: InvestigationLimits::default(),
         }

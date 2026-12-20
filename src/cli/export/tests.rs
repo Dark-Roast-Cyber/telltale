@@ -151,7 +151,7 @@ fn historical_timeline_and_correlation_preserve_exact_canonical_links() {
     assert_eq!(build_session_timelines(&events), timelines);
 
     let correlations =
-        correlation_events_from_filtered(&events).expect("historical correlation output");
+        correlation_events_from_filtered(&events, Default::default()).expect("historical correlation output");
     assert_eq!(correlations.len(), 1);
     let serialized = serde_json::to_string(&correlations).expect("correlation JSON");
     for marker in [&first_session, &second_session, &agent, &model, &provider] {
@@ -160,7 +160,7 @@ fn historical_timeline_and_correlation_preserve_exact_canonical_links() {
             "historical derived output rehashed a canonical marker"
         );
     }
-    let repeated = correlation_events_from_filtered(&events).expect("repeat correlation output");
+    let repeated = correlation_events_from_filtered(&events, Default::default()).expect("repeat correlation output");
     let repeated_serialized = serde_json::to_string(&repeated).expect("repeated correlation JSON");
     for marker in [&first_session, &second_session, &agent, &model, &provider] {
         assert!(

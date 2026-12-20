@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 use telltale_discover::clients::{ClientDef, ClientSourceDef, PathRoot, SourcePattern};
-use telltale_discover::discovery::{BoundedDiscoveryError, discover_sources_bounded};
+use telltale_discover::discovery::{BoundedDiscoveryError, ProfileRoots, discover_sources_bounded};
 use telltale_schema::clients::{ClientId, SourceKind};
 
 const SOURCES: &[ClientSourceDef] = &[ClientSourceDef {
@@ -122,8 +122,14 @@ fn environment_home_is_the_only_trust_anchor() {
     }];
     if let Some(mode) = std::env::var_os(CHILD) {
         let var = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
-        let result =
-            discover_sources_bounded(Path::new("."), ClientId::Codex, 1024, &codex_home_registry);
+        // The profile the CLI resolves from this environment.
+        let profile = ProfileRoots::setting_names(&codex_home_registry)
+            .into_iter()
+            .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+            .fold(ProfileRoots::new(var("HOME")), |profile, (name, value)| {
+                profile.with_setting(name, value)
+            });
+        let result = discover_sources_bounded(&profile, ClientId::Codex, 1024, &codex_home_registry);
         let expected = match mode.to_str().unwrap() {
             "home" => var("HOME").join(".codex/sessions/home.jsonl"),
             "relocated" => var("CODEX_HOME").join("sessions/relocated.jsonl"),

@@ -17,6 +17,7 @@ fn activity_event_emits_canonical_contribution_order_and_sum() {
     )
     .expect("contribution");
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -88,6 +89,7 @@ fn risk_accounting_scope_rejects_invalid_types_and_rule_links() {
 #[test]
 fn event_builders_enforce_contribution_scope() {
     let invalid_activity = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -111,6 +113,7 @@ fn event_builders_enforce_contribution_scope() {
     assert!(invalid_activity.is_err());
 
     let invalid_detection = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -135,6 +138,7 @@ fn event_builders_enforce_contribution_scope() {
     ));
 
     let invalid_summary = session_risk_summary_event(SessionRiskSummaryEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -158,6 +162,7 @@ fn event_builders_enforce_contribution_scope() {
     ));
 
     let invalid_correlation = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -174,6 +179,7 @@ fn event_builders_enforce_contribution_scope() {
     ));
 
     let valid_session = session_risk_summary_event(SessionRiskSummaryEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -205,6 +211,7 @@ fn event_builders_enforce_contribution_scope() {
 #[test]
 fn native_detection_process_and_correlation_inputs_require_dimensions() {
     let invalid_detection = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -233,6 +240,7 @@ fn native_detection_process_and_correlation_inputs_require_dimensions() {
     ));
 
     let invalid_process = process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -289,6 +297,7 @@ fn native_detection_process_and_correlation_inputs_require_dimensions() {
     ));
 
     let invalid_correlation = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -315,6 +324,7 @@ fn native_detection_process_and_correlation_inputs_require_dimensions() {
     ));
 
     let invalid_cardinality = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,

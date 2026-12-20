@@ -24,11 +24,10 @@ use crate::event::{
 };
 use crate::file_lock::validate_runtime_paths;
 use crate::install_inventory::{
-    collect_install_inventory, install_inventory_due, snapshot_to_event,
+    collect_install_inventory_with_context, install_inventory_due, snapshot_to_event,
 };
 use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
-use crate::scoring::load_thresholds;
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
@@ -66,7 +65,12 @@ use discovery::{
 /// cadence resolve here once rather than being copied between two structs.
 #[derive(Clone, Copy)]
 pub(crate) struct ScanExecutionConfig<'a> {
+    /// `--root` as given: fixture checks, default project roots and MCP
+    /// configuration read it literally.
     pub(crate) root: &'a Path,
+    /// Where session stores are discovered: `--root`, or for the default `.`
+    /// the user's profile resolved from this environment.
+    pub(crate) discovery_root: &'a crate::discovery::DiscoveryRoot,
     pub(crate) log_path: &'a Path,
     pub(crate) sinks: &'a SinkSet,
     pub(crate) state_path: &'a Path,
@@ -93,6 +97,8 @@ pub(crate) struct ScanExecutionConfig<'a> {
     pub(crate) effective_configuration: &'a serde_json::Value,
     /// Experimental `tokenization:` setting, when enabled.
     pub(crate) tokenization: Option<&'a crate::settings::TokenizationRequest>,
+    /// Event 3 severity bands from the validated settings.
+    pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
 /// How much of the JSON scan summary a scan prints to stdout.
@@ -375,7 +381,7 @@ fn run_scan_with_recorder(
                 config.execution.project_config_paths,
             );
             let (sources, discovery) = discover_operational_sources(
-                config.execution.root,
+                config.execution.discovery_root,
                 config.execution.clients,
                 config.max_sources,
                 &project_configs,
@@ -443,7 +449,10 @@ fn run_scan_with_recorder(
             interval_seconds,
         )
     {
-        let snapshot = collect_install_inventory(observed_at_unix_ms);
+        let snapshot = collect_install_inventory_with_context(
+            &crate::host_environment::install_inventory_context(),
+            observed_at_unix_ms,
+        );
         install_inventory_event = Some((snapshot_to_event(&snapshot)?, snapshot));
     }
     let rules = cached_rule_plan(&rule_set.compatibility_export())?;
@@ -471,7 +480,11 @@ fn run_scan_with_recorder(
     )?;
     let process_config = ProcessChainConfig::default();
     let mcp_scan = if config.execution.emit_activity && !targeted {
-        discover_mcp_scan_with_workspaces(config.execution.root, &workspace_roots)
+        discover_mcp_scan_with_workspaces(
+            config.execution.root,
+            &workspace_roots,
+            config.execution.risk_thresholds,
+        )
     } else {
         Default::default()
     };
@@ -494,6 +507,7 @@ fn run_scan_with_recorder(
             &state,
             canonical::CanonicalProcessingOptions {
                 mcp_servers: &mcp_scan.servers,
+                risk_thresholds: config.execution.risk_thresholds,
                 dry_run: config.execution.dry_run,
                 backfill: config.backfill,
                 history: config.history,
@@ -610,6 +624,7 @@ fn run_scan_with_recorder(
         config.execution.emit_session_risk_summary,
         &activities,
         &detections,
+        config.execution.risk_thresholds,
     )?;
     let session_risk_summary_count = session_risk_summaries.len();
     let assembled = Instant::now();
@@ -737,7 +752,7 @@ fn run_scan_with_recorder(
         source_inventory_change: source_inventory_change.as_ref(),
         scan_duration_ms,
         rule_count,
-        threshold_config: load_thresholds(),
+        threshold_config: config.execution.risk_thresholds,
         active_policy_name: active_policy_name.as_deref(),
         emitted_count,
         suppressed_count: suppressed_count as u64,
@@ -1798,9 +1813,10 @@ fn session_risk_summaries_for_scan(
     emit_session_risk_summary: bool,
     activities: &[(Source, Event)],
     detections: &[(Source, Event)],
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<Vec<(Source, Event)>, RiskAccountingError> {
     if emit_session_risk_summary {
-        summarize_session_risk_events(activities, detections)
+        summarize_session_risk_events(activities, detections, risk_thresholds)
     } else {
         Ok(Vec::new())
     }
@@ -1809,6 +1825,7 @@ fn session_risk_summaries_for_scan(
 fn summarize_session_risk_events(
     activities: &[(Source, Event)],
     detections: &[(Source, Event)],
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<Vec<(Source, Event)>, RiskAccountingError> {
     let mut summaries: BTreeMap<(&str, &str, &str), SessionRiskSummaryAccumulator<'_>> =
         BTreeMap::new();
@@ -1900,6 +1917,7 @@ fn summarize_session_risk_events(
                 summary.contributions.into_values().collect::<Vec<_>>(),
             )?;
             let event = session_risk_summary_event(SessionRiskSummaryEventInput {
+                risk_thresholds,
                 client: summary.first_event.client.clone(),
                 agent: summary.first_event.agent.clone(),
                 model: summary.first_event.model.clone(),

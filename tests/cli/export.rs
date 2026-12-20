@@ -1057,7 +1057,7 @@ fn historical_jsonl_export_preserves_a_safe_historical_telltale_version() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -1093,7 +1093,7 @@ fn historical_jsonl_export_replaces_a_credential_bearing_telltale_version() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: telltale_schema::scoring::load_thresholds(),
+        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -1207,6 +1207,7 @@ fn export_timeline_replaces_invalid_evidence_hashes_in_json_and_text() {
 fn terminalized_identifier_fallbacks_remain_event_schema_valid() {
     let credential = "ghp_abcdefghijklmnop";
     let mut event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -2150,6 +2151,7 @@ fn native_schema_is_closed() {
     assert!(!native_validator.is_valid(&install_with_source_hash));
 
     let mut suppressed = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

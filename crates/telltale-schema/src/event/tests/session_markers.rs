@@ -10,6 +10,7 @@ fn terminal_session_policy_rejects_assignment_token_and_credential_url_forms() {
 
     for (index, session) in sessions.into_iter().enumerate() {
         let event = activity_event(ActivityEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: Some("codex".to_string()),
             model: Some("gpt-5".to_string()),
@@ -52,6 +53,7 @@ fn correlation_evidence_applies_the_shared_session_and_identifier_policies() {
     let session = "TOKEN=TT_PRIVACY_CORRELATION_SESSION_25";
     let event_id = "sk-abcdefghijklmnop";
     let event = correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,
@@ -296,6 +298,7 @@ fn terminal_product_metadata_preserves_known_ids_and_rejects_credentials() {
     );
 
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some("codex".to_string()),
         model: Some(credential_model.to_string()),
@@ -327,6 +330,7 @@ fn terminal_product_metadata_preserves_known_ids_and_rejects_credentials() {
 fn terminal_event_serialization_hashes_unsafe_sessions_but_keeps_safe_product_metadata() {
     let unsafe_session = "TT_PRIVACY_UNSAFE_SESSION_25";
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: Some("codex".to_string()),
         model: Some("gpt-5".to_string()),

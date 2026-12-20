@@ -118,6 +118,7 @@ fn emission_fingerprints_preserve_classification_changes_and_migrate_exact_legac
         path: "synthetic-fingerprint.jsonl".into(),
     };
     let mut event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -213,6 +214,7 @@ fn suppresses_duplicate_detections_for_same_source_content() {
         .to_path_buf(),
     };
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -259,6 +261,7 @@ fn suppresses_duplicate_detections_for_same_source_content() {
 #[test]
 fn stable_event_source_hash_dedup_ignores_container_fingerprint_churn() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::OpenCode,
         agent: Some("build".to_string()),
         model: Some("gpt-5.4".to_string()),

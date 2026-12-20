@@ -12,7 +12,6 @@
 pub use crate::source_read::BoundedReadError;
 use crate::source_read::SourceReadError;
 use std::fmt;
-use std::path::Path;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
@@ -723,7 +722,7 @@ impl DirectReadLimits {
 /// A bounded direct read of a source coordinate under its discovery root.
 #[derive(Clone, Copy)]
 pub(crate) struct DirectRead<'a> {
-    pub(crate) root: &'a Path,
+    pub(crate) root: &'a telltale_discover::discovery::DiscoveryRoot,
     pub(crate) limits: DirectReadLimits,
 }
 
@@ -733,7 +732,7 @@ pub(crate) struct DirectRead<'a> {
 pub(crate) struct AnchoredRead<'a> {
     /// Open under this discovery root's trust anchors; `None` walks an
     /// already-resolved path from the filesystem root.
-    pub(crate) root: Option<&'a Path>,
+    pub(crate) root: Option<&'a telltale_discover::discovery::DiscoveryRoot>,
     pub(crate) max_bytes: usize,
 }
 
@@ -768,7 +767,7 @@ impl SourceAccess<'_> {
 /// reader. Non-JSONL identities fail before I/O; OpenCode investigation is deferred.
 ///
 /// `root` is the discovery root the source belongs to, as passed to bounded
-/// discovery (`.` for the environment). The file is opened under the same trust
+/// discovery (a directory or a profile). The file is opened under the same trust
 /// anchors, whether the coordinate was discovered or supplied by the caller:
 /// the approved root is resolved once (aliases at or above it are accepted),
 /// and no link below it is followed, at the file or any ancestor. A coordinate
@@ -777,11 +776,12 @@ impl SourceAccess<'_> {
 /// `non_regular_source`. The source path itself is
 /// never rewritten, so its identity is unchanged.
 pub fn acquire_source_bounded(
-    root: &Path,
+    root: impl Into<telltale_discover::discovery::DiscoveryRoot>,
     source: &Source,
     options: AcquisitionOptions,
     limits: DirectReadLimits,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
+    let root = &root.into();
     if !limits.is_valid() {
         return Err(AcquisitionError::BoundedSourceRead(
             BoundedReadError::LimitExceeded,

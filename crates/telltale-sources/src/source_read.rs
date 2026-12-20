@@ -303,7 +303,7 @@ pub(crate) fn bounded_file_bytes(
 /// the open. A path under no anchor is walked strictly from the filesystem root.
 /// A refused link is not a regular source.
 pub(crate) fn confined_file_bytes(
-    root: &std::path::Path,
+    root: &telltale_discover::discovery::DiscoveryRoot,
     path: &std::path::Path,
     cap: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {
@@ -311,7 +311,7 @@ pub(crate) fn confined_file_bytes(
 }
 
 fn open_confined(
-    root: &std::path::Path,
+    root: &telltale_discover::discovery::DiscoveryRoot,
     path: &std::path::Path,
 ) -> Result<fs::File, BoundedReadError> {
     use telltale_discover::discovery::{BoundedDiscoveryError, open_source_file};
@@ -328,7 +328,7 @@ fn open_confined(
 /// anchors of `root` when given, otherwise as an already-resolved path.
 /// The opened object must be a regular file.
 fn open_anchored(
-    root: Option<&std::path::Path>,
+    root: Option<&telltale_discover::discovery::DiscoveryRoot>,
     path: &std::path::Path,
 ) -> Result<fs::File, BoundedReadError> {
     let Some(root) = root else {
@@ -347,7 +347,7 @@ fn open_anchored(
 
 /// `bounded_file_bytes` for a transcript coordinate (see `open_anchored`).
 pub(crate) fn anchored_file_bytes(
-    root: Option<&std::path::Path>,
+    root: Option<&telltale_discover::discovery::DiscoveryRoot>,
     path: &std::path::Path,
     cap: usize,
 ) -> Result<Vec<u8>, BoundedReadError> {

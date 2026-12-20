@@ -54,7 +54,7 @@ fn controlled_health_event() -> super::Event {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -64,6 +64,7 @@ fn controlled_health_event() -> super::Event {
 
 fn controlled_process_event() -> super::Event {
     process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -125,6 +126,7 @@ fn controlled_install_inventory_event() -> super::Event {
 
 fn controlled_correlation_event() -> super::Event {
     correlation_event(CorrelationEventInput {
+        risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
         model: None,

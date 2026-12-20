@@ -10,13 +10,15 @@ use telltale_schema::event::{PrivacySanitizer, SanitizationContext, terminal_ide
 
 pub(crate) fn run_rules_coverage(
     root: &Path,
+    discovery_root: &crate::discovery::DiscoveryRoot,
     rules: &RuleInputs,
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let resolution = rules.resolve()?;
     let rule_set = &resolution.rule_set;
     let (all_falsepositives, all_rule_categories) = load_rule_metadata(&resolution.content);
 
-    let sources = discover_sources_best_effort(root);
+    let sources = discover_sources_best_effort(discovery_root);
     if sources.is_empty() {
         println!(
             "No fixture sources found under {}",
@@ -44,6 +46,7 @@ pub(crate) fn run_rules_coverage(
                 prior: &prior,
                 baseline_deviation: Default::default(),
                 tokenization: None,
+                risk_thresholds,
             },
         )?;
         detections.extend(

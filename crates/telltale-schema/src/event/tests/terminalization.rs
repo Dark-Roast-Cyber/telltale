@@ -33,6 +33,7 @@ fn direct_event_serialization_drops_partial_truncated_credential_prefix() {
     let tail = "sk-abcdefghijklmnopqrstuvwxyz0123456789TT_PRIVACY_DIRECT_TAIL_25";
     let (input, retained_prefix) = truncated_tail_input(tail);
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -74,6 +75,7 @@ fn emitted_evidence_cut_at_its_field_bound_keeps_markers_whole() {
     let (evidence_value, evidence_expected) = straddling(512);
     let (path_value, path_expected) = straddling(256);
     let event = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -279,7 +281,7 @@ fn direct_source_count_keys_are_terminalized_without_merging_collisions() {
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -337,7 +339,7 @@ fn direct_terminal_serialization_replaces_credential_bearing_telltale_version() 
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,
@@ -359,7 +361,7 @@ fn direct_terminal_serialization_replaces_credential_bearing_telltale_version() 
         source_inventory_change: None,
         scan_duration_ms: 0,
         rule_count: 0,
-        threshold_config: crate::scoring::load_thresholds(),
+        threshold_config: crate::scoring::RiskThresholds::default(),
         active_policy_name: None,
         emitted_count: 0,
         suppressed_count: 0,

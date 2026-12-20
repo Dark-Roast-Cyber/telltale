@@ -79,7 +79,14 @@ fn run_with_config(
         None,
     )
     .unwrap();
-    evaluate_activity(&evaluation, accounting, &"a".repeat(64), prior, config)
+    evaluate_activity(
+        &evaluation,
+        accounting,
+        &"a".repeat(64),
+        prior,
+        config,
+        Default::default(),
+    )
 }
 
 fn replacement(result: &activity::ActivityBaselineResult) -> &[crate::baseline::BaselineSummary] {

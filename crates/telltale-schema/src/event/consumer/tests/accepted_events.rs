@@ -4,6 +4,7 @@ use super::*;
 fn accepts_detection_whose_evidence_omission_is_marked() {
     let rule = "rule.consumer.atomic".to_string();
     let mut detection = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Claude,
         agent: None,
         model: None,
@@ -121,6 +122,7 @@ fn preserves_source_and_fallback_time_and_valid_suppressed_detection() {
     );
 
     let mut suppressed = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -155,6 +157,7 @@ fn preserves_source_and_fallback_time_and_valid_suppressed_detection() {
 #[test]
 fn accepts_override_timing_with_retained_event_time() {
     let event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

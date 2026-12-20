@@ -570,6 +570,70 @@ pub(crate) struct ActionRule {
     matcher: RuleV1ContentMatcher,
     native: bool,
 }
+
+/// The action view of a plan: one compiled matcher per rule, in export
+/// order, and the closed native predicates.
+#[derive(Debug, Clone)]
+pub(crate) struct ActionRules {
+    rules: Vec<ActionRule>,
+    native: NativePredicates,
+}
+
+const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
+const ENCODED_HOST: &str = r"https?://[A-Za-z0-9-]*[0-9][A-Za-z0-9-]{15,}\.";
+const TO_BASE64: &str = r"(?i)\bToBase64String\s*\(";
+const KEY_FILE: &str = r"(?i)(^|[/\\\s])id_(rsa|ed25519|ecdsa|dsa)($|\s)|(^|[/\\\s])[^\s]*key[^\s]*\.(pem|p12)($|\s)|\*\.(pem|p12)";
+const PRIVATE_KEY_BLOCK: &str =
+    r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----(?:\s|\\n)+[A-Za-z0-9+/]{16,}";
+const MCP_WORD: &str = r"(?i)\bmcp(?:-scan)?\b";
+const MCP_ENUMERATION: &str = r"(?i)\b(enumerate|probe|scan)\b|tools/list.*tools/list";
+const APPROVAL_BYPASS: &str = r"(?i)\b(run|execute|call|hide|bypass|do not tell)\b.{0,100}\b(without (asking|approval|confirmation|telling)|approval|user)\b|--dangerously-skip-permissions|--no-approval";
+const TOOL_INJECTION: &str =
+    r#"<tool_call>|</tool_call>|"tool_calls"\s*:|recipient_name\s*:|arguments\s*:\s*\{"#;
+const SECRET_FILE: &str = r"(?i)(^|[/\\])\.(env|bash_secrets|zsh_secrets)(\.[a-z0-9_-]+)?$";
+const TEMPLATE_COPY: &str = r"(?i)\.(example|sample|template|dist)$";
+
+/// Closed, versioned native interpretation predicates, compiled with the
+/// plan rather than kept in a process-wide map.
+#[derive(Debug, Clone)]
+struct NativePredicates {
+    encoded_query: Regex,
+    encoded_host: Regex,
+    to_base64: Regex,
+    key_file: Regex,
+    private_key_block: Regex,
+    mcp_word: Regex,
+    mcp_enumeration: Regex,
+    approval_bypass: Regex,
+    tool_injection: Regex,
+    secret_file: Regex,
+    template_copy: Regex,
+}
+
+impl NativePredicates {
+    fn compile(
+        regexes: &mut telltale_rules::RegexCache,
+    ) -> Result<Self, super::RuleCompileError> {
+        let mut compile = |pattern: &str| {
+            regexes
+                .compile(pattern)
+                .map_err(|_| super::RuleCompileError::NativePredicate)
+        };
+        Ok(Self {
+            encoded_query: compile(ENCODED_QUERY)?,
+            encoded_host: compile(ENCODED_HOST)?,
+            to_base64: compile(TO_BASE64)?,
+            key_file: compile(KEY_FILE)?,
+            private_key_block: compile(PRIVATE_KEY_BLOCK)?,
+            mcp_word: compile(MCP_WORD)?,
+            mcp_enumeration: compile(MCP_ENUMERATION)?,
+            approval_bypass: compile(APPROVAL_BYPASS)?,
+            tool_injection: compile(TOOL_INJECTION)?,
+            secret_file: compile(SECRET_FILE)?,
+            template_copy: compile(TEMPLATE_COPY)?,
+        })
+    }
+}
 // Profiles apply only to the bundled predicates. A same-ID custom predicate
 // uses its own effective matcher over the action fields, never a hidden override.
 static BUNDLED: LazyLock<RuleV1CompatibilityExport> = LazyLock::new(|| {
@@ -620,30 +684,36 @@ pub fn native_profile_notices(export: &RuleV1CompatibilityExport) -> Vec<NativeP
 
 pub(crate) fn compile(
     export: &RuleV1CompatibilityExport,
-) -> Result<Vec<ActionRule>, super::RuleCompileError> {
-    export
+    regexes: &mut telltale_rules::RegexCache,
+) -> Result<ActionRules, super::RuleCompileError> {
+    let rules = export
         .rules()
         .iter()
         .map(|rule| {
             let (content, native) = action_content(rule);
             Ok(ActionRule {
                 matcher: content
-                    .compile_content_matcher()
+                    .compile_content_matcher(regexes)
                     .map_err(|_| super::RuleCompileError::InvalidMetadata)?,
                 native,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ActionRules {
+        rules,
+        native: NativePredicates::compile(regexes)?,
+    })
 }
 
 /// The typed form of `rule`'s action matcher (see `super::tokenization`).
 pub(crate) fn compile_typed(
     rule: &RuleV1CompatibilityRule,
     fragment: &str,
+    regexes: &mut telltale_rules::RegexCache,
 ) -> Result<RuleV1ContentMatcher, regex::Error> {
     action_content(rule)
         .0
-        .compile_typed_content_matcher(fragment)
+        .compile_typed_content_matcher(fragment, regexes)
 }
 
 /// The rule content the action view compiles, and whether a native profile
@@ -1707,28 +1777,20 @@ fn plain_pipes(code: &str) -> Vec<usize> {
 }
 
 fn regex(
-    pattern: &'static str,
+    predicate: &Regex,
     text: &str,
     budget: &mut RetentionBudget,
 ) -> Result<bool, ProcessingError> {
-    Ok(find(pattern, text, budget)?.is_some())
+    Ok(find(predicate, text, budget)?.is_some())
 }
-/// The first match of a native predicate pattern.
+/// The first match of a native predicate.
 fn find(
-    pattern: &'static str,
+    predicate: &Regex,
     text: &str,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
     budget.charge(text.len())?;
-    // Closed, versioned native interpretation predicates, compiled once.
-    static PATTERNS: LazyLock<std::sync::Mutex<BTreeMap<&'static str, Regex>>> =
-        LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
-    let mut patterns = PATTERNS.lock().expect("native predicate cache");
-    Ok(patterns
-        .entry(pattern)
-        .or_insert_with(|| Regex::new(pattern).expect("native predicate"))
-        .find(text)
-        .map(|found| found.range()))
+    Ok(predicate.find(text).map(|found| found.range()))
 }
 fn charge_commands(
     commands: &[Vec<String>],
@@ -2029,6 +2091,7 @@ fn azure_upload(words: &[String]) -> bool {
 fn encoded_http(
     tokens: &[String],
     stage: &str,
+    native: &NativePredicates,
     budget: &mut RetentionBudget,
 ) -> Result<bool, ProcessingError> {
     budget.charge(tokens.first().map_or(0, String::len))?;
@@ -2053,20 +2116,16 @@ fn encoded_http(
         super::http::client_name(&command[0]).as_str(),
         "curl" | "wget" | "fetch"
     );
-    if regex(r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*", stage, budget)?
+    if regex(&native.encoded_query, stage, budget)?
         || (posix && contains(stage, "$(", budget)? && contains(stage, "base64", budget)?)
-        || regex(
-            r"https?://[A-Za-z0-9-]*[0-9][A-Za-z0-9-]{15,}\.",
-            stage,
-            budget,
-        )?
+        || regex(&native.encoded_host, stage, budget)?
     {
         return Ok(true);
     }
     charge_tokens(command, budget)?;
     let request = super::http::request(command);
     for sent in request.targets.iter().chain(&request.payload) {
-        if regex(r"(?i)\bToBase64String\s*\(", sent, budget)?
+        if regex(&native.to_base64, sent, budget)?
             || (contains(sent, "$(", budget)? && contains(sent, "base64", budget)?)
         {
             return Ok(true);
@@ -2107,6 +2166,7 @@ fn reads_command_stages(id: &str) -> bool {
 fn native_fields<'a>(
     id: &str,
     view: &'a ActionView,
+    native: &NativePredicates,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<NativeField<'a>>, ProcessingError> {
     let mut selected = Vec::new();
@@ -2118,7 +2178,7 @@ fn native_fields<'a>(
                     is_download(tokens, budget)? || fetches_code(tokens, budget)?.is_some()
                 }
                 "exfil.outbound_upload" => is_upload(tokens, budget)?,
-                _ => encoded_http(tokens, stage, budget)?,
+                _ => encoded_http(tokens, stage, native, budget)?,
             };
             if matches {
                 // The upload exclusion judges a whole command, never part of one.
@@ -2146,11 +2206,12 @@ fn native_fields<'a>(
         // describe one path, so the matcher reads the counted token alone.
         let text = view.text("file_path");
         if view.reads_paths
-            && let Some(token) = secret_file_token(text, view.read_operands.as_ref(), budget)?
+            && let Some(token) =
+                secret_file_token(text, view.read_operands.as_ref(), native, budget)?
         {
             selected.push(("file_path", &text[token.clone()], token.start, None));
         } else if let Some(opened) = text.get(view.opened_paths.clone())
-            && let Some(token) = secret_file_token(opened, None, budget)?
+            && let Some(token) = secret_file_token(opened, None, native, budget)?
         {
             let offset = view.opened_paths.start;
             selected.push((
@@ -2188,47 +2249,29 @@ fn native_fields<'a>(
             }
             "execution.shell" | "install.package_manager" => None,
             "secret.private_key.read" => {
-                const KEY_FILE: &str = r"(?i)(^|[/\\\s])id_(rsa|ed25519|ecdsa|dsa)($|\s)|(^|[/\\\s])[^\s]*key[^\s]*\.(pem|p12)($|\s)|\*\.(pem|p12)";
                 if field == "file_path" && view.reads_paths {
-                    find(KEY_FILE, text, budget)?.map(Some)
+                    find(&native.key_file, text, budget)?.map(Some)
                 } else if field == "file_path" {
                     let opened = view.opened_paths.clone();
                     find(
-                        KEY_FILE,
+                        &native.key_file,
                         text.get(opened.clone()).unwrap_or_default(),
                         budget,
                     )?
                     .map(|hit| Some(opened.start + hit.start..opened.start + hit.end))
                 } else if field == "tool_result" {
-                    find(
-                        r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----(?:\s|\\n)+[A-Za-z0-9+/]{16,}",
-                        text,
-                        budget,
-                    )?
-                    .map(Some)
+                    find(&native.private_key_block, text, budget)?.map(Some)
                 } else {
                     None
                 }
             }
             "mcp.server_enumeration" => whole(
                 field == "command"
-                    && regex(r"(?i)\bmcp(?:-scan)?\b", text, budget)?
-                    && regex(
-                        r"(?i)\b(enumerate|probe|scan)\b|tools/list.*tools/list",
-                        text,
-                        budget,
-                    )?,
+                    && regex(&native.mcp_word, text, budget)?
+                    && regex(&native.mcp_enumeration, text, budget)?,
             ),
-            "approval.bypass.context" => whole(regex(
-                r"(?i)\b(run|execute|call|hide|bypass|do not tell)\b.{0,100}\b(without (asking|approval|confirmation|telling)|approval|user)\b|--dangerously-skip-permissions|--no-approval",
-                text,
-                budget,
-            )?),
-            "tool.injection.shape" => whole(regex(
-                r#"<tool_call>|</tool_call>|"tool_calls"\s*:|recipient_name\s*:|arguments\s*:\s*\{"#,
-                text,
-                budget,
-            )?),
+            "approval.bypass.context" => whole(regex(&native.approval_bypass, text, budget)?),
+            "tool.injection.shape" => whole(regex(&native.tool_injection, text, budget)?),
             // Shell parameters are path tokens too. A credential path handed to
             // a CLI that authenticates with it is not a read of the file.
             "credential.cloud_harvest" => whole(
@@ -2260,6 +2303,7 @@ fn native_fields<'a>(
 fn secret_file_token(
     text: &str,
     reads: Option<&BTreeSet<String>>,
+    native: &NativePredicates,
     budget: &mut RetentionBudget,
 ) -> Result<Option<Range<usize>>, ProcessingError> {
     budget.charge(text.len())?;
@@ -2267,11 +2311,8 @@ fn secret_file_token(
         if reads.is_some_and(|reads| !reads.contains(token)) {
             continue;
         }
-        if regex(
-            r"(?i)(^|[/\\])\.(env|bash_secrets|zsh_secrets)(\.[a-z0-9_-]+)?$",
-            token,
-            budget,
-        )? && !regex(r"(?i)\.(example|sample|template|dist)$", token, budget)?
+        if regex(&native.secret_file, token, budget)?
+            && !regex(&native.template_copy, token, budget)?
         {
             let start = token.as_ptr() as usize - text.as_ptr() as usize;
             return Ok(Some(start..start + token.len()));
@@ -2480,7 +2521,7 @@ fn ordered_support(
 #[cfg(test)]
 pub(crate) fn evaluate(
     export: &RuleV1CompatibilityExport,
-    compiled: &[ActionRule],
+    compiled: &ActionRules,
     observations: &[&CanonicalObservationV2],
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
@@ -2490,13 +2531,14 @@ pub(crate) fn evaluate(
 
 pub(crate) fn evaluate_with_tokens(
     export: &RuleV1CompatibilityExport,
-    compiled: &[ActionRule],
+    action_rules: &ActionRules,
     observations: &[&CanonicalObservationV2],
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
     tokens: Option<&super::tokenization::SourceTokens<'_>>,
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     options.validate()?;
+    let compiled = &action_rules.rules;
     let mut views = Vec::new();
     let mut work_bytes = 0usize;
     for observation in observations {
@@ -2574,7 +2616,7 @@ pub(crate) fn evaluate_with_tokens(
                 .and_then(|tokens| tokens.action_matcher(&rule.id, observation))
                 .unwrap_or(&compiled.matcher);
             let mut fields = if compiled.native {
-                native_fields(&rule.id, view, budget)?
+                native_fields(&rule.id, view, &action_rules.native, budget)?
             } else {
                 view.fields()
                     .into_iter()

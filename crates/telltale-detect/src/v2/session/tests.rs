@@ -167,6 +167,7 @@ fn evaluate(
 
 fn context() -> super::super::event3::Event3CompatibilityContext<'static> {
     super::super::event3::Event3CompatibilityContext {
+        risk_thresholds: Default::default(),
         source_path_hash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         sessions: &[],
     }
@@ -235,6 +236,7 @@ fn session_metadata_is_explicit_scoped_and_not_invented() {
     let events = project_event3(
         &evaluation,
         &Event3CompatibilityContext {
+            risk_thresholds: Default::default(),
             sessions: &metadata,
             ..context()
         },
@@ -254,6 +256,7 @@ fn session_metadata_is_explicit_scoped_and_not_invented() {
         project_event3(
             &evaluation,
             &Event3CompatibilityContext {
+                risk_thresholds: Default::default(),
                 sessions: &invalid,
                 ..context()
             }
@@ -305,6 +308,7 @@ fn metadata_index_rejects_duplicate_and_event3_ambiguous_session_keys() {
         project_event3(
             &evaluation,
             &Event3CompatibilityContext {
+                risk_thresholds: Default::default(),
                 sessions: &duplicate,
                 ..context()
             }
@@ -329,6 +333,7 @@ fn metadata_index_rejects_duplicate_and_event3_ambiguous_session_keys() {
         project_event3(
             &evaluation,
             &Event3CompatibilityContext {
+                risk_thresholds: Default::default(),
                 sessions: &ambiguous,
                 ..context()
             }
@@ -345,6 +350,7 @@ fn metadata_index_rejects_duplicate_and_event3_ambiguous_session_keys() {
         project_event3(
             &evaluation,
             &Event3CompatibilityContext {
+                risk_thresholds: Default::default(),
                 sessions: &one_origin,
                 ..context()
             }

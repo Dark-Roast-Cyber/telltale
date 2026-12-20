@@ -233,6 +233,7 @@ fn credential_shaped_schema_identifiers_are_rejected_before_emission() {
     );
 
     let invalid_evidence = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
@@ -267,6 +268,7 @@ fn credential_shaped_schema_identifiers_are_rejected_before_emission() {
     assert!(invalid_evidence.is_err());
 
     let invalid_atlas_tag = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,

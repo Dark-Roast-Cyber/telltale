@@ -50,7 +50,8 @@ pub(super) fn load_project_configuration(
     ProjectConfigurationAccounting,
 ) {
     if paths.is_empty() && root == Path::new(".") {
-        let projects = crate::projects::load_default_projects();
+        let projects =
+            crate::projects::load_default_projects(crate::host_environment::user_home().as_deref());
         let loaded_project_count = projects.len();
         return (
             projects,
@@ -70,8 +71,9 @@ pub(super) fn load_project_configuration(
     let mut projects = Vec::new();
     let mut document_success_count = 0;
     let mut document_failure_count = 0;
+    let home = crate::host_environment::user_home();
     for path in paths {
-        match crate::projects::load_project_config(path) {
+        match crate::projects::load_project_config(path, home.as_deref()) {
             Ok(loaded) => {
                 document_success_count += 1;
                 projects.extend(loaded);
@@ -157,7 +159,7 @@ fn resolve_discovery_result(
 }
 
 pub(super) fn discover_operational_sources(
-    root: &Path,
+    root: &crate::discovery::DiscoveryRoot,
     clients: &[ClientId],
     max_sources: Option<usize>,
     project_configs: &[crate::projects::ProjectDef],

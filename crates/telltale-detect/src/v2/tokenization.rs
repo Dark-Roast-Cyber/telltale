@@ -130,6 +130,7 @@ impl CompiledTokenization {
         bindings: &[TokenizationBinding],
     ) -> Result<Self, TokenizationBindingError> {
         let rules = plan.action_export().rules();
+        let mut regexes = plan.action_export().regex_cache();
         let mut bound: BTreeMap<&str, BTreeSet<Slot>> = BTreeMap::new();
         if config.builtin_api_key() && rules.iter().any(|rule| rule.id == API_KEY_RULE_ID) {
             bound
@@ -172,7 +173,7 @@ impl CompiledTokenization {
                 Typed {
                     slots: slots.clone(),
                     matcher: rule
-                        .compile_typed_content_matcher(&fragment)
+                        .compile_typed_content_matcher(&fragment, &mut regexes)
                         .map_err(|_| TokenizationBindingError::Compile)?,
                 },
             );
@@ -180,7 +181,7 @@ impl CompiledTokenization {
                 rule.id.clone(),
                 Typed {
                     slots: slots.clone(),
-                    matcher: super::actions::compile_typed(rule, &fragment)
+                    matcher: super::actions::compile_typed(rule, &fragment, &mut regexes)
                         .map_err(|_| TokenizationBindingError::Compile)?,
                 },
             );

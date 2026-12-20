@@ -158,6 +158,7 @@ fn second_shell_occurrence_does_not_reemit_until_download_or_api_key_evidence() 
     };
     let detection = |items: Vec<Evidence>, event_time: &str| {
         detection_event(DetectionEventInput {
+            risk_thresholds: Default::default(),
             client: ClientId::Codex,
             agent: None,
             model: None,

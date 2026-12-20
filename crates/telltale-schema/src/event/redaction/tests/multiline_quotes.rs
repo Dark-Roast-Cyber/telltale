@@ -110,6 +110,7 @@ fn process(text: &str, risk: RiskContribution) -> Event {
     })
     .collect();
     process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
         model: None,
