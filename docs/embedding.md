@@ -990,18 +990,47 @@ a tool call or result with a tool name is one even without text.
 ```rust
 let mut options = SessionRecordOptions::full_transcript();
 options.root = Some(discovery_root);
+// For a later poll, restore `after_ordinal` and `after_record_key` saved for
+// this source (and, for a SQLite store, this `session_id`).
 loop {
     let page = pipeline.read_session_records(&source, &options)?;
-    for record in page.records() {
-        ship(record.ordinal(), record.kind(), record.text(), record.truncated());
+    ship(page.records())?; // on refusal, return before moving the cursor
+    if let Some(ordinal) = page.next_after_ordinal() {
+        options.after_ordinal = Some(ordinal);
+        options.after_record_key = page.next_after_record_key().map(str::to_owned);
+        save_cursor(options.after_ordinal, options.after_record_key.as_deref())?;
     }
     if !page.has_more() {
-        break; // poll again later from the same cursor
+        break; // poll again later from the saved cursor
     }
-    options.after_ordinal = page.next_after_ordinal();
-    options.after_record_key = page.next_after_record_key().map(str::to_owned);
 }
 ```
+
+The library keeps no cursor and delivers nothing; the caller owns both.
+Move the cursor only after the records it covers are handed off, and take the
+cursor of every page, including the last one. A page read from a cursor that
+was not moved past it returns its records again. That replay is how a refused
+handoff is retried, and it is also what you get by polling from the previous
+page's cursor after the final page.
+
+- An empty page without more has `next_after_ordinal()` `None`: keep the
+  cursor you have. An empty page with more has an ordinal and no key; take
+  both, so the key is cleared.
+- `session_record_cursor_changed` means the store no longer holds the cursor
+  record. Read the session again from the beginning without a cursor, and
+  drop or reconcile what you already shipped by `ordinal` and `record_key`.
+- A cursor belongs to one source, and for `opencode.sqlite` and
+  `openclaw.sqlite` to one `session_id`, because those stores number each
+  session on its own. Keep one cursor for each.
+- Check `truncated()` on every record and `quarantined_units()` on every page:
+  a full transcript can still be cut or leave a record out under the bounds
+  below.
+- Tool results stay off unless `content.tool_results` is set. Hand-off
+  receives redacted text only.
+
+The CLI command `telltale investigate transcript` exports the same records in
+bounded mode, one page per run: pass `--after-ordinal` and `--after-key` from
+its output to continue. It is independent of scanning and of every sink.
 
 Text goes through the same evidence redaction, with line breaks kept and
 other whitespace runs in a line collapsed to one space, in pieces of one
