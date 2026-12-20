@@ -24,6 +24,14 @@
   for the `telltale` executable only. The root also re-exports the Event 3.0
   consumer types, `path_hash` and other types its results name. Wire formats
   are unchanged. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+
+- Documentation: the [full transcript](docs/embedding.md#full-transcripts)
+  loop stopped before taking the final page's cursor, so polling again from
+  the saved cursor returned that page a second time. The example now takes
+  every page's cursor after its handoff, keeps the cursor on an empty final
+  page, and explains restarting after `session_record_cursor_changed` and
+  keeping one cursor per source and SQLite session. The library is unchanged.
+
 - Experimental, off by default: a `tokenization:` settings section lets `scan`
   and `watch` replace recognized sensitive values with a placeholder before
   detection runs, so rules and evidence do not hold the values it recognizes.
