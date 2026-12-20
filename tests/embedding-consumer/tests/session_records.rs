@@ -182,7 +182,9 @@ fn external_consumer_hands_off_a_full_transcript_and_resumes_after_the_final_pag
         )
         .unwrap()
         .remove(0);
-    assert!(scan.occurrences.is_empty() && scan.action_findings.is_empty());
+    assert!(scan.failure().is_none(), "the scan succeeded");
+    assert!(scan.action_findings.is_empty());
+    assert!(scan.action_records_v2().is_empty());
 
     let mut options = SessionRecordOptions::full_transcript();
     options.root = Some(dir.path().to_path_buf());
