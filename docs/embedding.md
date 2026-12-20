@@ -180,8 +180,11 @@ them through feature unification.
 Consumers that already import `telltale::Pipeline` can alias the package during
 migration: `telltale = { package = "telltale-core", git = "…", rev = "<commit>" }`.
 
-Gates: `make embedding-contract-check` tests seven feature combinations, fails
-if a consumer resolves `cli-seams`, and is part of `ci-local`. `make embedding-msrv-check` runs the same combinations on the
+Gates: `make embedding-contract-check` tests eight feature combinations
+(each optional feature, including `local-event-feed` alone and
+`hooks-record-feed` with `investigation`), fails if a consumer resolves
+`cli-seams`, and is part of `ci-local`. `make clippy` also lints
+`telltale-core` alone with no default features and with all features. `make embedding-msrv-check` runs the same combinations on the
 embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
 macOS and Windows; it is not a CLI MSRV promise. External coverage lives in
 [`tests/embedding-consumer`](../tests/embedding-consumer/tests).
@@ -1546,10 +1549,10 @@ emitted by scans or CLI watch. 0.9 moved them from `telltale_core::inventory` to
 the root.
 
 - API: install snapshots and signal types,
-  `collect_install_inventory_with_context`, `collect_install_inventory_for_platform`,
-  `collect_install_inventory_with_sources`, `install_inventory_due`,
-  `snapshot_to_event`, `collect_mcp_inventory`, and `discover_mcp_inventory(root)`
-  (Event 3 inventory events).
+  `collect_install_inventory_with_context`,
+  `collect_install_inventory_with_sources`, `snapshot_to_event` (one Event 3
+  inventory event) and `collect_mcp_inventory`. The host schedules passes;
+  `DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS` is the CLI's interval.
 - MCP configuration: `collect_mcp_inventory` reads the files a host names
   (`McpInventoryInput::Configs`) or the known fixed paths under one root
   (`McpInventoryInput::FixedRoot`), without a workspace walk. It returns
@@ -1587,7 +1590,8 @@ the root.
   is a bounded single-line subset (quoted sections, environment keys, arrays);
   unsupported MCP syntax yields an explicit unsupported outcome, and only
   unrelated multiline strings are skipped.
-- `InstallPlatform::Windows` matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`.
+- Executables are named for the host platform: on Windows a bare name also
+  matches `.exe`, `.com`, `.cmd`, `.bat`, and `.ps1`. Files are never run.
   `collect_install_inventory_with_sources` marks agents present from exact
   supported sources as `InstallConfidence::Partial`, without reading contents.
 
@@ -1733,12 +1737,9 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `collect_install_inventory_with_context` | Install inventory under an explicit context; see [inventory](#inventory). |
-| `collect_install_inventory_for_platform` | The same with a selected platform's executable names. |
 | `collect_install_inventory_with_sources` | The same, adding discovered session stores. |
-| `install_inventory_due` | Whether a new pass is due. |
 | `snapshot_to_event` | The Event 3 inventory event for a snapshot. |
 | `InstallInventoryContext` | Where install inventory looks. |
-| `InstallPlatform` | Unix or Windows executable naming. |
 | `InstallInventorySnapshot` | One inventory pass. |
 | `AgentInstallObservation` | One agent's evidence. |
 | `InstallConfidence` | Confirmed, partial or absent. |
@@ -1748,7 +1749,6 @@ Items behind optional features are classified in
 | `McpConfigInput` | One explicit configuration file. |
 | `McpInventoryObservation` | One sanitized server or failure. |
 | `McpInventoryState` | Supported, unsupported or error. |
-| `discover_mcp_inventory` | MCP inventory under a root as Event 3 inventory events. |
 | `discover_mcp_inventory_servers` | Compatibility: raw server values, including workspace configurations. |
 | `McpServerInventory` | Compatibility: one raw server; `path` is host data. |
 
@@ -1839,8 +1839,6 @@ Items behind optional features are classified in
 | Item | Use |
 | --- | --- |
 | `Event` | Native Event 3.0 as built; serialization applies the privacy policy. |
-| `EmittableEvent` | `Event::emittable`, the terminal wire view. |
-| `HistoricalDerivedEvent` | `Event::historical_derived`, for re-serializing historical input. |
 | `Evidence` | Native event evidence. |
 | `TimelineAnchor` | Native timeline anchor. |
 | `ResponseMetadata` | Native response guidance. |
@@ -1850,34 +1848,8 @@ Items behind optional features are classified in
 | `RiskAccountingError` | Risk validation error. |
 | `RiskThresholds` | Severity bands. |
 | `OperationalAlertConfig` | Operational alert limits. |
-| `Event3Record` | Strict reader of one terminal Event 3.0 object. |
-| `Event3Common` | Fields every family shares. |
-| `Event3Family` | The family-specific fields. |
-| `Event3Detection` | `detection`. |
-| `Event3Activity` | `activity`, standard or install inventory. |
-| `Event3StandardActivity` | Standard activity. |
-| `Event3InstallInventoryActivity` | Install inventory activity. |
-| `Event3SessionRiskSummary` | `session_risk_summary`. |
-| `Event3Health` | `health`. |
-| `Event3Thresholds` | Health thresholds. |
-| `Event3ScannerError` | `scanner_error`. |
-| `Event3OperationalAlert` | `operational_alert`. |
-| `Event3ProcessChain` | `process_chain`. |
-| `Event3ProcessContext` | Terminal process context. |
-| `Event3Correlation` | `correlation`. |
-| `Event3Evidence` | Terminal evidence. |
-| `Event3TimelineAnchor` | Terminal timeline anchor. |
-| `Event3Response` | Terminal response guidance. |
-| `Event3Severity` | Terminal severity. |
-| `Event3TimeSource` | Terminal time source. |
-| `Event3TimeConfidence` | Terminal time confidence. |
-| `Event3DetectionClass` | Detection class. |
-| `Event3SignalType` | Signal type. |
-| `Event3AnalyticIntent` | Analytic intent. |
-| `Event3Confidence` | Process-chain confidence. |
-| `Event3RiskEntityType` | Risk entity. |
-| `Event3ConsumerError` | Strict reader error. |
-| `Event3ErrorCategory` | Its category. |
+| `Event3Record` | Strict reader of one terminal Event 3.0 object; its family and field types are in `telltale_schema::event`. |
+| `Event3ConsumerError` | Strict reader error; `category()` is a `telltale_schema::event::Event3ErrorCategory`. |
 
 ### Consume Hooks records
 

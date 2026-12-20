@@ -210,6 +210,8 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p telltale-core --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p telltale-core --all-targets --all-features -- -D warnings
       # Unix-only test binaries compile to zero tests here: install_telltale
       # (Linux systemd installer; windows-release runs windows_lifecycle.ps1),
       # install_launch_agent (macOS), and ci_gates and package_verify, which
@@ -335,6 +337,8 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p telltale-core --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p telltale-core --all-targets --all-features -- -D warnings
       # tests/install_telltale.rs is the Linux systemd installer (cfg linux);
       # tests/install_launch_agent.rs covers this platform's LaunchAgent and
       # must reach the real gui/<uid> launchd domain here.

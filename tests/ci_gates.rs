@@ -146,9 +146,12 @@ printf '%s\n' "$*" >> "$RECORD"
 printf '%s\n' "${TMPDIR-platform-default}" >> "$TEMP_RECORD"
 if test "$1" = tree; then
     case "$*" in
-        *"--features hooks"*) printf 'telltale-core v0.0.0 features=default,hooks\n' ;;
-        *"--features local-event-feed,hooks-record-feed"*)
-            printf 'telltale-core v0.0.0 features=hooks-record-feed,local-event-feed\n'
+        *"--features hooks "* | *"--features hooks,"*)
+            printf 'telltale-core v0.0.0 features=default,hooks\n'
+            ;;
+        *"--features local-event-feed "*) printf 'telltale-core v0.0.0 features=local-event-feed\n' ;;
+        *"--features hooks-record-feed,investigation "*)
+            printf 'telltale-core v0.0.0 features=hooks-record-feed,investigation\n'
             ;;
         *) printf 'telltale-core v0.0.0 features=\n' ;;
     esac
@@ -157,7 +160,7 @@ if test "$1" = tree; then
         *) printf 'telltale-sources v0.0.0 features=\n' ;;
     esac
     case "$*" in
-        *"--features hooks"*)
+        *"--features hooks "* | *"--features hooks,"*)
             printf 'telltale-sources v0.0.0 features=hook-journal\n'
             printf 'telltale-detect v0.0.0 features=hook-journal\n'
             ;;
@@ -221,7 +224,7 @@ fi
                 .lines()
                 .filter(|line| line.starts_with("test "))
                 .count(),
-            7
+            8
         );
     }
 }
@@ -244,9 +247,12 @@ set -eu
 printf '%s %s\n' "${RUSTUP_TOOLCHAIN-unset}" "$1" >> "$RECORD"
 if test "$1" = tree; then
     case "$*" in
-        *"--features hooks"*) printf 'telltale-core v0.0.0 features=default,hooks\n' ;;
-        *"--features local-event-feed,hooks-record-feed"*)
-            printf 'telltale-core v0.0.0 features=hooks-record-feed,local-event-feed\n'
+        *"--features hooks "* | *"--features hooks,"*)
+            printf 'telltale-core v0.0.0 features=default,hooks\n'
+            ;;
+        *"--features local-event-feed "*) printf 'telltale-core v0.0.0 features=local-event-feed\n' ;;
+        *"--features hooks-record-feed,investigation "*)
+            printf 'telltale-core v0.0.0 features=hooks-record-feed,investigation\n'
             ;;
         *) printf 'telltale-core v0.0.0 features=\n' ;;
     esac
@@ -255,7 +261,7 @@ if test "$1" = tree; then
         *) printf 'telltale-sources v0.0.0 features=\n' ;;
     esac
     case "$*" in
-        *"--features hooks"*)
+        *"--features hooks "* | *"--features hooks,"*)
             printf 'telltale-sources v0.0.0 features=hook-journal\n'
             printf 'telltale-detect v0.0.0 features=hook-journal\n'
             ;;
@@ -294,7 +300,7 @@ fi
     assert!(cargo.iter().all(|call| call.starts_with("1.85.0 ")));
     assert_eq!(
         cargo.iter().filter(|call| call.ends_with(" test")).count(),
-        7
+        8
     );
 
     let (output, calls) = run(&dir, "sh", &[script, "--msrv"], "missing");

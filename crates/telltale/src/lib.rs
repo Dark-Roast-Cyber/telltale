@@ -148,25 +148,17 @@ pub use telltale_sources::paths::PathProfile;
 pub use canonical_runtime::FailureStage as SourceFailureStage;
 pub use inventory::{
     AgentInstallObservation, InstallConfidence, InstallInventoryContext, InstallInventorySnapshot,
-    InstallPlatform, InstallSignal, McpConfigInput, McpInventoryInput, McpInventoryObservation,
-    McpInventoryState, McpServerInventory, collect_install_inventory_for_platform,
-    collect_install_inventory_with_context, collect_install_inventory_with_sources,
-    collect_mcp_inventory, discover_mcp_inventory, discover_mcp_inventory_servers,
-    install_inventory_due, snapshot_to_event,
+    InstallSignal, McpConfigInput, McpInventoryInput, McpInventoryObservation, McpInventoryState,
+    McpServerInventory, collect_install_inventory_with_context,
+    collect_install_inventory_with_sources, collect_mcp_inventory, discover_mcp_inventory_servers,
+    snapshot_to_event,
 };
 pub use provenance::{DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS, ProducerProvenanceOptions};
 pub use telltale_detect::v2::{ProcessingError, RuleCompileError};
 pub use telltale_schema::clients::{ClientId, SourceKind};
 pub use telltale_schema::event::{
-    EmittableEvent, Event, Event3Activity, Event3AnalyticIntent, Event3Common, Event3Confidence,
-    Event3ConsumerError, Event3Correlation, Event3Detection, Event3DetectionClass,
-    Event3ErrorCategory, Event3Evidence, Event3Family, Event3Health,
-    Event3InstallInventoryActivity, Event3OperationalAlert, Event3ProcessChain,
-    Event3ProcessContext, Event3Record, Event3Response, Event3RiskEntityType, Event3ScannerError,
-    Event3SessionRiskSummary, Event3Severity, Event3SignalType, Event3StandardActivity,
-    Event3Thresholds, Event3TimeConfidence, Event3TimeSource, Event3TimelineAnchor, Evidence,
-    HistoricalDerivedEvent, OperationalAlertConfig, ProcessContext, ResponseMetadata,
-    TimelineAnchor, path_hash,
+    Event, Event3ConsumerError, Event3Record, Evidence, OperationalAlertConfig, ProcessContext,
+    ResponseMetadata, TimelineAnchor, path_hash,
 };
 pub use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalFieldCategory, ObservationError,
