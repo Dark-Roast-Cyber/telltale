@@ -1,0 +1,46 @@
+#!/bin/sh
+# Packages the published crates together through Cargo's staging registry, then
+# runs the publish path without uploading.
+#
+#   scripts/publish-dry-run [--locked] PACKAGE...
+#
+# Packages are given in publication order; make package-publish-dry-run checks
+# that order first. Each run builds in its own temporary target directory under
+# TMPDIR, removed on exit. Cargo treats staged crates like registry releases and
+# reuses an earlier build or source extraction of the same name and version even
+# after the source changed. A fresh target also gives the staging registry a new
+# path, so Cargo extracts its sources anew.
+set -eu
+
+usage() {
+    echo "usage: scripts/publish-dry-run [--locked] PACKAGE..." >&2
+    exit 2
+}
+
+locked=
+if test "${1:-}" = --locked; then
+    locked=--locked
+    shift
+fi
+test $# -gt 0 || usage
+selection=
+for package in "$@"; do
+    # Exact crate names, so the unquoted selection below splits only on spaces.
+    printf '%s\n' "$package" | grep -Eq '^telltale-[a-z]+$' || usage
+    selection="$selection -p $package"
+done
+
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/telltale-publish-dry-run.XXXXXX")
+trap 'rm -rf "$work"' 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+CARGO_TARGET_DIR="$work/target"
+export CARGO_TARGET_DIR
+
+cd "$REPO_ROOT"
+# shellcheck disable=SC2086
+cargo package $locked $selection
+# shellcheck disable=SC2086
+cargo publish $locked --dry-run --no-verify $selection

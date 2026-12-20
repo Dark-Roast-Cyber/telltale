@@ -236,6 +236,13 @@ temporary local staging registry. It then runs `cargo publish --dry-run`,
 which uploads nothing. Neither step checks crates.io name availability or
 ownership, and neither publishes; those remain separate gates.
 
+Each run builds in a new temporary target directory under `TMPDIR`, removed
+when it ends; it does not use `CARGO_TARGET_DIR`. Cargo would otherwise reuse
+an earlier build or extracted source of a staged crate with the same name and
+version after its source changed. Point `TMPDIR` at a disk with room for a full
+build. Each run leaves a small extracted copy of the staged crates in Cargo's
+registry source cache.
+
 A first crates.io version must equal the current workspace version, and a
 published version cannot be republished. Recheck registry ownership and name
 availability immediately before publication, then publish in the gate's order,

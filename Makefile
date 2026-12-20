@@ -364,11 +364,10 @@ package-manifest:
 		esac; \
 		done
 
-## Package the published crates together in Cargo's staging registry, then dry-run their publication (no upload)
+## Package the published crates together in Cargo's staging registry, then dry-run their publication (no upload, fresh target under TMPDIR)
 package-publish-dry-run:
 	@python3 scripts/version-consistency-check --check-publication-order $(PACKAGE_ORDER)
-	cargo package $(CARGO_LOCKED) $(addprefix -p ,$(PACKAGE_ORDER))
-	cargo publish $(CARGO_LOCKED) --dry-run --no-verify $(addprefix -p ,$(PACKAGE_ORDER))
+	@scripts/publish-dry-run $(CARGO_LOCKED) $(PACKAGE_ORDER)
 
 ## Verify normalized packages, an external consumer, and the packaged CLI
 package-verify:

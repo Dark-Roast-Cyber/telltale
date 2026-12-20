@@ -694,21 +694,142 @@ fn semver_self_test_fails_closed_unless_the_removed_method_is_reported() {
     }
 }
 
-#[test]
-fn publish_dry_run_never_uploads() {
+const PUBLICATION_ORDER: &str = "telltale-schema telltale-rules telltale-discover telltale-sources telltale-detect telltale-core telltale-cli";
+
+/// The fake `cargo package` fails if its target already holds a staged build,
+/// as a reused same-version target would, and `cargo publish` requires the
+/// staged build from the same run.
+fn publish_dry_run_fixture() -> TempDir {
     let dir = fixture();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    write_executable(
+        &dir.path().join("scripts/publish-dry-run"),
+        &fs::read(root.join("scripts/publish-dry-run")).unwrap(),
+    );
+    fs::write(
+        dir.path().join("scripts/version-consistency-check"),
+        "import os, sys\nwith open(os.environ['RECORD'], 'a') as record:\n    \
+         record.write('order ' + ' '.join(sys.argv[1:]) + '\\n')\n",
+    )
+    .unwrap();
+    write_executable(
+        &dir.path().join("bin/cargo"),
+        br#"#!/bin/sh
+set -eu
+printf '%s\n' "$* target=${CARGO_TARGET_DIR-unset}" >> "$RECORD"
+staged="$CARGO_TARGET_DIR/package/staged"
+case $1 in
+    package)
+        if test -e "$staged"; then echo 'reused a staged build' >&2; exit 1; fi
+        mkdir -p "$CARGO_TARGET_DIR/package"
+        touch "$staged"
+        case ${FAULT:-} in
+            package) exit 1 ;;
+            term) kill -TERM "$PPID" ;;
+        esac
+        ;;
+    publish) test -e "$staged" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let warm = dir.path().join("warm/package");
+    fs::create_dir_all(&warm).unwrap();
+    fs::write(warm.join("staged"), "").unwrap();
+    dir
+}
+
+fn publish_dry_run(dir: &TempDir, fault: &str) -> (Output, Vec<String>) {
+    let record = dir.path().join("record");
+    fs::write(&record, "").unwrap();
     let output = Command::new("make")
-        .args(["--dry-run", "package-publish-dry-run"])
+        .args([
+            "--silent",
+            "CARGO_LOCKED=--locked",
+            "package-publish-dry-run",
+        ])
         .current_dir(dir.path())
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                dir.path().join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
         .env("MAKEFLAGS", "")
+        .env("RECORD", &record)
+        .env("TMPDIR", dir.path().join("tmp"))
+        // A caller's warm target holds a staged build and must not be used.
+        .env("CARGO_TARGET_DIR", dir.path().join("warm"))
+        .env("FAULT", fault)
         .output()
         .unwrap();
-    success(&output);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let publish = stdout
+    let calls = fs::read_to_string(record)
+        .unwrap()
         .lines()
-        .filter(|line| line.starts_with("cargo publish "))
-        .collect::<Vec<_>>();
-    assert_eq!(publish.len(), 1, "{stdout}");
-    assert!(publish[0].contains(" --dry-run "), "{stdout}");
+        .map(str::to_owned)
+        .collect();
+    (output, calls)
+}
+
+fn cargo_target(call: &str) -> &str {
+    call.rsplit_once(" target=").unwrap().1
+}
+
+#[test]
+fn publish_dry_run_uses_a_fresh_target_per_run_and_never_uploads() {
+    let dir = publish_dry_run_fixture();
+    let packages = PUBLICATION_ORDER
+        .split(' ')
+        .map(|package| format!("-p {package}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut targets = Vec::new();
+    for _ in 0..2 {
+        let (output, calls) = publish_dry_run(&dir, "");
+        success(&output);
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(
+            calls[0],
+            format!("order --check-publication-order {PUBLICATION_ORDER}")
+        );
+        let target = cargo_target(&calls[1]);
+        assert_eq!(
+            calls[1],
+            format!("package --locked {packages} target={target}")
+        );
+        assert_eq!(
+            calls[2],
+            format!("publish --locked --dry-run --no-verify {packages} target={target}")
+        );
+        assert!(Path::new(target).starts_with(dir.path().join("tmp")));
+        assert!(!Path::new(target).exists());
+        targets.push(target.to_owned());
+    }
+    assert_ne!(targets[0], targets[1]);
+    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+
+    for fault in ["package", "term"] {
+        let (output, calls) = publish_dry_run(&dir, fault);
+        assert!(!output.status.success(), "accepted {fault}");
+        assert!(
+            !calls.iter().any(|call| call.starts_with("publish ")),
+            "{fault}: published after a failed package step"
+        );
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
+
+    for args in [
+        vec![],
+        vec!["--locked"],
+        vec!["telltale-core", "--all"],
+        vec!["telltale-core;true"],
+    ] {
+        let mut argv = vec!["scripts/publish-dry-run"];
+        argv.extend(args);
+        let (output, calls) = run(&dir, "sh", &argv, "");
+        assert_eq!(output.status.code(), Some(2), "{argv:?}");
+        assert!(calls.is_empty(), "{argv:?}");
+    }
 }
