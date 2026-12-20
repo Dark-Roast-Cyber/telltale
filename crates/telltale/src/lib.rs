@@ -10,7 +10,7 @@
 //! | Configure | [`Pipeline::builder`], [`PipelineBuilder`], [`Pipeline::skipped_overrides`], [`Pipeline::effective_configuration`], [`Pipeline::rule_catalog_document`], [`Pipeline::semantic_provenance`] |
 //! | Locate | [`discover_sources`], [`discover_sources_best_effort`], [`discover_watch_roots_for_clients`] |
 //! | Inspect | [`collect_install_inventory_with_context`], [`collect_mcp_inventory`], [`discover_mcp_inventory_servers`] |
-//! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`] |
+//! | Scan | [`Pipeline::scan_root_detailed`], [`Pipeline::scan_sources_detailed`], [`Pipeline::scan_source_detailed_resuming`], [`Pipeline::scan_sessions`] (uncontrolled capacity fallback) |
 //! | Bound | [`Pipeline::scan_sources_controlled`], [`Pipeline::scan_root_controlled`], [`Pipeline::scan_source_resuming_controlled`] with [`ScanControl`] |
 //! | Consume | [`SourceScan`], [`ActionFinding`], [`SourceScan::action_records_v2`], [`Pipeline::read_session_records`], [`Event3Record`], [`HooksRecordV1`] |
 //!

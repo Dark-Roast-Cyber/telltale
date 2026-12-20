@@ -499,8 +499,9 @@ each action's evidence excerpt charges the evaluation work budget with a
 conservative model that can approach the square of a long quoted or escaped
 run's length. The session projection keeps one detection event per session
 and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits: on synthetic sources, 4,001 matching shell calls, or one action
-whose evidence holds a 4,054-byte path.
+Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
+calls, each an action, fails the detailed scan over capacity while its session
+scan succeeds.
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
