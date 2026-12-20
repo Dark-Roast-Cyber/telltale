@@ -169,7 +169,8 @@ opened-handle admission check. Refusal leaves the hook's verdict unchanged.
 Unix journal opens are nonblocking before regular-file validation, so a FIFO
 substituted during discovery cannot stall the hook.
 
-Embedding hosts can poll `HooksRecordFeed` without enabling the Hooks runtime.
+Embedding hosts can poll `HooksRecordFeed` (the `hooks-record-feed` feature)
+without enabling the Hooks runtime.
 It returns strictly validated records and closed-code rejections, each
 rejection identifying an opaque generation and byte offset. An incomplete
 line in the active file is deferred until its line feed arrives. Recent mode

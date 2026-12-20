@@ -41,11 +41,17 @@ static EVENT3_VALIDATOR: LazyLock<Result<Validator, ()>> = LazyLock::new(|| {
 /// Stable error categories exposed by the Event 3.0 consumer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3ErrorCategory {
+    /// The input is not JSON.
     Malformed,
+    /// The schema version is not `3.0`.
     Version,
+    /// The input is too large or does not match the schema.
     Structure,
+    /// An identity field is not valid.
     Identity,
+    /// The record is internally inconsistent.
     Semantic,
+    /// The fields do not form one known family.
     Family,
 }
 
@@ -64,10 +70,12 @@ impl Event3ConsumerError {
         Self { category, code }
     }
 
+    /// The failure category.
     pub const fn category(self) -> Event3ErrorCategory {
         self.category
     }
 
+    /// The closed failure code.
     pub const fn code(self) -> &'static str {
         self.code
     }
@@ -84,73 +92,106 @@ impl std::error::Error for Event3ConsumerError {}
 /// Closed Event 3.0 timing source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3TimeSource {
+    /// `observed`.
     Observed,
+    /// `source`.
     Source,
+    /// `override`.
     Override,
 }
 
 /// Closed Event 3.0 timing confidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3TimeConfidence {
+    /// `low`.
     Low,
+    /// `medium`.
     Medium,
+    /// `high`.
     High,
 }
 
 /// Event 3.0 severity, including the operational warning value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3Severity {
+    /// `informational`.
     Informational,
+    /// `low`.
     Low,
+    /// `medium`.
     Medium,
+    /// `high`.
     High,
+    /// `critical`.
     Critical,
+    /// `warning`.
     Warning,
 }
 
 /// Event 3.0 detection taxonomy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3DetectionClass {
+    /// `security_detection`.
     SecurityDetection,
+    /// `policy_violation`.
     PolicyViolation,
+    /// `threat_hunting`.
     ThreatHunting,
+    /// `compliance_observation`.
     ComplianceObservation,
+    /// `operational_health`.
     OperationalHealth,
+    /// `baseline_deviation`.
     BaselineDeviation,
 }
 
 /// Event 3.0 signal type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3SignalType {
+    /// `atomic`.
     Atomic,
+    /// `chain`.
     Chain,
+    /// `correlation`.
     Correlation,
+    /// `baseline_deviation`.
     BaselineDeviation,
 }
 
 /// Event 3.0 analytic intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3AnalyticIntent {
+    /// `alert`.
     Alert,
+    /// `hunt`.
     Hunt,
+    /// `enrich`.
     Enrich,
+    /// `baseline`.
     Baseline,
+    /// `audit`.
     Audit,
 }
 
 /// Event 3.0 process-chain confidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3Confidence {
+    /// `low`.
     Low,
+    /// `medium`.
     Medium,
+    /// `high`.
     High,
 }
 
 /// Event 3.0 risk entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event3RiskEntityType {
+    /// `host`.
     Host,
+    /// `user`.
     User,
+    /// `session`.
     Session,
 }
 
@@ -165,34 +206,58 @@ pub enum Event3RiskEntityType {
 /// identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Common {
+    /// Always `3.0`.
     pub schema_version: String,
+    /// The record identity.
     pub event_id: String,
+    /// The Telltale version that wrote the record.
     pub telltale_version: String,
+    /// The event's primary time (RFC 3339).
     pub timestamp: String,
+    /// The source-reported or derived event time, when known.
     pub event_time: Option<String>,
+    /// When the scan observed the activity.
     pub observed_at: String,
+    /// When Telltale built the event.
     pub ingested_at: String,
+    /// Where `timestamp` came from.
     pub time_source: Event3TimeSource,
+    /// How far `timestamp` can be trusted.
     pub time_confidence: Event3TimeConfidence,
+    /// Why `timestamp` was overridden, when it was.
     pub time_override_reason: Option<String>,
+    /// The threshold-derived severity.
     pub severity: Event3Severity,
+    /// The event's risk points.
     pub risk_score: u64,
+    /// The contributions that make up `risk_score`.
     pub risk_contributions: Vec<RiskContribution>,
+    /// The agent client name.
     pub client: String,
+    /// The agent name, when reported.
     pub agent: Option<String>,
+    /// The model name, when reported.
     pub model: Option<String>,
+    /// The model provider, when reported.
     pub provider: Option<String>,
+    /// The agent session ID.
     pub session_id: String,
+    /// Free-form classification tags.
     pub tags: Vec<String>,
+    /// Redacted evidence.
     pub evidence: Vec<Event3Evidence>,
 }
 
 /// Terminal evidence is typed separately from the native producer evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Evidence {
+    /// The evidence field name.
     pub field: String,
+    /// The redacted value.
     pub redacted_value: String,
+    /// SHA-256 of the unredacted value, when kept.
     pub hash: Option<String>,
+    /// The rule the evidence supports.
     pub rule_id: Option<String>,
 }
 
@@ -205,9 +270,13 @@ pub struct Event3Evidence {
 /// be unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3TimelineAnchor {
+    /// The entry's index in the normalized session.
     pub entry_index: usize,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The evidence fields drawn from the entry.
     pub evidence_fields: Vec<String>,
 }
 
@@ -217,185 +286,298 @@ pub struct Event3TimelineAnchor {
 /// executed action or authorize one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Response {
+    /// The recommended action.
     pub recommended_action: String,
+    /// The response playbook name.
     pub response_playbook: String,
+    /// A redaction-safe summary for investigation.
     pub investigation_summary: String,
+    /// `routine_review` or `security_review_required`.
     pub escalation: String,
 }
 
 /// The standard activity branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3StandardActivity {
+    /// The source-reported or derived event time.
     pub event_time: Option<String>,
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: String,
+    /// The tool name, when the event concerns one tool.
     pub tool_name: Option<String>,
 }
 
 /// The metadata-only install inventory branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3InstallInventoryActivity {
+    /// The reporting component.
     pub component: String,
+    /// The check name.
     pub check_name: String,
+    /// The check status.
     pub status: String,
 }
 
 /// The two `activity` branches remain distinct in the typed API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event3Activity {
+    /// A session activity event.
     Standard(Event3StandardActivity),
+    /// An install inventory event.
     InstallInventory(Event3InstallInventoryActivity),
 }
 
 /// A detection projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Detection {
+    /// The source-reported or derived event time.
     pub event_time: Option<String>,
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: String,
+    /// The tool name, when the event concerns one tool.
     pub tool_name: Option<String>,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<Event3DetectionClass>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<Event3SignalType>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<Event3AnalyticIntent>,
+    /// MITRE ATLAS context tags.
     pub atlas_tags: Vec<String>,
+    /// Session entries the detection points at.
     pub timeline_anchors: Vec<Event3TimelineAnchor>,
+    /// Deterministic response guidance.
     pub response: Option<Event3Response>,
 }
 
 /// A session risk summary projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3SessionRiskSummary {
+    /// The source-reported or derived event time.
     pub event_time: Option<String>,
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: Option<String>,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<Event3DetectionClass>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<Event3SignalType>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<Event3AnalyticIntent>,
+    /// MITRE ATLAS context tags.
     pub atlas_tags: Vec<String>,
 }
 
 /// A scanner health projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Health {
+    /// Sources read per `<client>.<source-kind>`.
     pub source_counts: BTreeMap<String, u32>,
+    /// The reporting component.
     pub component: String,
+    /// The check name.
     pub check_name: String,
+    /// The check status.
     pub status: String,
+    /// The scan's duration.
     pub scan_duration_ms: u64,
+    /// Rules loaded for the scan.
     pub rule_count: usize,
+    /// The thresholds the scan used.
     pub threshold_config: Event3Thresholds,
+    /// The active policy name, as an opaque marker.
     pub active_policy_name: Option<String>,
+    /// Events the scan emitted.
     pub emitted_count: u64,
+    /// Events the scan suppressed.
     pub suppressed_count: u64,
+    /// Scanner errors the scan recorded.
     pub scanner_error_count: u64,
 }
 
 /// Numeric health thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event3Thresholds {
+    /// Lowest score of `low` severity.
     pub low: u32,
+    /// Lowest score of `medium` severity.
     pub medium: u32,
+    /// Lowest score of `high` severity.
     pub high: u32,
+    /// Lowest score of `critical` severity.
     pub critical: u32,
 }
 
 /// A scanner-error projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3ScannerError {
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: String,
+    /// The reporting component.
     pub component: String,
+    /// The check name.
     pub check_name: String,
+    /// The check status.
     pub status: String,
 }
 
 /// An operational-alert projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3OperationalAlert {
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<Event3DetectionClass>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<Event3SignalType>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<Event3AnalyticIntent>,
+    /// The reporting component.
     pub component: String,
+    /// The check name.
     pub check_name: String,
+    /// The check status.
     pub status: String,
+    /// The scan's duration.
     pub scan_duration_ms: Option<u64>,
+    /// Scanner errors the scan recorded.
     pub scanner_error_count: Option<u64>,
 }
 
 /// A terminal process context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3ProcessContext {
+    /// The host, as an opaque marker.
     pub host: Option<String>,
+    /// The user, as an opaque marker.
     pub user: Option<String>,
+    /// The parent process name.
     pub source_process_name: String,
+    /// The parent process path.
     pub source_process_path: Option<String>,
+    /// The parent process ID.
     pub source_process_id: Option<u64>,
+    /// The parent command line, redacted.
     pub source_process_command_line: Option<String>,
+    /// The child process name.
     pub target_process_name: String,
+    /// The child process path.
     pub target_process_path: Option<String>,
+    /// The child process ID.
     pub target_process_id: Option<u64>,
+    /// The child command line, redacted.
     pub target_process_command_line: Option<String>,
+    /// The grandparent process name.
     pub parent_process_name: Option<String>,
+    /// The grandparent process path.
     pub parent_process_path: Option<String>,
+    /// The source's event ID, as an opaque marker.
     pub source_event_id: Option<String>,
+    /// Whether the parent was derived from command-line shape rather than
+    /// reported by the source.
     pub source_process_inferred: bool,
+    /// The process-chain rule's name, as an opaque marker.
     pub rule_name: String,
+    /// Rules that described the same behaviour and lost deduplication.
     pub secondary_rule_ids: Vec<String>,
+    /// Fields the rule suggests investigating, as opaque markers.
     pub investigation_fields: Vec<String>,
+    /// The rule's known false positives, as opaque markers.
     pub falsepositives: Vec<String>,
+    /// The deduplication grouping key; not an event identity.
     pub dedup_key: String,
+    /// The rule's suppression window.
     pub suppression_window_seconds: u64,
+    /// The severity the rule declares.
     pub rule_severity: String,
+    /// Set when a false-positive control lowered the score.
     pub risk_adjustment: Option<String>,
 }
 
 /// A process-chain projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3ProcessChain {
+    /// The source-reported or derived event time.
     pub event_time: Option<String>,
+    /// The source path hash; see [`path_hash`](crate::event::path_hash).
     pub source_path_hash: String,
+    /// The tool name, when the event concerns one tool.
     pub tool_name: Option<String>,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<Event3DetectionClass>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<Event3SignalType>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<Event3AnalyticIntent>,
+    /// Deterministic response guidance.
     pub response: Event3Response,
+    /// Whether the detection scored zero.
     pub informational: bool,
+    /// Fidelity of the match.
     pub confidence: Event3Confidence,
+    /// Redaction-safe sentence explaining why the rule fired.
     pub detection_reason: String,
+    /// MITRE ATT&CK technique IDs.
     pub mitre_attack_techniques: Vec<String>,
+    /// The entity that accumulates the event's risk.
     pub risk_entity_type: Event3RiskEntityType,
+    /// The entity named by `risk_entity_type`.
     pub risk_entity_value: String,
+    /// Process-chain context.
     pub process: Event3ProcessContext,
 }
 
 /// A cross-session correlation projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event3Correlation {
+    /// The source-reported or derived event time.
     pub event_time: String,
+    /// The matched rule IDs.
     pub rule_ids: Vec<String>,
+    /// The matched rules' categories.
     pub categories: Vec<String>,
+    /// The matched rules' detection classes.
     pub detection_classes: Vec<Event3DetectionClass>,
+    /// The matched rules' signal types.
     pub signal_types: Vec<Event3SignalType>,
+    /// The matched rules' analytic intents.
     pub analytic_intents: Vec<Event3AnalyticIntent>,
 }
 
 /// The reviewed nine-family Event 3.0 projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event3Family {
+    /// A `detection` event.
     Detection(Event3Detection),
+    /// An `activity` event.
     Activity(Event3Activity),
+    /// A `session_risk_summary` event.
     SessionRiskSummary(Event3SessionRiskSummary),
+    /// A `health` event.
     Health(Event3Health),
+    /// A `scanner_error` event.
     ScannerError(Event3ScannerError),
+    /// An `operational_alert` event.
     OperationalAlert(Event3OperationalAlert),
+    /// A `process_chain` event.
     ProcessChain(Box<Event3ProcessChain>),
+    /// A `correlation` event.
     Correlation(Event3Correlation),
 }
 
 impl Event3Family {
+    /// The family's `event_type` wire value.
     pub const fn event_type(&self) -> &'static str {
         match self {
             Self::Detection(_) => "detection",
@@ -448,14 +630,17 @@ impl Event3Record {
         Self::from_json(json.as_bytes())
     }
 
+    /// The fields every family shares.
     pub fn common(&self) -> &Event3Common {
         &self.common
     }
 
+    /// The family-specific fields.
     pub fn family(&self) -> &Event3Family {
         &self.family
     }
 
+    /// The record's `event_type` wire value.
     pub fn event_type(&self) -> &'static str {
         self.family.event_type()
     }

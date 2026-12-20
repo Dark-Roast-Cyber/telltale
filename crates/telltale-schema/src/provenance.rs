@@ -25,7 +25,9 @@ const MANIFEST_ID_DOMAIN: &[u8] = b"telltale:producer-provenance-manifest-v1-id:
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event3ContractIdentity {
+    /// The Event 3.0 schema version.
     pub schema_version: String,
+    /// SHA-256 of the Event 3.0 JSON Schema.
     pub schema_sha256: String,
 }
 
@@ -42,9 +44,13 @@ impl Default for Event3ContractIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerRuleProvenance {
+    /// The canonicalization the fingerprint was computed under.
     pub canonicalization: String,
+    /// Fingerprint of the effective compiled rules.
     pub fingerprint: String,
+    /// Number of effective rules.
     pub rule_count: u64,
+    /// The active policy name, as an opaque marker.
     pub active_policy_name: Option<String>,
 }
 
@@ -52,9 +58,13 @@ pub struct ProducerRuleProvenance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerRiskThresholds {
+    /// Lowest score of `low` severity.
     pub low: u32,
+    /// Lowest score of `medium` severity.
     pub medium: u32,
+    /// Lowest score of `high` severity.
     pub high: u32,
+    /// Lowest score of `critical` severity.
     pub critical: u32,
 }
 
@@ -62,7 +72,9 @@ pub struct ProducerRiskThresholds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerOperationalAlertThresholds {
+    /// Scanner errors per scan before an alert.
     pub max_scanner_errors: u32,
+    /// Scan duration before an alert.
     pub max_scan_duration_ms: u64,
 }
 
@@ -70,7 +82,9 @@ pub struct ProducerOperationalAlertThresholds {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProducerSuppressionState {
+    /// No suppression is configured.
     None,
+    /// Suppression is configured.
     Configured,
 }
 
@@ -79,13 +93,18 @@ pub enum ProducerSuppressionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerSuppressionProvenance {
+    /// The canonicalization the fingerprint was computed under.
     pub canonicalization: String,
+    /// Whether suppression is configured.
     pub state: ProducerSuppressionState,
+    /// Fingerprint of the effective suppressions, when configured.
     pub fingerprint: Option<String>,
+    /// Number of effective suppressions.
     pub count: u64,
 }
 
 impl ProducerSuppressionProvenance {
+    /// Provenance for no configured suppression.
     pub fn none() -> Self {
         Self {
             canonicalization: SUPPRESSION_V1_CANONICALIZATION.to_string(),
@@ -100,11 +119,17 @@ impl ProducerSuppressionProvenance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerFeatureSwitches {
+    /// Activity events are emitted.
     pub emit_activity: bool,
+    /// Session risk summaries are emitted.
     pub emit_session_risk_summary: bool,
+    /// Baseline deviation scoring is enabled.
     pub baseline_deviation_scoring: bool,
+    /// Process-chain detections are enabled.
     pub process_chain_detections: bool,
+    /// Install inventory is collected.
     pub install_inventory: bool,
+    /// The install inventory interval, when collected.
     pub install_inventory_interval_seconds: Option<u64>,
 }
 
@@ -112,15 +137,25 @@ pub struct ProducerFeatureSwitches {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProducerProvenanceManifestV1 {
+    /// Always `producer_provenance_manifest`.
     pub schema: String,
+    /// Always `1`.
     pub version: u32,
+    /// The manifest's identity, a hash over every other field.
     pub producer_manifest_id: String,
+    /// The producer's Telltale version.
     pub telltale_version: String,
+    /// The Event 3.0 contract the producer emits.
     pub event3: Event3ContractIdentity,
+    /// The effective rules.
     pub rules: ProducerRuleProvenance,
+    /// The risk severity thresholds.
     pub risk_thresholds: ProducerRiskThresholds,
+    /// The operational alert thresholds.
     pub operational_alert_thresholds: ProducerOperationalAlertThresholds,
+    /// The effective suppression.
     pub suppression: ProducerSuppressionProvenance,
+    /// The producer options that alter output.
     pub features: ProducerFeatureSwitches,
 }
 
@@ -149,17 +184,28 @@ impl Serialize for ProducerProvenanceManifestV1 {
     }
 }
 
+/// Why a producer manifest is not valid. Carries no input text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProducerProvenanceError {
+    /// The input is not a manifest.
     InvalidFormat,
+    /// The schema name is wrong.
     InvalidSchema,
+    /// The manifest or Telltale version is not valid.
     InvalidVersion,
+    /// A hash or canonicalization is not valid.
     InvalidHash,
+    /// The Event 3.0 identity is not this build's.
     InvalidEvent3Identity,
+    /// The suppression fields do not agree.
     InvalidSuppressionState,
+    /// The feature switches do not agree.
     InvalidFeatureSwitches,
+    /// The policy name is not an opaque marker.
     InvalidPublicLabel,
+    /// `producer_manifest_id` does not match the content.
     IdentityMismatch,
+    /// The manifest could not be serialized.
     Serialization,
 }
 
@@ -189,6 +235,7 @@ impl std::fmt::Display for ProducerProvenanceError {
 impl std::error::Error for ProducerProvenanceError {}
 
 impl ProducerProvenanceManifestV1 {
+    /// Builds and validates a manifest, computing its identity.
     pub fn new(
         telltale_version: impl Into<String>,
         rules: ProducerRuleProvenance,
@@ -214,6 +261,7 @@ impl ProducerProvenanceManifestV1 {
         Ok(manifest)
     }
 
+    /// Checks every field and the identity.
     pub fn validate(&self) -> Result<(), ProducerProvenanceError> {
         if self.schema != PRODUCER_PROVENANCE_SCHEMA {
             return Err(ProducerProvenanceError::InvalidSchema);
@@ -273,11 +321,13 @@ impl ProducerProvenanceManifestV1 {
         Ok(())
     }
 
+    /// Validates and serializes the manifest.
     pub fn to_json_bytes(&self) -> Result<Vec<u8>, ProducerProvenanceError> {
         self.validate()?;
         serde_json::to_vec(self).map_err(|_| ProducerProvenanceError::Serialization)
     }
 
+    /// Parses and validates a serialized manifest.
     pub fn from_json_bytes(bytes: &[u8]) -> Result<Self, ProducerProvenanceError> {
         let manifest = serde_json::from_slice::<Self>(bytes)
             .map_err(|_| ProducerProvenanceError::InvalidFormat)?;
@@ -285,6 +335,7 @@ impl ProducerProvenanceManifestV1 {
         Ok(manifest)
     }
 
+    /// Computes the identity the content implies.
     pub fn expected_identity(&self) -> Result<String, ProducerProvenanceError> {
         let payload = ManifestIdentityPayload::from(self);
         let canonical =

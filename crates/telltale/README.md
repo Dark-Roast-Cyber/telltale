@@ -8,8 +8,11 @@ The source directory remains `crates/telltale` for repository compatibility.
 The full contract (surface classification, detailed action scanning, source
 outcomes, typed errors, OpenCode, inventory, and host wire guidance) lives in
 [docs/embedding.md](../../docs/embedding.md); upgrades are in the
-[0.7.0 migration guide](../../docs/migrations/0.7.0.md) and the
-[0.8.0 migration guide](../../docs/migrations/0.8.0.md).
+[0.7.0](../../docs/migrations/0.7.0.md),
+[0.8.0](../../docs/migrations/0.8.0.md) and unreleased
+[0.9.0](../../docs/migrations/0.9.0.md) migration guides. The crate root is
+the supported API; optional surfaces sit behind the `local-event-feed`,
+`hooks-record-feed` and `investigation` features.
 
 ```toml
 [dependencies]
@@ -40,8 +43,8 @@ revision and test host integration; RC1 evidence does not qualify this tree.
 
 ## LocalEventFeed
 
-`LocalEventFeed` is an opt-in, synchronous, read-only consumer for the local
-canonical Event 3.0 JSONL journal. The host owns the cadence; the feed does not
+`LocalEventFeed` (the `local-event-feed` feature) is an opt-in, synchronous,
+read-only consumer for the local canonical Event 3.0 JSONL journal. The host owns the cadence; the feed does not
 start a thread, watcher, runtime, database, cursor file, lock, or outbox
 operation.
 

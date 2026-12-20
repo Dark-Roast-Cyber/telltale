@@ -196,9 +196,12 @@ fn record_gaps_reach_production_detection_once_with_privacy_and_atomic_failure()
         };
         write(&source, &transcript(false));
         let benign = pipeline
-            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
             .unwrap();
-        assert!(benign[0].occurrences.is_empty());
+        assert!(benign[0].action_findings.is_empty());
         write(&source, &transcript(true));
         let batch = acquire(&source);
         assert_eq!(batch.observations.len(), 6);
@@ -219,13 +222,16 @@ fn record_gaps_reach_production_detection_once_with_privacy_and_atomic_failure()
             5
         );
         let scan = pipeline
-            .scan_sources_with_occurrences(std::slice::from_ref(&source))
+            .scan_sources_detailed(
+                std::slice::from_ref(&source),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
             .unwrap()
             .remove(0);
         assert!(scan.failure().is_none());
         let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-        for occurrence in &scan.occurrences {
-            for rule in &occurrence.rule_ids {
+        for finding in &scan.action_findings {
+            for rule in finding.rule_ids() {
                 *counts.entry(rule).or_default() += 1;
             }
         }

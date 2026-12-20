@@ -10,45 +10,72 @@ use sha2::{Digest, Sha256};
 
 use telltale_schema::event::{Event, Evidence, evidence_hash, install_inventory_event};
 
+/// One install inventory pass over every supported agent.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct InstallInventorySnapshot {
+    /// When the pass ran, in Unix milliseconds.
     pub observed_at_unix_ms: u64,
+    /// Hash of `agents`; equal hashes mean an unchanged inventory.
     pub hash: String,
+    /// One observation per supported agent, in registry order.
     pub agents: Vec<AgentInstallObservation>,
 }
 
+/// Install evidence for one agent.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AgentInstallObservation {
+    /// The agent's client name.
     pub agent: String,
+    /// Whether an executable, Node.js package or editor extension was found,
+    /// or a supplied session store belongs to the agent.
     pub installed: bool,
+    /// How strong the evidence is.
     pub confidence: InstallConfidence,
+    /// The signals that were checked.
     pub signals: Vec<InstallSignal>,
 }
 
+/// How strongly install evidence shows an agent.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallConfidence {
+    /// An executable, Node.js package or editor extension was found.
     Confirmed,
+    /// Only weaker signals, such as a session store, were found.
     Partial,
+    /// No evidence.
     Absent,
 }
 
+/// One checked install signal.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InstallSignal {
+    /// The signal kind, such as `session_store`.
     pub kind: String,
+    /// The executable, package, extension or source the signal names.
     pub name: String,
+    /// Whether the signal was found.
     pub present: bool,
+    /// Hash of the path where it was found; see
+    /// [`path_hash`](telltale_schema::event::path_hash).
     pub path_hash: Option<String>,
 }
 
+/// Where install inventory looks. Build one explicitly to keep the
+/// process environment out of the scan.
 #[derive(Debug, Clone)]
 pub struct InstallInventoryContext {
+    /// The home directory.
     pub home: PathBuf,
+    /// Directories searched for executables.
     pub path_dirs: Vec<PathBuf>,
+    /// Editor extension directories.
     pub extension_roots: Vec<PathBuf>,
+    /// Editor global storage directories.
     pub global_storage_roots: Vec<PathBuf>,
+    /// Global Node.js package directories.
     pub node_roots: Vec<PathBuf>,
 }
 
@@ -56,11 +83,14 @@ pub struct InstallInventoryContext {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum InstallPlatform {
+    /// Unix executable names.
     Unix,
+    /// Windows executable names.
     Windows,
 }
 
 impl InstallPlatform {
+    /// The platform this build runs on.
     pub fn current() -> Self {
         if cfg!(windows) {
             Self::Windows
@@ -71,6 +101,8 @@ impl InstallPlatform {
 }
 
 impl InstallInventoryContext {
+    /// A context from the process environment (`HOME` or `USERPROFILE`,
+    /// and `PATH`).
     pub fn current() -> Self {
         let home = env::var_os("HOME")
             .map(PathBuf::from)
@@ -102,6 +134,8 @@ pub fn collect_install_inventory(observed_at_unix_ms: u64) -> InstallInventorySn
     collect_install_inventory_with_context(&InstallInventoryContext::current(), observed_at_unix_ms)
 }
 
+/// Collects install inventory under `context`, for this platform.
+/// Reads directory listings and file metadata only.
 pub fn collect_install_inventory_with_context(
     context: &InstallInventoryContext,
     observed_at_unix_ms: u64,
@@ -109,6 +143,8 @@ pub fn collect_install_inventory_with_context(
     collect_install_inventory_for_platform(context, observed_at_unix_ms, InstallPlatform::current())
 }
 
+/// Collects install inventory under `context` with `platform`'s
+/// executable names. Reads directory listings and file metadata only.
 pub fn collect_install_inventory_for_platform(
     context: &InstallInventoryContext,
     observed_at_unix_ms: u64,
@@ -169,6 +205,8 @@ pub fn collect_install_inventory_with_sources(
     snapshot
 }
 
+/// Whether a new pass is due `interval_seconds` after `previous`.
+/// An interval of zero is always due.
 pub fn install_inventory_due(
     previous: Option<&InstallInventorySnapshot>,
     observed_at_unix_ms: u64,
@@ -184,6 +222,7 @@ pub fn install_inventory_due(
     observed_at_unix_ms.saturating_sub(previous.observed_at_unix_ms) >= interval_ms
 }
 
+/// The `install_inventory` Event 3.0 event for a snapshot.
 pub fn snapshot_to_event(
     snapshot: &InstallInventorySnapshot,
 ) -> Result<Event, telltale_schema::scoring::RiskAccountingError> {

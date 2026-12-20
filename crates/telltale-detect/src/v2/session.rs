@@ -245,10 +245,15 @@ impl RetentionBudget {
 /// No error carries source data, rule text, or an underlying error's Display.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ProcessingError {
+    /// The source's canonical observations are not valid.
     InvalidSource,
+    /// Two observations share an ID.
     DuplicateObservation,
+    /// A processing bound or option bound was exceeded.
     Bounds,
+    /// Evaluation failed.
     Evaluation,
+    /// An Event 3.0 projection failed.
     Projection,
 }
 impl ProcessingError {
@@ -270,9 +275,12 @@ impl fmt::Display for ProcessingError {
 }
 impl std::error::Error for ProcessingError {}
 
+/// Whether an evaluation saw everything its rules target.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EvaluationCompletion {
+    /// Every enabled rule could observe its target.
     Complete,
+    /// At least one [`VisibilityLimit`] applies.
     VisibilityLimited,
 }
 
@@ -297,6 +305,7 @@ pub enum VisibilityLimit {
     DeadlineExceeded,
 }
 impl VisibilityLimit {
+    /// The limit's snake_case name.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UnverifiedSourceInstance => "unverified_source_instance",

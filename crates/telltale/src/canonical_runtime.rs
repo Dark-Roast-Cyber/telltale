@@ -75,10 +75,15 @@ fn canonical_scanner_error(source: &Source, code: &'static str) -> Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FailureStage {
+    /// The source identity or scope was rejected before acquisition.
     SourceScope,
+    /// The native store could not be read or interpreted.
     Acquisition,
+    /// Canonical detection failed.
     Evaluation,
+    /// Event 3 or action projection failed.
     Projection,
+    /// Activity projection failed.
     Activity,
 }
 

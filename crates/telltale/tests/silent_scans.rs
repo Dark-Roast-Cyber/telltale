@@ -1,5 +1,6 @@
-//! Every public scan path writes nothing to stderr, on success, on source and
-//! batch failure, and when scan control stops it. The paths run in a child
+//! Every public scan path, and the session record read beside it, writes
+//! nothing to stderr, on success, on source and batch failure, and when scan
+//! control stops it. The paths run in a child
 //! process of this test binary so that output written straight to the stderr
 //! descriptor, which the test harness cannot capture, is observed too.
 
@@ -10,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use telltale_core::{
     ClientId, DetailedEvaluationOptions, Pipeline, PipelineError, ResumeToken, ScanControl,
-    ScanStop, Source, SourceKind,
+    ScanStop, SessionRecordOptions, Source, SourceKind,
 };
 
 /// Set only in the child this test spawns.
@@ -63,10 +64,6 @@ fn child_runs_every_public_scan_path() {
     let discovered = telltale_core::discover_sources(&root).expect("fixture discovery");
     assert!(!discovered.is_empty());
     for batch in [&discovered, &sources] {
-        pipeline.scan_sources(batch).expect("scan_sources");
-        pipeline
-            .scan_sources_with_occurrences(batch)
-            .expect("scan_sources_with_occurrences");
         pipeline
             .scan_sources_detailed(batch, &options)
             .expect("scan_sources_detailed");
@@ -84,12 +81,15 @@ fn child_runs_every_public_scan_path() {
             pipeline
                 .scan_source_detailed_resuming(source, None, &options)
                 .expect("scan_source_detailed_resuming");
+            // Bounded and full transcript reads; failures are values too.
+            for records in [
+                SessionRecordOptions::default(),
+                SessionRecordOptions::full_transcript(),
+            ] {
+                let _ = pipeline.read_session_records(source, &records);
+            }
         }
     }
-    pipeline.scan_root(&root).expect("scan_root");
-    pipeline
-        .scan_root_with_occurrences(&root)
-        .expect("scan_root_with_occurrences");
     pipeline
         .scan_root_detailed(&root, &options)
         .expect("scan_root_detailed");
@@ -100,15 +100,9 @@ fn child_runs_every_public_scan_path() {
 
     // Batch failures: discovery, options and resume tokens.
     assert!(matches!(
-        pipeline.scan_root(&missing_root),
+        pipeline.scan_root_detailed(&missing_root, &options),
         Err(PipelineError::Discovery(_))
     ));
-    assert!(pipeline.scan_root_with_occurrences(&missing_root).is_err());
-    assert!(
-        pipeline
-            .scan_root_detailed(&missing_root, &options)
-            .is_err()
-    );
     assert!(
         pipeline
             .scan_root_controlled(&missing_root, &options, &unset)

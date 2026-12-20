@@ -223,7 +223,6 @@ fn a_stop_inside_a_large_store_returns_a_bounded_partial() {
         let scan = SourceScan::from_result(source.clone(), result, None);
         assert_interrupted(&scan, stop);
         assert!(scan.action_findings.is_empty() && scan.events.is_empty());
-        assert!(scan.occurrences.is_empty());
         assert!(scan.resume_token().is_none());
     }
 }

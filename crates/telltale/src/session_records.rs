@@ -64,14 +64,20 @@ const MAX_WINDOWS_PER_READ: usize = 4_096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SessionRecordKind {
+    /// A user message.
     UserMessage,
+    /// An assistant message.
     AssistantMessage,
+    /// A tool call with its arguments.
     ToolCall,
+    /// A tool result, including command output stored as a user message.
     ToolResult,
+    /// Any other record the source keeps.
     Other,
 }
 
 impl SessionRecordKind {
+    /// The stable wire name, such as `user_message`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UserMessage => "user_message",
@@ -94,10 +100,15 @@ impl SessionRecordKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SessionRecordContent {
+    /// Include user messages.
     pub user_messages: bool,
+    /// Include assistant messages.
     pub assistant_messages: bool,
+    /// Include tool calls and their arguments.
     pub tool_calls: bool,
+    /// Include tool results.
     pub tool_results: bool,
+    /// Include other records.
     pub other: bool,
 }
 
@@ -191,6 +202,7 @@ pub struct SessionRecordOptions {
     /// larger than this fails as `source_limit_exceeded`; a store read in
     /// windows stops there and reports the page incomplete.
     pub max_source_bytes: usize,
+    /// The content classes to return; every class defaults to off.
     pub content: SessionRecordContent,
     /// The approved discovery root the source belongs to: the source is
     /// opened under its trust anchors, as bounded discovery does. Without a
@@ -265,6 +277,7 @@ impl SessionRecord {
         self.occurred_at.as_deref()
     }
 
+    /// The record kind.
     pub fn kind(&self) -> SessionRecordKind {
         self.kind
     }
@@ -317,6 +330,7 @@ pub struct SessionRecordPage {
 }
 
 impl SessionRecordPage {
+    /// The page's records in source order.
     pub fn records(&self) -> &[SessionRecord] {
         &self.records
     }
@@ -370,6 +384,7 @@ pub struct SessionRecordReadError {
 }
 
 impl SessionRecordReadError {
+    /// The closed, content-free failure code.
     pub const fn code(self) -> &'static str {
         self.code
     }
