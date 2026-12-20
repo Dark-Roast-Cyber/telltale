@@ -116,8 +116,10 @@ cd "$REPO_ROOT"
 
 # cargo-semver-checks does not follow a re-export into another crate, so an
 # external crate must still name every supported root item the baseline's
-# docs/embedding.md lists: its supported item index and the local-event-feed
-# names. Every table row must yield one name, or the check fails.
+# docs/embedding.md lists. Its supported item index names the default build:
+# they must resolve with default features, with opencode-sqlite and with
+# local-event-feed. The local-event-feed row's names must resolve with that
+# feature. Every table row must yield one name, or the check fails.
 git -C "$REPO_ROOT" show "$rev:docs/embedding.md" > "$work/embedding.md" ||
     fail "cannot read docs/embedding.md at $rev"
 awk '
@@ -126,7 +128,7 @@ awk '
     in_index && /^\|/ {
         if ($0 == "| Item | Use |" || $0 == "| --- | --- |") next
         if (!match($0, /^\| `[A-Za-z_][A-Za-z0-9_]*` \|/)) { bad = 1; exit }
-        print substr($0, 4, RLENGTH - 6)
+        print "index " substr($0, 4, RLENGTH - 6)
         rows++
     }
     /^\| Supported \| `local-event-feed` feature \(opt-in\): / {
@@ -136,18 +138,21 @@ awk '
         count = split(line, parts, /, /)
         for (i = 1; i <= count; i++) {
             if (parts[i] !~ /^`[A-Za-z_][A-Za-z0-9_]*`$/) { bad = 1; exit }
-            print substr(parts[i], 2, length(parts[i]) - 2)
+            print "feed " substr(parts[i], 2, length(parts[i]) - 2)
             feed++
         }
     }
     END { if (bad || !index_seen || rows == 0 || feed == 0) exit 1 }
 ' "$work/embedding.md" > "$work/extracted" ||
     fail "docs/embedding.md at $rev has no complete supported item index or local-event-feed row"
-sort -u "$work/extracted" > "$work/names"
-for required in Pipeline LocalEventFeed; do
-    grep -q -x -F "$required" "$work/names" ||
-        fail "the supported names read from $rev lack $required"
-done
+sed -n 's/^index //p' "$work/extracted" | sort -u > "$work/index-names"
+sed -n 's/^feed //p' "$work/extracted" | sort -u > "$work/feed-names"
+grep -q -x -F Pipeline "$work/index-names" ||
+    fail "the supported item index read from $rev lacks Pipeline"
+grep -q -x -F LocalEventFeed "$work/feed-names" ||
+    fail "the local-event-feed names read from $rev lack LocalEventFeed"
+# A feed name the index also lists is already imported unconditionally.
+comm -13 "$work/index-names" "$work/feed-names" > "$work/feed-only-names"
 case $REPO_ROOT in
     *"'"*) fail "the repository path cannot be written into a TOML literal string" ;;
 esac
@@ -161,19 +166,29 @@ edition = "2024"
 publish = false
 
 [dependencies]
-telltale-core = { path = '$REPO_ROOT/crates/telltale', features = ["local-event-feed"] }
+telltale-core = { path = '$REPO_ROOT/crates/telltale' }
+
+[features]
+opencode-sqlite = ["telltale-core/opencode-sqlite"]
+local-event-feed = ["telltale-core/local-event-feed"]
 
 [workspace]
 EOF
 {
     echo '#![allow(unused_imports)]'
-    sed 's/.*/use telltale_core::&;/' "$work/names"
+    sed 's/.*/use telltale_core::&;/' "$work/index-names"
+    awk '{ print "#[cfg(feature = \"local-event-feed\")]"; print "use telltale_core::" $0 ";" }' \
+        "$work/feed-only-names"
 } > "$crate/src/lib.rs"
 # The workspace lock pins the same dependency versions; Cargo drops the rest.
 cp "$REPO_ROOT/Cargo.lock" "$crate/Cargo.lock"
-echo "== $(wc -l < "$work/names" | tr -d ' ') supported root names from $rev resolve through telltale_core =="
-CARGO_TARGET_DIR="$REPO_ROOT/target/semver-root-names" \
-    cargo check --quiet --manifest-path "$crate/Cargo.toml"
+echo "== $(wc -l < "$work/index-names" | tr -d ' ') indexed and $(wc -l < "$work/feed-only-names" | tr -d ' ') more local-event-feed root names from $rev =="
+for features in '' opencode-sqlite local-event-feed; do
+    echo "== supported root names resolve through telltale_core (${features:-default features}) =="
+    # One target for the three builds.
+    CARGO_TARGET_DIR="$REPO_ROOT/target/semver-root-names" \
+        cargo check --quiet --manifest-path "$crate/Cargo.toml" ${features:+--features "$features"}
+done
 
 echo "== cargo semver-checks telltale-core (default features) =="
 semver_checks --package telltale-core --baseline-rev "$rev" --default-features

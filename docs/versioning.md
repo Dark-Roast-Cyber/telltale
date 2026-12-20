@@ -101,11 +101,14 @@ allowance for `0.y.z` versions:
 (the version pinned in the `Makefile`; `make semver-tools` installs it) with
 patch rules, so a version bump does not permit a break. It checks:
 
-- Every root name in the baseline's [supported item index](embedding.md#supported-item-index)
-  and `local-event-feed` row still resolves: an external crate imports each
-  through `telltale_core`. `cargo-semver-checks` does not follow a re-export
-  into another crate, so this catches a removed root re-export. A missing or
-  malformed index or row fails the check.
+- Every root name the baseline documents still resolves: an external crate
+  imports each through `telltale_core`. The names in its
+  [supported item index](embedding.md#supported-item-index) must resolve with
+  default features, with `opencode-sqlite` and with `local-event-feed`; the
+  names in its `local-event-feed` row, with that feature. `cargo-semver-checks`
+  does not follow a re-export into another crate, so this catches a removed
+  root re-export, or one moved behind a feature. A missing or malformed index
+  or row fails the check.
 - The `telltale-core` API with its default features, then with each supported
   optional feature added: `opencode-sqlite` and `local-event-feed`. Unstable
   and not-an-API features are not checked.
@@ -117,10 +120,12 @@ patch rules, so a version bump does not permit a break. It checks:
   crates a supported API.
 
 The baseline must be an ancestor of `origin/main`, so a branch cannot name its
-own head; a missing, unavailable or unmerged baseline fails the check. An
-intentional break, including one the review gate reports, needs an explicit
-API review that moves the baseline to the reviewed commit on `main`. After
-each stable release, move the baseline to that release's tag.
+own head; a missing, unavailable or unmerged baseline fails the check. The
+check has no exceptions. Any intentional incompatible change, including one the
+review gate reports, needs a separately reviewed compatibility transition before
+it merges; the pull request that makes the change cannot move the baseline for
+itself. After each stable release, move the baseline to that release's tag in
+its own reviewed change.
 
 `make semver-self-test` removes `Pipeline::scan_sources_detailed` from a copy
 of the committed tree, moves that copy to the next minor version (a release

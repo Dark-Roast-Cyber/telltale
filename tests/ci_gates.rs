@@ -472,7 +472,7 @@ const SEMVER_BASELINE: &str = "0123456789abcdef0123456789abcdef01234567";
 /// A synthetic baseline `docs/embedding.md`: the supported item index and the
 /// `local-event-feed` row are read; a later section is not.
 const SEMVER_EMBEDDING: &str = "\
-| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `FeedBatch` | Polling. |
+| Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `FeedBatch`, `DestinationFacts` | Polling. |
 
 ## Supported item index
 
@@ -493,9 +493,11 @@ const SEMVER_EMBEDDING: &str = "\
 
 | `NotARootName` | Outside the index. |
 ";
-/// The names the generated external crate must import, in `LC_ALL=C` order.
-const SEMVER_ROOT_NAMES: &str =
-    "DestinationFacts\nFeedBatch\nLocalEventFeed\nPipeline\ndiscover_sources\n";
+/// The names the generated external crate must import, in `LC_ALL=C` order:
+/// the index unconditionally, and feed names the index does not list only
+/// with `local-event-feed`.
+const SEMVER_INDEX_NAMES: &str = "DestinationFacts\nPipeline\ndiscover_sources\n";
+const SEMVER_FEED_ONLY_NAMES: &str = "FeedBatch\nLocalEventFeed\n";
 const SEMVER_REVIEW_PACKAGES: [&str; 5] = [
     "telltale-schema",
     "telltale-discover",
@@ -517,7 +519,8 @@ fn semver_fixture() -> TempDir {
     write_semver_manifest(&dir, "0.8.5", "0.9.0");
     fs::write(dir.path().join("Cargo.lock"), "# synthetic lock\n").unwrap();
     fs::write(dir.path().join("baseline-embedding.md"), SEMVER_EMBEDDING).unwrap();
-    fs::write(dir.path().join("expected-names"), SEMVER_ROOT_NAMES).unwrap();
+    fs::write(dir.path().join("expected-index"), SEMVER_INDEX_NAMES).unwrap();
+    fs::write(dir.path().join("expected-feed"), SEMVER_FEED_ONLY_NAMES).unwrap();
     let source = dir.path().join("tree/crates/telltale/src");
     fs::create_dir_all(&source).unwrap();
     fs::write(
@@ -528,18 +531,35 @@ fn semver_fixture() -> TempDir {
     for (name, script) in [
         (
             "cargo",
-            r#"#!/bin/sh
+            r##"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$RECORD"
 if test "$1" = check; then
     test "${FAULT:-}" != root-missing || { echo 'error[E0432]: unresolved import'; exit 101; }
+    # A default re-export moved behind a feature resolves only with features.
+    if test "${FAULT:-}" = default-gated && test $# = 4; then
+        echo 'error[E0432]: unresolved import `telltale_core::DestinationFacts`'
+        exit 101
+    fi
     test "$2 $3" = "--quiet --manifest-path"
     crate=$(dirname "$4")
-    grep -q -F "/crates/telltale', features = [\"local-event-feed\"] }" "$crate/Cargo.toml"
+    grep -q -F "/crates/telltale' }" "$crate/Cargo.toml"
+    grep -q -x -F 'opencode-sqlite = ["telltale-core/opencode-sqlite"]' "$crate/Cargo.toml"
+    grep -q -x -F 'local-event-feed = ["telltale-core/local-event-feed"]' "$crate/Cargo.toml"
     cmp -s "$crate/Cargo.lock" "$FIXTURE/Cargo.lock"
     test "$(head -n 1 "$crate/src/lib.rs")" = '#![allow(unused_imports)]'
-    sed -n 's/^use telltale_core::\(.*\);$/\1/p' "$crate/src/lib.rs" | LC_ALL=C sort |
-        cmp -s - "$FIXTURE/expected-names"
+    awk '
+        $0 == "#[cfg(feature = \"local-event-feed\")]" { gated = 1; next }
+        /^use telltale_core::[A-Za-z_]+;$/ {
+            name = substr($0, 20, length($0) - 20)
+            print (gated ? "feed " : "index ") name
+            gated = 0
+            next
+        }
+        NR > 1 { exit 1 }
+    ' "$crate/src/lib.rs" > "$crate/imports"
+    sed -n 's/^index //p' "$crate/imports" | LC_ALL=C sort | cmp -s - "$FIXTURE/expected-index"
+    sed -n 's/^feed //p' "$crate/imports" | LC_ALL=C sort | cmp -s - "$FIXTURE/expected-feed"
     exit 0
 fi
 test "$1" = semver-checks
@@ -574,7 +594,7 @@ if test -n "$baseline"; then
     echo '  telltale_core::Pipeline::scan_sources_detailed'
     exit 1
 fi
-"#,
+"##,
         ),
         (
             "git",
@@ -664,23 +684,53 @@ fn semver_gate_checks_supported_feature_sets_under_patch_rules_and_fails_closed(
     assert!(calls.iter().any(|call| call.ends_with(&format!(
         " merge-base --is-ancestor {SEMVER_BASELINE}^{{commit}} refs/remotes/origin/main"
     ))));
-    // The external root-name crate compiles before any comparison.
-    let check = calls
+    // The external root-name crate compiles with default features, with
+    // opencode-sqlite and with local-event-feed, in one target, before any
+    // comparison.
+    let checks = calls
         .iter()
-        .position(|call| call.starts_with("check "))
-        .expect("root-name compile");
+        .filter(|call| call.starts_with("check "))
+        .collect::<Vec<_>>();
+    assert_eq!(checks.len(), 3, "{calls:?}");
+    let manifest = checks[0]
+        .strip_prefix("check --quiet --manifest-path ")
+        .unwrap();
+    assert!(manifest.ends_with("/root-names/Cargo.toml"));
+    assert_eq!(
+        *checks[1],
+        format!("{} --features opencode-sqlite", checks[0])
+    );
+    assert_eq!(
+        *checks[2],
+        format!("{} --features local-event-feed", checks[0])
+    );
+    let last_check = calls
+        .iter()
+        .rposition(|call| call.starts_with("check "))
+        .unwrap();
     assert!(
-        calls[..check]
+        calls[..last_check]
             .iter()
             .all(|call| !call.starts_with("semver-checks --release-type"))
     );
     assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
 
-    // A documented root name that no longer resolves fails before comparing.
-    let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], "root-missing");
-    assert!(!output.status.success());
-    assert!(semver_comparisons(&calls).is_empty());
-    assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    // A documented root name that no longer resolves fails before comparing,
+    // including a default re-export moved behind a feature.
+    for fault in ["root-missing", "default-gated"] {
+        let (output, calls) = run(&dir, "make", &["--silent", "semver-check"], fault);
+        assert!(!output.status.success(), "accepted {fault}");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.starts_with("check "))
+                .count(),
+            1,
+            "{fault}"
+        );
+        assert!(semver_comparisons(&calls).is_empty(), "{fault}");
+        assert_eq!(fs::read_dir(dir.path().join("tmp")).unwrap().count(), 0);
+    }
 
     // An empty or incomplete index or feed row is not a pass.
     for (from, to) in [
