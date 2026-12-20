@@ -119,6 +119,56 @@ fn custom(paths: &RulePackPaths, explicit: &[PathBuf]) -> Result<super::RuleReso
     .map_err(|error| error.to_string())
 }
 
+/// Reused patterns never change a resolution: an edited rule takes effect on
+/// the next resolution, and only the latest rule set's patterns are kept.
+#[test]
+fn rule_inputs_reuse_patterns_without_keeping_stale_rules() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("rules.yml");
+    let uuid = synthetic_uuid("syn.reuse");
+    let inputs = super::RuleInputs {
+        explicit: vec![path.clone()],
+        mode: RuleLoadMode::CustomOnly,
+        ..Default::default()
+    };
+    let matches = |resolution: &super::RuleResolution, text: &str| {
+        resolution
+            .rule_set
+            .evaluate(&[("command", text)])
+            .unwrap()
+            .is_some()
+    };
+    write_v2(&path, "syn.reuse", &uuid, "alpha-marker", 10);
+    let first = inputs.resolve().unwrap();
+    assert!(matches(&first, "run alpha-marker"));
+    let kept = inputs.patterns.len();
+    assert_eq!(
+        kept,
+        first.rule_set.compatibility_export().regex_cache().len()
+    );
+
+    let again = inputs.resolve().unwrap();
+    assert_eq!(
+        again.rule_set.compatibility_export().rules(),
+        first.rule_set.compatibility_export().rules()
+    );
+    assert_eq!(inputs.patterns.len(), kept);
+
+    write_v2(&path, "syn.reuse", &uuid, "beta-marker", 10);
+    let edited = inputs.resolve().unwrap();
+    assert!(matches(&edited, "run beta-marker"));
+    assert!(!matches(&edited, "run alpha-marker"));
+    assert_eq!(inputs.patterns.len(), kept, "the old pattern is dropped");
+
+    fs::write(&path, "not: [a rule").unwrap();
+    assert!(inputs.resolve().is_err());
+    assert_eq!(
+        inputs.patterns.len(),
+        0,
+        "a failed resolution keeps nothing"
+    );
+}
+
 mod loader_parity;
 mod overrides;
 mod rule_v2;

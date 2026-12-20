@@ -399,8 +399,14 @@ impl LoadedRules {
     /// [`crate::rule_v2`]). A Rule v1 document is an error that points to the
     /// Rule v2 documentation.
     pub fn parse(raw: &str) -> Result<Self, Box<dyn Error>> {
+        Self::parse_with(raw, &mut crate::RegexCache::default())
+    }
+
+    /// [`Self::parse`], compiling patterns through `regexes`: a pattern it
+    /// already holds is reused, and each new one is added.
+    pub fn parse_with(raw: &str, regexes: &mut crate::RegexCache) -> Result<Self, Box<dyn Error>> {
         Self::from_definitions(
-            rule_v2::read_file(raw)?
+            rule_v2::read_file(raw, regexes)?
                 .into_iter()
                 .map(LoadedDefinition::from_v2)
                 .collect(),

@@ -1321,17 +1321,20 @@ impl PipelineBuilder {
             overrides,
             policy,
         };
-        let (resolution, skipped_overrides) = resolve_rule_content(content).map_err(|error| {
-            if error.is::<NoRuleDocuments>() {
-                PipelineError::InvalidConfiguration
-            } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
-                failure.without_message().into()
-            } else {
-                // Resolution reports every builder failure as a content
-                // failure; any other cause is not carried, being untyped text.
-                RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
-            }
-        })?;
+        let (resolution, skipped_overrides) =
+            resolve_rule_content(content, &mut telltale_rules::RegexCache::default()).map_err(
+                |error| {
+                    if error.is::<NoRuleDocuments>() {
+                        PipelineError::InvalidConfiguration
+                    } else if let Some(failure) = error.downcast_ref::<ContentFailure>() {
+                        failure.without_message().into()
+                    } else {
+                        // Resolution reports every builder failure as a content
+                        // failure; any other cause is not carried, being untyped text.
+                        RuleContentError::new(RuleContentErrorCode::InvalidDocument, None).into()
+                    }
+                },
+            )?;
         resolution
             .into_pipeline(self.risk_thresholds)
             .map(|pipeline| Pipeline {

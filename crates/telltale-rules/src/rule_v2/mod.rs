@@ -113,7 +113,10 @@ pub(crate) enum Body {
 }
 
 /// Read one rule file: every document must be a Rule v2 rule or chain.
-pub(crate) fn read_file(raw: &str) -> Result<Vec<Definition>, Box<dyn Error>> {
+pub(crate) fn read_file(
+    raw: &str,
+    regexes: &mut crate::RegexCache,
+) -> Result<Vec<Definition>, Box<dyn Error>> {
     let documents = serde_yaml::Deserializer::from_str(raw)
         .map(Value::deserialize)
         .collect::<Result<Vec<_>, _>>()?;
@@ -125,12 +128,11 @@ pub(crate) fn read_file(raw: &str) -> Result<Vec<Definition>, Box<dyn Error>> {
         reject_redefined_anchors(text)
             .map_err(|error| format!("rule document {}: {error}", index + 1))?;
     }
-    let mut regexes = crate::RegexCache::default();
     documents
         .into_iter()
         .enumerate()
         .map(|(index, document)| {
-            read_document(document, &mut regexes)
+            read_document(document, regexes)
                 .map_err(|error| format!("rule document {}: {error}", index + 1).into())
         })
         .collect()

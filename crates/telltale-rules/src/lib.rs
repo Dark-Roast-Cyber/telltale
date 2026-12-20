@@ -763,7 +763,14 @@ pub fn load_default_rule_set() -> Result<CompiledRuleSet, Box<dyn std::error::Er
 
 /// The bundled core rules as loaded content.
 pub fn bundled_default_rules() -> Result<LoadedRules, Box<dyn std::error::Error>> {
-    LoadedRules::parse(bundled_default_rule_yaml())
+    bundled_default_rules_with(&mut RegexCache::default())
+}
+
+/// [`bundled_default_rules`], compiling patterns through `regexes`.
+pub fn bundled_default_rules_with(
+    regexes: &mut RegexCache,
+) -> Result<LoadedRules, Box<dyn std::error::Error>> {
+    LoadedRules::parse_with(bundled_default_rule_yaml(), regexes)
 }
 
 /// Load and compile rule files with an optional policy document. Each file
@@ -1212,9 +1219,20 @@ fn validate_metadata_value(
 /// program and keeps its own match scratch space, so it behaves as a fresh
 /// compile does. Failures are not kept. The cache is a value its owner drops
 /// with the build; there is no process-wide pattern store.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RegexCache {
     compiled: BTreeMap<String, Regex>,
+}
+
+/// Only the number of patterns: a cache is an optimization, never part of
+/// what a rule set means, so it stays out of anything keyed on `Debug`.
+impl std::fmt::Debug for RegexCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RegexCache")
+            .field("patterns", &self.compiled.len())
+            .finish()
+    }
 }
 
 impl RegexCache {

@@ -27,7 +27,9 @@
 - Breaking, embedding: pipelines are isolated. Risk thresholds are set per
   pipeline with `PipelineBuilder::risk_thresholds`
   (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
-  are removed). Regex caches belong to one rule build. The library crates
+  are removed). Regex caches belong to one rule build or to the caller that
+  passes one to the `_with` loaders; the CLI keeps the latest resolution's
+  patterns, so `watch` does not recompile them every cycle. The library crates
   read no environment variable or temporary directory, print nothing, install
   no signal handler, change no working directory and never exit or abort the
   process: discovery takes a directory or a caller-resolved `ProfileRoots`

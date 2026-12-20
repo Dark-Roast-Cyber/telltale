@@ -398,6 +398,7 @@ impl Engine {
             telltale_rules::RuleLoadMode::IncludeDefault,
             &rules.overrides,
             &replacements,
+            &mut telltale_rules::RegexCache::default(),
         )
         .map_err(|error| EngineError::Rules(RuleBuildFailure::new(error)))?;
         if locked && let Some(id) = altered_host_rule(&host_rules, &resolution.content) {
