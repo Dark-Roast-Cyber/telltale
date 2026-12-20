@@ -20,7 +20,8 @@ use crate::rule_catalog::MAX_CATALOG_ENTRIES;
 use crate::{Pipeline, PipelineError};
 use serde::Serialize;
 use telltale_rules::package::{
-    CommunityRules, PackageOrigin, RulePackage, RulePackageSummary, resolve_rule_packages_with,
+    CommunityRules, PackageOrigin, RulePackage, RulePackageResolutionError, RulePackageSummary,
+    resolve_rule_packages_with,
 };
 use telltale_rules::process_chain::BUNDLED_PROCESS_CHAIN_RULE_COUNT;
 use telltale_rules::{
@@ -353,6 +354,35 @@ impl std::fmt::Display for ContentFailure {
 }
 
 impl std::error::Error for ContentFailure {}
+
+/// Content shipped with this build failed to load: a closed code for the
+/// builder and the full message for the CLI.
+#[derive(Debug)]
+pub(crate) struct BundledFailure {
+    code: crate::BundledContentError,
+    message: String,
+}
+
+impl BundledFailure {
+    pub(crate) fn new(code: crate::BundledContentError, error: &dyn std::error::Error) -> Self {
+        Self {
+            code,
+            message: error.to_string(),
+        }
+    }
+
+    pub(crate) fn code(&self) -> crate::BundledContentError {
+        self.code
+    }
+}
+
+impl std::fmt::Display for BundledFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for BundledFailure {}
 
 /// No tier supplied any rule document.
 #[derive(Debug)]
@@ -701,7 +731,9 @@ fn load_rule_documents(
             tier: RuleTier::Builtin,
             source: "builtin:telltale.default".to_string(),
             label: None,
-            rules: bundled_default_rules_with(regexes)?,
+            rules: bundled_default_rules_with(regexes).map_err(|error| {
+                BundledFailure::new(crate::BundledContentError::DefaultRules, error.as_ref())
+            })?,
         });
     }
     for (InputName { source, label }, rules) in host_documents {
@@ -739,6 +771,25 @@ fn load_rule_documents(
     Ok((documents, packages))
 }
 
+/// A colliding package ID or namespace is supplied content; the embedded
+/// community package failing to load is a defect of this build. The message
+/// is the CLI's either way.
+pub(crate) fn package_resolution_failure(
+    error: RulePackageResolutionError,
+) -> Box<dyn std::error::Error> {
+    match error {
+        RulePackageResolutionError::EmbeddedCommunity(_) => Box::new(BundledFailure::new(
+            crate::BundledContentError::CommunityPackage,
+            &error,
+        )),
+        _ => Box::new(ContentFailure::new(
+            RuleContentErrorCode::DuplicateId,
+            None,
+            error.to_string(),
+        )),
+    }
+}
+
 /// Add the effective packages' documents at the package tier. Without bundled
 /// defaults, the embedded community snapshot is omitted but an installed
 /// community package still loads, like any other managed content.
@@ -763,10 +814,8 @@ fn load_package_documents(
             )
         })?);
     }
-    // Two packages share an ID or a rule namespace.
-    let resolved = resolve_rule_packages_with(community, installed, regexes).map_err(|error| {
-        ContentFailure::new(RuleContentErrorCode::DuplicateId, None, error.to_string())
-    })?;
+    let resolved = resolve_rule_packages_with(community, installed, regexes)
+        .map_err(package_resolution_failure)?;
     if let Some(extra) = resolved.get(MAX_RULE_PACKAGES) {
         let source = match extra.origin {
             PackageOrigin::Supplied(index) => Some(package_input(index)),

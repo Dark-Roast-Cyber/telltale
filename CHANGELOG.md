@@ -57,6 +57,11 @@
   `bundled_rules_invalid`; a session record that does not encode fails as
   `session_record_encoding_failed` instead of reading as empty text. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
+- Breaking, embedding: a bundled core rule or embedded community package
+  load failure is `BundledContentError::DefaultRules` or `CommunityPackage`
+  instead of a supplied-content `InvalidDocument` or `DuplicateId`;
+  `resolve_rule_packages` returns the typed `RulePackageResolutionError`.
+  CLI messages are unchanged.
 - Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
   typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
   boxed errors; `Error::source()` still returns the same inner error and

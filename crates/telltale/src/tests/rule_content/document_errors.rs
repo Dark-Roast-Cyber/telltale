@@ -302,3 +302,54 @@ fn a_pipeline_over_rule_files_reports_no_document_labels() {
     assert_eq!(base.overrides[0].reason, "Noisy in CI.");
     assert!(document.documents.is_empty());
 }
+
+/// The embedded community package failing to load is a defect of this build,
+/// not a package collision: the builder reports a closed bundled-content code
+/// and no message text, while the CLI keeps the full message.
+#[test]
+fn embedded_community_failure_is_bundled_content_not_a_collision() {
+    use telltale_rules::package::RulePackageResolutionError;
+
+    let embedded = crate::rule_resolution::package_resolution_failure(
+        RulePackageResolutionError::EmbeddedCommunity("synthetic parse failure".into()),
+    );
+    assert_eq!(
+        embedded.to_string(),
+        "embedded community package: synthetic parse failure"
+    );
+    let error = crate::resolution_error(embedded.as_ref());
+    assert!(matches!(
+        error,
+        PipelineError::Compilation(CompilationError::BundledContent(
+            BundledContentError::CommunityPackage
+        ))
+    ));
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("bundled_community_package_invalid".to_owned())
+    );
+    let mut source: Option<&dyn std::error::Error> = Some(&error);
+    while let Some(cause) = source {
+        assert!(!format!("{cause} {cause:?}").contains("synthetic"));
+        source = cause.source();
+    }
+
+    let collision = crate::rule_resolution::package_resolution_failure(
+        RulePackageResolutionError::DuplicateNamespace {
+            namespace: "acme".into(),
+            first: "acme.rules".into(),
+            second: "acme.extra".into(),
+        },
+    );
+    assert_eq!(
+        collision.to_string(),
+        "rule packages 'acme.rules' and 'acme.extra' both use namespace 'acme'"
+    );
+    let PipelineError::Compilation(CompilationError::RuleContent(cause)) =
+        crate::resolution_error(collision.as_ref())
+    else {
+        panic!("a collision is rule content");
+    };
+    assert_eq!(cause.code(), RuleContentErrorCode::DuplicateId);
+    assert_eq!(cause.document(), None);
+}

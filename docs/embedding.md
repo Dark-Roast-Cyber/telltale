@@ -256,10 +256,14 @@ reporting. Package validation lives in `telltale_rules::package`
 
 What an embedder inherits:
 
-- **No ambient process state.** Telltale libraries read no environment
-  variable, `settings.d` or [operational settings](install.md#operational-settings),
-  print nothing and never exit the process; the CLI resolves its settings and
-  environment and passes values in. Event 3 severity bands are per pipeline:
+- **No environment, printing or process control.** Telltale libraries read no
+  environment variable, `settings.d` or
+  [operational settings](install.md#operational-settings), print nothing,
+  install no signal handler and never exit or abort the process; the CLI
+  resolves its settings and environment and passes values in. They do not
+  change the working directory, but a relative path a host passes, such as a
+  `DiscoveryRoot` of `.`, resolves against the process's current directory,
+  as any file access does; pass absolute paths to avoid depending on it. Event 3 severity bands are per pipeline:
   `RiskThresholds::default()` (20/50/70/90) unless the host sets
   `PipelineBuilder::risk_thresholds`, validated at build time
   (`PipelineError::InvalidRiskThresholds`). Pipelines with different bands
@@ -531,6 +535,11 @@ call `Pipeline::scan_sessions(&sources)`:
   were not requested. An empty list is not a clean result, and the session
   events do not stand in for the actions. Record the source as evaluated
   without actions.
+- Content that acts only on actions is not evaluated at all: the bundled
+  process-chain pack (`process_chain`), action modifiers such as the linked
+  download score, and native action profiles. A rule that would match only as
+  an action is therefore absent from the session events entirely, and nothing
+  in the result records that it was not evaluated.
 - `resume_token()` is always `None`, so a resumed detailed scan cannot skip
   actions this call never evaluated.
 - It is uncontrolled: it takes no `ScanControl`, so no deadline or
@@ -1498,8 +1507,10 @@ value:
   label in `document()`), `RuleCompile(RuleCompileError)` for canonical
   compilation (including `bundled_rules_invalid` when the bundled rules that
   decide native action profiles do not load),
-  `BundledContent(BundledContentError)` for content shipped with the build,
-  and `EffectiveConfiguration(EffectiveConfigurationError)`.
+  `BundledContent(BundledContentError)` for content shipped with the build
+  (`bundled_default_rules_invalid`, `bundled_community_package_invalid`,
+  `bundled_process_chain_invalid`, `catalog_exceeds_bounds`), and
+  `EffectiveConfiguration(EffectiveConfigurationError)`.
 - `SessionRecords(SessionRecordReadError)`, `Discovery(DiscoveryError)` and
   `Observation(ObservationError)`.
 
