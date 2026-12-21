@@ -71,7 +71,9 @@ fn rc4_generated_service(install: &Path, state_root: &Path, config_root: &Path) 
     )
 }
 
-fn rc5_rc6_generated_service(install: &Path, state_root: &Path, config_root: &Path) -> String {
+/// Service unit text written by the v0.5.0-rc.5 through v0.6.0-rc.1 installers,
+/// official v0.5.0 included (quoted `EnvironmentFile=`, `ProtectHome=no`).
+fn v0_5_generated_service(install: &Path, state_root: &Path, config_root: &Path) -> String {
     format!(
         "[Unit]\nDescription=Telltale one-shot agent session scan\n\n[Service]\nType=oneshot\nEnvironment=\"TELLTALE_LOG_PATH={}/telltale/logs/telltale-events.jsonl\"\nEnvironment=\"TELLTALE_STATE_PATH={}/telltale/telltale-state.json\"\nEnvironment=\"TELLTALE_SCAN_ROOT=%h\"\nEnvironmentFile=-\"{}/telltale/telltale.env\"\nExecStart=/usr/bin/env -- \"{}/telltale\" scan --once --emit-activity --root \"${{TELLTALE_SCAN_ROOT}}\" --path-profile user\nNoNewPrivileges=true\nPrivateTmp=true\nProtectHome=no\n\n[Install]\nWantedBy=default.target\n",
         state_root.display(),
@@ -81,11 +83,9 @@ fn rc5_rc6_generated_service(install: &Path, state_root: &Path, config_root: &Pa
     )
 }
 
-fn official_v0_5_generated_service(
-    install: &Path,
-    state_root: &Path,
-    config_root: &Path,
-) -> String {
+/// Service unit text written by the v0.6.0-rc.2 through v0.7.5 installers
+/// (unquoted `EnvironmentFile=`, before `--summary counts`).
+fn v0_7_generated_service(install: &Path, state_root: &Path, config_root: &Path) -> String {
     format!(
         "[Unit]\nDescription=Telltale one-shot agent session scan\n\n[Service]\nType=oneshot\nEnvironment=\"TELLTALE_LOG_PATH={}/telltale/logs/telltale-events.jsonl\"\nEnvironment=\"TELLTALE_STATE_PATH={}/telltale/telltale-state.json\"\nEnvironment=\"TELLTALE_SCAN_ROOT=%h\"\nEnvironmentFile=-{}/telltale/telltale.env\nExecStart=/usr/bin/env -- \"{}/telltale\" scan --once --emit-activity --root \"${{TELLTALE_SCAN_ROOT}}\" --path-profile user\nNoNewPrivileges=true\nPrivateTmp=true\nProtectHome=no\n\n[Install]\nWantedBy=default.target\n",
         state_root.display(),
@@ -1946,7 +1946,7 @@ fn base_working_directory_declarations_fail_before_staging() {
         } else {
             declaration
         };
-        let service = official_v0_5_generated_service(
+        let service = v0_7_generated_service(
             &temp.path().join("home/bin"),
             &temp.path().join("home/.local/state"),
             &temp.path().join("home/.config"),
@@ -2080,7 +2080,7 @@ fn inherited_same_home_working_directory_is_rejected_before_quiescing_active_uni
     let units = temp.path().join("home/.config/systemd/user");
     fs::create_dir_all(&install).unwrap();
     fs::create_dir_all(&units).unwrap();
-    let service = official_v0_5_generated_service(
+    let service = v0_7_generated_service(
         &install,
         &temp.path().join("home/.local/state"),
         &temp.path().join("home/.config"),
@@ -2201,7 +2201,7 @@ fn prevalidation_failure_quiesces_only_retained_uncommitted_transactions() {
         let units = temp.path().join("home/.config/systemd/user");
         fs::create_dir_all(&install).unwrap();
         fs::create_dir_all(&units).unwrap();
-        let service = official_v0_5_generated_service(
+        let service = v0_7_generated_service(
             &install,
             &temp.path().join("home/.local/state"),
             &temp.path().join("home/.config"),
@@ -2343,7 +2343,7 @@ fn post_stage_working_directory_failure_restores_units_without_binary_or_activat
     fs::create_dir_all(state.parent().unwrap()).unwrap();
     telltale_binary(&install.join("telltale"), "0.4.0", false);
     let old_binary = fs::read(install.join("telltale")).unwrap();
-    let old_service = official_v0_5_generated_service(
+    let old_service = v0_7_generated_service(
         &install,
         &temp.path().join("home/.local/state"),
         &temp.path().join("home/.config"),
@@ -3746,7 +3746,7 @@ fn failed_unit_copy_restores_preexisting_units_after_partial_stage() {
     let install = temp.path().join("home/bin");
     let units = temp.path().join("home/.config/systemd/user");
     fs::create_dir_all(&units).unwrap();
-    let old_service = official_v0_5_generated_service(
+    let old_service = v0_7_generated_service(
         &install,
         &temp.path().join("home/.local/state"),
         &temp.path().join("home/.config"),
@@ -3915,14 +3915,14 @@ fn retained_valid_pre_protecthome_transaction_recovers_without_activation() {
             temp.path().join("home/.config").display()
         ),
     );
-    let rc5_rc6_service = rc5_rc6_generated_service(
+    let v0_5_service = v0_5_generated_service(
         &install,
         &temp.path().join("home/.local/state"),
         &temp.path().join("home/.config"),
     );
-    assert_ne!(service, rc5_rc6_service);
+    assert_ne!(service, v0_5_service);
     assert!(!service.contains("ProtectHome=no"));
-    assert!(rc5_rc6_service.contains("ProtectHome=no"));
+    assert!(v0_5_service.contains("ProtectHome=no"));
     let timer = rc4_generated_timer();
     regular_file(
         &units.join("telltale-scan.service"),
@@ -4007,7 +4007,7 @@ fn retained_valid_pre_protecthome_transaction_recovers_without_activation() {
 }
 
 #[test]
-fn retained_v0_5_transactions_recover_across_optional_file_states() {
+fn retained_v0_7_transactions_recover_across_optional_file_states() {
     for optional_file_state in ["absent", "present"] {
         let temp = tempdir().unwrap();
         let install = temp.path().join("home/bin");
@@ -4020,11 +4020,8 @@ fn retained_v0_5_transactions_recover_across_optional_file_states() {
         fs::create_dir_all(&journal_dir).unwrap();
         regular_file(&journal_dir.join("telltale-state.json"), state_bytes, 0o600);
 
-        let service = official_v0_5_generated_service(
-            &install,
-            &temp.path().join("home/.local/state"),
-            &config,
-        );
+        let service =
+            v0_7_generated_service(&install, &temp.path().join("home/.local/state"), &config);
         assert!(service.contains("EnvironmentFile=-"));
         assert!(service.contains("ProtectHome=no"));
         assert!(
@@ -4482,7 +4479,7 @@ fn ambiguous_environment_file_paths_are_rejected() {
 }
 
 #[test]
-fn official_v0_5_service_upgrades_transactionally_without_manual_rewrite() {
+fn v0_7_service_upgrades_transactionally_without_manual_rewrite() {
     let temp = tempdir().unwrap();
     let tag = "v0.6.0-rc.2";
     let name = format!("telltale-{tag}-{}.tar.gz", target());
@@ -4499,10 +4496,10 @@ fn official_v0_5_service_upgrades_transactionally_without_manual_rewrite() {
     fs::create_dir_all(&units).unwrap();
     telltale_binary(&install.join("telltale"), "0.5.0", false);
     let old_binary = fs::read(install.join("telltale")).unwrap();
-    let v0_5_service = official_v0_5_generated_service(&install, &state_root, &config_root);
+    let v0_7_service = v0_7_generated_service(&install, &state_root, &config_root);
     regular_file(
         &units.join("telltale-scan.service"),
-        v0_5_service.as_bytes(),
+        v0_7_service.as_bytes(),
         0o644,
     );
     regular_file(
@@ -4523,10 +4520,10 @@ fn official_v0_5_service_upgrades_transactionally_without_manual_rewrite() {
     let upgraded = fs::read_to_string(units.join("telltale-scan.service")).unwrap();
     // The previous canonical argv is accepted for the existing unit and
     // replaced by the current one, which prints only summary counts.
-    assert!(!v0_5_service.contains("--summary"));
+    assert!(!v0_7_service.contains("--summary"));
     assert_eq!(
         upgraded,
-        v0_5_service.replace(
+        v0_7_service.replace(
             "--emit-activity --root",
             "--emit-activity --summary counts --root"
         )
@@ -4563,7 +4560,7 @@ fn preexisting_rc1_broken_environment_file_form_fails_closed() {
     fs::create_dir_all(&journal_dir).unwrap();
     telltale_binary(&install.join("telltale"), "0.5.0", false);
     let old_binary = fs::read(install.join("telltale")).unwrap();
-    let canonical = official_v0_5_generated_service(&install, &state_root, &config_root);
+    let canonical = v0_7_generated_service(&install, &state_root, &config_root);
     let bad_line = format!(
         "EnvironmentFile=-\"{}/telltale/telltale.env\"",
         config_root.display()
