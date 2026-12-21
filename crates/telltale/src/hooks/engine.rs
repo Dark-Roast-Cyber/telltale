@@ -93,14 +93,6 @@ pub fn host_rule_documents() -> &'static [(&'static str, String)] {
     &DOCUMENTS
 }
 
-/// A host rule template with every placeholder expanded, as
-/// [`host_rule_documents`] expands the bundled ones. For the Rule v2
-/// conversion parity test, which expands the pre-conversion templates.
-#[doc(hidden)]
-pub fn expand_rule_template(template: &str) -> String {
-    expand_fragments(template)
-}
-
 /// Replace each `{{NAME}}` that names a `RULE_FRAGMENTS` entry by its text, quoted for
 /// the single-quoted YAML value it stands in. Other text, an unknown name included,
 /// stays as written; a test holds every template to known names in quoted values.

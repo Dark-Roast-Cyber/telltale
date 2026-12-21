@@ -467,21 +467,45 @@ struct RequestDecision {
     /// The promotion score the call was decided on, which the rolling
     /// windows count whatever the lifetime score has reached.
     promotion_score: u64,
-    returned: bool,
-    substituted: Option<Verdict>,
+    delivery: Delivery,
     /// What the matched rules are about, for the reason: their categories,
     /// the highest-scoring first ([`concerns`]).
     concerns: Vec<String>,
     /// Only enforcement test signatures matched: the call is decided on its
     /// own score and leaves the session's scores and attempts as they were.
     test_signature: bool,
+}
+
+/// How a request's decision reaches the harness.
+enum Delivery {
+    /// Only recorded: detect-only, or an allow, which expresses no opinion.
+    Recorded,
+    /// The verdict the harness is given: the policy's, or a deny for an ask
+    /// on a harness that cannot ask. Enforcement is accounted against it.
+    Returned(Verdict),
     /// A grant covered the call (`scope` as `decision.grant.scope` names it,
     /// `granted_by`): nothing is returned, and the session's scores and
     /// attempts stay as they were.
-    grant: Option<(&'static str, String)>,
+    Covered {
+        scope: &'static str,
+        granted_by: String,
+    },
 }
 
 impl RequestDecision {
+    /// The verdict returned in place of the policy's, which the ledger and
+    /// record keep beside it.
+    fn substituted(&self) -> Option<Verdict> {
+        match self.delivery {
+            Delivery::Returned(returned) if returned != self.outcome.verdict => Some(returned),
+            _ => None,
+        }
+    }
+
+    fn returned(&self) -> bool {
+        matches!(self.delivery, Delivery::Returned(_))
+    }
+
     /// Whether a grant can be offered for this decision, or cover it, on a
     /// harness that can take a grant line: grants on, decided on
     /// the policy's scores by rules none of which protects the host, a
@@ -495,7 +519,7 @@ impl RequestDecision {
         };
         // Both callers ask only of a returned decision, and only an
         // enforcing hook returns one.
-        debug_assert!(self.returned && config.mode == Mode::Enforce);
+        debug_assert!(self.returned() && config.mode == Mode::Enforce);
         config.grants.enabled
             && matches!(
                 self.outcome.basis,
@@ -515,11 +539,9 @@ impl RequestDecision {
 
     /// The call is covered by `grant`: it is not returned, and it leaves
     /// the session's score as it was.
-    fn cover(&mut self, grant: (&'static str, String)) {
-        self.returned = false;
-        self.substituted = None;
+    fn cover(&mut self, (scope, granted_by): (&'static str, String)) {
         self.outcome.session_score_after = self.session_before;
-        self.grant = Some(grant);
+        self.delivery = Delivery::Covered { scope, granted_by };
     }
 }
 
@@ -535,7 +557,7 @@ fn apply_decision(
     record_id: &str,
     config: &Config,
 ) {
-    if decision.test_signature || decision.grant.is_some() {
+    if decision.test_signature || matches!(decision.delivery, Delivery::Covered { .. }) {
         session
             .state
             .risk
@@ -557,7 +579,7 @@ fn apply_decision(
         // (detect-only) denied nothing: counting it would escalate every
         // later scored call on a denial that never happened, in the
         // record and, once the mode changes mid-session, for real.
-        Verdict::Deny if decision.returned => session.state.denied_attempts += 1,
+        Verdict::Deny if decision.returned() => session.state.denied_attempts += 1,
         Verdict::Deny => {}
         Verdict::Ask => session.state.asked_attempts += 1,
         Verdict::Allow => {}
@@ -1678,7 +1700,7 @@ impl Runtime {
         // still journaled below, so later chains build on it. The session's
         // own grants (once, then session) come first, then the always grants
         // of the configuration (project, then user).
-        if decision.returned
+        if decision.returned()
             && decision.grantable(&self.config, whole)
             && let Some(grant) = session
                 .state
@@ -1699,11 +1721,11 @@ impl Runtime {
         }
         // The latest stopped call is the only one a grant line can allow: a
         // stopped call that cannot be granted withdraws the offer.
-        let offered = decision.returned
+        let offered = decision.returned()
             && ctx.can_grant
             && decision.rule_ids.len() <= HOOKS_RECORD_MAX_ARRAY_ITEMS
             && decision.grantable(&self.config, whole);
-        if decision.returned {
+        if decision.returned() {
             session.state.offer = offered.then(|| GrantOffer {
                 record_id: id.record_id.clone(),
                 tool_name: call.tool_name.clone(),
@@ -1722,8 +1744,8 @@ impl Runtime {
             PendingDecision {
                 record_id: id.record_id.clone(),
                 verdict: decision.outcome.verdict,
-                returned: decision.returned,
-                returned_verdict: decision.substituted,
+                returned: decision.returned(),
+                returned_verdict: decision.substituted(),
                 action_score: decision.action_score,
                 tool_name: call.tool_name.clone(),
                 agent_id: ctx.agent_id.clone(),
@@ -1738,26 +1760,12 @@ impl Runtime {
 
         self.emit_decision(ctx, call, &id.record_id, evaluation_info, &mut decision);
 
-        if !decision.returned {
+        let Delivery::Returned(returned) = decision.delivery else {
             return Ok(Response::None);
-        }
+        };
         let reason = self.reason(
-            decision.outcome.verdict,
-            decision.substituted.unwrap_or(decision.outcome.verdict),
-            decision.outcome.basis,
-            decision.denied_before,
-            // The score the call was decided on; the record reports what the
-            // lifetime score gained, which stops at saturation.
-            decision.promotion_score,
-            // A test signature was decided as in a fresh session, where the
-            // session's risk is the call's own score.
-            if decision.test_signature {
-                decision.promotion_score
-            } else {
-                decision.outcome.session_score_after
-            },
-            &decision.rule_ids,
-            &decision.concerns,
+            &decision,
+            returned,
             &id.record_id,
             name_malformed,
             stateless,
@@ -2076,12 +2084,11 @@ impl Runtime {
             outcome.session_score_after - session_before
         };
         let promotion_score = highest_promotion_score(&telltale);
-        let returned = self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow;
-        // What the harness is given when the policy verdict cannot be put to
-        // it as is (ask on a harness that cannot ask). The ledger keeps the
-        // policy verdict; enforcement is accounted against the returned one.
-        let substituted = Some(returned_verdict(self.prompts_human(ctx), outcome.verdict))
-            .filter(|v| returned && *v != outcome.verdict);
+        let delivery = if self.config.mode == Mode::Enforce && outcome.verdict != Verdict::Allow {
+            Delivery::Returned(returned_verdict(self.prompts_human(ctx), outcome.verdict))
+        } else {
+            Delivery::Recorded
+        };
         RequestDecision {
             risk_second,
             concerns: concerns(&telltale),
@@ -2093,10 +2100,8 @@ impl Runtime {
             denied_before,
             action_score,
             promotion_score,
-            returned,
-            substituted,
+            delivery,
             test_signature,
-            grant: None,
         }
     }
 
@@ -2209,8 +2214,8 @@ impl Runtime {
         record.decision = Some(DecisionInfo {
             mode,
             verdict: decision.outcome.verdict.as_str(),
-            returned: decision.returned,
-            returned_verdict: decision.substituted.map(Verdict::as_str),
+            returned: decision.returned(),
+            returned_verdict: decision.substituted().map(Verdict::as_str),
             basis: decision.outcome.basis.as_str(),
             risk_window: match decision.outcome.basis {
                 Basis::Window(window) => Some(window),
@@ -2222,41 +2227,47 @@ impl Runtime {
             denied_attempts_before: decision.denied_before,
             rule_ids: decision.rule_ids.clone(),
             categories: decision.categories.clone(),
-            grant: decision
-                .grant
-                .as_ref()
-                .map(|(scope, granted_by)| GrantInfo {
+            grant: match &decision.delivery {
+                Delivery::Covered { scope, granted_by } => Some(GrantInfo {
                     scope,
                     granted_by: granted_by.clone(),
                 }),
+                Delivery::Recorded | Delivery::Returned(_) => None,
+            },
         });
         record.telltale = std::mem::take(&mut decision.telltale);
         self.emit(&record);
     }
 
-    /// The reason a harness is given for `verdict`, the policy's, when what
-    /// it is handed is `returned` (a deny for an ask that goes through the
-    /// model).
-    #[allow(clippy::too_many_arguments)]
+    /// The reason a harness is given for the policy's verdict on `decision`,
+    /// when what it is handed is `returned` (a deny for an ask that goes
+    /// through the model).
     fn reason(
         &self,
-        verdict: Verdict,
+        decision: &RequestDecision,
         returned: Verdict,
-        basis: Basis,
-        denied_before: u32,
-        action_score: u64,
-        session_score: u64,
-        rule_ids: &[String],
-        concerns: &[String],
         record_id: &str,
         name_malformed: bool,
         stateless: bool,
     ) -> String {
+        let verdict = decision.outcome.verdict;
         if self.config.reason_detail == ReasonDetail::Minimal {
             return minimal_reason(verdict, record_id);
         }
+        let rule_ids = &decision.rule_ids;
+        let denied_before = decision.denied_before;
+        // The score the call was decided on; the record reports what the
+        // lifetime score gained, which stops at saturation.
+        let action_score = decision.promotion_score;
+        // A test signature was decided as in a fresh session, where the
+        // session's risk is the call's own score.
+        let session_score = if decision.test_signature {
+            decision.promotion_score
+        } else {
+            decision.outcome.session_score_after
+        };
         let t = &self.config.thresholds;
-        let why = match basis {
+        let why = match decision.outcome.basis {
             Basis::ActionScore => format!(
                 "Telltale action score {action_score} reached the {} threshold ({})",
                 verdict.as_str(),
@@ -2319,12 +2330,12 @@ impl Runtime {
         // concern is the matched rules' categories; no pattern, explanation
         // or matched text is ever part of a reason.
         let what = what_happened(returned);
-        let concern = if concerns.is_empty() {
+        let concern = if decision.concerns.is_empty() {
             String::new()
         } else {
             format!(
                 " It matched a configured security rule for {}.",
-                concerns.join(", ")
+                decision.concerns.join(", ")
             )
         };
         // A deny that stands for an ask ends with the note that says what

@@ -545,7 +545,7 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         },
         ..Config::default()
     };
-    let uncounted = |test_signature, grant| RequestDecision {
+    let uncounted = |test_signature, delivery| RequestDecision {
         outcome: policy::Outcome {
             verdict: Verdict::Ask,
             basis: Basis::ActionScore,
@@ -559,14 +559,18 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         denied_before: 0,
         action_score: 55,
         promotion_score: 55,
-        returned: true,
-        substituted: None,
+        delivery,
         concerns: Vec::new(),
         test_signature,
-        grant,
     };
-    let grant = Some(("once", format!("tth:{:032x}", 1)));
-    for decision in [uncounted(true, None), uncounted(false, grant)] {
+    let covered = Delivery::Covered {
+        scope: "once",
+        granted_by: format!("tth:{:032x}", 1),
+    };
+    for decision in [
+        uncounted(true, Delivery::Returned(Verdict::Ask)),
+        uncounted(false, covered),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let mut session =
             SessionHandle::open(dir.path(), "claude-code", "synthetic-session").unwrap();
