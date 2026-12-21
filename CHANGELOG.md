@@ -1,10 +1,125 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.5`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.5) is the current stable release, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.4` is the previous stable, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.6` is prepared stable source only (not tagged or published). [`v0.8.5`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.5) is the current stable release, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.4` is the previous stable, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.6 — prepared stable (not tagged or published)
+
+**0.8.6 has breaking changes for embedding hosts.** By maintainer decision,
+this patch release changes the `telltale_core` API and the APIs of the crates
+below it (such as `telltale_schema`, `telltale_rules`, `telltale_detect` and
+`telltale_sources`), changes that the [SemVer policy](docs/versioning.md#semver-policy)
+assigns to a minor release. The `telltale_core` crate root is now the
+supported embedding API, embedded pipelines are isolated, and library paths
+return typed errors instead of panicking; see the
+[0.8.6 migration guide](docs/migrations/0.8.6.md).
+
+0.8.6 also redacts the value of a secret in more forms that stayed readable,
+and Hooks now escalate on rolling risk by default, also a breaking change in a
+patch release. The Event 3.0 and action record schemas and scanner state `1.0`
+are unchanged, though some Event 3.0 output changes (see the Codex entries).
+The Hooks record schema gains the optional `decision.risk_window`, which a
+strict reader of an earlier release rejects.
+The bundled rule set changes, so every `semantic_identity` changes once.
+Records already written are not rewritten. Read
+[Upgrading from 0.8.5](#upgrading-from-085) first.
+
+### Security
+
+- Security: a secret's quoted value that spans lines
+  (`password="…` with its closing `"` on a later line) could leave its later
+  lines readable in Event 3.0 evidence, action records, hooks records,
+  excerpts and session-record text. Such a value now ends at the first later
+  quote of its kind within eight line breaks, unless that quote looks like it
+  opens a string or lies in or after a later secret's assignment or
+  declaration.
+  This holds in
+  plain and escaped quotes, for an authorization value in quotes, with a `//`
+  in a value in plain quotes, behind a prefix or in a call (`b"…"`,
+  `SecretStr("…")`, `$'…'`), at the 4096-byte input bound, and across the
+  pieces session text is read in. A value nothing closes ends at its line
+  break as before. An authorization value in quotes that nothing closes
+  before the end of the text keeps its opening quote before the marker.
+  Limits: the reading is not a shell's, so a stray quote in a later command,
+  heredoc, comment, prose or JSON-escaped string can close the value, and the
+  marker then hides up to seven whole lines and the start of the eighth,
+  commands included; a command on a value's closing line can be hidden where a
+  one-line spelling of the same text hides it; a URL with a scheme in the
+  value, and a `//` where escapes are decoded (`\"…//…\"`), still end it, so
+  the lines after it show; at the input bound, a closing quote more than 256
+  bytes into a value and behind a secret's name in it drops the text after
+  it. Finding such a value at the input bound is charged to the work budget. See the [privacy model](docs/privacy-model.md).
+- Security: more forms of a secret's value are now redacted where they stayed
+  readable in Event 3.0 evidence, action records, hooks records and
+  session-record text: a credential after `Basic` or `Bearer` behind a secret's
+  name, where redaction masked only the scheme or another value of that name
+  (`Proxy-Authorization: Basic …`, `X-Auth-Token: Bearer …`, `?token=Bearer …`),
+  a value that starts with `+`, `/` or `.` (base64 can start with the first two)
+  behind a prefix, in a call or after a type (`aws_secret_access_key: str="+…"`,
+  `password = b"/…"`), and one whose `//` start another rule masked, behind a
+  prefix or in a call that only holds it (`password = SecretStr("/// …")`). The
+  last redaction step masks these, so readers accept records and the work budget
+  is charged as before. Only the credential itself is masked, so a command or
+  destination after it stays readable. A session record with such text gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. Not covered, as before: a credential on the
+  line after a scheme that redaction masks (`Authorization: Basic` with the
+  credential on the next line), one in an excerpt that starts between the
+  secret's name and the credential, one that a field's size cut leaves only in
+  part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
+  literal in single quotes with a blank in it behind a prefix or in a call
+  (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
+- Security: a token or Bearer/Basic value with a letter of another script
+  directly before or after it, as in text without spaces (`令牌hf_…`, `…的`),
+  could stay readable in Event 3.0 evidence, action records, hooks records and
+  session-record text. This affected `gho_`, `ghu_`, `ghs_` and `ghr_` tokens,
+  fine-grained GitHub tokens, GitLab tokens, `sk-` keys with a `-` or `_` in
+  the first eight characters after `sk-` (`sk-proj-`, `sk-ant-`), Slack
+  `xoxc-`, `xoxd-` and `xoxe-` tokens, Hugging Face and npm tokens, and Bearer
+  and Basic values. AWS keys, the other Slack tokens and JWTs were already
+  masked, and so were `ghp_` tokens and other `sk-` keys, up to a `-` or `_`
+  after their first eight letters or digits. Where `credential.api_key.pattern`
+  matched such a token, its evidence showed it. The last redaction step now
+  masks such a token after all else, in readings of its own, and only in text
+  that the rest of that step settled and that redaction leaves as it is or only
+  cuts. Full session text is read again in pieces and only up to 256 KiB, so
+  where redaction makes it longer than that, as a marker over a short value
+  does, or leaves a piece without a safe boundary, the token is masked in the
+  text cut there: the record ends in `[truncated]` and `truncated()` is true,
+  also where the source text was within 256 KiB and was not cut, as for such a
+  record with another value that the last step masks. Where that cut keeps
+  nothing, the record text is `[truncated]` alone. So it shows
+  nothing redaction hid before: record text withheld before stays withheld,
+  readers accept records, and the work budget is charged as before.
+  The one exception is a record rationale withheld for its size: the marker,
+  shorter than the token, can bring it within its 256 bytes, and it is kept.
+  For the same reason, text cut to a size can keep a little more of its end.
+  Record text that redaction had to correct is withheld instead where the
+  correction holds such a token. Evidence of `file_path` shows only words that
+  the command shows without these markers. An excerpt's highlight is dropped
+  where such a marker covers its first or last character, or where a reading
+  after the marker changes the text; it never moves to other text.
+  Where the encoded-blob rule masks a token's body first, its prefix stays
+  readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
+  stays readable: in text that redaction would still change other than by that
+  cut, or that the rest of the last step does not settle, where the readings of
+  its own do not settle, directly before text that remains after any cut and
+  that the rest of the step would then mask behind its marker
+  (`令牌hf_…//example.com/x`), where a field's size
+  cut leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`) or
+  the cut of full session text leaves a part of a Bearer or Basic value that is
+  no longer read as one, for example fewer than eight characters (at a `/` in
+  it), and the rest of a `ghp_` token or `sk-` key after such a `-` or
+  `_` (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
+  validating as before, also those that show such a token: search stored output
+  for these tokens in text without spaces, rotate the credential, and restrict
+  or delete the copy. A session record whose bounded text this changes gets a
+  new `record_key`, so a read that resumes from its old key fails as
+  `session_record_cursor_changed`. See the
+  [privacy model](docs/privacy-model.md).
+
+### Breaking changes for embedding hosts
 
 - Breaking, embedding: the `telltale_core` crate root is the supported API,
   and every root item is documented and indexed in
@@ -97,137 +212,8 @@
   changed signatures too. See the
   [0.8.6 migration guide](docs/migrations/0.8.6.md#embedded-pipelines-are-isolated).
 
-- Documentation: the [full transcript](docs/embedding.md#full-transcripts)
-  loop stopped before taking the final page's cursor, so polling again from
-  the saved cursor returned that page a second time. The example now takes
-  every page's cursor after its handoff, keeps the cursor on an empty final
-  page, and explains restarting after `session_record_cursor_changed` and
-  keeping one cursor per source and SQLite session. The library is unchanged.
-- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
-  an optional monotonic deadline and an optional cancellation flag the host
-  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
-  `scan_source_resuming_controlled` check it before each source, between
-  evaluated sessions and during evaluation work, so one large store can be
-  stopped. A stop is a result, not an error: `ControlledScan` returns the
-  finished scans, at most one interrupted scan, the `ScanStop` reason and the
-  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
-  only sessions finished before the stop, has `Partial` coverage, the new
-  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
-  and the resume token it started from; when its finished sessions cannot be
-  finalized within capacity it reports the stop with no findings, not a
-  failure. The next scan replays interrupted work, so deduplicate by
-  coordinates, and increase a deadline that keeps stopping the same source.
-  Control is cooperative: a bounded read and a blocked OS read finish first.
-  The detailed scan methods are unchanged. A test checks that every public
-  scan path writes nothing to stderr. See
-  [bounded work](docs/embedding.md#bounded-work).
+### Hooks
 
-- Experimental, off by default: a `tokenization:` settings section lets `scan`
-  and `watch` replace recognized sensitive values with a placeholder before
-  detection runs, so rules and evidence do not hold the values it recognizes.
-  It recognizes the credential shapes of `credential.api_key.pattern` and
-  operator-defined patterns, which can be bound to rules; a pattern is
-  applied to each text separately, so one that depends on surrounding text
-  can leave a copy of a value readable, and patterns with a text or line
-  anchor are rejected. Names and behavior may change. With
-  it on, evidence hashes and action identities differ for fields that held a
-  replaced value, a rule that needed the replaced bytes no longer matches
-  them, and output is not guaranteed to be redacted as strictly as the
-  default in every case. Hooks, session records and the embedding API do not
-  use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
-  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
-  API) gains a `tokenization` field; `None` keeps today's behavior.
-- Security: a secret's quoted value that spans lines
-  (`password="…` with its closing `"` on a later line) could leave its later
-  lines readable in Event 3.0 evidence, action records, hooks records,
-  excerpts and session-record text. Such a value now ends at the first later
-  quote of its kind within eight line breaks, unless that quote looks like it
-  opens a string or lies in or after a later secret's assignment or
-  declaration.
-  This holds in
-  plain and escaped quotes, for an authorization value in quotes, with a `//`
-  in a value in plain quotes, behind a prefix or in a call (`b"…"`,
-  `SecretStr("…")`, `$'…'`), at the 4096-byte input bound, and across the
-  pieces session text is read in. A value nothing closes ends at its line
-  break as before. An authorization value in quotes that nothing closes
-  before the end of the text keeps its opening quote before the marker.
-  Limits: the reading is not a shell's, so a stray quote in a later command,
-  heredoc, comment, prose or JSON-escaped string can close the value, and the
-  marker then hides up to seven whole lines and the start of the eighth,
-  commands included; a command on a value's closing line can be hidden where a
-  one-line spelling of the same text hides it; a URL with a scheme in the
-  value, and a `//` where escapes are decoded (`\"…//…\"`), still end it, so
-  the lines after it show; at the input bound, a closing quote more than 256
-  bytes into a value and behind a secret's name in it drops the text after
-  it. Finding such a value at the input bound is charged to the work budget. See the [privacy model](docs/privacy-model.md).
-- Security: more forms of a secret's value are now redacted where they stayed
-  readable in Event 3.0 evidence, action records, hooks records and
-  session-record text: a credential after `Basic` or `Bearer` behind a secret's
-  name, where redaction masked only the scheme or another value of that name
-  (`Proxy-Authorization: Basic …`, `X-Auth-Token: Bearer …`, `?token=Bearer …`),
-  a value that starts with `+`, `/` or `.` (base64 can start with the first two)
-  behind a prefix, in a call or after a type (`aws_secret_access_key: str="+…"`,
-  `password = b"/…"`), and one whose `//` start another rule masked, behind a
-  prefix or in a call that only holds it (`password = SecretStr("/// …")`). The
-  last redaction step masks these, so readers accept records and the work budget
-  is charged as before. Only the credential itself is masked, so a command or
-  destination after it stays readable. A session record with such text gets a
-  new `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. Not covered, as before: a credential on the
-  line after a scheme that redaction masks (`Authorization: Basic` with the
-  credential on the next line), one in an excerpt that starts between the
-  secret's name and the credential, one that a field's size cut leaves only in
-  part, curl's `-u`, `--user`, `-U` and `--proxy-user` credentials, and a
-  literal in single quotes with a blank in it behind a prefix or in a call
-  (`password = b'/// …'`). See the [privacy model](docs/privacy-model.md).
-- Security: a token or Bearer/Basic value with a letter of another script
-  directly before or after it, as in text without spaces (`令牌hf_…`, `…的`),
-  could stay readable in Event 3.0 evidence, action records, hooks records and
-  session-record text. This affected `gho_`, `ghu_`, `ghs_` and `ghr_` tokens,
-  fine-grained GitHub tokens, GitLab tokens, `sk-` keys with a `-` or `_` in
-  the first eight characters after `sk-` (`sk-proj-`, `sk-ant-`), Slack
-  `xoxc-`, `xoxd-` and `xoxe-` tokens, Hugging Face and npm tokens, and Bearer
-  and Basic values. AWS keys, the other Slack tokens and JWTs were already
-  masked, and so were `ghp_` tokens and other `sk-` keys, up to a `-` or `_`
-  after their first eight letters or digits. Where `credential.api_key.pattern`
-  matched such a token, its evidence showed it. The last redaction step now
-  masks such a token after all else, in readings of its own, and only in text
-  that the rest of that step settled and that redaction leaves as it is or only
-  cuts. Full session text is read again in pieces and only up to 256 KiB, so
-  where redaction makes it longer than that, as a marker over a short value
-  does, or leaves a piece without a safe boundary, the token is masked in the
-  text cut there: the record ends in `[truncated]` and `truncated()` is true,
-  also where the source text was within 256 KiB and was not cut, as for such a
-  record with another value that the last step masks. Where that cut keeps
-  nothing, the record text is `[truncated]` alone. So it shows
-  nothing redaction hid before: record text withheld before stays withheld,
-  readers accept records, and the work budget is charged as before.
-  The one exception is a record rationale withheld for its size: the marker,
-  shorter than the token, can bring it within its 256 bytes, and it is kept.
-  For the same reason, text cut to a size can keep a little more of its end.
-  Record text that redaction had to correct is withheld instead where the
-  correction holds such a token. Evidence of `file_path` shows only words that
-  the command shows without these markers. An excerpt's highlight is dropped
-  where such a marker covers its first or last character, or where a reading
-  after the marker changes the text; it never moves to other text.
-  Where the encoded-blob rule masks a token's body first, its prefix stays
-  readable as before (`令牌glpat-[encoded-blob]`). Not covered, so such a token
-  stays readable: in text that redaction would still change other than by that
-  cut, or that the rest of the last step does not settle, where the readings of
-  its own do not settle, directly before text that remains after any cut and
-  that the rest of the step would then mask behind its marker
-  (`令牌hf_…//example.com/x`), where a field's size
-  cut leaves it only in part (`令牌glpat-AbCdEfGhIjKlMnOpQrS[truncated]`) or
-  the cut of full session text leaves a part of a Bearer or Basic value that is
-  no longer read as one, for example fewer than eight characters (at a `/` in
-  it), and the rest of a `ghp_` token or `sk-` key after such a `-` or
-  `_` (`令牌sk-AbCdEfGh_…`). Records already written are not rewritten and keep
-  validating as before, also those that show such a token: search stored output
-  for these tokens in text without spaces, rotate the credential, and restrict
-  or delete the copy. A session record whose bounded text this changes gets a
-  new `record_key`, so a read that resumes from its old key fails as
-  `session_record_cursor_changed`. See the
-  [privacy model](docs/privacy-model.md).
 - **NOTE: breaking change in a patch release.** Hooks now escalate on
   rolling risk instead of the session's lifetime score
   ([#479](https://github.com/Dark-Roast-Cyber/telltale/issues/479)). A scored
@@ -272,6 +258,48 @@
   and still evaluate the call. They try to keep the old file as
   `state.json.corrupt`. An update that would exceed 16 MiB instead reports
   `state_write_failed` and leaves the previous ledger in place.
+
+### Other changes and fixes
+
+- Documentation: the [full transcript](docs/embedding.md#full-transcripts)
+  loop stopped before taking the final page's cursor, so polling again from
+  the saved cursor returned that page a second time. The example now takes
+  every page's cursor after its handoff, keeps the cursor on an empty final
+  page, and explains restarting after `session_record_cursor_changed` and
+  keeping one cursor per source and SQLite session. The library is unchanged.
+- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
+  an optional monotonic deadline and an optional cancellation flag the host
+  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
+  `scan_source_resuming_controlled` check it before each source, between
+  evaluated sessions and during evaluation work, so one large store can be
+  stopped. A stop is a result, not an error: `ControlledScan` returns the
+  finished scans, at most one interrupted scan, the `ScanStop` reason and the
+  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
+  only sessions finished before the stop, has `Partial` coverage, the new
+  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
+  and the resume token it started from; when its finished sessions cannot be
+  finalized within capacity it reports the stop with no findings, not a
+  failure. The next scan replays interrupted work, so deduplicate by
+  coordinates, and increase a deadline that keeps stopping the same source.
+  Control is cooperative: a bounded read and a blocked OS read finish first.
+  The detailed scan methods are unchanged. A test checks that every public
+  scan path writes nothing to stderr. See
+  [bounded work](docs/embedding.md#bounded-work).
+- Experimental, off by default: a `tokenization:` settings section lets `scan`
+  and `watch` replace recognized sensitive values with a placeholder before
+  detection runs, so rules and evidence do not hold the values it recognizes.
+  It recognizes the credential shapes of `credential.api_key.pattern` and
+  operator-defined patterns, which can be bound to rules; a pattern is
+  applied to each text separately, so one that depends on surrounding text
+  can leave a copy of a value readable, and patterns with a text or line
+  anchor are rejected. Names and behavior may change. With
+  it on, evidence hashes and action identities differ for fields that held a
+  replaced value, a rule that needed the replaced bytes no longer matches
+  them, and output is not guaranteed to be redacted as strictly as the
+  default in every case. Hooks, session records and the embedding API do not
+  use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
+  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
+  API) gains a `tokenization` field; `None` keeps today's behavior.
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema
@@ -437,6 +465,50 @@
   Redacted text, excerpts and their highlights are unchanged. A text or URL
   part under 32 bytes with an escape is charged a little more than before, a few
   KB at most.
+
+### Upgrading from 0.8.5
+
+- **Embedding hosts.** Follow the [0.8.6 migration guide](docs/migrations/0.8.6.md)
+  before building against 0.8.6. Cargo treats 0.8.6 as compatible with 0.8.5:
+  a requirement such as `0.8` or `^0.8.5` accepts it. A host that has not
+  migrated keeps an exact `=0.8.5` requirement or its Git revision pin. No
+  feature is on by default: enable `hooks`, `local-event-feed`,
+  `hooks-record-feed` or `investigation` for the surfaces they gate. The Rust
+  1.89 minimum for embedders is unchanged.
+- **Hooks.** An enforcing hook now escalates on the time and command windows
+  and no longer on a session's lifetime total, unless `session_ask` and
+  `session_deny` are set. To keep the previous behaviour, set
+  `session_ask: 150`, `session_deny: 300` and both window lists to `[]`. An
+  earlier build rejects the new settings keys, and a strict Hooks record
+  reader of an earlier release rejects a record that carries
+  `decision.risk_window`, so update readers of Hooks records before they read
+  records written by 0.8.6.
+- **Detections.** `credential.api_key.pattern` matches more token forms, so
+  sessions holding them can produce new detections. The native action profile
+  is 20 and the bundled rule set's fingerprint changes, so every
+  `semantic_identity` changes once (replay identities do not); rebaseline as
+  after a rule change. A rule tier that replaces `credential.api_key.pattern`
+  with a copy of the previous pattern loses the native refinements, and
+  `rules validate` reports `native_profile_not_applied`; copy the new pattern
+  from `telltale rules export-default`. Allowlist entries that hold a
+  `[session:<sha256>]` marker now suppress.
+- **Stored output.** Events, action and hooks records and session-record text
+  already written keep any value they show. Search stored output for the forms
+  listed under Security, rotate any credential found there, and restrict or
+  delete the stored copy.
+- **Session-record cursors.** A session record whose text is now masked
+  differently, and some Codex records (see the Codex entries), get a new
+  `record_key`. Drop a saved cursor that fails as
+  `session_record_cursor_changed` and read that session again from the
+  beginning.
+- **CLI.** `scan` and `watch` exit 1 at startup with
+  `process_chain_pack_invalid` when the bundled process-chain pack fails to
+  compile. Over-limit sources report `source_limit_exceeded` instead of
+  `source_read` in the scan summary's `failures[].acquisition_code`, and an
+  activity-stage failure's `failures[].processing_code` is no longer null;
+  check monitoring that matches on these codes. `--root .` in a directory
+  holding the synthetic fixture layout anchors trust at that directory instead
+  of `HOME`.
 
 ## 0.8.5 — published stable (2026-12-13)
 
