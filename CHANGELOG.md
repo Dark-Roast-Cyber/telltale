@@ -59,9 +59,12 @@
   [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
 - Breaking, embedding: a bundled core rule or embedded community package
   load failure is `BundledContentError::DefaultRules` or `CommunityPackage`
-  instead of a supplied-content `InvalidDocument` or `DuplicateId`;
+  instead of a supplied-content `InvalidDocument` or `DuplicateId`, also when
+  bundled defaults are off and the bundle fails a supplied package's
+  validation (`telltale_rules::BundledRulesError`);
   `resolve_rule_packages` returns the typed `RulePackageResolutionError`.
-  CLI messages are unchanged.
+  CLI messages are unchanged, except that a bundle failure no longer names a
+  supplied package.
 - Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
   typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
   boxed errors; `Error::source()` still returns the same inner error and

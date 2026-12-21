@@ -637,19 +637,20 @@ fn conflicting_package_ids_and_namespaces_fail() {
 /// supplied package.
 const DEFECTIVE_BUNDLE: &str = "title: [unterminated\n";
 
-/// Characterization: a valid supplied package is validated against the
-/// bundled core namespaces, so a defective bundle fails its parse.
+/// A valid supplied package is validated against the bundled core
+/// namespaces, so a defective bundle fails its parse. The failure is the
+/// bundle's, typed, and does not name the package.
 #[test]
-fn a_defective_bundle_fails_a_valid_package_parse() {
+fn a_defective_bundle_fails_a_valid_package_parse_as_a_bundled_error() {
     let raw = package("acme.rules", "acme", "acme.synthetic.marker");
     RulePackage::parse(&raw).expect("valid with the real bundle");
     let error = crate::test_bundle::with_defective_bundle(DEFECTIVE_BUNDLE, || {
         RulePackage::parse(&raw).unwrap_err()
     });
-    println!("{error}");
-    // Today the bundle's failure is folded into the package's own context.
+    assert!(error.is::<crate::BundledRulesError>(), "{error}");
     assert!(
-        error.to_string().starts_with("rule package 'acme.rules': "),
+        error.to_string().starts_with("bundled core rules: "),
         "{error}"
     );
+    assert!(!error.to_string().contains("acme"), "{error}");
 }

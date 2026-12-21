@@ -790,6 +790,27 @@ pub(crate) fn package_resolution_failure(
     }
 }
 
+/// A supplied package that does not parse is supplied content, unless the
+/// bundled core rules it is validated against are what failed: that is a
+/// defect of this build, whether or not bundled defaults are in use.
+fn package_parse_failure(
+    index: usize,
+    location: &str,
+    error: Box<dyn std::error::Error>,
+) -> Box<dyn std::error::Error> {
+    if error.is::<telltale_rules::BundledRulesError>() {
+        return Box::new(BundledFailure::new(
+            crate::BundledContentError::DefaultRules,
+            error.as_ref(),
+        ));
+    }
+    Box::new(ContentFailure::new(
+        RuleContentErrorCode::InvalidDocument,
+        Some(&package_input(index)),
+        format!("invalid rule package '{location}': {error}"),
+    ))
+}
+
 /// Add the effective packages' documents at the package tier. Without bundled
 /// defaults, the embedded community snapshot is omitted but an installed
 /// community package still loads, like any other managed content.
@@ -806,13 +827,10 @@ fn load_package_documents(
     };
     let mut installed = Vec::with_capacity(packages.len());
     for (index, (location, raw)) in packages.iter().enumerate() {
-        installed.push(RulePackage::parse_with(raw, regexes).map_err(|error| {
-            ContentFailure::new(
-                RuleContentErrorCode::InvalidDocument,
-                Some(&package_input(index)),
-                format!("invalid rule package '{location}': {error}"),
-            )
-        })?);
+        installed.push(
+            RulePackage::parse_with(raw, regexes)
+                .map_err(|error| package_parse_failure(index, location, error))?,
+        );
     }
     let resolved = resolve_rule_packages_with(community, installed, regexes)
         .map_err(package_resolution_failure)?;

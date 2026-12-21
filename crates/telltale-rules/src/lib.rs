@@ -804,12 +804,35 @@ pub fn bundled_default_definition_names() -> Result<BTreeSet<String>, Box<dyn st
         .collect()
 }
 
-/// [`bundled_default_rules`], compiling patterns through `regexes`.
+/// [`bundled_default_rules`], compiling patterns through `regexes`. A
+/// failure is a [`BundledRulesError`].
 pub fn bundled_default_rules_with(
     regexes: &mut RegexCache,
 ) -> Result<LoadedRules, Box<dyn std::error::Error>> {
-    LoadedRules::parse_with(bundled_default_rule_yaml(), regexes)
+    LoadedRules::parse_with(bundled_default_rule_yaml(), regexes).map_err(|error| {
+        Box::new(BundledRulesError {
+            message: error.to_string(),
+        }) as Box<dyn std::error::Error>
+    })
 }
+
+/// The bundled core rules shipped with this build did not load: a defect of
+/// the build, never of supplied content. [`bundled_default_rules`] and
+/// [`bundled_default_rules_with`] fail with it, and so does a rule package
+/// parse, whose namespace is checked against the bundled core rules. Match it
+/// with `downcast_ref`; `Display` names the parse failure.
+#[derive(Debug)]
+pub struct BundledRulesError {
+    message: String,
+}
+
+impl std::fmt::Display for BundledRulesError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "bundled core rules: {}", self.message)
+    }
+}
+
+impl std::error::Error for BundledRulesError {}
 
 /// Load and compile rule files with an optional policy document. Each file
 /// holds one or more Rule v2 documents (see [`rule_v2`]); a Rule v1 document
