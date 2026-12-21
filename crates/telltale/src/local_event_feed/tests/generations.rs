@@ -86,26 +86,8 @@ fn recent_excluded_generation_never_reenters_polling() {
     )
     .expect("config");
 
-    let mut emitted = Vec::new();
-    for _ in 0..8 {
-        let batch = feed.poll().expect("poll");
-        emitted.extend(
-            batch
-                .records
-                .into_iter()
-                .map(|record| record.common().event_id.clone()),
-        );
-        if batch.caught_up {
-            break;
-        }
-    }
-    let later = feed.poll().expect("later poll");
-    emitted.extend(
-        later
-            .records
-            .into_iter()
-            .map(|record| record.common().event_id.clone()),
-    );
+    let mut emitted = drain(&mut feed, 8);
+    emitted.extend(event_ids(&feed.poll().expect("later poll")));
 
     assert!(!emitted.iter().any(|event_id| event_id == oldest_id));
     assert_eq!(

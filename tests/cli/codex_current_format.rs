@@ -88,6 +88,85 @@ telltale:
     tags: [synthetic]
 "#;
 
+/// Write `rollouts` into the Codex day directory of a synthetic store, scan it
+/// once with only `rules`, and return the summary and the schema-valid events.
+/// No surface may hold the planted secret.
+fn scan(rollouts: &[(String, String)], rules: &str) -> (Value, Vec<Value>) {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("stores");
+    let day = root.join("codex/sessions/2026/10/14");
+    fs::create_dir_all(&day).unwrap();
+    for (name, text) in rollouts {
+        fs::write(day.join(name), text).unwrap();
+    }
+    let rules_path = temp.path().join("rules.yaml");
+    fs::write(&rules_path, rules).unwrap();
+    let log = temp.path().join("events.jsonl");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .env_clear()
+        .env("HOME", temp.path())
+        .env("XDG_CONFIG_HOME", temp.path().join("config"))
+        .env("XDG_STATE_HOME", temp.path().join("state-home"))
+        .current_dir(temp.path())
+        .args([
+            "scan",
+            "--once",
+            "--allow-fixtures",
+            "--client",
+            "codex",
+            "--no-local-config",
+            "--emit-activity",
+            "--install-inventory-disabled",
+            "--no-default-rules",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--rules")
+        .arg(&rules_path)
+        .arg("--log-path")
+        .arg(&log)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let log_bytes = fs::read(&log).unwrap();
+    for bytes in [&log_bytes, &serde_json::to_vec(&summary).unwrap()] {
+        assert!(!String::from_utf8_lossy(bytes).contains(SECRET));
+    }
+    let events = String::from_utf8(log_bytes)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    for event in &events {
+        assert!(event_schema_validator().is_valid(event), "{event}");
+    }
+    (summary, events)
+}
+
+/// Session ids of the detections whose evidence names `rule`.
+fn detections<'a>(events: &'a [Value], rule: &str) -> Vec<&'a str> {
+    events
+        .iter()
+        .filter(|event| {
+            event["event_type"] == "detection"
+                && event["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|evidence| evidence["rule_id"] == rule)
+        })
+        .map(|event| event["session_id"].as_str().unwrap())
+        .collect()
+}
+
 fn rollout(first: u64, records: Vec<Value>) -> String {
     records
         .into_iter()
@@ -218,10 +297,6 @@ fn fork() -> String {
 
 #[test]
 fn current_codex_rollouts_are_parsed_and_detected() {
-    let temp = tempdir().unwrap();
-    let root = temp.path().join("stores");
-    let day = root.join("codex/sessions/2026/10/14");
-    fs::create_dir_all(&day).unwrap();
     // A payload type no Codex release writes stays quarantined by itself.
     let unknown = rollout(
         16,
@@ -229,53 +304,16 @@ fn current_codex_rollouts_are_parsed_and_detected() {
             serde_json::json!({"type": "synthetic_future_event", "text": SECRET}),
         )],
     );
-    fs::write(
-        day.join(format!("rollout-parent-{PARENT}.jsonl")),
-        parent() + &unknown,
-    )
-    .unwrap();
-    fs::write(
-        day.join(format!("rollout-fork-{PARENT}_{FORK}.jsonl")),
-        fork(),
-    )
-    .unwrap();
-    let rules = temp.path().join("rules.yaml");
-    fs::write(&rules, RULES).unwrap();
-    let log = temp.path().join("events.jsonl");
-
-    let result = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .env_clear()
-        .env("HOME", temp.path())
-        .env("XDG_CONFIG_HOME", temp.path().join("config"))
-        .env("XDG_STATE_HOME", temp.path().join("state-home"))
-        .current_dir(temp.path())
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--client",
-            "codex",
-            "--no-local-config",
-            "--emit-activity",
-            "--install-inventory-disabled",
-            "--no-default-rules",
-            "--root",
-        ])
-        .arg(&root)
-        .arg("--rules")
-        .arg(&rules)
-        .arg("--log-path")
-        .arg(&log)
-        .arg("--state-path")
-        .arg(temp.path().join("state.json"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let (summary, events) = scan(
+        &[
+            (
+                format!("rollout-parent-{PARENT}.jsonl"),
+                parent() + &unknown,
+            ),
+            (format!("rollout-fork-{PARENT}_{FORK}.jsonl"), fork()),
+        ],
+        RULES,
     );
-    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
     let processing = &summary["source_processing"];
     assert_eq!(
         processing["selected_source_coverage"], "partial",
@@ -306,27 +344,7 @@ fn current_codex_rollouts_are_parsed_and_detected() {
         "{summary}"
     );
 
-    let events = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
-    for event in &events {
-        assert!(event_schema_validator().is_valid(event), "{event}");
-    }
-    let detected = |rule: &str| {
-        events
-            .iter()
-            .filter(|event| {
-                event["event_type"] == "detection"
-                    && event["evidence"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|evidence| evidence["rule_id"] == rule)
-            })
-            .count()
-    };
+    let detected = |rule: &str| detections(&events, rule).len();
     assert_eq!(detected("synthetic.codex.exec_result"), 1);
     assert_eq!(detected("synthetic.codex.command_output"), 1);
     assert_eq!(detected("synthetic.codex.mcp_result"), 1);
@@ -342,12 +360,6 @@ fn current_codex_rollouts_are_parsed_and_detected() {
         !events.iter().any(|event| event["session_id"] == SUBAGENT),
         "a parent's copy of a subagent item is never attributed"
     );
-    for bytes in [
-        fs::read(&log).unwrap(),
-        serde_json::to_vec(&summary).unwrap(),
-    ] {
-        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
-    }
 }
 
 /// A copied-fork subagent rollout: its own metadata, then verbatim copies of
@@ -389,53 +401,13 @@ fn copied_subagent() -> String {
 
 #[test]
 fn copied_subagent_rollouts_attribute_only_their_own_history() {
-    let temp = tempdir().unwrap();
-    let root = temp.path().join("stores");
-    let day = root.join("codex/sessions/2026/10/14");
-    fs::create_dir_all(&day).unwrap();
-    fs::write(day.join(format!("rollout-parent-{PARENT}.jsonl")), parent()).unwrap();
-    fs::write(
-        day.join(format!("rollout-child-{CHILD}.jsonl")),
-        copied_subagent(),
-    )
-    .unwrap();
-    let rules = temp.path().join("rules.yaml");
-    fs::write(&rules, RULES).unwrap();
-    let log = temp.path().join("events.jsonl");
-
-    let result = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .env_clear()
-        .env("HOME", temp.path())
-        .env("XDG_CONFIG_HOME", temp.path().join("config"))
-        .env("XDG_STATE_HOME", temp.path().join("state-home"))
-        .current_dir(temp.path())
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--client",
-            "codex",
-            "--no-local-config",
-            "--emit-activity",
-            "--install-inventory-disabled",
-            "--no-default-rules",
-            "--root",
-        ])
-        .arg(&root)
-        .arg("--rules")
-        .arg(&rules)
-        .arg("--log-path")
-        .arg(&log)
-        .arg("--state-path")
-        .arg(temp.path().join("state.json"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let (summary, events) = scan(
+        &[
+            (format!("rollout-parent-{PARENT}.jsonl"), parent()),
+            (format!("rollout-child-{CHILD}.jsonl"), copied_subagent()),
+        ],
+        RULES,
     );
-    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
     let processing = &summary["source_processing"];
     assert_eq!(processing["parse_success_source_count"], 2, "{summary}");
     assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
@@ -461,44 +433,16 @@ fn copied_subagent_rollouts_attribute_only_their_own_history() {
         "{summary}"
     );
 
-    let events = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
-    for event in &events {
-        assert!(event_schema_validator().is_valid(event), "{event}");
-    }
-    let detections = |rule: &str| {
-        events
-            .iter()
-            .filter(|event| {
-                event["event_type"] == "detection"
-                    && event["evidence"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|evidence| evidence["rule_id"] == rule)
-            })
-            .map(|event| event["session_id"].as_str().unwrap())
-            .collect::<Vec<_>>()
-    };
     // The subagent's own command is detected under the subagent; the copied
     // parent exec output is detected once, under the parent only.
-    assert_eq!(detections("synthetic.codex.child_result"), [CHILD]);
-    assert_eq!(detections("synthetic.codex.exec_result"), [PARENT]);
+    assert_eq!(detections(&events, "synthetic.codex.child_result"), [CHILD]);
+    assert_eq!(detections(&events, "synthetic.codex.exec_result"), [PARENT]);
     assert!(
         events
             .iter()
             .any(|event| event["event_type"] == "activity" && event["session_id"] == CHILD),
         "the subagent reports its own activity"
     );
-    for bytes in [
-        fs::read(&log).unwrap(),
-        serde_json::to_vec(&summary).unwrap(),
-    ] {
-        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
-    }
 }
 
 const SEARCH: &str = "01a10000-0000-7000-8000-00000000000e";
@@ -688,52 +632,13 @@ fn standalone_searches() -> String {
 
 #[test]
 fn standalone_search_items_are_read_once_and_never_as_requests() {
-    let temp = tempdir().unwrap();
-    let root = temp.path().join("stores");
-    let day = root.join("codex/sessions/2026/10/14");
-    fs::create_dir_all(&day).unwrap();
-    fs::write(
-        day.join(format!("rollout-search-{SEARCH}.jsonl")),
-        standalone_searches(),
-    )
-    .unwrap();
-    let rules = temp.path().join("rules.yaml");
-    fs::write(&rules, SEARCH_RULES).unwrap();
-    let log = temp.path().join("events.jsonl");
-
-    let result = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .env_clear()
-        .env("HOME", temp.path())
-        .env("XDG_CONFIG_HOME", temp.path().join("config"))
-        .env("XDG_STATE_HOME", temp.path().join("state-home"))
-        .current_dir(temp.path())
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--client",
-            "codex",
-            "--no-local-config",
-            "--emit-activity",
-            "--install-inventory-disabled",
-            "--no-default-rules",
-            "--root",
-        ])
-        .arg(&root)
-        .arg("--rules")
-        .arg(&rules)
-        .arg("--log-path")
-        .arg(&log)
-        .arg("--state-path")
-        .arg(temp.path().join("state.json"))
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let (summary, events) = scan(
+        &[(
+            format!("rollout-search-{SEARCH}.jsonl"),
+            standalone_searches(),
+        )],
+        SEARCH_RULES,
     );
-    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
     let processing = &summary["source_processing"];
     assert_eq!(processing["parse_success_source_count"], 1, "{summary}");
     assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
@@ -756,27 +661,7 @@ fn standalone_search_items_are_read_once_and_never_as_requests() {
         "{summary}"
     );
 
-    let events = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
-    for event in &events {
-        assert!(event_schema_validator().is_valid(event), "{event}");
-    }
-    let detected = |rule: &str| {
-        events
-            .iter()
-            .filter(|event| {
-                event["event_type"] == "detection"
-                    && event["evidence"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|evidence| evidence["rule_id"] == rule)
-            })
-            .count()
-    };
+    let detected = |rule: &str| detections(&events, rule).len();
     // The item beside its own `web.run` call is not projected: that call's output
     // is the one result. The code-mode item is the only record of its search.
     assert_eq!(detected("synthetic.codex.search_output"), 1);
@@ -785,10 +670,4 @@ fn standalone_search_items_are_read_once_and_never_as_requests() {
     assert_eq!(detected("synthetic.codex.search_action"), 1);
     assert_eq!(detected("synthetic.codex.search_url"), 1);
     assert_eq!(detected("synthetic.codex.search_result_as_request"), 0);
-    for bytes in [
-        fs::read(&log).unwrap(),
-        serde_json::to_vec(&summary).unwrap(),
-    ] {
-        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
-    }
 }
