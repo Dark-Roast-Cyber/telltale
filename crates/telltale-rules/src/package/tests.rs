@@ -632,3 +632,24 @@ fn conflicting_package_ids_and_namespaces_fail() {
     let message = error.to_string();
     assert!(message.contains("both use namespace 'tdx'"), "{message}");
 }
+
+/// A bundle whose core rules do not parse: a defect of the build, not of any
+/// supplied package.
+const DEFECTIVE_BUNDLE: &str = "title: [unterminated\n";
+
+/// Characterization: a valid supplied package is validated against the
+/// bundled core namespaces, so a defective bundle fails its parse.
+#[test]
+fn a_defective_bundle_fails_a_valid_package_parse() {
+    let raw = package("acme.rules", "acme", "acme.synthetic.marker");
+    RulePackage::parse(&raw).expect("valid with the real bundle");
+    let error = crate::test_bundle::with_defective_bundle(DEFECTIVE_BUNDLE, || {
+        RulePackage::parse(&raw).unwrap_err()
+    });
+    println!("{error}");
+    // Today the bundle's failure is folded into the package's own context.
+    assert!(
+        error.to_string().starts_with("rule package 'acme.rules': "),
+        "{error}"
+    );
+}
