@@ -125,7 +125,6 @@ fn sources_catalog() -> Value {
         },
         "relocations": "Environment-resolved discovery (--root .) also searches <value>/<relative_path> for each set relocation variable, after the default root and in the listed order; an explicit --root ignores them. With expands_home, a leading ~, ~/ or ~\\ expands to <home>. A value that is still relative is ignored, since it resolves against the harness's working directory. A link at or above a relocated root is not an approved anchor for bounded discovery.",
         "source_specific_discovery": {
-            "copilot.process_log": "Project-local logs/copilot only. Upstream ~/.copilot/logs and $COPILOT_HOME/logs are not discovered: the current default-level process-log format is unqualified; see the Copilot upstream format known-gap cases.",
             "opencode.sqlite": "Environment-resolved host discovery (--root .) retains default databases and adds $XDG_DATA_HOME/opencode or <home>/.local/share/opencode on every platform. Direct-child opencode-<channel>.db names use a nonempty ASCII alphanumeric/dot/underscore/hyphen channel; environment-resolved default files and directory components reject symlinks. OPENCODE_DB adds one exact file, absolute or relative to that XDG directory, without parent enumeration or symlink components; empty and :memory: add no file. Non-dot roots and fixtures retain exact opencode.db matching; explicit roots also accept <root>/opencode/opencode.db, and Windows retains <home>/.local/share.",
         },
         "sources": sources,

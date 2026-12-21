@@ -180,7 +180,6 @@ pub enum SourceKindName {
     ArchivedJsonl,
     HeadlessJsonl,
     Sqlite,
-    CopilotProcessLog,
 }
 
 impl SourceKindName {
@@ -191,7 +190,6 @@ impl SourceKindName {
             Self::ArchivedJsonl => SourceKind::ArchivedJsonl,
             Self::HeadlessJsonl => SourceKind::HeadlessJsonl,
             Self::Sqlite => SourceKind::Sqlite,
-            Self::CopilotProcessLog => SourceKind::CopilotProcessLog,
         }
     }
 }
@@ -535,7 +533,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_derived_source_sets_match_all_eleven_sources() {
+    fn registry_derived_source_sets_match_all_ten_sources() {
         let supported = supported_source_ids();
         let candidates = candidate_source_ids();
         assert_eq!(
@@ -545,7 +543,6 @@ mod tests {
                 "codex.archived_sessions".to_string(),
                 "codex.headless_sessions".to_string(),
                 "codex.sessions".to_string(),
-                "copilot.process_log".to_string(),
                 "copilot.session_events".to_string(),
                 "openclaw.agents".to_string(),
                 "openclaw.sqlite".to_string(),

@@ -83,7 +83,6 @@ than by exact private path or transcript content.
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
 | Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded live validation, CLI 1.0.117: Linux (2026-11-30) and macOS arm64 (2026-12-03), unauthenticated; Windows sessions unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
-| Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Historical project-local validation only | Discovered below configured project roots or applicable default project roots. UC-001 remains indeterminate. |
 
 ## Relocation Variables
 
@@ -131,7 +130,10 @@ source's `relocations`:
 
 ## Project Roots
 
-Telltale can scan session stores inside project directories in addition to home-relative discovery. By default, Telltale scans `~/github` and `~/projects` if they exist. To customize, operators can declare project roots in a YAML config file:
+Project roots scope project-level MCP configuration inventory. No session
+source is project-local: the Copilot project process log (`logs/copilot`) is
+no longer read. By default, Telltale uses `~/github` and `~/projects` if they
+exist. To customize, operators can declare project roots in a YAML config file:
 
 ```yaml
 projects:
@@ -145,10 +147,7 @@ Pass the config to scans:
 telltale scan --once --root "$HOME" --project-config projects.yaml
 ```
 
-Project-local discovery is additive: home-relative sources are still discovered
-from `--root`. The retained project-local source is Copilot `logs/copilot`. If a
-project uses a non-standard subpath, rename the directory to match the registry
-subpath rather than overriding per-project paths in the YAML.
+Session sources are still discovered from `--root`.
 
 The `TELLTALE_PROJECT_CONFIG` environment variable accepts a platform-native path
 list when no `--project-config` flag is given. When neither is provided,
@@ -305,8 +304,8 @@ discovery also checks `session-state` under an absolute `COPILOT_HOME`; an
 explicit root ignores relocation variables. Deeper directories and other
 filenames are not candidates. The first `session.start` record supplies the
 session ID and supported event schema version (`1`).
-The historical project-local `copilot.process_log` remains separate, and its
-UC-001 status remains indeterminate.
+Telltale no longer reads the historical project-local process log
+(`copilot.process_log`); see the qualification gap below.
 
 The adapter maps main-agent user and assistant content and assistant
 `toolRequests`. Matching `tool.execution_complete` records correlate by native
@@ -355,13 +354,13 @@ but does not establish the adapter's `Accumulated output items` format when the
 CLI is invoked without logging flags.
 That was a static assessment of the historical v1.0.96 runtime.
 
-Home and relocated process-log discovery therefore remain disabled, and both synthetic
-[upstream cases](../tests/upstream_formats/cases/copilot/) remain `known_gap`.
-They copy a Telltale fixture to the documented paths, not an upstream-generated
-transcript from either version. Promotion requires authoritative format/default-level
-evidence followed by successful discovery **and** acquisition, not merely
-finding that copied fixture. Discovery for the historical project-local
-format is unchanged.
+Telltale therefore reads no Copilot process log. Home and relocated process
+logs were never discovered, and the reader of the historical project-local
+format (`copilot.process_log`) was retired; its identity is now unsupported.
+Both synthetic [upstream cases](../tests/upstream_formats/cases/copilot/) are
+`out_of_scope`: they stage a synthetic log in the historical format at the
+documented paths, not an upstream-generated transcript, and record that it is
+not selected.
 
 Bounded Linux harness capture used official Copilot CLI 1.0.117
 ([release](https://github.com/github/copilot-cli/releases/tag/v1.0.117)):

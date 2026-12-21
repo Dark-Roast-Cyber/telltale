@@ -103,9 +103,6 @@ fn values_over_their_bound_once_normalized_are_replaced_and_reported() {
         for (client, source_id, kind, input) in
             tool_call_corpus("mcp__synthetic__probe", &arguments, &result)
         {
-            if client == ClientId::Copilot && target == BoundedTarget::Result {
-                continue; // Its request carries no result.
-            }
             let batch = acquire_input(client, source_id, kind, &input);
             assert!(batch.quarantined.is_empty(), "{client:?}");
             let units = batch
@@ -113,11 +110,6 @@ fn values_over_their_bound_once_normalized_are_replaced_and_reported() {
                 .iter()
                 .map(|unit| (unit.source_sequence, unit.target, unit.dimension))
                 .collect::<Vec<_>>();
-            let sequence = if client == ClientId::Copilot {
-                0
-            } else {
-                sequence
-            };
             assert_eq!(
                 units,
                 [(sequence, target, BoundDimension::StringBytes)],
@@ -134,133 +126,4 @@ fn values_over_their_bound_once_normalized_are_replaced_and_reported() {
             )));
         }
     }
-}
-
-/// Copilot request text that is no JSON is one value, and the text of the
-/// item's message is the call's result: each is kept whole within its bound
-/// and otherwise replaced whole and reported, with nothing derived from it.
-#[test]
-fn copilot_request_text_and_message_are_replaced_whole_over_their_bound() {
-    let acquire = |item: Value| {
-        let log = format!(
-            "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-            json!([item])
-        );
-        acquire_input(
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            &log,
-        )
-    };
-    let units = |batch: &AcquisitionBatch| {
-        batch
-            .bounded
-            .iter()
-            .map(|unit| (unit.source_sequence, unit.target, unit.dimension))
-            .collect::<Vec<_>>()
-    };
-    let tools = |batch: &AcquisitionBatch| {
-        batch
-            .observations
-            .iter()
-            .filter_map(|observation| match observation.body() {
-                ObservationBody::Tool(tool) => Some(tool.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    // Within the bound the text is kept as it was.
-    let kept = acquire(
-        json!({"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":"not json, short","message":"done"}),
-    );
-    assert!(kept.bounded.is_empty());
-    let [request, result] = tools(&kept).try_into().unwrap();
-    assert_eq!(
-        request.arguments(),
-        Some(&JsonValue::string("not json, short"))
-    );
-    assert_eq!(request.searchable_arguments(), Some("not json, short"));
-    assert_eq!(result.result(), Some(&JsonValue::string("done")));
-
-    let batch = acquire(
-        json!({"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":format!("not json {}", "x".repeat(5_000))}),
-    );
-    assert_eq!(
-        units(&batch),
-        [(0, BoundedTarget::Arguments, BoundDimension::StringBytes)]
-    );
-    let [request] = tools(&batch).try_into().unwrap();
-    assert_eq!(request.name(), Some("exec"));
-    assert_eq!(request.arguments(), Some(&JsonValue::Null));
-    assert_eq!(
-        request
-            .bounded_values()
-            .iter()
-            .map(|value| value.pointer())
-            .collect::<Vec<_>>(),
-        [""]
-    );
-    assert_eq!(request.searchable_arguments(), None);
-    assert!(batch.observations[0].facets().is_empty());
-    assert!(
-        batch.accounting.sessions[0]
-            .counts
-            .contributions
-            .tool_calls
-            .is_empty()
-    );
-    assert!(!format!("{:?}{:?}", batch.bounded, batch.observations).contains("xxxx"));
-
-    let batch = acquire(
-        json!({"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":"{}","message":"y".repeat(65_537)}),
-    );
-    assert_eq!(
-        units(&batch),
-        [(0, BoundedTarget::Result, BoundDimension::StringBytes)]
-    );
-    let [request, result] = tools(&batch).try_into().unwrap();
-    assert!(request.bounded_values().is_empty());
-    assert_eq!(result.result(), Some(&JsonValue::Null));
-    assert!(!format!("{:?}{:?}", batch.bounded, batch.observations).contains("yyyy"));
-}
-
-/// Copilot request text that is no JSON and the item's message text are held
-/// as the observation stores them, normalized: text whose normalized form is
-/// within its bound is kept, whatever its source length, as before these
-/// texts took the shared conversion.
-#[test]
-fn copilot_texts_within_their_bound_once_normalized_are_kept() {
-    // Each decomposed pair normalizes to one shorter character.
-    let request = format!("a{}", "e\u{301}".repeat(1_400));
-    let message = "e\u{301}".repeat(22_000);
-    assert!(request.len() > 4_096 && message.len() > 65_536);
-    let log = format!(
-        "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-        json!([{"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":request,"message":message}])
-    );
-    let batch = acquire_input(
-        ClientId::Copilot,
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        &log,
-    );
-    assert!(batch.bounded.is_empty(), "{:?}", batch.bounded);
-    assert!(batch.quarantined.is_empty());
-    let tools = batch
-        .observations
-        .iter()
-        .filter_map(|observation| match observation.body() {
-            ObservationBody::Tool(tool) => Some(tool),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [call, result] = tools.as_slice() else {
-        panic!("request and result")
-    };
-    assert_eq!(call.arguments(), Some(&JsonValue::string(&request)));
-    assert!(call.bounded_values().is_empty());
-    assert!(call.searchable_arguments().is_some());
-    assert_eq!(result.result(), Some(&JsonValue::string(&message)));
-    assert!(result.bounded_values().is_empty());
 }

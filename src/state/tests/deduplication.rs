@@ -6,9 +6,9 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
     let dir = tempfile::tempdir().unwrap();
     let source = telltale_schema::source::Source {
         client: telltale_schema::clients::ClientId::Copilot,
-        kind: telltale_schema::clients::SourceKind::CopilotProcessLog,
-        source_id: "copilot.process_log".into(),
-        path: dir.path().join("synthetic.log"),
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "copilot.session_events".into(),
+        path: dir.path().join("events.jsonl"),
     };
     let bytes = vec![b'x'; 8193];
     std::fs::write(&source.path, &bytes).unwrap();

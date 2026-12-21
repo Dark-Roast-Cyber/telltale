@@ -7,8 +7,8 @@ use std::fs;
 use rusqlite::Connection;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::observation::{
-    CanonicalObservationV2, CapabilityAvailability, CapabilityId, ContentPartKind, JsonValue,
-    MessageRole, ObservationBody, ObservationFamily, ObservationStage, ObservedAt,
+    CanonicalObservationV2, CapabilityAvailability, CapabilityId, JsonValue, ObservationBody,
+    ObservationFamily, ObservationStage, ObservedAt,
 };
 use telltale_schema::source::Source;
 use tempfile::{TempDir, tempdir};
@@ -82,16 +82,6 @@ fn project_qwen(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>,
         "qwen.projects",
         SourceKind::Jsonl,
         "qwen-vector.jsonl",
-        contents,
-    )
-}
-
-fn project_copilot(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    project_as(
-        ClientId::Copilot,
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        "copilot-vector.log",
         contents,
     )
 }
@@ -232,25 +222,6 @@ fn codex_rollout() -> String {
     ])
 }
 
-fn copilot_log() -> String {
-    let call = |name: &str, call_id: &str, arguments: serde_json::Value| {
-        serde_json::json!({"type":"function_call","name":name,"call_id":call_id,
-            "arguments":arguments.to_string(),"status":"completed"})
-    };
-    let items = serde_json::json!([
-        call(
-            "create",
-            "call-0",
-            serde_json::json!({"path":WRITTEN,"file_text":"synthetic"})
-        ),
-        call("view", "call-1", serde_json::json!({"path":READ})),
-        call("bash", "call-2", serde_json::json!({"command":COMMAND})),
-    ]);
-    format!(
-        "2026-09-02T12:00:00Z [INFO] Workspace initialized: declared-operations (checkpoints: 0)\n2026-09-02T12:00:01Z [INFO] Accumulated output items (3): {items}\n"
-    )
-}
-
 /// The observations of one registered identity's write, read and shell
 /// fixture, and whether the identity has a read tool in its table.
 fn declared_fixture(
@@ -311,19 +282,6 @@ fn declared_fixture(
         ),
         "codex.sessions" | "codex.archived_sessions" | "codex.headless_sessions" => {
             (codex_rollout(), false)
-        }
-        "copilot.process_log" => {
-            let directory = tempdir().expect("tempdir");
-            let path = directory.path().join("copilot-declared.log");
-            fs::write(&path, copilot_log()).expect("fixture");
-            let batch = crate::acquisition::acquire_source(
-                &source(client, source_id, kind, path),
-                crate::acquisition::AcquisitionOptions::new(
-                    ObservedAt::new(OBSERVED_AT).expect("observed time"),
-                ),
-            )
-            .expect("Copilot declared fixture");
-            return (batch.observations, true, Some(directory));
         }
         "copilot.session_events" => (
             jsonl(&[

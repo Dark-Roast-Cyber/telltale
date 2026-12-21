@@ -352,9 +352,10 @@ fn all_eight_identities_acquire_evaluate_project_without_legacy_records() {
         ),
         (
             ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            fixtures.join("copilot/process-mixed-format.log"),
+            "copilot.session_events",
+            SourceKind::Jsonl,
+            fixtures
+                .join("copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl"),
         ),
         (
             ClientId::Codex,

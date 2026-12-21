@@ -1,8 +1,11 @@
 use super::*;
 use telltale_schema::clients::SourceKind;
 
+/// Configured projects scope MCP inventory only: no session source is
+/// project-local, so a retired Copilot process log under a configured project
+/// is not selected, however often the project is listed.
 #[test]
-fn repeated_project_configs_do_not_consume_distinct_source_cap() {
+fn configured_projects_select_no_retired_project_logs() {
     let temp = tempfile::tempdir().expect("tempdir");
     let home = temp.path().join("home");
     let workspace = temp.path().join("workspace");
@@ -25,27 +28,16 @@ fn repeated_project_configs_do_not_consume_distinct_source_cap() {
     let (projects, configuration) = load_project_configuration(&home, &[config.clone(), config]);
     assert_eq!(configuration.document_success_count, 2);
     assert_eq!(configuration.loaded_project_count, 4);
-    let (all, all_accounting) = discover_operational_sources(
+    let (all, accounting) = discover_operational_sources(
         &(&home).into(),
         &[ClientId::Copilot],
         None,
         &projects,
         &configuration,
     );
-    let (capped, accounting) = discover_operational_sources(
-        &(&home).into(),
-        &[ClientId::Copilot],
-        Some(2),
-        &projects,
-        &configuration,
-    );
-    assert_eq!(all.len(), 3);
-    assert_eq!(all_accounting.returned_source_count, 3);
-    assert_eq!(all_accounting.operational_source_count, 3);
-    assert_eq!(capped, all[..2]);
-    assert_ne!(capped[0], capped[1]);
-    assert_eq!(accounting.returned_source_count, 3);
-    assert_eq!(accounting.operational_source_count, 2);
+    assert!(all.is_empty());
+    assert_eq!(accounting.returned_source_count, 0);
+    assert_eq!(accounting.operational_source_count, 0);
 }
 
 #[test]

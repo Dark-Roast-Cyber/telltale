@@ -24,8 +24,8 @@ fn all_eight_native_contributions_match_fixed_accounting_expectations() {
         (ClientId::Qwen, "qwen.projects", SourceKind::Jsonl),
         (
             ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
+            "copilot.session_events",
+            SourceKind::Jsonl,
         ),
         (ClientId::OpenCode, "opencode.sqlite", SourceKind::Sqlite),
     ] {
@@ -44,9 +44,9 @@ fn all_eight_native_contributions_match_fixed_accounting_expectations() {
                 INSERT INTO session_message VALUES ('m','s','assistant',1,10,10,'{"content":[{"type":"tool","id":"call-a","name":"shell","state":{"status":"running","input":{"command":"https://example.test/x /home/u/.aws/credentials"}}}]}');"#).unwrap();
         } else if client == ClientId::Copilot {
             std::fs::write(&source.path, concat!(
-                "2026-04-27T16:16:57.841Z [INFO] Workspace initialized: s (checkpoints: 0)\n",
-                "2026-04-27T16:17:17.990Z [INFO] Accumulated output items (1): ",
-                r#"[{"type":"function_call","name":"shell","call_id":"call-a","arguments":"{\"command\":\"https://example.test/x /home/u/.env\"}","message":"https://ignored-result.test/"}]"#
+                r#"{"id":"start","type":"session.start","data":{"sessionId":"s","version":1}}"#, "\n",
+                r#"{"id":"call","type":"assistant.message","timestamp":"2026-04-27T16:17:17.990Z","data":{"content":"","toolRequests":[{"toolCallId":"call-a","type":"function","name":"bash","arguments":{"command":"https://example.test/x /home/u/.aws/credentials"}}]}}"#, "\n",
+                r#"{"id":"result","type":"tool.execution_complete","timestamp":"2026-04-27T16:17:18.990Z","data":{"toolCallId":"call-a","success":true,"result":{"content":"https://ignored-result.test/"}}}"#, "\n",
             )).unwrap();
         } else {
             std::fs::write(&source.path, r#"{"type":"assistant","session_id":"s","content":[{"type":"tool_use","id":"call-a","name":"shell","input":{"command":"https://example.test/x /home/u/.env"}}],"sibling_context":"https://sibling.example.test/x /tmp/synthetic"}"#).unwrap();
@@ -54,11 +54,7 @@ fn all_eight_native_contributions_match_fixed_accounting_expectations() {
         let batch = acquire_source(&source, AcquisitionOptions::new(clock())).unwrap();
         let actual = &batch.accounting.sessions[0].counts.contributions;
         let (paths, hosts) = match source_id {
-            "copilot.process_log" => (
-                BTreeMap::from([(PathClass::SecretStore, 1)]),
-                BTreeMap::from([("example.test".to_string(), 1)]),
-            ),
-            "opencode.sqlite" => (
+            "copilot.session_events" | "opencode.sqlite" => (
                 BTreeMap::from([(PathClass::SecretStore, 1)]),
                 BTreeMap::from([("example.test".to_string(), 1)]),
             ),
@@ -70,9 +66,15 @@ fn all_eight_native_contributions_match_fixed_accounting_expectations() {
                 ]),
             ),
         };
+        // Copilot reads a command only from a tool its table declares.
+        let tool = if client == ClientId::Copilot {
+            "bash"
+        } else {
+            "shell"
+        };
         assert_eq!(
             actual.tool_calls,
-            BTreeMap::from([("shell".into(), 1)]),
+            BTreeMap::from([(tool.into(), 1)]),
             "{source_id}"
         );
         assert_eq!(actual.path_classes, paths, "{source_id}");

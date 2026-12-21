@@ -234,7 +234,11 @@ fn status_reports_latest_health_event() {
     assert_eq!(summary["threshold_config"]["critical"], 90);
     assert_eq!(summary["source_counts"]["codex.jsonl"], 50);
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 1);
-    assert_eq!(summary["source_counts"]["copilot.copilot_process_log"], 5);
+    assert!(
+        summary["source_counts"]
+            .get("copilot.copilot_process_log")
+            .is_none()
+    );
 }
 
 #[test]

@@ -367,8 +367,6 @@ fn every_source_read_whole_links_its_call_and_not_its_result() {
         assert_eq!(calls.len(), 1, "{}", case.id);
         joined(commands[0], &calls);
         let ordinal = match case.id {
-            // Nothing precedes the log's call.
-            "copilot.process_log" => 0,
             // The prompt, then the message whose row holds the call.
             "claude.projects" | "pi.sessions" => 2,
             _ => 1,
@@ -378,40 +376,6 @@ fn every_source_read_whole_links_its_call_and_not_its_result() {
             assert_eq!(action.session_record_link(), None, "{}: result", case.id);
         }
     }
-}
-
-#[test]
-fn copilot_requests_with_line_breaks_are_linked() {
-    let root = tempfile::tempdir().unwrap();
-    let mut log = "Workspace initialized: s (checkpoints: 0)\n".to_owned();
-    for arguments in [
-        "echo first\necho 'words",
-        "{\r\n \"command\": \"echo needle one\"\n}",
-        r#"{"command":"echo needle two\nmore"}"#,
-    ] {
-        let items = json!([{"type":"function_call","name":"bash","arguments":arguments}]);
-        log.push_str(&format!("Accumulated output items (1): {items}\n"));
-    }
-    let path = write(root.path(), ".copilot/logs/process-synthetic.log", &log);
-    let source = source(
-        ClientId::Copilot,
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        path,
-    );
-    let scan = scan(&source);
-    let calls = calls(&source, &transcript(None));
-    let found = actions(&scan, COMMAND)
-        .iter()
-        .map(|action| (link(action).ordinal(), joined(action, &calls)))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        found,
-        BTreeSet::from([
-            (1, r#"{"command":"echo needle one"}"#),
-            (2, r#"{"command":"echo needle two\nmore"}"#),
-        ])
-    );
 }
 
 /// A record that is not read takes no ordinal, and a call with a replaced

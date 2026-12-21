@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn long_message_text_is_narrowly_acquired_by_each_json_and_process_adapter() {
+fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
     use telltale_schema::{
         clients::{ClientId, SourceKind},
         source::Source,
@@ -12,11 +12,6 @@ fn long_message_text_is_narrowly_acquired_by_each_json_and_process_adapter() {
         (ClientId::Codex, "codex.sessions", SourceKind::Jsonl),
         (ClientId::OpenClaw, "openclaw.agents", SourceKind::Jsonl),
         (ClientId::Qwen, "qwen.projects", SourceKind::Jsonl),
-        (
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-        ),
     ] {
         let source = Source {
             client,
@@ -26,17 +21,10 @@ fn long_message_text_is_narrowly_acquired_by_each_json_and_process_adapter() {
         };
         for (bytes, accepted) in [(9_000, true), (65_537, false)] {
             let text = format!("{}suffix", "x".repeat(bytes - 6));
-            let input = if client == ClientId::Copilot {
-                format!(
-                    "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-                    json!([{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":text}]}])
-                )
-            } else {
-                format!(
-                    "{}\n",
-                    json!({"type":"user", "sessionId":"synthetic", "session_id":"synthetic", "content":text})
-                )
-            };
+            let input = format!(
+                "{}\n",
+                json!({"type":"user", "sessionId":"synthetic", "session_id":"synthetic", "content":text})
+            );
             std::fs::write(&source.path, input).unwrap();
             let result = acquire_source(&source, options());
             if accepted {
@@ -170,5 +158,50 @@ fn long_message_source_batch_retention_failure_is_atomic() {
         };
         assert_eq!(error.code(), "unbounded_value");
         assert!(!format!("{error:?} {error}").contains("synthetic"));
+    }
+}
+
+/// Copilot session events keep a long message whole and quarantine one over
+/// the direct-text budget by itself, without its text.
+#[test]
+fn copilot_session_events_keep_long_messages_and_quarantine_oversized_ones() {
+    use telltale_schema::{
+        clients::{ClientId, SourceKind},
+        source::Source,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Copilot,
+        source_id: "copilot.session_events".into(),
+        kind: SourceKind::Jsonl,
+        path: directory.path().join("events.jsonl"),
+    };
+    for (bytes, accepted) in [(9_000, true), (65_536, false), (65_537, false)] {
+        let text = format!("{}private-suffix", "x".repeat(bytes - 14));
+        let rows = [
+            json!({"type":"session.start","id":"start","data":{"sessionId":"synthetic","version":1}}),
+            json!({"type":"user.message","id":"user","timestamp":"2026-09-02T12:00:01Z",
+                "data":{"content":text}}),
+        ];
+        std::fs::write(
+            &source.path,
+            rows.iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        if accepted {
+            assert!(batch.quarantined.is_empty());
+            assert!(batch.observations.iter().any(|observation| matches!(
+                observation.body(),
+                ObservationBody::Message(message) if message.content() == Some(&JsonValue::string(&text))
+            )));
+        } else {
+            assert!(batch.observations.is_empty(), "{bytes}");
+            assert_eq!(batch.quarantined.len(), 1);
+            assert_eq!(batch.quarantined[0].code, "unbounded_value");
+            assert!(!format!("{:?}", batch.quarantined).contains("private-suffix"));
+        }
     }
 }

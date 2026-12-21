@@ -110,8 +110,8 @@ immutable-history or fuzzy-match guarantee. Event3 remains authoritative.
 
 The direct reader supports the existing Claude, Codex, OpenClaw, and Qwen JSONL
 identities, including a single JSON object in such a source. No new JSON source
-layouts are enabled. Retired JSON layouts and Copilot process logs are not
-session investigation providers.
+layouts are enabled. Retired JSON layouts and the retired Copilot process log are
+not session investigation providers.
 
 **OpenCode investigation is unavailable and deferred.** Source-correlatable
 OpenCode requests return `SourceUnavailable(ReadOnlyProviderUnavailable)` before discovery, source I/O, or

@@ -113,40 +113,12 @@ fn in_bound_tool_calls_keep_identity_and_semantic_content() {
             match acquire_source(&source, options()) {
                 Ok(batch) => {
                     // In bounds nothing is replaced, so no unit is reported as
-                    // bounded. In two Copilot cases the raw request text is
-                    // over its own bound: the call keeps its arguments, only
-                    // that searchable text is omitted, and the unit is
-                    // reported.
-                    if client == ClientId::Copilot && matches!(case, 0 | 5) {
-                        assert_eq!(
-                            bounded_units(&batch),
-                            [(
-                                "",
-                                0,
-                                BoundedTarget::SearchableArguments,
-                                BoundDimension::StringBytes
-                            )],
-                            "{case}"
-                        );
-                        let [call] = batch.observations.as_slice() else {
-                            panic!("{case}: one call")
-                        };
-                        let ObservationBody::Tool(tool) = call.body() else {
-                            panic!("{case}: a tool call")
-                        };
-                        assert_eq!(
-                            tool.arguments(),
-                            Some(&JsonValue::try_from_source_value(arguments).unwrap()),
-                            "{case}"
-                        );
-                        assert_eq!(tool.searchable_arguments(), None, "{case}");
-                    } else {
-                        assert!(
-                            batch.bounded.is_empty(),
-                            "{client:?} {case}: {:?}",
-                            batch.bounded
-                        );
-                    }
+                    // bounded.
+                    assert!(
+                        batch.bounded.is_empty(),
+                        "{client:?} {case}: {:?}",
+                        batch.bounded
+                    );
                     lines.push(format!("{client:?}:{:?}", batch.quarantined).into_bytes());
                     absorb_batch(&batch, &mut lines);
                 }
@@ -180,7 +152,7 @@ fn in_bound_tool_calls_keep_identity_and_semantic_content() {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     assert_eq!(
-        digest, "7606363534c6b600d99e01aa2d237beaa2bd99450633228a4c573e72e1318f93",
+        digest, "e8bf0e1e98f82d6c9e0718ec1a34640641cfb75e748e947365e436dc1746bc4b",
         "in-bound projection changed"
     );
 }
@@ -250,115 +222,6 @@ fn replaced_tool_values_admit_the_unit_and_contribute_nothing() {
         );
         assert_eq!(counts.native_units, 2);
     }
-}
-
-/// Copilot keeps the raw request text as searchable text. Beside arguments
-/// with a replaced value it is omitted, or it would carry what was replaced.
-#[test]
-fn copilot_drops_searchable_text_beside_replaced_arguments() {
-    let items = (0..65).map(|_| json!("replaced-item")).collect::<Vec<_>>();
-    let arguments = json!({"items": items, "path": "/synthetic/kept"}).to_string();
-    assert!(arguments.len() < 4_096);
-    let log = format!(
-        "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-        json!([{"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":arguments}])
-    );
-    let batch = acquire_input(
-        ClientId::Copilot,
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        &log,
-    );
-    let ObservationBody::Tool(tool) = batch.observations[0].body() else {
-        panic!("expected the call")
-    };
-    assert_eq!(
-        tool.bounded_values()
-            .iter()
-            .map(|value| (value.target(), value.dimension()))
-            .collect::<Vec<_>>(),
-        [(BoundedTarget::Arguments, BoundDimension::ArrayItems)]
-    );
-    assert_eq!(tool.searchable_arguments(), None);
-    assert!(!format!("{:?}", batch.observations).contains("replaced-item"));
-    assert!(format!("{:?}", tool.arguments()).contains("/synthetic/kept"));
-    assert_eq!(batch.bounded.len(), 1);
-}
-
-/// A Copilot call whose values are each within their bounds keeps them when
-/// its raw request text is over its own bound: only that searchable text is
-/// omitted, the command facet is built from the kept argument, and the unit
-/// is reported with the searchable target.
-#[test]
-fn copilot_keeps_in_bound_arguments_beside_an_omitted_request_text() {
-    let arguments = |note: usize| json!({"command":"echo synthetic", "path":"/synthetic/kept", "note":"n".repeat(note), "more":"m".repeat(1_200)});
-    let long = arguments(3_000).to_string();
-    assert!(long.len() > 4_096);
-    let batch = copilot_call(&long);
-    assert!(batch.quarantined.is_empty());
-    assert_eq!(
-        bounded_units(&batch),
-        [(
-            "",
-            0,
-            BoundedTarget::SearchableArguments,
-            BoundDimension::StringBytes
-        )]
-    );
-    let [call] = batch.observations.as_slice() else {
-        panic!("one call")
-    };
-    let ObservationBody::Tool(tool) = call.body() else {
-        panic!("a tool call")
-    };
-    assert_eq!(
-        tool.arguments(),
-        Some(&JsonValue::try_from_source_value(&arguments(3_000)).unwrap())
-    );
-    assert_eq!(tool.searchable_arguments(), None);
-    assert!(
-        !call
-            .fact_metadata()
-            .contains_key("tool.searchable_arguments")
-    );
-    assert_eq!(
-        tool.bounded_values()
-            .iter()
-            .map(|value| (value.target().as_str(), value.pointer()))
-            .collect::<Vec<_>>(),
-        [("searchable_arguments", "")]
-    );
-    // The facets are those of the same call with a short request text.
-    let short = copilot_call(&arguments(10).to_string());
-    assert!(short.bounded.is_empty());
-    assert_eq!(call.facets(), short.observations[0].facets());
-    assert!(call.facets().contains_key("command.text"));
-}
-
-/// A Copilot call with a replaced argument value keeps today's outcome even
-/// when its raw request text is also over its bound: the value is replaced,
-/// no searchable text is kept, and no omission is recorded beside it.
-#[test]
-fn copilot_replaced_arguments_record_no_omitted_request_text() {
-    let items = (0..65).map(|_| json!("replaced-item")).collect::<Vec<_>>();
-    let arguments =
-        json!({"items": items, "path": "/synthetic/kept", "note":"n".repeat(4_000)}).to_string();
-    assert!(arguments.len() > 4_096);
-    let batch = copilot_call(&arguments);
-    assert_eq!(
-        bounded_units(&batch),
-        [("", 0, BoundedTarget::Arguments, BoundDimension::ArrayItems)]
-    );
-    let ObservationBody::Tool(tool) = batch.observations[0].body() else {
-        panic!("expected the call")
-    };
-    assert_eq!(tool.searchable_arguments(), None);
-    assert!(
-        tool.bounded_values()
-            .iter()
-            .all(|value| value.target() == BoundedTarget::Arguments)
-    );
-    assert!(format!("{:?}", tool.arguments()).contains("/synthetic/kept"));
 }
 
 #[test]
@@ -482,34 +345,4 @@ fn codex_command_facet_is_decided_per_argument_key() {
         )
     );
     assert_eq!(command_text(json!({"command": over})), (1, None));
-}
-
-/// A Copilot call with a replaced value is matched to its native item by the
-/// session id the observation carries, so a session id the projection
-/// normalizes still keeps that call out of contribution accounting.
-#[test]
-fn copilot_replaced_call_in_a_normalized_session_contributes_nothing() {
-    let items = (0..65).map(|_| json!("item")).collect::<Vec<_>>();
-    let calls = |session: &str| {
-        let log = format!(
-            "Workspace initialized: {session} (checkpoints: 0)\nAccumulated output items (1): {}\n",
-            json!([{"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":json!({"items": items}).to_string()}])
-        );
-        let batch = acquire_input(
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            &log,
-        );
-        assert_eq!(batch.bounded.len(), 1, "{session}");
-        batch
-            .accounting
-            .sessions
-            .iter()
-            .map(|session| session.counts.contributions.tool_calls.get("exec").copied())
-            .collect::<Vec<_>>()
-    };
-    // Composed and decomposed spellings of one session id.
-    assert_eq!(calls("synthetic-caf\u{e9}"), [None]);
-    assert_eq!(calls("synthetic-cafe\u{301}"), [None]);
 }

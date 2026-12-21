@@ -76,9 +76,9 @@ fn copilot_scan_read_failures_stay_plain_source_read_failures() {
     let directory = tempdir().unwrap();
     let source = Source {
         client: ClientId::Copilot,
-        source_id: "copilot.process_log".to_owned(),
-        kind: SourceKind::CopilotProcessLog,
-        path: directory.path().join("missing-process.log"),
+        source_id: "copilot.session_events".to_owned(),
+        kind: SourceKind::Jsonl,
+        path: directory.path().join("missing-events.jsonl"),
     };
     assert_eq!(
         acquisition_error(super::super::acquire_source(&source, options())),

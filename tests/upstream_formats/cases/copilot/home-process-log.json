@@ -1,17 +1,17 @@
 {
-  "description": "Copilot CLI default process logs are distinct from session-state events and historical project-local process logs.",
+  "description": "Copilot CLI default process logs, a retired format Telltale no longer reads, are not discovered.",
   "harness": "copilot-cli",
   "upstream": [
     "https://github.com/github/copilot-cli/blob/6bf6e8df26da5409e0b4dd779528900770e86edc/README.md",
     "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference"
   ],
-  "status": "known_gap",
-  "note": "Path-only exclusion characterization. No upstream source defines the process-log format: the pinned README only names ~/.copilot, and the official configuration-directory reference (documentation, not serialization code) gives the logs location. Default v1.0.117 Linux process logs from an isolated live capture contained neither historical adapter frame, and this case stages a synthetic legacy-format log at the modern default location. Home discovery and supported promotion remain blocked on authoritative format/default-level evidence and successful discovery plus acquisition.",
+  "status": "out_of_scope",
+  "note": "Retired format: Telltale no longer reads Copilot process logs, project-local or under the home directory; the current CLI writes session-state events.jsonl, which is read. No upstream source defines the process-log format: the pinned README only names ~/.copilot, and the official configuration-directory reference (documentation, not serialization code) gives the logs location. Default v1.0.117 Linux process logs from an isolated live capture contained neither historical adapter frame. This case stages a synthetic log in the historical adapter's format at the modern default location and records that it is not selected.",
   "discover": {
     "client": "copilot",
     "files": {
       ".copilot/logs/process-2026-11-30-1234.log": {
-        "fixture": "tests/fixtures/session_stores/copilot/process-fixture.log"
+        "text": "2026-11-30T12:00:00.000Z [INFO] Workspace initialized: synthetic-session (checkpoints: 0)\n2026-11-30T12:00:01.000Z [INFO] Accumulated output items (1): [{\"type\":\"function_call\",\"name\":\"bash\",\"call_id\":\"call-1\",\"arguments\":\"{\\\"command\\\":\\\"echo synthetic\\\"}\",\"status\":\"completed\"}]\n2026-11-30T12:00:02.000Z [INFO] Session completed.\n"
       }
     }
   },

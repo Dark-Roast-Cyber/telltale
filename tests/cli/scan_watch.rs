@@ -1708,8 +1708,8 @@ fn assert_runtime_snapshot(summary: &Value) {
 fn scan_once_reports_fixture_source_and_detection_accounting() {
     let summary = &fixture_scan().summary;
     assert_eq!(summary["event_type"], "health");
-    // Copilot session events add a UC-001 hit; project process logs are still visibility-limited.
-    assert_eq!(summary["detection_count"], 42);
+    // Copilot session events add a UC-001 hit.
+    assert_eq!(summary["detection_count"], 41);
     assert_runtime_snapshot(summary);
     assert_eq!(
         summary["effective_configuration"]["local_config"]["mode"],
@@ -1735,8 +1735,8 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         crate::default_rule_source_count()
     );
     assert_source_processing_accounting(summary);
-    assert_detection_flow_accounting(summary, 42, 0);
-    assert_eq!(summary["source_processing"]["selected_source_count"], 71);
+    assert_detection_flow_accounting(summary, 41, 0);
+    assert_eq!(summary["source_processing"]["selected_source_count"], 66);
     assert_eq!(summary["source_discovery"]["basis"], "current_full_scan");
     assert_eq!(
         summary["source_discovery"]["performed_for_current_scan"],
@@ -1751,8 +1751,8 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         summary["source_discovery"]["best_effort_fallback_used"],
         false
     );
-    assert_eq!(summary["source_discovery"]["returned_source_count"], 71);
-    assert_eq!(summary["source_discovery"]["operational_source_count"], 71);
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 66);
+    assert_eq!(summary["source_discovery"]["operational_source_count"], 66);
     assert_eq!(
         summary["source_discovery"]["project_configuration"],
         serde_json::json!({
@@ -1779,33 +1779,31 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         summary["source_processing"]["accounting_partial_source_count"],
         1
     );
-    assert!(
-        summary["source_processing"]["visibility_limited_source_count"]
-            .as_u64()
-            .unwrap()
-            > 0
+    assert_eq!(
+        summary["source_processing"]["visibility_limited_source_count"],
+        0
     );
     assert_eq!(
         summary["source_processing"]["parse_success_source_count"],
-        71
+        66
     );
     assert_eq!(summary["source_processing"]["empty_source_count"], 0);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     // A native record counts each of its kinds once, so a Copilot assistant
     // event holding two requests adds one tool-call record.
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 197);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 179);
     assert_eq!(
         summary["source_processing"]["record_kind_counts"],
         serde_json::json!({
             "user_message": 32,
             "assistant_message": 29,
-            "tool_call": 54,
-            "tool_result": 19,
-            "session_meta": 57,
+            "tool_call": 44,
+            "tool_result": 17,
+            "session_meta": 51,
             "other": 6,
         })
     );
-    assert_eq!(summary["detection_flow"]["matched_rule_id_count"], 171);
+    assert_eq!(summary["detection_flow"]["matched_rule_id_count"], 167);
     assert_eq!(summary["source_counts"]["claude.jsonl"], 3);
     assert_eq!(summary["source_counts"]["codex.jsonl"], 50);
     assert_eq!(summary["source_counts"]["codex.archived_jsonl"], 2);
@@ -1814,11 +1812,15 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
     assert_eq!(summary["source_counts"]["qwen.jsonl"], 2);
     assert_eq!(summary["source_counts"]["pi.jsonl"], 2);
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 1);
-    assert_eq!(summary["source_counts"]["copilot.copilot_process_log"], 5);
+    assert!(
+        summary["source_counts"]
+            .get("copilot.copilot_process_log")
+            .is_none()
+    );
     assert_eq!(summary["source_counts"]["copilot.jsonl"], 2);
 
     let events = &fixture_scan().events;
-    assert_eq!(events.len(), 44);
+    assert_eq!(events.len(), 43);
 }
 
 /// Runs one successful `scan --once` over the fixture corpus against the given
@@ -1995,7 +1997,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["telltale_version"], env!("CARGO_PKG_VERSION"));
     assert!(event["scan_duration_ms"].as_u64().is_some());
     assert_eq!(event["rule_count"], crate::default_rule_count());
-    assert_eq!(event["emitted_count"], 43);
+    assert_eq!(event["emitted_count"], 42);
     assert_eq!(event["suppressed_count"], 0);
     assert_eq!(event["scanner_error_count"], 0);
     assert_eq!(event["threshold_config"]["low"], 20);
@@ -2015,7 +2017,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["evidence"][0]["field"], "source_inventory");
     assert_eq!(
         event["evidence"][0]["redacted_value"],
-        "sources=71; client_source_kinds=10"
+        "sources=66; client_source_kinds=9"
     );
     assert!(
         event["evidence"][0]["hash"]
@@ -2025,7 +2027,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["evidence"][1]["field"], "source_inventory_change");
     assert_eq!(
         event["evidence"][1]["redacted_value"],
-        "baseline=true; added=71; removed=0; unchanged=0"
+        "baseline=true; added=66; removed=0; unchanged=0"
     );
     assert!(
         event["evidence"][1]["hash"]
@@ -3227,19 +3229,19 @@ fn repeated_scans_suppress_duplicate_detections() {
     let run_scan = |extra: &[&str]| run_fixture_scan(&log_path, &state_path, extra);
 
     let first_summary = run_scan(&[]);
-    assert_eq!(first_summary["detection_count"], 42);
-    assert_eq!(first_summary["emitted_count"], 43);
+    assert_eq!(first_summary["detection_count"], 41);
+    assert_eq!(first_summary["emitted_count"], 42);
     assert_source_processing_accounting(&first_summary);
-    assert_detection_flow_accounting(&first_summary, 42, 0);
+    assert_detection_flow_accounting(&first_summary, 41, 0);
 
     let second_summary = run_scan(&[]);
-    assert_eq!(second_summary["detection_count"], 42);
+    assert_eq!(second_summary["detection_count"], 41);
     assert_eq!(second_summary["emitted_count"], 0);
     assert_source_processing_accounting(&second_summary);
-    assert_detection_flow_accounting(&second_summary, 0, 42);
+    assert_detection_flow_accounting(&second_summary, 0, 41);
     assert_eq!(
         second_summary["detection_flow"]["matched_rule_id_count"],
-        171
+        167
     );
     assert!(
         !second_summary["diagnostic_warnings"]
@@ -3254,14 +3256,14 @@ fn repeated_scans_suppress_duplicate_detections() {
         .lines()
         .count();
     let backfill_summary = run_scan(&["--dry-run", "--backfill"]);
-    assert_eq!(backfill_summary["detection_count"], 42);
+    assert_eq!(backfill_summary["detection_count"], 41);
     assert_eq!(
         backfill_summary["detection_flow"]["effective_detection_candidate_count"],
-        42
+        41
     );
     assert_eq!(
         backfill_summary["detection_flow"]["emitted_detection_count"],
-        42
+        41
     );
     assert_eq!(
         backfill_summary["detection_flow"]["state_deduplicated_detection_count"],
@@ -3276,7 +3278,7 @@ fn repeated_scans_suppress_duplicate_detections() {
     );
 
     let lines = fs::read_to_string(log_path).expect("log file");
-    assert_eq!(lines.lines().count(), 44);
+    assert_eq!(lines.lines().count(), 43);
 }
 
 #[test]
@@ -3700,7 +3702,7 @@ fn scan_once_can_emit_activity_events() {
 
     let summary = run_fixture_scan(&log_path, &state_path, &["--emit-activity"]);
     assert!(summary["activity_count"].as_u64().unwrap_or_default() > 0);
-    assert_eq!(summary["detection_count"], 42);
+    assert_eq!(summary["detection_count"], 41);
 
     assert!(log_events(&log_path).iter().any(|event| {
         event["event_type"] == "activity"
@@ -4819,12 +4821,7 @@ fn project_config_failures_are_aggregated_without_path_or_error_leakage() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("invalid-root-sentinel");
     let project = temp.path().join("valid-project");
-    fs::create_dir_all(project.join("logs/copilot")).expect("project");
-    fs::copy(
-        "tests/fixtures/session_stores/copilot/process-uc001.log",
-        project.join("logs/copilot/process-uc001.log"),
-    )
-    .expect("copilot project source");
+    fs::create_dir_all(&project).expect("project");
     let good_config = temp.path().join("good-projects.yaml");
     let bad_config = temp.path().join("bad-projects-error-sentinel.yaml");
     fs::write(
@@ -4869,12 +4866,9 @@ fn project_config_failures_are_aggregated_without_path_or_error_leakage() {
         summary["source_discovery"]["best_effort_fallback_used"],
         true
     );
-    assert!(
-        summary["source_discovery"]["returned_source_count"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
+    // Configured projects scope MCP inventory; no session source is
+    // project-local.
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 0);
     assert!(
         summary["diagnostic_warnings"]
             .as_array()

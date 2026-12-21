@@ -35,22 +35,14 @@ fn adapter_error_mapping_preserves_existing_bound_context_and_codes() {
 }
 
 #[test]
-fn qwen_and_copilot_acquisition_preserve_assembled_message_bound_context() {
+fn qwen_acquisition_preserves_assembled_message_bound_context() {
     let directory = tempfile::tempdir().unwrap();
-    for (client, source_id, kind, category) in [
-        (
-            ClientId::Qwen,
-            "qwen.projects",
-            SourceKind::Jsonl,
-            CanonicalFieldCategory::MessageContent,
-        ),
-        (
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            CanonicalFieldCategory::MessageContentParts,
-        ),
-    ] {
+    for (client, source_id, kind, category) in [(
+        ClientId::Qwen,
+        "qwen.projects",
+        SourceKind::Jsonl,
+        CanonicalFieldCategory::MessageContent,
+    )] {
         let source = Source {
             client,
             source_id: source_id.into(),
@@ -59,17 +51,10 @@ fn qwen_and_copilot_acquisition_preserve_assembled_message_bound_context() {
         };
         for bytes in [65_536, 65_537] {
             let text = format!("{}private-suffix", "x".repeat(bytes - 14));
-            let input = if client == ClientId::Copilot {
-                format!(
-                    "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-                    json!([{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":text}]}])
-                )
-            } else {
-                format!(
-                    "{}\n",
-                    json!({"type":"user", "sessionId":"synthetic", "content":text})
-                )
-            };
+            let input = format!(
+                "{}\n",
+                json!({"type":"user", "sessionId":"synthetic", "content":text})
+            );
             std::fs::write(&source.path, input).unwrap();
             let error = acquire_source(&source, options())
                 .err()
@@ -100,7 +85,7 @@ fn qwen_and_copilot_acquisition_preserve_assembled_message_bound_context() {
 }
 
 #[test]
-fn qwen_and_copilot_conversion_sites_report_field_category_and_dimension() {
+fn qwen_conversion_sites_report_field_category_and_dimension() {
     let directory = tempfile::tempdir().unwrap();
     // Direct message text uses the 65_536 budget. Nested conversion uses the
     // ordinary 4_096 string bound and must keep that dimension.
@@ -112,11 +97,6 @@ fn qwen_and_copilot_conversion_sites_report_field_category_and_dimension() {
             .collect(),
     );
     let qwen = |record: Value| format!("{record}\n");
-    let copilot = |items: Value| {
-        format!(
-            "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {items}\n"
-        )
-    };
     let cases = [
         (
             "qwen-content-part-text",
@@ -183,19 +163,6 @@ fn qwen_and_copilot_conversion_sites_report_field_category_and_dimension() {
             ),
             CanonicalFieldCategory::ToolArguments,
             BoundDimension::ObjectMembers,
-        ),
-        (
-            "copilot-tool-arguments",
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            copilot(
-                json!([{"type":"function_call","name":"exec","arguments":format!("{{\"note\":\"{}\"}}", over_structured)}]),
-            ),
-            // The raw argument text is not kept as searchable text beside
-            // replaced values, so the call is admitted.
-            CanonicalFieldCategory::ToolArguments,
-            BoundDimension::StringBytes,
         ),
     ];
     for (label, client, source_id, kind, input, category, dimension) in cases {

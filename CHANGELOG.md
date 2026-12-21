@@ -17,6 +17,18 @@
   store fail as `unsupported_source_schema` instead of
   `transcript_order_unavailable`. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- Breaking, sources: the Copilot project-local process log
+  (`copilot.process_log`, `logs/copilot/*.log` under project roots) is no
+  longer discovered or read. Current Copilot CLI sessions are read from
+  `copilot.session_events`, as before. The identity is now unsupported:
+  acquisition returns `unsupported_source_identity`, and
+  `NativeSource::ALL` and `NativeSource::lookup` no longer include it.
+  `NativeSource::COPILOT_PROCESS_LOG` and `SourceKind::CopilotProcessLog`
+  remain for compatibility, and Event 3.0 events that name the source stay
+  readable. Project roots now only scope project MCP configuration
+  inventory. A baseline contribution of the source in existing scanner state
+  is kept in the baseline snapshots but never refreshed. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
 
 ## 0.8.6 — published stable (2026-12-21)
 

@@ -165,11 +165,6 @@ fn cases() -> Vec<Case> {
         json!({"type":"message","id":"p3","parentId":"p2","timestamp":"2026-11-20T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"call-1","toolName":"bash","content":[{"type":"text","text":RESULT_MARKER}],"isError":false}}),
         json!({"type":"message","id":"p4","parentId":"p3","timestamp":"2026-11-20T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"synthetic answer"}]}}),
     ]);
-    let copilot = format!(
-        "2026-11-20T10:00:00.000Z [INFO] Workspace initialized: synthetic-copilot (checkpoints: 0)\n\
-         2026-11-20T10:00:01.000Z [INFO] Accumulated output items (1): [{{\"arguments\":\"{{\\\"command\\\":\\\"deploy {}\\\"}}\",\"call_id\":\"call-1\",\"id\":\"c1\",\"name\":\"bash\",\"status\":\"completed\",\"type\":\"function_call\"}}]\n",
-        secret()
-    );
     vec![
         Case {
             id: "claude.projects",
@@ -240,16 +235,6 @@ fn cases() -> Vec<Case> {
             body: pi,
             session: "synthetic-pi",
             expected: vec![UserMessage, ToolCall, AssistantMessage],
-        },
-        Case {
-            id: "copilot.process_log",
-            client: ClientId::Copilot,
-            source_id: "copilot.process_log",
-            kind: SourceKind::CopilotProcessLog,
-            relative: ".copilot/logs/process-synthetic.log",
-            body: copilot,
-            session: "synthetic-copilot",
-            expected: vec![ToolCall],
         },
         Case {
             id: "copilot.session_events",
@@ -333,15 +318,13 @@ fn every_registered_transcript_identity_reads_in_both_modes() {
                     );
                 }
             }
-            if case.id != "copilot.process_log" {
-                assert!(
-                    all.records()
-                        .iter()
-                        .any(|r| r.text().contains(RESULT_MARKER)),
-                    "{} [{mode}]: result present when enabled",
-                    case.id
-                );
-            }
+            assert!(
+                all.records()
+                    .iter()
+                    .any(|r| r.text().contains(RESULT_MARKER)),
+                "{} [{mode}]: result present when enabled",
+                case.id
+            );
         }
     }
 }

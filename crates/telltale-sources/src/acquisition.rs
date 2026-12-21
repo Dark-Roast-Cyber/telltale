@@ -15,8 +15,8 @@ use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
-    ObservedAt, SourceScale,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, ObservedAt,
+    SourceScale,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
@@ -27,8 +27,6 @@ use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_n
 use crate::sources::claude::native::extract_claude_native_records_with_limits;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
 use crate::sources::codex::native::extract_codex_native_records_with_limits;
-use crate::sources::copilot::canonical::{CopilotCanonicalOptions, project_copilot_native_events};
-use crate::sources::copilot::native::extract_copilot_native_events_with;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::extract_envelope_records_with_limits;
@@ -847,9 +845,6 @@ fn acquire_source_impl(
         | (ClientId::Pi, "pi.sessions") => SourceKind::Jsonl,
         (ClientId::Codex, "codex.archived_sessions") => SourceKind::ArchivedJsonl,
         (ClientId::Codex, "codex.headless_sessions") => SourceKind::HeadlessJsonl,
-        (ClientId::Copilot, "copilot.process_log") if limits.is_none() => {
-            SourceKind::CopilotProcessLog
-        }
         (ClientId::OpenClaw, "openclaw.sqlite") => {
             // Bounded investigation reads of the agent store are not
             // supported; transcript reads have their own path.
@@ -874,7 +869,7 @@ fn acquire_source_impl(
     let mut accounting = AccountingBuilder::default();
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
-    let mut source_scale = SourceScale::FLOOR;
+    let source_scale;
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
@@ -1016,7 +1011,7 @@ fn acquire_source_impl(
                 &mut bounded,
             )?
         }
-        ClientId::Copilot if source.source_id == SESSION_EVENTS_ID => {
+        ClientId::Copilot => {
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
@@ -1028,98 +1023,6 @@ fn acquire_source_impl(
                 &mut quarantined,
             )?;
             bounded = bounded_units(&observations);
-            observations
-        }
-        ClientId::Copilot => {
-            let events = extract_copilot_native_events_with(source, access)
-                .map_err(|error| map_source_read(error, access))?;
-            use crate::sources::copilot::native::CopilotNativeEvent;
-            use telltale_schema::record::RecordKind;
-            for event in &events {
-                match event {
-                    CopilotNativeEvent::WorkspaceInitialized {
-                        source_session_id, ..
-                    } => {
-                        accounting.record(
-                            source_session_id.as_deref(),
-                            &Ok(SessionMetadata::default()),
-                            &[RecordKind::SessionMeta],
-                            0,
-                        )?;
-                    }
-                    CopilotNativeEvent::AccumulatedOutputItem {
-                        canonical_session_id,
-                        item,
-                        ..
-                    } => {
-                        accounting.record(
-                            canonical_session_id.as_deref(),
-                            &item.attestation,
-                            item.record_kinds(),
-                            kind_tool_calls(item.record_kinds()),
-                        )?;
-                    }
-                    CopilotNativeEvent::SessionCompleted
-                    | CopilotNativeEvent::MalformedStructuredOutput { .. } => {}
-                }
-            }
-            let observations = project_copilot_native_events(
-                &events,
-                &CopilotCanonicalOptions::new(options.observed_at),
-            )
-            .map_err(map_canonical_error)?;
-            bounded = bounded_units(&observations);
-            for event in &events {
-                let CopilotNativeEvent::AccumulatedOutputItem {
-                    canonical_session_id,
-                    ordinal,
-                    timestamp,
-                    item,
-                } = event
-                else {
-                    continue;
-                };
-                // Ordinals number the items of one session. The observation
-                // carries the session id as projection normalized it.
-                let session = canonical_session_id
-                    .as_deref()
-                    .and_then(|id| CorrelationId::source_reported(id).ok());
-                let replaced = bounded.iter().any(|unit| {
-                    unit.session_id.as_deref() == session.as_ref().map(CorrelationId::value)
-                        && Some(unit.source_sequence) == *ordinal
-                });
-                if item.item_type.as_deref() != Some("function_call") {
-                    continue;
-                }
-                if replaced {
-                    // Its labels are still checked; nothing is counted.
-                    accounting.check_tool_usage(
-                        canonical_session_id.as_deref(),
-                        RecordKind::ToolCall,
-                        item.name.as_deref(),
-                        timestamp.as_deref(),
-                    )?;
-                    contributions::check_name(item.name.as_deref())?;
-                    continue;
-                }
-                accounting.tool_usage(
-                    canonical_session_id.as_deref(),
-                    RecordKind::ToolCall,
-                    item.name.as_deref(),
-                    timestamp.as_deref(),
-                )?;
-                accounting.contribute(
-                    canonical_session_id.as_deref(),
-                    RecordKind::ToolCall,
-                    item.name.as_deref(),
-                    item.arguments.as_deref(),
-                    // punctuation carries no path or host facts.
-                    [
-                        item.name.as_deref().unwrap_or("unknown"),
-                        item.call_id.as_deref().unwrap_or_default(),
-                    ],
-                )?;
-            }
             observations
         }
         _ => unreachable!("exact acquisition identity was validated"),
@@ -1582,6 +1485,7 @@ fn unit_tool_calls(kind: RecordKind, tool_names: &[Option<&str>]) -> u64 {
 }
 
 /// The calls a unit classified once per call it holds requests.
+#[cfg(feature = "opencode-sqlite")]
 fn kind_tool_calls(kinds: &[RecordKind]) -> u64 {
     kinds
         .iter()

@@ -34,14 +34,6 @@ fn registry_acquisition_and_evaluation_domains_agree() {
             ),
         ),
         (
-            "copilot.log",
-            concat!(
-                "Workspace initialized: synthetic (checkpoints: 0)\n",
-                "Accumulated output items (1): [{\"type\":\"function_call\",\"name\":\"view\",\"call_id\":\"synthetic-call\",\"arguments\":\"needle\"}]\n",
-                "Session completed.\n"
-            ),
-        ),
-        (
             "copilot-events.jsonl",
             concat!(
                 "{\"type\":\"session.start\",\"id\":\"start\",\"data\":{\"sessionId\":\"synthetic\",\"version\":1}}\n",
@@ -102,10 +94,7 @@ fn registry_acquisition_and_evaluation_domains_agree() {
                 ClientId::OpenClaw if kind == SourceKind::Sqlite => openclaw_db.clone(),
                 ClientId::OpenClaw => directory.path().join("openclaw.jsonl"),
                 ClientId::Qwen => directory.path().join("qwen.jsonl"),
-                ClientId::Copilot if kind == SourceKind::Jsonl => {
-                    directory.path().join("copilot-events.jsonl")
-                }
-                ClientId::Copilot => directory.path().join("copilot.log"),
+                ClientId::Copilot => directory.path().join("copilot-events.jsonl"),
                 ClientId::Pi => directory.path().join("pi.jsonl"),
                 ClientId::OpenCode => opencode.clone(),
                 _ => panic!("registered client needs a native conformance fixture"),

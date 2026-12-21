@@ -126,33 +126,9 @@ Source: `copilot.session_events` (JSONL).
 The canonical adapter reports ToolCall and UserContext **Supported** and
 ToolExecution **Unknown**. System and reasoning content is not mapped.
 
-#### Process logs
-
-Source: `copilot.process_log`.
-
-The capabilities below describe the existing accumulated-output process-log
-adapter. Copilot 1.0.117 default process logs do not contain the adapter's
-expected records in the sampled Linux sessions. Process logs under `~/.copilot`
-or `COPILOT_HOME` are not discovered. See
+Telltale no longer reads Copilot process logs, including the historical
+project-local `copilot.process_log`; see
 [qualification evidence](session-sources.md#copilot-cli-qualification-gap).
-
-| Capability | Status | Notes |
-| --- | --- | --- |
-| User and assistant messages | Lossy | Process logs do not contain full conversation context. |
-| Tool calls | Full | Function-call arrays provide name, arguments, and optional call ID. |
-| Tool results | Partial | Present only on some function-call records. |
-| Model and provider | Partial | Not populated on every record. |
-| Agent | Full | The adapter identifies Copilot. |
-| Workspace | Partial | Workspace initialization records provide a UUID. |
-| Timestamp | Partial | Leading RFC3339 timestamps are preserved when present. |
-| Session ID | Full | Derived from workspace initialization. |
-| Process ID | Partial | May be present in the filename but is not extracted. |
-| Exit code and error state | Absent | Not reported. |
-| Call ID | Full | Preserved when reported. |
-| Content parts | Absent | Not present in process logs. |
-
-The canonical adapter reports ToolCall **Supported**, UserContext
-**Unsupported**, and ToolExecution **Unknown**.
 
 ### Pi
 
@@ -177,7 +153,7 @@ values for Pi. The frozen `ActionRecordV1` schema predates the client.
 
 ## Cross-source implications
 
-- Copilot process-log detections cannot rely on user-context matching; session events can supply it.
+- Copilot user-context matching sees only main-agent original message text from session events.
 - Model/provider attribution is weaker for Copilot and Claude Code.
 - Workspace correlation is available only from some Codex and Copilot records.
 - Error-based detection remains limited by each source's canonical evidence.

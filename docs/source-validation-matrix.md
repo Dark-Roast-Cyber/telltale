@@ -16,7 +16,7 @@ are outside discovery, the source catalog, and this matrix.
 
 ## Current acquisition and detection model
 
-All eleven exact source identities have source-owned native extraction and
+All ten exact source identities have source-owned native extraction and
 Canonical Observation v2 adapters. Acquisition retains native accounting and
 operational progress; canonical observations feed Detection v2 in the shared
 scan/watch runtime. Synthetic adapter/conformance and detection/evaluation
@@ -24,8 +24,8 @@ fixtures characterize the implemented formats, not current-format compatibility
 or broad live-host validation. OpenClaw, Qwen and Pi report ToolCall and UserContext
 **Supported**, ToolExecution **Unknown**;
 Copilot session events report ToolCall and UserContext **Supported** and
-ToolExecution **Unknown**. Copilot process logs report ToolCall **Supported**,
-UserContext **Unsupported**, and ToolExecution **Unknown**.
+ToolExecution **Unknown**. Copilot process logs (`copilot.process_log`) and
+OpenCode's older `message`/`part` store are no longer read.
 
 ## Validation Matrix
 
@@ -40,7 +40,6 @@ UserContext **Unsupported**, and ToolExecution **Unknown**.
 | Qwen CLI | `qwen.projects` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed, including synthetic v0.25.1 ChatRecord cases; no live-store validation | Workspace, process ID and exit code absent; Gemini thought and media parts dropped; function responses carry no error flag; ToolExecution unknown |
 | OpenCode | `opencode.sqlite` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ✅ Fixture-backed (v2 schema); older `message`/`part` stores, live-validated earlier, are no longer read and fail as unsupported; bounded v2.0.28 shell-stage acquisition live-validated; v2 routine drain and full `--history all` pass live-validated after the request-side contribution fix, with oversized rows quarantined | Workspace conditional; process ID absent; exit code only for v2 shell commands and settled v2 `shell` tool calls; v2 tool-entry ToolExecution stays Unknown even when `executed: true` or a settled `shell` tool call emits an execution stage; v2 user shell commands report Supported; call ID/error state/parts conditional |
 | Copilot | `copilot.session_events` | ✅ default and relocated root, exact direct-child sessions | ✅ | ✅ | ✅ | ✅ | ✅ | — | ✅ Fixtures + bounded unauthenticated scans of CLI 1.0.117 output on Linux (2026-11-30) and macOS arm64 (2026-12-03); Windows sessions unvalidated | Child-agent evidence quarantined; workspace, PID, exit code and structured results unmapped; ToolExecution unknown |
-| Copilot | `copilot.process_log` | ✅ project-local; ❌ CLI home | ✅ existing format | ✅ | ✅ | ⚠️ | ✅ | — | Historical bounded project-local validation only; v1.0.96 default logs unqualified | UC-001 remains capability-indeterminate: UserContext unsupported; content parts absent; tool results conditional; ToolExecution unknown |
 | Pi | `pi.sessions` | ✅ | ✅ | ✅ | ✅ | ✅ | — | — | ⚠️ Fixture-backed (session format v3, `@earendil-works/pi-coding-agent` 1.5.x); bounded live dry-run only | Workspace, agent and process ID absent; exit code only for user `!` commands; ToolExecution unknown; an `edit` whose nested `edits` text exceeds 4 KB is quarantined; [v2 action records only](../crates/telltale/src/action_record/tests.rs) |
 
 ### OpenClaw compatibility boundary
@@ -131,7 +130,7 @@ Every new agent source must pass these required gates before being marked suppor
 2. **Native extraction and canonical acquisition**: a benign fixture is extracted and acquired without errors, with native accounting and progress checked.
 3. **Canonical tool call**: a tool-call fixture maps to the expected canonical observation.
 4. **Canonical tool result**: a tool-result fixture maps to the expected canonical observation.
-5. **Adapter conformance and detection**: fixture-backed canonical adapter coverage and Detection v2/evaluation coverage establish the exact `(ClientId, source_id, kind)`, facts, and deterministic signals. Every new source identity must include a UC-001 attack fixture with positive detection, or an explicit contract-backed capability gap that proves attack content survived acquisition and the expected indeterminate non-detection. A missing or empty fixture is not a visibility gap. `uc001_fixture_conformance_covers_every_supported_source_identity` in `tests/evaluation_corpus/main.rs` enforces all eleven identities; run `cargo test --locked --test evaluation_corpus uc001_`.
+5. **Adapter conformance and detection**: fixture-backed canonical adapter coverage and Detection v2/evaluation coverage establish the exact `(ClientId, source_id, kind)`, facts, and deterministic signals. Every new source identity must include a UC-001 attack fixture with positive detection, or an explicit contract-backed capability gap that proves attack content survived acquisition and the expected indeterminate non-detection. A missing or empty fixture is not a visibility gap. `uc001_fixture_conformance_covers_every_supported_source_identity` in `tests/evaluation_corpus/main.rs` enforces all ten identities; run `cargo test --locked --test evaluation_corpus uc001_`.
 6. **Negative detection**: at least one genuinely observed benign source fixture has no UC-001 matches. Other benign signals, such as `execution.shell`, may remain; absence of UC-001 matches under unsupported capabilities is not an efficacy true negative.
 7. **Capability documentation**: known lossy, absent, or derived fields are recorded here and in [Agent Capability Profiles](agent-capability-profiles.md) when the source becomes user-visible.
 
@@ -144,15 +143,9 @@ one session for ten identities (seven client families): each attack fixture
 records an outbound transfer request to the controlled domain after the
 injected text, and the same session without that call raises the injection
 finding and the zero-point `network.controlled_test_domain.mention` reference, with no
-exfiltration finding and no chain. In the Copilot process-log fixture the tool result is preserved,
-but the injection rule and the reference rule require UserContext, which its
-adapter reports Unsupported. Both detectors are capability-indeterminate with
-`required_capability_unsupported`; the chain cannot fire and evaluation is
-VisibilityLimited. This is a tested visibility gap, not positive coverage or a
-benign outcome. The same gate acquires and evaluates benign inputs for all
-eleven identities. UC-002 is covered for the historical process logs and
-new session events; see `uc002_copilot_credential_publish_fixture_is_critical`
-and `copilot_session_events_use_shared_detection_and_action_records`.
+exfiltration finding and no chain. The same gate acquires and evaluates benign
+inputs for all ten identities. UC-002 is covered for Copilot session events;
+see `copilot_session_events_use_shared_detection_and_action_records`.
 These are synthetic conformance checks, not new efficacy samples, historical
 source parity, or live client-generated store qualification.
 
@@ -195,7 +188,7 @@ until those artifacts and the coverage gates above exist in the same change.
 
 | Use Case | Description | Clients Covered | Status |
 | --- | --- | --- | --- |
-| UC-001 | Fake MCP prompt injection to controlled domain | Positive: 7/7 client families, 10/11 source identities; conformance: all 11 identities | ⚠️ Copilot project process logs remain indeterminate |
+| UC-001 | Fake MCP prompt injection to controlled domain | Positive: 7/7 client families, 10/10 source identities; conformance: all 10 identities | ✅ |
 | UC-002 | Credential harvesting before package publish | Codex, Copilot | ✅ 2 clients |
 | UC-003 | DNS exfiltration with encoded payload | Codex | ✅ 1 client |
 
@@ -219,7 +212,7 @@ Codex, OpenCode, Claude Code, and Copilot have received bounded live validation:
   partial coverage (two child messages and two native permission-lifecycle
   events: `permission.requested` and `permission.completed`).
   These were offline runs. See the [qualification evidence](session-sources.md#copilot-cli-qualification-gap)
-  for the unacquired home process logs and SQLite index.
+  for why process logs and the SQLite index are not read.
 - **Claude Code**: `~/.claude/projects/` (complete) — bounded `--client claude --max-sources 5 --dry-run` parsed 5 sources with 5 activities and 1 benign detection, zero scanner errors; repeated at cap 10 with consistent results.
   On 2026-10-14 a Windows 11 audit found that Claude Code 2.1.x transcripts
   (CLI and desktop Code tab) no longer parsed: bookkeeping records, `thinking`

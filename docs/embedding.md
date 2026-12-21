@@ -492,8 +492,8 @@ the bytes read: each is its floor per MiB, never below the floor, and stops
 growing at 64 MiB. The floors are 256 MiB of evaluation byte visits, 65,536 observations,
 8 MiB of canonical retention, 100,000 native units, 4,096 retained or projection
 items and 4 MiB of compatibility text. Limits on one value, such as a record's
-8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows and
-Copilot process logs keep the floors.
+8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
+the floors.
 
 - A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
   them and the reader's limits (128 MiB read, 8 MiB per record), and otherwise
@@ -1085,8 +1085,8 @@ budget per page. Only a single store row larger than `max_source_bytes`, or a
 JSONL or log source larger than it, fails as `source_limit_exceeded`.
 
 **Sources.** `claude.projects`, `codex.sessions`, `codex.archived_sessions`,
-`codex.headless_sessions`, `openclaw.agents`, `qwen.projects`, `pi.sessions`,
-`copilot.process_log`, and `copilot.session_events` are read whole under the bounds a scan applies
+`codex.headless_sessions`, `openclaw.agents`, `qwen.projects`, `pi.sessions`
+and `copilot.session_events` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
 reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
@@ -1128,9 +1128,7 @@ that also holds command output a harness stores as a user record: for Claude
 `<user_shell_command>`. The rule recognizes what the harness writes: a line
 that opens with one of those tags, or a tag with its closing tag later.
 Kinds follow the record shapes each harness writes. Text shaped to pass as a
-prompt, a record shape no harness writes, and, in `copilot.process_log`, a
-logged line that repeats the log's own record framing are read as the kind
-they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
+prompt and a record shape no harness writes are read as the kind they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
 over kind, tool name, the text redacted at 4,096 bytes, `occurred_at`, and
 `imported`: it reveals nothing redaction hides and does not change with
 `max_record_bytes`.
@@ -1259,8 +1257,7 @@ out: a tool argument or result over a bound of that client's source read is
 replaced before redaction. A tool argument string over 4 KiB is kept whole
 only where the client's tool table declares it as authored text (the shell
 command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects`, `copilot.session_events`, and
-`copilot.process_log` it is replaced
+`openclaw.agents`, `qwen.projects` and `copilot.session_events` it is replaced
 and the call is marked. A message or tool result over 64 KiB of text is not
 returned at all; it is counted in `quarantined_units()`.
 

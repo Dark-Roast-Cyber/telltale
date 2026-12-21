@@ -46,7 +46,7 @@ fn canonical_source_hash_is_required_without_normalization() {
 /// Every native `(ClientId, source_id)` pair `evaluate_source` accepts, with
 /// the one adapter type its observations must carry, in `NativeSource::ALL`
 /// order.
-const NATIVE_SOURCES: [(ClientId, &str, &str); 11] = [
+const NATIVE_SOURCES: [(ClientId, &str, &str); 10] = [
     (ClientId::Codex, "codex.sessions", "codex"),
     (ClientId::Codex, "codex.archived_sessions", "codex"),
     (ClientId::Codex, "codex.headless_sessions", "codex"),
@@ -55,7 +55,6 @@ const NATIVE_SOURCES: [(ClientId, &str, &str); 11] = [
     (ClientId::OpenClaw, "openclaw.sqlite", "openclaw"),
     (ClientId::Qwen, "qwen.projects", "qwen"),
     (ClientId::OpenCode, "opencode.sqlite", "opencode"),
-    (ClientId::Copilot, "copilot.process_log", "copilot"),
     (ClientId::Copilot, "copilot.session_events", "copilot"),
     (ClientId::Pi, "pi.sessions", "pi"),
 ];
@@ -163,6 +162,7 @@ fn retired_and_unknown_identities_are_invalid_sources() {
     let instance = CorrelationId::source_reported("synthetic-source-instance").unwrap();
     for (client, source_id, adapter_type) in [
         (ClientId::OpenCode, "opencode.legacy_json", "opencode"),
+        (ClientId::Copilot, "copilot.process_log", "copilot"),
         (ClientId::Codex, "codex.project_sessions", "codex"),
         (ClientId::Claude, "gemini.tmp", "claude_code"),
         (ClientId::Claude, "claude.projects ", "claude_code"),
