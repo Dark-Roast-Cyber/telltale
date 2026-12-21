@@ -162,8 +162,14 @@ impl RulePackage {
                 validate_label(field, value).map_err(|error| format!("{context}: {error}"))?;
             }
         }
-        validate_namespace(&package.rule_namespace, regexes)
-            .map_err(|error| format!("{context}: {error}"))?;
+        validate_namespace(&package.rule_namespace, regexes).map_err(|error| {
+            // The bundle's defect is not this package's: keep its type.
+            if error.is::<crate::BundledRulesError>() {
+                error
+            } else {
+                format!("{context}: {error}").into()
+            }
+        })?;
         let documents =
             read_documents(&package.rule_namespace, values.into_iter().skip(1), regexes)
                 .map_err(|error| format!("{context}: {error}"))?;

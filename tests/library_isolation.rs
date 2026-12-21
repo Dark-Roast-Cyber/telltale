@@ -1,8 +1,13 @@
-//! The library crates leave the process to their caller: production code
-//! reads no environment variable or temporary directory, changes no working
-//! directory, prints nothing, touches no standard stream, installs no signal
-//! handler and never exits or aborts. The CLI executable owns those
-//! (`src/host_environment.rs`, `src/cli/`). Tests may do any of them.
+//! The library crates leave the process to their caller. A text scan of
+//! production lines (outside comments and inline `#[cfg(test)]` items) in
+//! `crates/*/src` rejects every [`FORBIDDEN`] pattern: environment variable
+//! and temporary-directory reads, working-directory changes, printing,
+//! standard streams, `libc::signal`, and process exit or abort. It also
+//! rejects reading the current directory or executable path outside the
+//! sites [`PROCESS_PATH_READS`] lists. The scan is a guard against
+//! regressions, not proof: it does not follow aliases or macros. The CLI
+//! executable owns process state (`src/host_environment.rs`, `src/cli/`).
+//! Tests may do any of it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,51 @@ const FORBIDDEN: [&str; 21] = [
     "process::abort",
     "_exit(",
     "libc::signal",
+];
+
+/// Reads of the process's current directory or executable path, by line.
+const PROCESS_PATHS: [&str; 2] = ["current_dir", "current_exe"];
+
+/// The production sites allowed to read a [`PROCESS_PATHS`] value: file under
+/// `crates/`, pattern, how many production lines use it, and why. A new use
+/// or a changed count fails, so an entry cannot go stale.
+const PROCESS_PATH_READS: [(&str, &str, usize, &str); 6] = [
+    (
+        "telltale-discover/src/anchored.rs",
+        "current_dir",
+        1,
+        "a relative path a host passes resolves against the current directory, as documented",
+    ),
+    (
+        "telltale/src/hooks/config.rs",
+        "current_dir",
+        1,
+        "opt-in hooks: a relative configured path is made absolute for the evaluator",
+    ),
+    (
+        "telltale/src/hooks/engine.rs",
+        "current_exe",
+        1,
+        "opt-in hooks: self-protection rules cover the running executable",
+    ),
+    (
+        "telltale/src/hooks/evaluator/unix.rs",
+        "current_exe",
+        1,
+        "opt-in hooks: the evaluator is started from the running executable",
+    ),
+    (
+        "telltale/src/hooks/evaluator/windows.rs",
+        "current_exe",
+        1,
+        "opt-in hooks: the evaluator is started from the running executable",
+    ),
+    (
+        "telltale/src/hooks/identity.rs",
+        "current_exe",
+        2,
+        "opt-in hooks: the build identity is the running executable's file",
+    ),
 ];
 
 fn production_sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -93,8 +143,9 @@ fn production_lines_skip_inline_test_modules() {
     assert_eq!(lines, [1, 6, 12]);
 }
 
-#[test]
-fn library_crates_take_no_process_state() {
+/// Production library sources and their path under `crates/`, with `/`
+/// separators on every platform.
+fn library_sources() -> Vec<(String, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates");
     let mut files = Vec::new();
     for entry in fs::read_dir(&crates).expect("crates directory") {
@@ -108,16 +159,29 @@ fn library_crates_take_no_process_state() {
         "too few library sources: {}",
         files.len()
     );
+    files
+        .into_iter()
+        .map(|file| {
+            let relative = file
+                .strip_prefix(&crates)
+                .expect("under crates/")
+                .components()
+                .map(|component| component.as_os_str().to_str().expect("UTF-8 source path"))
+                .collect::<Vec<_>>()
+                .join("/");
+            (relative, fs::read_to_string(&file).expect("library source"))
+        })
+        .collect()
+}
+
+#[test]
+fn library_crates_take_no_process_state() {
     let mut found = Vec::new();
-    for file in files {
-        let text = fs::read_to_string(&file).expect("library source");
+    for (file, text) in library_sources() {
         for (number, code) in production_lines(&text) {
             for pattern in FORBIDDEN {
                 if code.contains(pattern) {
-                    found.push(format!(
-                        "{}:{number}: {pattern}",
-                        file.strip_prefix(&crates).unwrap_or(&file).display(),
-                    ));
+                    found.push(format!("{file}:{number}: {pattern}"));
                 }
             }
         }
@@ -126,5 +190,35 @@ fn library_crates_take_no_process_state() {
         found.is_empty(),
         "library process access:\n{}",
         found.join("\n")
+    );
+}
+
+/// Every production read of the current directory or executable is a listed
+/// site, and every listed site still has exactly its count.
+#[test]
+fn process_path_reads_are_exactly_the_listed_sites() {
+    let mut counts = std::collections::BTreeMap::<(String, &str), usize>::new();
+    for (file, text) in library_sources() {
+        for (_, code) in production_lines(&text) {
+            for pattern in PROCESS_PATHS {
+                if code.contains(pattern) {
+                    *counts.entry((file.clone(), pattern)).or_default() += 1;
+                }
+            }
+        }
+    }
+    let listed = PROCESS_PATH_READS
+        .iter()
+        .map(|(file, pattern, count, _)| (((*file).to_owned(), *pattern), *count))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        listed.len(),
+        PROCESS_PATH_READS.len(),
+        "a site is listed twice"
+    );
+    assert_eq!(
+        counts, listed,
+        "current directory or executable reads differ from PROCESS_PATH_READS \
+         (left: found, right: listed)"
     );
 }

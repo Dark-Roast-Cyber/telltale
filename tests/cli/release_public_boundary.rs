@@ -5589,3 +5589,363 @@ fn systemd_examples_run_periodic_scan_with_env_defaults() {
     assert!(task.contains(r#"<Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>"#));
     assert!(task.contains(r#"<Arguments>scan --once --emit-activity --summary counts "#));
 }
+
+/// Fails when any source of `telltale-core` exports a macro: a
+/// `#[macro_export]` macro lands at the crate root from any module, and the
+/// root reader below does not follow macros.
+fn exported_macros<'a>(sources: impl IntoIterator<Item = (String, &'a str)>) -> Result<(), String> {
+    for (path, text) in sources {
+        for (number, line) in normalize_line_endings(text.to_owned()).lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("#[") && code.contains("macro_export") {
+                return Err(format!("{path}:{}: #[macro_export]", number + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a `cfg` predicate holds with no feature enabled: `Some(false)` for
+/// `feature = "…"`, `None` for any platform or other predicate, combined
+/// through `any`, `all` and `not`. `Err` when the text is not a predicate
+/// this reader knows.
+fn cfg_without_features(predicate: &str) -> Result<Option<bool>, String> {
+    fn parse(text: &str) -> Result<(Option<bool>, &str), String> {
+        let text = text.trim_start();
+        let name_end = text
+            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .unwrap_or(text.len());
+        let (name, rest) = text.split_at(name_end);
+        let rest = rest.trim_start();
+        if name.is_empty() {
+            return Err(format!("cannot read cfg predicate at `{text}`"));
+        }
+        if let Some(value) = rest.strip_prefix('=') {
+            let value = value
+                .trim_start()
+                .strip_prefix('"')
+                .ok_or("unquoted cfg value")?;
+            let close = value.find('"').ok_or("unterminated cfg value")?;
+            let holds = (name == "feature").then_some(false);
+            return Ok((holds, &value[close + 1..]));
+        }
+        let Some(mut rest) = rest.strip_prefix('(') else {
+            return Ok((None, rest));
+        };
+        let mut parts = Vec::new();
+        loop {
+            rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix(')') {
+                rest = after;
+                break;
+            }
+            let (part, after) = parse(rest)?;
+            parts.push(part);
+            rest = after.trim_start();
+            rest = rest.strip_prefix(',').unwrap_or(rest);
+        }
+        let holds = match name {
+            "all" if parts.contains(&Some(false)) => Some(false),
+            "all" if parts.iter().all(|part| *part == Some(true)) => Some(true),
+            "all" => None,
+            "any" if parts.contains(&Some(true)) => Some(true),
+            "any" if parts.iter().all(|part| *part == Some(false)) => Some(false),
+            "any" => None,
+            "not" if parts.len() == 1 => parts[0].map(|part| !part),
+            _ => return Err(format!("unknown cfg operator `{name}`")),
+        };
+        Ok((holds, rest))
+    }
+    let (holds, rest) = parse(predicate)?;
+    if !rest.trim().is_empty() {
+        return Err(format!("trailing cfg text `{rest}`"));
+    }
+    Ok(holds)
+}
+
+/// Names the default `telltale_core` build exports at its root, read from
+/// `crates/telltale/src/lib.rs`: `pub use` names (after any `as`) and
+/// top-level `pub` definitions whose `cfg` holds with no feature enabled; an
+/// item whose `cfg` cannot hold without a feature is left out. Anything the
+/// reader cannot classify is an error, never a silent omission: a glob, a
+/// `cfg` that depends on the platform, a multi-line attribute, a comment or
+/// blank line between a `cfg` and its item, a root macro invocation, or an
+/// unknown top-level `pub` form.
+fn default_root_exports(lib: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    let lib = normalize_line_endings(lib.to_owned());
+    let lines = lib.lines().collect::<Vec<_>>();
+    let mut names = std::collections::BTreeSet::new();
+    // Whether the pending `cfg` attributes hold with no feature enabled.
+    let mut pending: Option<Option<bool>> = None;
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        index += 1;
+        let number = index;
+        if line.starts_with("#[") || line.starts_with("#![") {
+            if !line.trim_end().ends_with(']') {
+                return Err(format!("line {number}: multi-line attribute `{line}`"));
+            }
+            if let Some(predicate) = line
+                .strip_prefix("#[cfg(")
+                .and_then(|rest| rest.trim_end().strip_suffix(")]"))
+            {
+                let holds = cfg_without_features(predicate)
+                    .map_err(|error| format!("line {number}: {error}"))?;
+                // Several cfg attributes all apply.
+                pending = Some(match (pending.unwrap_or(Some(true)), holds) {
+                    (Some(false), _) | (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                });
+            }
+            continue;
+        }
+        let code = line.trim();
+        if pending.is_some()
+            && (code.is_empty() || code.starts_with("//") || code.starts_with("/*"))
+        {
+            return Err(format!("line {number}: comment or blank line after a cfg"));
+        }
+        if line.starts_with(char::is_whitespace) || code.is_empty() || code.starts_with("//") {
+            continue;
+        }
+        let holds = pending.take().unwrap_or(Some(true));
+        let head = code.split(['(', '{', '[', ' ', ';']).next().unwrap_or("");
+        if head.ends_with('!') && head != "macro_rules!" {
+            return Err(format!("line {number}: root macro invocation `{code}`"));
+        }
+        if !code.starts_with("pub ") {
+            continue;
+        }
+        let included = match holds {
+            Some(holds) => holds,
+            None => return Err(format!("line {number}: cfg depends on more than features")),
+        };
+        if let Some(rest) = code.strip_prefix("pub use ") {
+            let mut statement = rest.to_owned();
+            while !statement.trim_end().ends_with(';') {
+                let next = lines
+                    .get(index)
+                    .ok_or_else(|| format!("line {number}: unterminated `pub use`"))?;
+                statement.push(' ');
+                statement.push_str(next.trim());
+                index += 1;
+            }
+            let body = statement.trim_end().trim_end_matches(';').trim();
+            let items = match (body.find('{'), body.rfind('}')) {
+                (Some(open), Some(close)) if open < close => {
+                    if body[..open].contains('{') || body[open + 1..close].contains('{') {
+                        return Err(format!("line {number}: nested `pub use {body}`"));
+                    }
+                    body[open + 1..close].split(',').collect::<Vec<_>>()
+                }
+                (None, None) => vec![body],
+                _ => return Err(format!("line {number}: cannot read `pub use {body}`")),
+            };
+            for item in items
+                .into_iter()
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+            {
+                if item.contains('*') {
+                    return Err(format!("line {number}: glob re-export `{item}`"));
+                }
+                let name = match item.rsplit_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.rsplit("::").next().unwrap_or(item),
+                };
+                if !is_identifier(name) {
+                    return Err(format!("line {number}: cannot read re-export `{item}`"));
+                }
+                if included {
+                    names.insert(name.to_owned());
+                }
+            }
+            continue;
+        }
+        let mut words = code["pub ".len()..].split_whitespace().peekable();
+        let mut kind = "";
+        while let Some(word) = words.next() {
+            match word {
+                "async" | "unsafe" => {}
+                "const"
+                    if words
+                        .peek()
+                        .is_some_and(|next| ["fn", "async", "unsafe", "extern"].contains(next)) => {
+                }
+                "extern" => {
+                    if words.peek().is_some_and(|next| next.starts_with('"')) {
+                        words.next();
+                    }
+                }
+                _ => {
+                    kind = word;
+                    break;
+                }
+            }
+        }
+        if ![
+            "struct", "enum", "fn", "type", "const", "static", "trait", "mod", "union",
+        ]
+        .contains(&kind)
+        {
+            return Err(format!("line {number}: unknown root item form `{code}`"));
+        }
+        let name = words
+            .next()
+            .and_then(|word| {
+                word.split(|character: char| {
+                    !(character.is_ascii_alphanumeric() || character == '_')
+                })
+                .next()
+            })
+            .filter(|name| is_identifier(name))
+            .ok_or_else(|| format!("line {number}: cannot read `{code}`"))?;
+        if included {
+            names.insert(name.to_owned());
+        }
+    }
+    if pending.is_some() {
+        return Err("a cfg at the end of the file has no item".into());
+    }
+    Ok(names)
+}
+
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|character: char| character.is_ascii_alphabetic() || character == '_')
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// The names in the supported item index of `docs/embedding.md`, in the
+/// `| `Name` | text |` row form `scripts/semver-check` reads.
+fn supported_item_index(embedding: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    let embedding = normalize_line_endings(embedding.to_owned());
+    let section = embedding
+        .split_once("\n## Supported item index\n")
+        .ok_or("no supported item index")?
+        .1;
+    let section = section.split("\n## ").next().unwrap_or(section);
+    let mut names = std::collections::BTreeSet::new();
+    for row in section.lines().filter(|line| line.starts_with('|')) {
+        if row == "| Item | Use |" || row == "| --- | --- |" {
+            continue;
+        }
+        let name = row
+            .strip_prefix("| `")
+            .and_then(|rest| rest.split_once("` |"))
+            .map(|(name, _)| name)
+            .filter(|name| is_identifier(name))
+            .ok_or_else(|| format!("cannot read index row `{row}`"))?;
+        if !names.insert(name.to_owned()) {
+            return Err(format!("`{name}` is indexed twice"));
+        }
+    }
+    Ok(names)
+}
+
+/// Every Rust source under `dir`, with its path relative to `dir`.
+fn rust_sources(dir: &Path, out: &mut Vec<(String, String)>) {
+    let mut entries = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            rust_sources(&path, out);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            out.push((
+                path.display().to_string(),
+                std::fs::read_to_string(&path).unwrap(),
+            ));
+        }
+    }
+}
+
+/// `scripts/semver-check` protects only the root names the baseline's index
+/// lists, so every default-build root item needs an index row, and every row
+/// must name a root item.
+#[test]
+fn every_default_root_item_is_in_the_supported_item_index() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources = Vec::new();
+    rust_sources(&root.join("crates/telltale/src"), &mut sources);
+    assert!(sources.len() > 20, "too few telltale-core sources");
+    exported_macros(
+        sources
+            .iter()
+            .map(|(path, text)| (path.clone(), text.as_str())),
+    )
+    .unwrap();
+    let exports = default_root_exports(
+        &std::fs::read_to_string(root.join("crates/telltale/src/lib.rs")).unwrap(),
+    )
+    .unwrap();
+    let index =
+        supported_item_index(&std::fs::read_to_string(root.join("docs/embedding.md")).unwrap())
+            .unwrap();
+    assert!(exports.len() > 100, "too few root items: {}", exports.len());
+    let unindexed = exports.difference(&index).collect::<Vec<_>>();
+    let not_exported = index.difference(&exports).collect::<Vec<_>>();
+    assert!(
+        unindexed.is_empty() && not_exported.is_empty(),
+        "root items missing from the index: {unindexed:?}; index rows naming no root item: \
+         {not_exported:?}"
+    );
+}
+
+#[test]
+fn root_export_reader_reads_default_items_and_fails_closed() {
+    let lib = "#![warn(missing_docs)]\nuse private::Hidden;\npub use a::{B, c::D as E,\n    f};\n\
+               #[cfg(feature = \"x\")]\npub use g::H;\n/// Docs.\n#[non_exhaustive]\n\
+               pub enum I {}\nimpl I {\n    pub fn j() {}\n}\npub(crate) fn k() {}\n\
+               #[cfg(all(windows, feature = \"x\"))]\npub mod l;\n\
+               #[cfg(any(feature = \"x\", feature = \"y\"))]\npub fn m() {}\n\
+               #[cfg(not(feature = \"x\"))]\npub fn n() {}\n\
+               #[cfg_attr(feature = \"x\", derive(Debug))]\npub struct O;\n\
+               pub const fn p() {}\npub async fn q() {}\npub unsafe fn r() {}\n\
+               pub extern \"C\" fn s() {}\npub const T: u8 = 0;\n\
+               macro_rules! local { () => {} }\n";
+    let expected = ["B", "E", "I", "O", "T", "f", "n", "p", "q", "r", "s"].map(String::from);
+    assert_eq!(default_root_exports(lib).unwrap(), expected.clone().into());
+    // A CRLF checkout reads the same.
+    assert_eq!(
+        default_root_exports(&lib.replace('\n', "\r\n")).unwrap(),
+        expected.into()
+    );
+    for unreadable in [
+        "pub use a::*;\n",
+        "#[cfg(unix)]\npub fn f() {}\n",
+        "#[cfg(any(feature = \"x\", windows))]\npub fn f() {}\n",
+        "#[cfg(any(\n    feature = \"x\",\n))]\npub fn f() {}\n",
+        "#[cfg(feature = \"x\")]\n// note\npub fn f() {}\n",
+        "#[cfg(feature = \"x\")]\n\npub fn f() {}\n",
+        "include!(\"generated.rs\");\n",
+        "items! { pub struct A; }\n",
+        "pub use a::{b::{C, D}};\n",
+        "pub impl X {}\n",
+        "pub extern crate alloc;\n",
+    ] {
+        assert!(default_root_exports(unreadable).is_err(), "{unreadable}");
+    }
+    let export = "mod a {\n    #[macro_export]\n    macro_rules! m { () => {} }\n}\n";
+    assert!(exported_macros([("lib.rs".to_owned(), "fn f() {}\n")]).is_ok());
+    assert!(exported_macros([("a.rs".to_owned(), export)]).is_err());
+    let conditional = "#[cfg_attr(feature = \"x\", macro_export)]\nmacro_rules! m { () => {} }\n";
+    assert!(exported_macros([("a.rs".to_owned(), conditional)]).is_err());
+}
+
+#[test]
+fn supported_item_index_reads_a_crlf_checkout() {
+    let doc = "# Guide\n\n## Supported item index\n\n| Item | Use |\n| --- | --- |\n\
+               | `Pipeline` | The pipeline. |\n| `Source` | A store. |\n\n## Next\n\n| `Other` | x |\n";
+    let expected = ["Pipeline", "Source"].map(String::from).into();
+    assert_eq!(supported_item_index(doc).unwrap(), expected);
+    assert_eq!(
+        supported_item_index(&doc.replace('\n', "\r\n")).unwrap(),
+        expected
+    );
+}

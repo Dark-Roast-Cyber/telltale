@@ -34,10 +34,10 @@ surface; see [What published 0.7.5 has](#what-published-075-has).
 
 | Class | Surface | Meaning |
 | --- | --- | --- |
-| Supported | Every item at the `telltale_core` root in the default build, listed in the [supported item index](#supported-item-index), and the `opencode-sqlite` feature | The adoption path. Changes are deliberate and recorded in a migration guide or the [changelog](../CHANGELOG.md). |
+| Supported | Every item at the `telltale_core` root in the default build, listed in the [supported item index](#supported-item-index), except the two Compatibility items below, and the `opencode-sqlite` feature | The adoption path. Changes are deliberate and recorded in a migration guide or the [changelog](../CHANGELOG.md). |
 | Supported | `hooks_record` (re-exported `telltale_schema::hooks_record`): `HooksRecordV1`, its wire types, schema and bound | [Strict readback of one Hooks JSONL record](hooks/adr/0005-telemetry-envelope.md#addendum-2026-11-26-strict-readback), including its embedded action records. The writer caps lines at 16 MiB including the line feed and each envelope array at 1024 items, and replaces runtime records over either bound with `telemetry_record_too_large` errors. Available without the `hooks` feature. |
 | Supported | `local-event-feed` feature (opt-in): `LocalEventFeed`, `LocalEventFeedConfig`, `LocalEventFeedError`, `LocalEventFeedErrorCode`, `FeedBatch`, `FeedLimits`, `FeedNotice`, `FeedNoticeCode`, `StartupMode`, `PathProfile`, `PathDefaults` | Bounded read-only polling of a local Event 3 JSONL file; see [telemetry output](telemetry-output.md#runtime-neutral-local-journal-polling). |
-| Compatibility | `discover_mcp_inventory_servers` | Raw MCP server discovery that also walks workspace configurations, for existing callers. New integrations use `collect_mcp_inventory`. |
+| Compatibility | `discover_mcp_inventory_servers` and its `McpServerInventory` | Raw MCP server discovery that also walks workspace configurations, for existing callers. New integrations use `collect_mcp_inventory`. |
 | Unstable | `hooks-record-feed` feature: `HooksRecordFeed`, `HooksRecordFeedConfig`, `HooksRecordCursor`, `HooksRecordBatch`, `HooksRecordRejection`, `HooksRecordFeedError` (with `FeedNotice`, `FeedNoticeCode` and `StartupMode`) | [Incremental Hooks JSONL polling](#hooks-record-feed) without the `hooks` feature. The persisted cursor and lockless rotation recovery are newly introduced; native Windows and macOS qualification is pending. |
 | Unstable | `investigation` feature: the `investigation` module, including `OccurrenceId` | [Contextual investigation](#contextual-investigation) of an Event 3 detection. Usable, but may change or be removed with notice. |
 | Unstable | `telltale_sources::compression` (`zstd` feature) | Usable, but may change or be removed with notice. |
@@ -262,11 +262,17 @@ What an embedder inherits:
 - **No environment, printing or process control.** Telltale libraries read no
   environment variable, `settings.d` or
   [operational settings](install.md#operational-settings), print nothing,
-  install no signal handler and never exit or abort the process; the CLI
-  resolves its settings and environment and passes values in. They do not
-  change the working directory, but a relative path a host passes, such as a
-  `DiscoveryRoot` of `.`, resolves against the process's current directory,
-  as any file access does; pass absolute paths to avoid depending on it. Event 3 severity bands are per pipeline:
+  install no signal handler, change no working directory and never exit or
+  abort the process; the CLI resolves its settings and environment and
+  passes values in. This is the scope of the isolation, not a sandbox: a
+  relative path a host passes, such as a `DiscoveryRoot` of `.`, resolves
+  against the process's current directory, so a host that needs isolation
+  passes absolute paths. The opt-in `hooks` feature, which is not an API,
+  keeps process-wide state of its own: a host build identity set once per
+  process and a process-local record-ID counter. It also reads its
+  executable's path, to identify and start its evaluator, and the current
+  directory, to make a relative configured path absolute. A `Pipeline` neither
+  shares nor depends on any of it. Event 3 severity bands are per pipeline:
   `RiskThresholds::default()` (20/50/70/90) unless the host sets
   `PipelineBuilder::risk_thresholds`, validated at build time
   (`PipelineError::InvalidRiskThresholds`). Pipelines with different bands
@@ -303,7 +309,11 @@ second detector or an Event 3 conversion loop.
   scans every discovered source. Discovery helpers (`discover_sources`,
   `discover_sources_best_effort`, `discover_watch_roots_for_clients`,
   `DiscoveryError`) are re-exported at the root. Watch roots are discovery
-  inputs, not a watcher.
+  inputs, not a watcher. A best-effort listing skips what it cannot read and
+  does not say what it skipped, so it is incomplete by definition: a host
+  that needs to know whether a listing is complete calls `discover_sources`
+  first and treats its failure as "incomplete", never as a source having
+  vanished.
 - Each `SourceScan` also carries the session-scoped Event 3 projection in
   `events`. With default options it is what the event-only `scan_sources` and
   `scan_root` returned before 0.9 removed them.
@@ -1804,8 +1814,8 @@ Items behind optional features are classified in
 
 | Item | Use |
 | --- | --- |
-| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
-| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `build`. See [replacing rule content](#replacing-rule-content). |
+| `Pipeline` | The compiled pipeline. `builder`, `rule_count`, `rule_packages`, `skipped_overrides`, `rule_catalog`, `rule_catalog_document`, `effective_configuration`, `semantic_provenance`, `producer_provenance_manifest`, `risk_thresholds`, the detailed scans, `scan_sessions` and `read_session_records`. `Send + Sync`; build once. |
+| `PipelineBuilder` | Rule content and options: `rules_document`, `policy_document`, `rule_package`, `organization_rules_document`, `labeled_organization_rules_document`, `override_document`, `labeled_override_document`, `without_bundled_defaults`, `without_community_rules`, `skip_unknown_override_rules`, `risk_thresholds`, `build`. See [replacing rule content](#replacing-rule-content). |
 | `PipelineError` | Typed build, scan and read errors; see [typed pipeline errors](#typed-pipeline-errors). |
 | `CompilationError` | Why compilation was rejected: rule content, canonical compilation, bundled content or effective configuration. |
 | `BundledContentError` | Content shipped with the build failed to load. |
