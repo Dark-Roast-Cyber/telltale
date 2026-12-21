@@ -1821,6 +1821,30 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
     assert_eq!(events.len(), 44);
 }
 
+/// Runs one successful `scan --once` over the fixture corpus against the given
+/// log and state files and returns its summary.
+#[track_caller]
+fn run_fixture_scan(log_path: &Path, state_path: &Path, extra: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args([
+            "scan",
+            "--once",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--root",
+            "tests/fixtures/session_stores",
+        ])
+        .args(extra)
+        .arg("--log-path")
+        .arg(log_path)
+        .arg("--state-path")
+        .arg(state_path)
+        .output()
+        .expect("run telltale");
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).expect("summary json")
+}
+
 struct FixtureScan {
     summary: Value,
     events: Vec<Value>,
@@ -1833,33 +1857,11 @@ fn fixture_scan() -> &'static FixtureScan {
         let temp = tempdir().expect("tempdir");
         let log_path = temp.path().join("telltale-events.jsonl");
         let state_path = temp.path().join("telltale-state.json");
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .args(["--state-path"])
-            .arg(&state_path)
-            .output()
-            .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let summary = serde_json::from_slice(&output.stdout).expect("summary json");
-        let lines = fs::read_to_string(log_path).expect("log file");
-        let events = lines
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-            .collect();
-        FixtureScan { summary, events }
+        let summary = run_fixture_scan(&log_path, &state_path, &[]);
+        FixtureScan {
+            summary,
+            events: log_events(&log_path),
+        }
     })
 }
 
@@ -3202,17 +3204,13 @@ fn scan_once_max_sources_limits_discovered_sources() {
 
 #[test]
 fn scan_once_max_sources_rejects_zero() {
+    // Argument validation rejects the value; an empty root keeps a regression
+    // from falling through to a corpus or default-discovery scan.
+    let root = tempdir().expect("tempdir");
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--dry-run",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--max-sources",
-            "0",
-        ])
+        .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+        .arg(root.path())
+        .args(["--max-sources", "0"])
         .output()
         .expect("run telltale");
 
@@ -3226,31 +3224,8 @@ fn repeated_scans_suppress_duplicate_detections() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
+    let run_scan = |extra: &[&str]| run_fixture_scan(&log_path, &state_path, extra);
 
-    let run_scan = |extra: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .arg("--state-path")
-            .arg(&state_path)
-            .args(extra)
-            .output()
-            .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice::<Value>(&output.stdout).expect("scan summary json")
-    };
     let first_summary = run_scan(&[]);
     assert_eq!(first_summary["detection_count"], 42);
     assert_eq!(first_summary["emitted_count"], 43);
@@ -3310,28 +3285,14 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
     let run_scan = || {
-        Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--emit-activity",
-                "--install-inventory-disabled",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .args(["--state-path"])
-            .arg(&state_path)
-            .output()
-            .expect("run telltale")
+        run_fixture_scan(
+            &log_path,
+            &state_path,
+            &["--emit-activity", "--install-inventory-disabled"],
+        )
     };
 
-    let first = run_scan();
-    assert_success(&first);
-    let first_summary: Value = serde_json::from_slice(&first.stdout).expect("first summary");
+    let first_summary = run_scan();
     assert!(
         first_summary["detection_count"]
             .as_u64()
@@ -3351,10 +3312,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let first_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("first state"))
             .expect("first state json");
-    let first_events = first_log
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("first event json"))
-        .collect::<Vec<_>>();
+    let first_events = log_events(&log_path);
     assert!(
         first_events
             .iter()
@@ -3388,9 +3346,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
             .is_some_and(|count| count > 0)
     );
 
-    let second = run_scan();
-    assert_success(&second);
-    let second_summary: Value = serde_json::from_slice(&second.stdout).expect("second summary");
+    let second_summary = run_scan();
     assert_eq!(
         second_summary["detection_count"],
         first_summary["detection_count"]
@@ -3730,39 +3686,11 @@ fn scan_once_can_emit_activity_events() {
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--emit-activity",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--log-path",
-        ])
-        .arg(&log_path)
-        .args(["--state-path"])
-        .arg(&state_path)
-        .output()
-        .expect("run telltale");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
+    let summary = run_fixture_scan(&log_path, &state_path, &["--emit-activity"]);
     assert!(summary["activity_count"].as_u64().unwrap_or_default() > 0);
     assert_eq!(summary["detection_count"], 42);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
-    assert!(events.iter().any(|event| {
+    assert!(log_events(&log_path).iter().any(|event| {
         event["event_type"] == "activity"
             && event["client"] == "opencode"
             && (event["severity"] == "informational" || event["severity"] == "low")
@@ -5642,17 +5570,20 @@ fn scan_once_allows_fixture_root_with_dry_run() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
+    // The flattened fixture layout alone makes this a fixture root.
+    let root = temp.path().join("fixture-root");
+    let sessions = root.join("codex/sessions/2026/04");
+    fs::create_dir_all(&sessions).expect("fixture sessions");
+    fs::copy(
+        "tests/fixtures/session_stores/codex/sessions/2026/04/private-key-read.jsonl",
+        sessions.join("private-key-read.jsonl"),
+    )
+    .expect("copy fixture session");
 
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--dry-run",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--log-path",
-        ])
+        .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+        .arg(&root)
+        .arg("--log-path")
         .arg(&log_path)
         .args(["--state-path"])
         .arg(&state_path)
@@ -5666,7 +5597,9 @@ fn scan_once_allows_fixture_root_with_dry_run() {
     );
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["event_type"], "health");
-    assert_eq!(summary["detection_count"], 42);
+    assert_eq!(summary["source_counts"]["codex.jsonl"], 1);
+    assert_eq!(summary["detection_count"], 1);
+    assert!(!log_path.exists(), "dry-run must not write fixture events");
 }
 
 #[test]

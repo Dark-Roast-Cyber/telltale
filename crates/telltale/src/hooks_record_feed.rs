@@ -260,19 +260,14 @@ impl HooksRecordFeed {
 
     /// Read the next bounded batch. The host chooses the cadence.
     pub fn poll(&mut self) -> HooksRecordBatch {
-        use FeedNoticeCode::*;
-        let mut batch = HooksRecordBatch::default();
         let discovery = match journal::discover_generations(
             &self.config.path,
             self.config.max_directory_entries,
         ) {
             Ok(discovery) => discovery,
             Err(error) => {
-                batch.notice(if error.kind() == io::ErrorKind::Other {
-                    ReadRace
-                } else {
-                    JournalUnavailable
-                });
+                let mut batch = HooksRecordBatch::default();
+                batch.notice(FeedNoticeCode::discovery_error(&error));
                 return batch;
             }
         };

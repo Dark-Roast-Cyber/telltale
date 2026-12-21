@@ -153,6 +153,7 @@ pub fn validate_file(file: &File) -> io::Result<()> {
 /// Discover the active file and exact built-in rotated generations in physical
 /// oldest-to-newest order. `max_entries` bounds directory work and is reported
 /// rather than silently presented as complete history.
+/// Retry discovery on `WouldBlock`: rotation can expose one file twice.
 pub fn discover_generations(path: &Path, max_entries: usize) -> io::Result<JournalDiscovery> {
     if max_entries == 0 {
         return Err(other("journal discovery bound must be positive"));
@@ -170,6 +171,14 @@ pub fn discover_generations(path: &Path, max_entries: usize) -> io::Result<Journ
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    discover_rotations(path, max_entries, active)
+}
+
+fn discover_rotations(
+    path: &Path,
+    max_entries: usize,
+    active: Option<JournalGeneration>,
+) -> io::Result<JournalDiscovery> {
     let (stem, extension) = match rotation_components(path) {
         Ok(components) => components,
         Err(_) => {
@@ -236,8 +245,11 @@ pub fn discover_generations(path: &Path, max_entries: usize) -> io::Result<Journ
 
     let mut identities = std::collections::BTreeSet::new();
     for generation in &generations {
-        if !identities.insert(generation.identity.clone()) {
-            return Err(other("ambiguous journal generation identity"));
+        if !identities.insert(&generation.identity) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "ambiguous journal generation identity",
+            ));
         }
     }
     Ok(JournalDiscovery {

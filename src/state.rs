@@ -1103,16 +1103,8 @@ fn content_source_fingerprint(source: &Source) -> Option<String> {
     const MAX_FINGERPRINT_BYTES: usize = 128 * 1024 * 1024;
     // Acquisition owns validity and progress. Fingerprinting must not reread a
     // rejected source into an unbounded allocation (including scanner errors).
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let mut file = options.open(&source.path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_FINGERPRINT_BYTES as u64 {
+    let (mut file, length) = crate::file_lock::open_regular_input(&source.path).ok()?;
+    if length > MAX_FINGERPRINT_BYTES as u64 {
         return None;
     }
     let mut hasher = source_path_hasher(source);
@@ -1225,6 +1217,21 @@ fn detection_emission_fingerprint(
 }
 
 fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &str) {
+    hash_posture_fields(
+        hasher,
+        event,
+        source_fingerprint,
+        event.tool_name.as_deref(),
+    );
+}
+
+/// The persisted summary key omits the tool, even though its outer prefix includes it.
+fn hash_posture_fields(
+    hasher: &mut Sha256,
+    event: &Event,
+    source_fingerprint: &str,
+    tool_name: Option<&str>,
+) {
     hasher.update(event.client.as_bytes());
     if let Some(source_path_hash) = &event.source_path_hash {
         hasher.update(source_path_hash.as_bytes());
@@ -1249,7 +1256,7 @@ fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &s
     if let Some(provider) = &event.provider {
         hasher.update(provider.as_bytes());
     }
-    if let Some(tool_name) = &event.tool_name {
+    if let Some(tool_name) = tool_name {
         hasher.update(tool_name.as_bytes());
     }
     for rule_id in &event.rule_ids {
@@ -1305,39 +1312,7 @@ fn classification_fingerprint(event: &Event) -> String {
 fn session_risk_summary_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"telltale:session_risk_summary\0");
-    hasher.update(event.client.as_bytes());
-    if let Some(source_path_hash) = &event.source_path_hash {
-        hasher.update(source_path_hash.as_bytes());
-    } else {
-        hasher.update(source_fingerprint.as_bytes());
-    }
-    hasher.update(event.session_id.as_bytes());
-    hasher.update(event.event_type.as_bytes());
-    hasher.update(event.severity.as_bytes());
-    if let Ok(score) = u32::try_from(event.risk_score) {
-        hasher.update(score.to_le_bytes());
-    } else {
-        hasher.update(b"risk_score:u64:");
-        hasher.update(event.risk_score.to_le_bytes());
-    }
-    if let Some(agent) = &event.agent {
-        hasher.update(agent.as_bytes());
-    }
-    if let Some(model) = &event.model {
-        hasher.update(model.as_bytes());
-    }
-    if let Some(provider) = &event.provider {
-        hasher.update(provider.as_bytes());
-    }
-    for rule_id in &event.rule_ids {
-        hasher.update(rule_id.as_bytes());
-    }
-    for category in &event.categories {
-        hasher.update(category.as_bytes());
-    }
-    for tag in &event.tags {
-        hasher.update(tag.as_bytes());
-    }
+    hash_posture_fields(&mut hasher, event, source_fingerprint, None);
     hex::encode(hasher.finalize())
 }
 

@@ -10,6 +10,7 @@ use telltale_schema::observation::{
 };
 
 use crate::acquisition::{CanonicalError, mapping};
+use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
     with_source_result,
@@ -581,15 +582,6 @@ fn emit_tool(
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
-}
-
-fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
-    let Some(call_id) = call_id else {
-        return Ok(None);
-    };
-    Ok(Some(
-        CorrelationIds::new().with_call_id(CorrelationId::source_reported(call_id)?),
-    ))
 }
 
 fn common_builder(

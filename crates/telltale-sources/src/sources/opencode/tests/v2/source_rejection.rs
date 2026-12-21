@@ -404,7 +404,7 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
 /// one that ended before means the rows are not one snapshot.
 #[test]
 fn a_read_survives_losing_its_transaction_only_to_its_proof() {
-    use super::super::super::session_message::commit_with;
+    use crate::sources::sqlite_session::commit_with;
     let mut connection = Connection::open_in_memory().unwrap();
     let mut proved = |lost_before: bool, lost_in_proof: bool| {
         let snapshot = connection.transaction().unwrap();

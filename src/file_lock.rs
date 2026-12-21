@@ -713,6 +713,34 @@ fn open_lock(path: &Path) -> Result<File, Box<dyn std::error::Error>> {
     Ok(options.open(path)?)
 }
 
+/// External inputs may have hard links. Refuse final-component symlinks and
+/// check the opened handle, without waiting for a writer on a FIFO.
+pub(crate) fn open_regular_input(path: &Path) -> io::Result<(File, u64)> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(not(unix))]
+    configure_no_follow(&mut options);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("input must be a regular file"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("input must not be a reparse point"));
+        }
+    }
+    Ok((file, metadata.len()))
+}
+
 fn open_read(path: &Path) -> Result<File, Box<dyn std::error::Error>> {
     let mut options = OpenOptions::new();
     options.read(true);

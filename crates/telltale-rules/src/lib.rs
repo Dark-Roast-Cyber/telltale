@@ -154,10 +154,12 @@ impl ModifierLinkOrder {
     }
 }
 
+/// The effective compiled content, with each rule's matcher compiled from it.
 #[derive(Debug, Clone)]
 pub struct CompiledRuleSet {
-    rules: Vec<CompiledRule>,
     content: RuleV1CompatibilityExport,
+    /// One per rule of `content`, in its order; built only by [`Self::new`].
+    matchers: Vec<RuleV1ContentMatcher>,
     notices: Vec<RuleLoadNotice>,
 }
 
@@ -192,8 +194,8 @@ impl std::fmt::Display for RuleLoadNotice {
 /// The effective compiled rule form, read-only, for semantic compatibility
 /// consumers. "V1" names the compiled detector version, not an authoring
 /// format.
-/// Regexes are copied from compiled matchers, after defaults and policy have
-/// been applied; source YAML is intentionally not exposed here.
+/// Matchers compile from the validated patterns in this export. It reflects
+/// defaults and policy without exposing the source YAML.
 #[derive(Debug, Clone)]
 pub struct RuleV1CompatibilityExport {
     policy_name: Option<String>,
@@ -354,6 +356,19 @@ impl RuleV1ContentMatcher {
         }
         Ok(matches)
     }
+
+    /// The first field, in order, that a matcher matches: the first of
+    /// [`Self::matching_fields`], without scanning the fields after it.
+    fn first_matching_field<'a>(
+        &self,
+        fields: &'a [(&'a str, &'a str)],
+    ) -> Option<(&'a str, &'a str)> {
+        fields.iter().copied().find(|&(name, value)| {
+            self.matchers
+                .iter()
+                .any(|matcher| matcher.matches(name, value))
+        })
+    }
 }
 
 impl RuleV1CompatibilityRule {
@@ -362,24 +377,7 @@ impl RuleV1CompatibilityRule {
         &self,
         cache: &mut RegexCache,
     ) -> Result<RuleV1ContentMatcher, regex::Error> {
-        Ok(RuleV1ContentMatcher {
-            matchers: self
-                .matchers
-                .iter()
-                .map(|matcher| {
-                    Ok(CompiledMatcher {
-                        target: matcher.target.clone(),
-                        regex: cache.compile(&matcher.regex)?,
-                        exclusion_regex: matcher
-                            .exclusion_regex
-                            .as_deref()
-                            .map(|pattern| cache.compile(pattern))
-                            .transpose()?,
-                        scope: matcher.scope,
-                    })
-                })
-                .collect::<Result<Vec<_>, regex::Error>>()?,
-        })
+        self.compile_matcher(None, cache)
     }
 
     /// [`Self::compile_content_matcher`], except that each matcher's pattern
@@ -398,15 +396,26 @@ impl RuleV1CompatibilityRule {
         fragment: &str,
         cache: &mut RegexCache,
     ) -> Result<RuleV1ContentMatcher, regex::Error> {
+        self.compile_matcher(Some(fragment), cache)
+    }
+
+    fn compile_matcher(
+        &self,
+        fragment: Option<&str>,
+        cache: &mut RegexCache,
+    ) -> Result<RuleV1ContentMatcher, regex::Error> {
         Ok(RuleV1ContentMatcher {
             matchers: self
                 .matchers
                 .iter()
                 .map(|matcher| {
-                    let regex = if TOKENIZED_CONTENT_TARGETS.contains(&matcher.target.as_str()) {
-                        cache.compile(&format!("(?:{})|{fragment}", matcher.regex))?
-                    } else {
-                        cache.compile(&matcher.regex)?
+                    let regex = match fragment {
+                        Some(fragment)
+                            if TOKENIZED_CONTENT_TARGETS.contains(&matcher.target.as_str()) =>
+                        {
+                            cache.compile(&format!("(?:{})|{fragment}", matcher.regex))?
+                        }
+                        _ => cache.compile(&matcher.regex)?,
                     };
                     Ok(CompiledMatcher {
                         target: matcher.target.clone(),
@@ -424,31 +433,25 @@ impl RuleV1CompatibilityRule {
     }
 }
 
-/// One enabled rule: its effective export form and the compiled matchers that
-/// export was read from. Rule v2 rules compile into this form.
+/// One loaded rule and the matcher compiled from its export at load, so a
+/// rule set compiled from it reuses that work. Rule v2 rules load into this.
 #[derive(Debug, Clone)]
 struct CompiledRule {
     export: RuleV1CompatibilityRule,
-    matchers: Vec<CompiledMatcher>,
+    matcher: RuleV1ContentMatcher,
 }
 
 impl CompiledRule {
-    /// The export copies each matcher's compiled pattern text, so it holds
-    /// exactly what is evaluated.
-    fn new(mut export: RuleV1CompatibilityRule, matchers: Vec<CompiledMatcher>) -> Self {
-        export.matchers = matchers
-            .iter()
-            .map(|matcher| RuleV1CompatibilityMatcher {
-                target: matcher.target.clone(),
-                regex: matcher.regex.as_str().to_owned(),
-                exclusion_regex: matcher
-                    .exclusion_regex
-                    .as_ref()
-                    .map(|regex| regex.as_str().to_owned()),
-                scope: matcher.scope,
-            })
-            .collect();
-        Self { export, matchers }
+    fn new(export: RuleV1CompatibilityRule, cache: &mut RegexCache) -> Result<Self, regex::Error> {
+        let matcher = export.compile_content_matcher(cache)?;
+        Ok(Self { export, matcher })
+    }
+}
+
+/// `matcher` is a function of `export`'s patterns, so `export` decides.
+impl PartialEq for CompiledRule {
+    fn eq(&self, other: &Self) -> bool {
+        self.export == other.export
     }
 }
 
@@ -682,12 +685,6 @@ impl CompiledMatcher {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct MatchedField<'a> {
-    name: &'a str,
-    value: &'a str,
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct RuleSummary {
     pub id: String,
@@ -915,8 +912,41 @@ pub(crate) fn validate_canonical_rule_id(
 }
 
 impl CompiledRuleSet {
+    /// Pair each rule with the matcher compiled from it at load, and seed the
+    /// export's cache with those patterns.
+    fn new(
+        rules: Vec<CompiledRule>,
+        modifiers: Vec<RuleV1CompatibilityModifier>,
+        policy_name: Option<String>,
+        notices: Vec<RuleLoadNotice>,
+    ) -> Self {
+        let mut regexes = RegexCache::default();
+        let (rules, matchers): (Vec<_>, Vec<_>) = rules
+            .into_iter()
+            .map(|rule| {
+                for matcher in &rule.matcher.matchers {
+                    regexes.insert(&matcher.regex);
+                    if let Some(exclusion) = &matcher.exclusion_regex {
+                        regexes.insert(exclusion);
+                    }
+                }
+                (rule.export, rule.matcher)
+            })
+            .unzip();
+        Self {
+            content: RuleV1CompatibilityExport {
+                policy_name,
+                rules,
+                modifiers,
+                regexes,
+            },
+            matchers,
+            notices,
+        }
+    }
+
     pub fn rule_count(&self) -> usize {
-        self.rules.len()
+        self.content.rules.len()
     }
 
     pub fn policy_name(&self) -> Option<&str> {
@@ -924,17 +954,18 @@ impl CompiledRuleSet {
     }
 
     pub fn summaries(&self) -> Vec<RuleSummary> {
-        self.rules
+        self.content
+            .rules
             .iter()
             .map(|rule| RuleSummary {
-                id: rule.export.id.clone(),
-                category: rule.export.category.clone(),
-                detection_class: rule.export.detection_class.clone(),
-                signal_type: rule.export.signal_type.clone(),
-                analytic_intent: rule.export.analytic_intent.clone(),
-                atlas_tags: rule.export.atlas_tags.clone(),
-                severity: rule.export.severity.clone(),
-                score: rule.export.score,
+                id: rule.id.clone(),
+                category: rule.category.clone(),
+                detection_class: rule.detection_class.clone(),
+                signal_type: rule.signal_type.clone(),
+                analytic_intent: rule.analytic_intent.clone(),
+                atlas_tags: rule.atlas_tags.clone(),
+                severity: rule.severity.clone(),
+                score: rule.score,
                 // Only enabled rules compile.
                 enabled: true,
             })
@@ -965,14 +996,14 @@ impl CompiledRuleSet {
         let mut matched_ids = BTreeSet::new();
         let mut evidence = Vec::new();
 
-        for rule in &self.rules {
-            if let Some(matched) = matching_field(rule, fields) {
-                matched_ids.insert(rule.export.id.as_str());
+        for (rule, matcher) in self.content.rules.iter().zip(&self.matchers) {
+            if let Some((name, value)) = matcher.first_matching_field(fields) {
+                matched_ids.insert(rule.id.as_str());
                 evidence.push(Evidence {
-                    field: matched.name.to_string(),
-                    redacted_value: redact_sensitive_text(matched.value),
-                    hash: Some(evidence_hash(matched.value)),
-                    rule_id: Some(rule.export.id.clone()),
+                    field: name.to_string(),
+                    redacted_value: redact_sensitive_text(value),
+                    hash: Some(evidence_hash(value)),
+                    rule_id: Some(rule.id.clone()),
                 });
             }
         }
@@ -982,33 +1013,6 @@ impl CompiledRuleSet {
             result.evidence = evidence;
         }
         Ok(result)
-    }
-}
-
-impl CompiledRuleSet {
-    fn new(
-        rules: Vec<CompiledRule>,
-        modifiers: Vec<RuleV1CompatibilityModifier>,
-        policy_name: Option<String>,
-    ) -> Self {
-        let mut regexes = RegexCache::default();
-        for matcher in rules.iter().flat_map(|rule| &rule.matchers) {
-            regexes.insert(&matcher.regex);
-            if let Some(exclusion) = &matcher.exclusion_regex {
-                regexes.insert(exclusion);
-            }
-        }
-        let content = RuleV1CompatibilityExport {
-            policy_name,
-            rules: rules.iter().map(|rule| rule.export.clone()).collect(),
-            modifiers,
-            regexes,
-        };
-        Self {
-            rules,
-            content,
-            notices: Vec::new(),
-        }
     }
 }
 
@@ -1303,20 +1307,6 @@ impl RegexCache {
             .entry(regex.as_str().to_owned())
             .or_insert_with(|| regex.clone());
     }
-}
-
-fn matching_field<'a>(
-    rule: &CompiledRule,
-    fields: &'a [(&'a str, &'a str)],
-) -> Option<MatchedField<'a>> {
-    fields
-        .iter()
-        .find(|(name, value)| {
-            rule.matchers
-                .iter()
-                .any(|matcher| matcher.matches(name, value))
-        })
-        .map(|(name, value)| MatchedField { name, value })
 }
 
 fn policy_allows_rule(id: &str, category: &str, policy: Option<&RulePolicy>) -> bool {

@@ -63,10 +63,11 @@ defaults and [bundled examples](config/examples/) for configuration files.
 | Start here | Owner |
 | --- | --- |
 | CLI, state, delivery | [`src/cli/`](src/cli/), [`src/state.rs`](src/state.rs), [`src/sink/`](src/sink/) |
-| Filesystem discovery and native acquisition | [`telltale-discover`](crates/telltale-discover/), [`telltale-sources`](crates/telltale-sources/) |
-| Rules and evaluation | [`telltale-rules`](crates/telltale-rules/), [`telltale-detect`](crates/telltale-detect/) |
-| Evidence types, event formats, and privacy | [`telltale-schema`](crates/telltale-schema/) |
-| Shared runtime and embedding | [`telltale-core`](crates/telltale/) |
+| Where a session comes from | [Discovery](crates/telltale-discover/src/discovery.rs), [source registry](crates/telltale-sources/src/sources/registry.rs), [acquisition](crates/telltale-sources/src/acquisition.rs) |
+| How a rule becomes a finding | [Rule language](crates/telltale-rules/src/lib.rs), [tier resolution](crates/telltale/src/rule_resolution.rs), [evaluation](crates/telltale-detect/src/v2/mod.rs) |
+| Evidence types, event formats, and privacy | [Schema](crates/telltale-schema/src/lib.rs), [redaction](crates/telltale-schema/src/event/redaction.rs) |
+| Where scan, watch and embedding meet | [`process_source`](crates/telltale/src/canonical_runtime.rs), [embedding facade](crates/telltale/src/lib.rs) |
+| Pre-execution hooks | [CLI](src/cli/hooks.rs), [runtime](crates/telltale/src/hooks/runtime.rs), [harness adapters](crates/telltale/src/hooks/harnesses/) |
 | Integration tests and synthetic fixtures | [`tests/`](tests/) |
 
 The [workspace manifest](Cargo.toml) lists all packages, including the

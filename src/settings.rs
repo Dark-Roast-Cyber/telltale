@@ -157,6 +157,74 @@ impl EnvValue for Option<PathBuf> {
     }
 }
 
+/// Declares each `settings.d` setting once: its field, type and default, its
+/// file key (also its `config show` key, after `prefix`), any environment
+/// variable, and `show hashed` for a path that `config show` lists only as its
+/// hash. It generates the struct with `extra` fields after the settings, its
+/// `Default`, and the per-key merge of one document (`apply_keys`), of the
+/// environment (`apply_environment_keys`) and the `config show` entries
+/// (`extend_json`). `defaults` binds names the default expressions use.
+macro_rules! settings {
+    (
+        $vis:vis struct $name:ident: $section:ty, prefix $prefix:literal {
+            defaults { $($binding:tt)* }
+            extra {
+                $($(#[cfg($cfg:meta)])? $extra_vis:vis $extra:ident: $extra_ty:ty = $extra_default:expr,)*
+            }
+            $(
+                $field_vis:vis $field:ident: $ty:ty = $default:expr,
+                    key $first:ident $(. $rest:ident)* $(, env $env:expr)? $(, show $show:ident)?;
+            )*
+        }
+    ) => {
+        #[derive(Debug)]
+        $vis struct $name {
+            $($field_vis $field: Setting<$ty>,)*
+            $($(#[cfg($cfg)])? $extra_vis $extra: $extra_ty,)*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                $($binding)*
+                Self {
+                    $($field: Setting::new($default),)*
+                    $($(#[cfg($cfg)])? $extra: $extra_default,)*
+                }
+            }
+        }
+
+        impl $name {
+            pub(in crate::settings) fn apply_keys(&mut self, document: &mut $section, path: &Path) {
+                $(
+                    self.$field.set(
+                        document.$first$(.$rest)*.take().map(Into::into),
+                        Origin::File(path.to_path_buf()),
+                    );
+                )*
+            }
+
+            fn apply_environment_keys(
+                &mut self,
+                env: &dyn Fn(&str) -> Option<String>,
+            ) -> Result<(), InvalidEnvironment> {
+                $($(self.$field.set_env(env, $env)?;)?)*
+                Ok(())
+            }
+
+            pub(in crate::settings) fn extend_json(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
+                $(
+                    map.insert(
+                        concat!($prefix, stringify!($first) $(, ".", stringify!($rest))*).to_owned(),
+                        settings!(@show &self.$field $(, $show)?),
+                    );
+                )*
+            }
+        }
+    };
+    (@show $setting:expr) => { entry($setting) };
+    (@show $setting:expr, hashed) => { path_entry($setting) };
+}
+
 /// Flags that override settings for one invocation.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CliSettings {
@@ -177,71 +245,67 @@ pub(crate) struct CliSettings {
     pub(crate) diagnostics_path: Option<PathBuf>,
 }
 
-#[derive(Debug)]
-pub(crate) struct Settings {
-    files: Vec<PathBuf>,
-    pub(crate) community_rules: Setting<bool>,
-    pub(crate) process_chain: Setting<bool>,
-    risk_low: Setting<u32>,
-    risk_medium: Setting<u32>,
-    risk_high: Setting<u32>,
-    risk_critical: Setting<u32>,
-    max_scanner_errors: Setting<u32>,
-    max_scan_duration_ms: Setting<u64>,
-    log_rotate_max_size: Setting<u64>,
-    log_rotate_keep: Setting<usize>,
-    install_inventory: Setting<bool>,
-    install_inventory_interval_seconds: Setting<u64>,
-    health_heartbeat_interval_seconds: Setting<u64>,
-    pub(crate) emit_activity: Setting<bool>,
-    pub(crate) emit_session_risk_summary: Setting<bool>,
-    pub(crate) baseline_deviation_scoring: Setting<bool>,
-    pub(crate) watch_debounce_ms: Setting<u64>,
-    pub(crate) watch_min_scan_interval_ms: Setting<u64>,
-    scan_max_source_bytes: Setting<Option<u64>>,
-    diagnostics_scan_phases: Setting<bool>,
-    diagnostics_process_resources: Setting<bool>,
-    diagnostics_path: Setting<Option<PathBuf>>,
-    pub(crate) tokenization: TokenizationSettings,
-    #[cfg(feature = "hooks")]
-    pub(crate) hooks: HooksSettings,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        let thresholds = RiskThresholds::default();
-        let alerts = OperationalAlertConfig::default();
-        let rotation = RotationConfig::default();
-        Self {
-            files: Vec::new(),
-            community_rules: Setting::new(true),
-            process_chain: Setting::new(true),
-            risk_low: Setting::new(thresholds.low),
-            risk_medium: Setting::new(thresholds.medium),
-            risk_high: Setting::new(thresholds.high),
-            risk_critical: Setting::new(thresholds.critical),
-            max_scanner_errors: Setting::new(alerts.max_scanner_errors),
-            max_scan_duration_ms: Setting::new(alerts.max_scan_duration_ms),
-            log_rotate_max_size: Setting::new(rotation.max_size_bytes),
-            log_rotate_keep: Setting::new(rotation.keep),
-            install_inventory: Setting::new(true),
-            install_inventory_interval_seconds: Setting::new(
-                telltale_core::DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS,
-            ),
-            health_heartbeat_interval_seconds: Setting::new(0),
-            emit_activity: Setting::new(false),
-            emit_session_risk_summary: Setting::new(false),
-            baseline_deviation_scoring: Setting::new(false),
-            watch_debounce_ms: Setting::new(500),
-            watch_min_scan_interval_ms: Setting::new(10_000),
-            scan_max_source_bytes: Setting::new(None),
-            diagnostics_scan_phases: Setting::new(false),
-            diagnostics_process_resources: Setting::new(false),
-            diagnostics_path: Setting::new(None),
-            tokenization: TokenizationSettings::default(),
-            #[cfg(feature = "hooks")]
-            hooks: HooksSettings::default(),
+settings! {
+    pub(crate) struct Settings: SettingsDocument, prefix "" {
+        defaults {
+            let thresholds = RiskThresholds::default();
+            let alerts = OperationalAlertConfig::default();
+            let rotation = RotationConfig::default();
         }
+        extra {
+            files: Vec<PathBuf> = Vec::new(),
+            pub(crate) tokenization: TokenizationSettings = TokenizationSettings::default(),
+            #[cfg(feature = "hooks")]
+            pub(crate) hooks: HooksSettings = HooksSettings::default(),
+        }
+        pub(crate) community_rules: bool = true,
+            key rules.community, env "TELLTALE_COMMUNITY_RULES";
+        pub(crate) process_chain: bool = true,
+            key detections.process_chain, env "TELLTALE_PROCESS_CHAIN_DETECTIONS";
+        risk_low: u32 = thresholds.low,
+            key risk_thresholds.low, env "TELLTALE_RISK_THRESHOLD_LOW";
+        risk_medium: u32 = thresholds.medium,
+            key risk_thresholds.medium, env "TELLTALE_RISK_THRESHOLD_MEDIUM";
+        risk_high: u32 = thresholds.high,
+            key risk_thresholds.high, env "TELLTALE_RISK_THRESHOLD_HIGH";
+        risk_critical: u32 = thresholds.critical,
+            key risk_thresholds.critical, env "TELLTALE_RISK_THRESHOLD_CRITICAL";
+        max_scanner_errors: u32 = alerts.max_scanner_errors,
+            key operational_alerts.max_scanner_errors, env "TELLTALE_OP_ALERT_MAX_SCANNER_ERRORS";
+        max_scan_duration_ms: u64 = alerts.max_scan_duration_ms,
+            key operational_alerts.max_scan_duration_ms, env "TELLTALE_OP_ALERT_MAX_SCAN_DURATION_MS";
+        log_rotate_max_size: u64 = rotation.max_size_bytes,
+            key log_rotation.max_size_bytes, env "TELLTALE_LOG_ROTATE_MAX_SIZE";
+        log_rotate_keep: usize = rotation.keep,
+            key log_rotation.keep, env "TELLTALE_LOG_ROTATE_KEEP";
+        install_inventory: bool = true,
+            key install_inventory.enabled;
+        install_inventory_interval_seconds: u64 =
+            telltale_core::DEFAULT_INSTALL_INVENTORY_INTERVAL_SECONDS,
+            key install_inventory.interval_seconds,
+            env "TELLTALE_INSTALL_INVENTORY_INTERVAL_SECONDS";
+        health_heartbeat_interval_seconds: u64 = 0,
+            key events.health_heartbeat_interval_seconds,
+            env "TELLTALE_HEALTH_HEARTBEAT_INTERVAL_SECONDS";
+        pub(crate) emit_activity: bool = false,
+            key events.emit_activity;
+        pub(crate) emit_session_risk_summary: bool = false,
+            key events.emit_session_risk_summary;
+        pub(crate) baseline_deviation_scoring: bool = false,
+            key events.baseline_deviation_scoring;
+        pub(crate) watch_debounce_ms: u64 = 500,
+            key watch.debounce_ms;
+        pub(crate) watch_min_scan_interval_ms: u64 = 10_000,
+            key watch.min_scan_interval_ms;
+        // Admission is a settings-file choice only; no variable sets it.
+        scan_max_source_bytes: Option<u64> = None,
+            key scan.max_source_bytes;
+        diagnostics_scan_phases: bool = false,
+            key diagnostics.scan_phases, env "TELLTALE_DIAGNOSTICS_SCAN_PHASES";
+        diagnostics_process_resources: bool = false,
+            key diagnostics.process_resources, env "TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES";
+        diagnostics_path: Option<PathBuf> = None,
+            key diagnostics.path, env "TELLTALE_DIAGNOSTICS_PATH", show hashed;
     }
 }
 
@@ -460,88 +524,19 @@ fn resolve_observing_files(
 }
 
 impl Settings {
-    fn apply_document(&mut self, document: SettingsDocument, path: &Path) {
-        let origin = || Origin::File(path.to_path_buf());
-        self.community_rules.set(document.rules.community, origin());
-        self.process_chain
-            .set(document.detections.process_chain, origin());
-        self.risk_low.set(document.risk_thresholds.low, origin());
-        self.risk_medium
-            .set(document.risk_thresholds.medium, origin());
-        self.risk_high.set(document.risk_thresholds.high, origin());
-        self.risk_critical
-            .set(document.risk_thresholds.critical, origin());
-        self.max_scanner_errors
-            .set(document.operational_alerts.max_scanner_errors, origin());
-        self.max_scan_duration_ms
-            .set(document.operational_alerts.max_scan_duration_ms, origin());
-        self.log_rotate_max_size
-            .set(document.log_rotation.max_size_bytes, origin());
-        self.log_rotate_keep
-            .set(document.log_rotation.keep, origin());
-        self.install_inventory
-            .set(document.install_inventory.enabled, origin());
-        self.install_inventory_interval_seconds
-            .set(document.install_inventory.interval_seconds, origin());
-        self.emit_activity
-            .set(document.events.emit_activity, origin());
-        self.emit_session_risk_summary
-            .set(document.events.emit_session_risk_summary, origin());
-        self.baseline_deviation_scoring
-            .set(document.events.baseline_deviation_scoring, origin());
-        self.health_heartbeat_interval_seconds
-            .set(document.events.health_heartbeat_interval_seconds, origin());
-        self.watch_debounce_ms
-            .set(document.watch.debounce_ms, origin());
-        self.watch_min_scan_interval_ms
-            .set(document.watch.min_scan_interval_ms, origin());
-        self.scan_max_source_bytes
-            .set(document.scan.max_source_bytes.map(Some), origin());
-        self.diagnostics_scan_phases
-            .set(document.diagnostics.scan_phases, origin());
-        self.diagnostics_process_resources
-            .set(document.diagnostics.process_resources, origin());
-        self.diagnostics_path
-            .set(document.diagnostics.path.map(Some), origin());
+    fn apply_document(&mut self, mut document: SettingsDocument, path: &Path) {
+        self.apply_keys(&mut document, path);
         self.tokenization
             .apply_document(document.tokenization, path);
         #[cfg(feature = "hooks")]
-        self.hooks.apply_document(document.hooks, path);
+        self.hooks.apply_keys(&mut document.hooks, path);
     }
 
     fn apply_environment(
         &mut self,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(), InvalidEnvironment> {
-        self.community_rules
-            .set_env(env, "TELLTALE_COMMUNITY_RULES")?;
-        self.process_chain
-            .set_env(env, "TELLTALE_PROCESS_CHAIN_DETECTIONS")?;
-        self.risk_low.set_env(env, "TELLTALE_RISK_THRESHOLD_LOW")?;
-        self.risk_medium
-            .set_env(env, "TELLTALE_RISK_THRESHOLD_MEDIUM")?;
-        self.risk_high
-            .set_env(env, "TELLTALE_RISK_THRESHOLD_HIGH")?;
-        self.risk_critical
-            .set_env(env, "TELLTALE_RISK_THRESHOLD_CRITICAL")?;
-        self.max_scanner_errors
-            .set_env(env, "TELLTALE_OP_ALERT_MAX_SCANNER_ERRORS")?;
-        self.max_scan_duration_ms
-            .set_env(env, "TELLTALE_OP_ALERT_MAX_SCAN_DURATION_MS")?;
-        self.log_rotate_max_size
-            .set_env(env, "TELLTALE_LOG_ROTATE_MAX_SIZE")?;
-        self.log_rotate_keep
-            .set_env(env, "TELLTALE_LOG_ROTATE_KEEP")?;
-        self.install_inventory_interval_seconds
-            .set_env(env, "TELLTALE_INSTALL_INVENTORY_INTERVAL_SECONDS")?;
-        self.health_heartbeat_interval_seconds
-            .set_env(env, "TELLTALE_HEALTH_HEARTBEAT_INTERVAL_SECONDS")?;
-        self.diagnostics_scan_phases
-            .set_env(env, "TELLTALE_DIAGNOSTICS_SCAN_PHASES")?;
-        self.diagnostics_process_resources
-            .set_env(env, "TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES")?;
-        self.diagnostics_path
-            .set_env(env, "TELLTALE_DIAGNOSTICS_PATH")?;
+        self.apply_environment_keys(env)?;
         #[cfg(feature = "hooks")]
         self.hooks.apply_environment(env)?;
         Ok(())
@@ -712,36 +707,12 @@ impl Settings {
     /// Each effective value with its default and origin, keyed by its
     /// `settings.d` path. A winning file appears only as its path hash.
     pub(crate) fn to_json(&self) -> serde_json::Value {
-        let mut json = serde_json::json!({
-            "rules.community": entry(&self.community_rules),
-            "detections.process_chain": entry(&self.process_chain),
-            "risk_thresholds.low": entry(&self.risk_low),
-            "risk_thresholds.medium": entry(&self.risk_medium),
-            "risk_thresholds.high": entry(&self.risk_high),
-            "risk_thresholds.critical": entry(&self.risk_critical),
-            "operational_alerts.max_scanner_errors": entry(&self.max_scanner_errors),
-            "operational_alerts.max_scan_duration_ms": entry(&self.max_scan_duration_ms),
-            "log_rotation.max_size_bytes": entry(&self.log_rotate_max_size),
-            "log_rotation.keep": entry(&self.log_rotate_keep),
-            "install_inventory.enabled": entry(&self.install_inventory),
-            "install_inventory.interval_seconds": entry(&self.install_inventory_interval_seconds),
-            "events.emit_activity": entry(&self.emit_activity),
-            "events.emit_session_risk_summary": entry(&self.emit_session_risk_summary),
-            "events.baseline_deviation_scoring": entry(&self.baseline_deviation_scoring),
-            "events.health_heartbeat_interval_seconds": entry(&self.health_heartbeat_interval_seconds),
-            "watch.debounce_ms": entry(&self.watch_debounce_ms),
-            "watch.min_scan_interval_ms": entry(&self.watch_min_scan_interval_ms),
-            "scan.max_source_bytes": entry(&self.scan_max_source_bytes),
-            "diagnostics.scan_phases": entry(&self.diagnostics_scan_phases),
-            "diagnostics.process_resources": entry(&self.diagnostics_process_resources),
-            "diagnostics.path": path_entry(&self.diagnostics_path),
-        });
-        if let serde_json::Value::Object(map) = &mut json {
-            self.tokenization.extend_json(map);
-            #[cfg(feature = "hooks")]
-            self.hooks.extend_json(map);
-        }
-        json
+        let mut map = serde_json::Map::new();
+        self.extend_json(&mut map);
+        self.tokenization.extend_json(&mut map);
+        #[cfg(feature = "hooks")]
+        self.hooks.extend_json(&mut map);
+        serde_json::Value::Object(map)
     }
 }
 
@@ -884,224 +855,73 @@ mod hooks_section {
         socket: Option<PathBuf>,
     }
 
-    #[derive(Debug)]
-    pub(crate) struct HooksSettings {
-        mode: Setting<Mode>,
-        on_error: Setting<OnError>,
-        on_unevaluable: Setting<OnError>,
-        reason_detail: Setting<ReasonDetail>,
-        ask: Setting<AskRoute>,
-        state_dir: Setting<Option<PathBuf>>,
-        telemetry_path: Setting<Option<PathBuf>>,
-        telemetry_max_size_bytes: Setting<u64>,
-        telemetry_keep: Setting<usize>,
-        pub(crate) self_protection_rules: Setting<bool>,
-        pub(crate) tamper_prevention_enabled: Setting<bool>,
-        pub(crate) test_signatures_enabled: Setting<bool>,
-        grants_enabled: Setting<bool>,
-        grants_covers: Setting<GrantCover>,
-        action_ask: Setting<u64>,
-        action_deny: Setting<u64>,
-        session_ask: Setting<Option<u64>>,
-        session_deny: Setting<Option<u64>>,
-        repeated_denials: Setting<u32>,
-        time_windows: Setting<Vec<TimeWindow>>,
-        command_windows: Setting<Vec<CommandWindow>>,
-        max_records: Setting<usize>,
-        max_bytes: Setting<u64>,
-        max_result_bytes: Setting<usize>,
-        evaluator_enabled: Setting<bool>,
-        evaluator_autostart: Setting<bool>,
-        evaluator_idle_timeout_secs: Setting<u64>,
-        evaluator_request_timeout_ms: Setting<u64>,
-        evaluator_socket: Setting<Option<PathBuf>>,
-        /// `hooks.telemetry_path` as the settings files set it, before the
-        /// environment: what a hook with a pinned state directory uses.
-        telemetry_path_in_files: Option<PathBuf>,
-    }
-
-    impl Default for HooksSettings {
-        fn default() -> Self {
-            let config = Config::default();
-            let Thresholds {
-                action_ask,
-                action_deny,
-                session_ask,
-                session_deny,
-                repeated_denials,
-                time_windows,
-                command_windows,
-            } = config.thresholds;
-            let Window {
-                max_records,
-                max_bytes,
-                max_result_bytes,
-            } = config.window;
-            let EvaluatorSettings {
-                enabled,
-                autostart,
-                idle_timeout_secs,
-                request_timeout_ms,
-                socket,
-            } = config.evaluator;
-            Self {
-                mode: Setting::new(config.mode),
-                on_error: Setting::new(config.on_error),
-                on_unevaluable: Setting::new(config.on_unevaluable),
-                reason_detail: Setting::new(config.reason_detail),
-                ask: Setting::new(config.ask),
-                state_dir: Setting::new(config.state_dir),
-                telemetry_path: Setting::new(config.telemetry_path),
-                telemetry_max_size_bytes: Setting::new(config.telemetry_rotation.max_size_bytes),
-                telemetry_keep: Setting::new(config.telemetry_rotation.keep),
-                self_protection_rules: Setting::new(config.rules.self_protection),
-                tamper_prevention_enabled: Setting::new(config.rules.tamper_prevention),
-                test_signatures_enabled: Setting::new(config.rules.test_signatures),
-                grants_enabled: Setting::new(config.grants.enabled),
-                grants_covers: Setting::new(config.grants.covers),
-                action_ask: Setting::new(action_ask),
-                action_deny: Setting::new(action_deny),
-                session_ask: Setting::new(session_ask),
-                session_deny: Setting::new(session_deny),
-                repeated_denials: Setting::new(repeated_denials),
-                time_windows: Setting::new(time_windows),
-                command_windows: Setting::new(command_windows),
-                max_records: Setting::new(max_records),
-                max_bytes: Setting::new(max_bytes),
-                max_result_bytes: Setting::new(max_result_bytes),
-                evaluator_enabled: Setting::new(enabled),
-                evaluator_autostart: Setting::new(autostart),
-                evaluator_idle_timeout_secs: Setting::new(idle_timeout_secs),
-                evaluator_request_timeout_ms: Setting::new(request_timeout_ms),
-                evaluator_socket: Setting::new(socket),
-                telemetry_path_in_files: None,
+    settings! {
+        pub(crate) struct HooksSettings: HooksSection, prefix "hooks." {
+            defaults {
+                let config = Config::default();
             }
+            // `hooks.telemetry_path` as the settings files set it, before the
+            // environment: what a hook with a pinned state directory uses.
+            extra {
+                telemetry_path_in_files: Option<PathBuf> = None,
+            }
+            mode: Mode = config.mode, key mode;
+            on_error: OnError = config.on_error, key on_error;
+            on_unevaluable: OnError = config.on_unevaluable, key on_unevaluable;
+            reason_detail: ReasonDetail = config.reason_detail, key reason_detail;
+            ask: AskRoute = config.ask, key ask;
+            state_dir: Option<PathBuf> = config.state_dir,
+                key state_dir, env STATE_DIR_ENV, show hashed;
+            telemetry_path: Option<PathBuf> = config.telemetry_path,
+                key telemetry_path, env TELEMETRY_ENV, show hashed;
+            telemetry_max_size_bytes: u64 = config.telemetry_rotation.max_size_bytes,
+                key telemetry.max_size_bytes;
+            telemetry_keep: usize = config.telemetry_rotation.keep,
+                key telemetry.keep;
+            pub(crate) self_protection_rules: bool = config.rules.self_protection,
+                key self_protection_rules;
+            pub(crate) tamper_prevention_enabled: bool = config.rules.tamper_prevention,
+                key tamper_prevention.enabled;
+            pub(crate) test_signatures_enabled: bool = config.rules.test_signatures,
+                key test_signatures.enabled;
+            grants_enabled: bool = config.grants.enabled, key grants.enabled;
+            grants_covers: GrantCover = config.grants.covers, key grants.covers;
+            action_ask: u64 = config.thresholds.action_ask, key thresholds.action_ask;
+            action_deny: u64 = config.thresholds.action_deny, key thresholds.action_deny;
+            session_ask: Option<u64> = config.thresholds.session_ask,
+                key thresholds.session_ask;
+            session_deny: Option<u64> = config.thresholds.session_deny,
+                key thresholds.session_deny;
+            repeated_denials: u32 = config.thresholds.repeated_denials,
+                key thresholds.repeated_denials;
+            time_windows: Vec<TimeWindow> = config.thresholds.time_windows,
+                key thresholds.time_windows;
+            command_windows: Vec<CommandWindow> = config.thresholds.command_windows,
+                key thresholds.command_windows;
+            max_records: usize = config.window.max_records, key window.max_records;
+            max_bytes: u64 = config.window.max_bytes, key window.max_bytes;
+            max_result_bytes: usize = config.window.max_result_bytes,
+                key window.max_result_bytes;
+            evaluator_enabled: bool = config.evaluator.enabled,
+                key evaluator.enabled, env EVALUATOR_ENV;
+            evaluator_autostart: bool = config.evaluator.autostart,
+                key evaluator.autostart;
+            evaluator_idle_timeout_secs: u64 = config.evaluator.idle_timeout_secs,
+                key evaluator.idle_timeout_secs;
+            evaluator_request_timeout_ms: u64 = config.evaluator.request_timeout_ms,
+                key evaluator.request_timeout_ms;
+            evaluator_socket: Option<PathBuf> = config.evaluator.socket,
+                key evaluator.socket, show hashed;
         }
     }
 
     impl HooksSettings {
-        pub(super) fn apply_document(&mut self, section: HooksSection, path: &Path) {
-            let origin = || Origin::File(path.to_path_buf());
-            self.mode.set(section.mode, origin());
-            self.on_error.set(section.on_error, origin());
-            self.on_unevaluable.set(section.on_unevaluable, origin());
-            self.reason_detail.set(section.reason_detail, origin());
-            self.ask.set(section.ask, origin());
-            self.state_dir.set(section.state_dir.map(Some), origin());
-            self.telemetry_path
-                .set(section.telemetry_path.map(Some), origin());
-            self.telemetry_max_size_bytes
-                .set(section.telemetry.max_size_bytes, origin());
-            self.telemetry_keep.set(section.telemetry.keep, origin());
-            self.self_protection_rules
-                .set(section.self_protection_rules, origin());
-            self.tamper_prevention_enabled
-                .set(section.tamper_prevention.enabled, origin());
-            self.test_signatures_enabled
-                .set(section.test_signatures.enabled, origin());
-            self.grants_enabled.set(section.grants.enabled, origin());
-            self.grants_covers.set(section.grants.covers, origin());
-            let thresholds = section.thresholds;
-            self.action_ask.set(thresholds.action_ask, origin());
-            self.action_deny.set(thresholds.action_deny, origin());
-            self.session_ask
-                .set(thresholds.session_ask.map(Some), origin());
-            self.session_deny
-                .set(thresholds.session_deny.map(Some), origin());
-            self.repeated_denials
-                .set(thresholds.repeated_denials, origin());
-            self.time_windows.set(thresholds.time_windows, origin());
-            self.command_windows
-                .set(thresholds.command_windows, origin());
-            let window = section.window;
-            self.max_records.set(window.max_records, origin());
-            self.max_bytes.set(window.max_bytes, origin());
-            self.max_result_bytes.set(window.max_result_bytes, origin());
-            let evaluator = section.evaluator;
-            self.evaluator_enabled.set(evaluator.enabled, origin());
-            self.evaluator_autostart.set(evaluator.autostart, origin());
-            self.evaluator_idle_timeout_secs
-                .set(evaluator.idle_timeout_secs, origin());
-            self.evaluator_request_timeout_ms
-                .set(evaluator.request_timeout_ms, origin());
-            self.evaluator_socket
-                .set(evaluator.socket.map(Some), origin());
-        }
-
         pub(super) fn apply_environment(
             &mut self,
             env: &dyn Fn(&str) -> Option<String>,
         ) -> Result<(), InvalidEnvironment> {
-            self.state_dir.set_env(env, STATE_DIR_ENV)?;
             self.telemetry_path_in_files = self.telemetry_path.value.clone();
-            self.telemetry_path.set_env(env, TELEMETRY_ENV)?;
-            self.evaluator_enabled.set_env(env, EVALUATOR_ENV)
-        }
-
-        pub(super) fn extend_json(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
-            for (key, value) in [
-                ("hooks.mode", entry(&self.mode)),
-                ("hooks.on_error", entry(&self.on_error)),
-                ("hooks.on_unevaluable", entry(&self.on_unevaluable)),
-                ("hooks.reason_detail", entry(&self.reason_detail)),
-                ("hooks.ask", entry(&self.ask)),
-                ("hooks.state_dir", path_entry(&self.state_dir)),
-                (
-                    "hooks.telemetry.max_size_bytes",
-                    entry(&self.telemetry_max_size_bytes),
-                ),
-                ("hooks.telemetry.keep", entry(&self.telemetry_keep)),
-                ("hooks.telemetry_path", path_entry(&self.telemetry_path)),
-                (
-                    "hooks.self_protection_rules",
-                    entry(&self.self_protection_rules),
-                ),
-                (
-                    "hooks.tamper_prevention.enabled",
-                    entry(&self.tamper_prevention_enabled),
-                ),
-                (
-                    "hooks.test_signatures.enabled",
-                    entry(&self.test_signatures_enabled),
-                ),
-                ("hooks.grants.enabled", entry(&self.grants_enabled)),
-                ("hooks.grants.covers", entry(&self.grants_covers)),
-                ("hooks.thresholds.action_ask", entry(&self.action_ask)),
-                ("hooks.thresholds.action_deny", entry(&self.action_deny)),
-                ("hooks.thresholds.session_ask", entry(&self.session_ask)),
-                ("hooks.thresholds.session_deny", entry(&self.session_deny)),
-                (
-                    "hooks.thresholds.repeated_denials",
-                    entry(&self.repeated_denials),
-                ),
-                ("hooks.thresholds.time_windows", entry(&self.time_windows)),
-                (
-                    "hooks.thresholds.command_windows",
-                    entry(&self.command_windows),
-                ),
-                ("hooks.window.max_records", entry(&self.max_records)),
-                ("hooks.window.max_bytes", entry(&self.max_bytes)),
-                (
-                    "hooks.window.max_result_bytes",
-                    entry(&self.max_result_bytes),
-                ),
-                ("hooks.evaluator.enabled", entry(&self.evaluator_enabled)),
-                (
-                    "hooks.evaluator.autostart",
-                    entry(&self.evaluator_autostart),
-                ),
-                (
-                    "hooks.evaluator.idle_timeout_secs",
-                    entry(&self.evaluator_idle_timeout_secs),
-                ),
-                (
-                    "hooks.evaluator.request_timeout_ms",
-                    entry(&self.evaluator_request_timeout_ms),
-                ),
-                ("hooks.evaluator.socket", path_entry(&self.evaluator_socket)),
-            ] {
-                map.insert(key.to_owned(), value);
-            }
+            self.apply_environment_keys(env)
         }
 
         /// The configured state directory and the name of what set it: the

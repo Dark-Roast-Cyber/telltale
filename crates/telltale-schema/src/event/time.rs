@@ -19,7 +19,7 @@ pub(crate) fn resolve_event_time(
     let observed_timestamp = format_timestamp(observed_at);
     let Some(raw_event_time) = source_event_time else {
         return ResolvedEventTime {
-            timestamp: observed_timestamp.clone(),
+            timestamp: observed_timestamp,
             event_time: None,
             time_source: "observed".to_string(),
             time_confidence: "low".to_string(),
@@ -29,7 +29,7 @@ pub(crate) fn resolve_event_time(
 
     let Some(parsed_event_time) = parse_event_timestamp(raw_event_time) else {
         return ResolvedEventTime {
-            timestamp: observed_timestamp.clone(),
+            timestamp: observed_timestamp,
             event_time: Some(raw_event_time.to_string()),
             time_source: "override".to_string(),
             time_confidence: "low".to_string(),

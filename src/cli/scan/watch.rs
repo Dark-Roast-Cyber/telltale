@@ -119,29 +119,47 @@ struct WatchPathFilter {
     exclusive_parent: Option<PathBuf>,
 }
 
+enum WatchPath<'a> {
+    Configured(&'a Path),
+    Ignore,
+    Other,
+}
+
 impl WatchPathFilter {
-    fn ignores(&self, path: &Path) -> bool {
-        let database = self.sqlite_override.as_deref();
-        if database.is_some_and(|database| watch_paths_equal(path, database)) {
-            return false;
+    fn classify(&self, path: &Path) -> WatchPath<'_> {
+        if let Some(database) = self.sqlite_override.as_deref() {
+            // A configured main file can itself have a sidecar-looking name.
+            if watch_paths_equal(path, database)
+                || watch_paths_equal(path, &sqlite_sidecar_path(database, "-wal"))
+            {
+                return WatchPath::Configured(database);
+            }
+            if ["-shm", "-journal"]
+                .iter()
+                .any(|suffix| watch_paths_equal(path, &sqlite_sidecar_path(database, suffix)))
+            {
+                return WatchPath::Ignore;
+            }
         }
-        if configured_reader_sidecar(path, database) {
-            return true;
-        }
-        self.exclusive_parent.as_deref().is_some_and(|parent| {
+        if self.exclusive_parent.as_deref().is_some_and(|parent| {
             path.parent()
                 .is_some_and(|actual| watch_paths_equal(actual, parent))
-                && database.is_none_or(|database| {
-                    !watch_paths_equal(path, &sqlite_sidecar_path(database, "-wal"))
-                })
-        })
+        }) {
+            return WatchPath::Ignore;
+        }
+        WatchPath::Other
+    }
+
+    fn ignores(&self, path: &Path) -> bool {
+        matches!(self.classify(path), WatchPath::Ignore)
     }
 
     fn normalize(&self, path: &Path) -> Option<PathBuf> {
-        if self.ignores(path) {
-            return None;
+        match self.classify(path) {
+            WatchPath::Configured(database) => Some(database.to_path_buf()),
+            WatchPath::Ignore => None,
+            WatchPath::Other => normalize_watch_event_path(path),
         }
-        normalize_watch_event_path_with_override(path, self.sqlite_override.as_deref())
     }
 }
 
@@ -180,27 +198,7 @@ fn admit_watch_event(
     overflow: &AtomicBool,
     result: notify::Result<NotifyEvent>,
 ) {
-    admit_watch_event_with_override(tx, errors, overflow, result, None);
-}
-
-#[cfg(test)]
-fn admit_watch_event_with_override(
-    tx: &SyncSender<NotifyEvent>,
-    errors: &SyncSender<notify::Error>,
-    overflow: &AtomicBool,
-    result: notify::Result<NotifyEvent>,
-    sqlite_override: Option<&Path>,
-) {
-    admit_filtered_watch_event(
-        tx,
-        errors,
-        overflow,
-        result,
-        &WatchPathFilter {
-            sqlite_override: sqlite_override.map(Path::to_path_buf),
-            exclusive_parent: None,
-        },
-    );
+    admit_filtered_watch_event(tx, errors, overflow, result, &WatchPathFilter::default());
 }
 
 fn admit_filtered_watch_event(
@@ -752,18 +750,7 @@ impl PendingWatchChanges {
 
     #[cfg(test)]
     fn absorb(&mut self, event: &NotifyEvent) {
-        self.absorb_with_override(event, None);
-    }
-
-    #[cfg(test)]
-    fn absorb_with_override(&mut self, event: &NotifyEvent, sqlite_override: Option<&Path>) {
-        self.absorb_with_filter(
-            event,
-            &WatchPathFilter {
-                sqlite_override: sqlite_override.map(Path::to_path_buf),
-                exclusive_parent: None,
-            },
-        );
+        self.absorb_with_filter(event, &WatchPathFilter::default());
     }
 
     fn absorb_with_filter(&mut self, event: &NotifyEvent, filter: &WatchPathFilter) {
@@ -864,15 +851,6 @@ fn watch_paths_equal(left: &Path, right: &Path) -> bool {
     false
 }
 
-fn configured_reader_sidecar(path: &Path, database: Option<&Path>) -> bool {
-    database.is_some_and(|database| {
-        !watch_paths_equal(path, database)
-            && ["-shm", "-journal"]
-                .iter()
-                .any(|suffix| watch_paths_equal(path, &sqlite_sidecar_path(database, suffix)))
-    })
-}
-
 /// Main-file extensions of the discovered SQLite stores: OpenCode's `.db` and
 /// the OpenClaw agent store's `.sqlite`.
 fn is_sqlite_store_name(name: &str) -> bool {
@@ -890,27 +868,8 @@ fn watch_event_path_is_relevant(path: &Path) -> bool {
 
 /// Map SQLite WAL sidecar events onto the main database file and drop `-shm` /
 /// `-journal` sidecar events, which fire on reader activity without new
-/// persisted data.
-#[cfg(test)]
+/// persisted data. A configured store's exact names are [`WatchPathFilter`]'s.
 fn normalize_watch_event_path(path: &Path) -> Option<PathBuf> {
-    normalize_watch_event_path_with_override(path, None)
-}
-
-fn normalize_watch_event_path_with_override(
-    path: &Path,
-    sqlite_override: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(database) = sqlite_override {
-        // An explicitly configured main file can itself have a sidecar-looking name.
-        if watch_paths_equal(path, database)
-            || watch_paths_equal(path, &sqlite_sidecar_path(database, "-wal"))
-        {
-            return Some(database.to_path_buf());
-        }
-        if configured_reader_sidecar(path, Some(database)) {
-            return None;
-        }
-    }
     if !watch_event_path_is_relevant(path) {
         return None;
     }

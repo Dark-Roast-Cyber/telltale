@@ -227,7 +227,9 @@ impl ClaudeNativeRecord {
         }
         match self.discriminator.as_deref() {
             Some("user_message" | "user") => RecordKind::UserMessage,
-            Some("assistant_message" | "assistant" | "model") => RecordKind::AssistantMessage,
+            Some("assistant_message" | "assistant" | "gemini" | "model") => {
+                RecordKind::AssistantMessage
+            }
             Some("text") if self.role.as_deref() == Some("user") => RecordKind::UserMessage,
             Some("text") if matches!(self.role.as_deref(), Some("assistant" | "model")) => {
                 RecordKind::AssistantMessage

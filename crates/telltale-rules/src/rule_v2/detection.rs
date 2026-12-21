@@ -21,7 +21,7 @@ use std::error::Error;
 use serde_yaml::{Mapping, Value};
 
 use crate::{
-    CompiledMatcher, MAX_PATTERN_BYTES, MatchScope, RegexCache, RuleLoadNotice,
+    MAX_PATTERN_BYTES, MatchScope, RegexCache, RuleLoadNotice, RuleV1CompatibilityMatcher,
     SEGMENT_SCOPE_TARGETS,
 };
 
@@ -105,7 +105,7 @@ pub const MAX_CONDITION_DEPTH: usize = 32;
 
 /// The matchers a `detection` block compiles to, in order, and what it read.
 pub(super) struct Lowered {
-    pub(super) matchers: Vec<CompiledMatcher>,
+    pub(super) matchers: Vec<RuleV1CompatibilityMatcher>,
     /// Whether any field is a `tool.*` field.
     pub(super) uses_tool: bool,
     /// Whether any field is a `message.*` field.
@@ -178,7 +178,7 @@ pub(super) fn lower(
             let exclusion_regex = filter
                 .map(|filter| compile_item(rule, &filter.name, &filter.items[0], regexes))
                 .transpose()?;
-            matchers.push(CompiledMatcher {
+            matchers.push(RuleV1CompatibilityMatcher {
                 target: item.target.to_owned(),
                 regex: compile_item(rule, &selection.name, item, regexes)?,
                 exclusion_regex,
@@ -517,13 +517,13 @@ fn pair_notice(
     }))
 }
 
-/// Lower one item's values to its compiled regex.
+/// Lower one item's values to its pattern, which must compile.
 fn compile_item(
     rule: &str,
     identifier: &str,
     item: &Item,
     regexes: &mut RegexCache,
-) -> Result<regex::Regex, Box<dyn Error>> {
+) -> Result<String, Box<dyn Error>> {
     let modifiers = &item.modifiers;
     let flags = modifiers.flags();
     let flagged = |pattern: &str| {
@@ -578,7 +578,8 @@ fn compile_item(
         )
         .into());
     }
-    Ok(regexes.compile(&pattern).map_err(invalid)?)
+    regexes.compile(&pattern).map_err(invalid)?;
+    Ok(pattern)
 }
 
 /// A Sigma string with `*` and `?` wildcards as a regex: `\*`, `\?` and `\\`

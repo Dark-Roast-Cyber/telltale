@@ -17,7 +17,7 @@ the supported API; optional surfaces sit behind the `local-event-feed`,
 ```toml
 [dependencies]
 telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>" }
-# To scan OpenCode (rusqlite 0.32.1 through 0.41), add the feature inline instead:
+# To scan OpenCode or OpenClaw SQLite stores, add the feature inline instead:
 # telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>", features = ["opencode-sqlite"] }
 ```
 

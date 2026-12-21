@@ -195,13 +195,10 @@ fn event_constructor_family_registry_distinguishes_activity_variants() {
     );
 
     let result = std::panic::catch_unwind(|| {
-        super::super::require_constructor_coverage(
-            NativeEventConstructorFamily {
-                name: "unregistered",
-                event_type: "activity",
-            },
-            "activity",
-        )
+        super::super::require_constructor_coverage(NativeEventConstructorFamily {
+            name: "unregistered",
+            event_type: "activity",
+        })
     });
     assert!(
         result.is_err(),

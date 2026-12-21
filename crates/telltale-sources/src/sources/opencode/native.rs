@@ -2,14 +2,15 @@
 //! bounded extraction.
 
 use super::session_message::{
-    NativeSchema, OpenCodeSessionMessageExtraction, commit_with, extract_session_messages,
-    ordered_sessions, select_native_schema,
+    NativeSchema, OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
+    select_native_schema,
 };
 use crate::acquisition::{
     AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
 };
 pub(crate) use crate::acquisition::{OpenCodeSqliteReadOptions, SQLITE_PART_LIMIT};
 use crate::source_read::{SourceReadError, collect_string_values, limit_error};
+use crate::sources::sqlite_session::commit_with;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 use telltale_schema::record::RecordKind;

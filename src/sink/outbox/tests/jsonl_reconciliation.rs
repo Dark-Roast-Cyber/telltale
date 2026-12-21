@@ -183,10 +183,19 @@ fn cursor_rejects_replacement_truncation_and_unsafe_advancement() {
     fs::write(&replacement, fs::read(&log_path).expect("original log")).expect("replacement");
     fs::remove_file(&log_path).expect("remove active log");
     fs::rename(&replacement, &log_path).expect("replace active log");
+    // Ingest and read-only capacity inspection share generation validation
+    // and must report the documented restore refusal.
+    let replaced = "durable JSONL generation metadata contains a missing present generation";
     let error = outbox
         .reconcile_jsonl(&log_path, &["sink-a"])
         .expect_err("replacement must fail closed");
-    assert!(error.to_string().contains("generation"));
+    assert!(error.to_string().contains(replaced), "{error}");
+    let batch = event3_durable_batch(&[marked_event("TT_OUTBOX_CURSOR_INTEGRITY_NEXT_26")])
+        .expect("prospective event");
+    let error = outbox
+        .check_capacity_for_payloads(&log_path, &batch.payloads, capacity_limits(100, 1 << 20))
+        .expect_err("capacity inspection must refuse a replaced generation");
+    assert!(error.to_string().contains(replaced), "{error}");
 
     // Restore the original bytes through a new outbox so the truncation
     // and cursor-boundary checks each exercise the persisted cursor.

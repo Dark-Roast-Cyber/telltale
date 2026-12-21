@@ -3,10 +3,7 @@ use std::path::PathBuf;
 
 use tempfile::tempdir;
 
-use super::{
-    CommunityRules, RuleLoadMode, RulePackPaths,
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements,
-};
+use super::{CommunityRules, RuleInputs, RuleLoadMode, RulePackPaths};
 
 fn rules(content: &super::LoadedRules) -> impl Iterator<Item = &super::LoadedDefinition> {
     content
@@ -108,14 +105,13 @@ fn write_v2(path: &std::path::Path, name: &str, uuid: &str, marker: &str, score:
 }
 
 fn custom(paths: &RulePackPaths, explicit: &[PathBuf]) -> Result<super::RuleResolution, String> {
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        paths,
-        explicit,
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    RuleInputs {
+        packs: paths.clone(),
+        explicit: explicit.to_vec(),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .map_err(|error| error.to_string())
 }
 

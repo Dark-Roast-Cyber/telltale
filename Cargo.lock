@@ -1625,7 +1625,6 @@ dependencies = [
  "time",
  "walkdir",
  "windows-sys 0.61.2",
- "yaml_serde",
 ]
 
 [[package]]

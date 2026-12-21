@@ -27,6 +27,18 @@ fn fingerprints_stream_valid_bytes_and_do_not_read_oversized_sources() {
     // An oversized file must not cache the path-only fallback.
     std::fs::write(&source.path, bytes).unwrap();
     assert_eq!(scan.get(&source), valid_hash);
+
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("target.log");
+        std::fs::rename(&source.path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &source.path).unwrap();
+        let mut next_scan = ScanSourceFingerprints::default();
+        assert_eq!(next_scan.get(&source), path_hash);
+        std::fs::remove_file(&source.path).unwrap();
+        std::fs::rename(target, &source.path).unwrap();
+        assert_eq!(next_scan.get(&source), valid_hash);
+    }
 }
 
 #[test]
@@ -145,6 +157,13 @@ fn emission_fingerprints_preserve_classification_changes_and_migrate_exact_legac
     .unwrap();
     for kind in ["detection", "session_risk_summary"] {
         event.event_type = kind.into();
+        if kind == "session_risk_summary" {
+            // Persisted before posture hashing was shared. The summary omits "shell".
+            assert_eq!(
+                super::super::session_risk_summary_fingerprint(&event, "source"),
+                "2f30044f1d7a5842ecba181c06a275667d696b916774b76702f2c3676665cf8d"
+            );
+        }
         let mut state = ScanState::default();
         state
             .seen_detection_fingerprints

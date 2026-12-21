@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::clients::ClientId;
 use crate::scoring::{
-    RiskAccountingError, RiskContribution, RiskContributionType, RiskThresholds,
+    RiskAccountingError, RiskAssessment, RiskContribution, RiskContributionType, RiskThresholds,
     assess_risk_with_thresholds, canonicalize_contributions, canonicalize_terminal_contributions,
     checked_risk_sum, checked_terminal_risk_sum,
 };
@@ -2493,117 +2493,85 @@ pub struct HealthEventInput<'a> {
     pub scanner_error_count: u64,
 }
 
-#[derive(Debug)]
-struct EventBuilder {
-    constructor_family: NativeEventConstructorFamily,
+/// A native event of `family` with identity, timing and version resolved and
+/// every family-specific field empty. Constructors set only the fields their
+/// family emits, with struct-update syntax over this base.
+fn native_event(
+    family: NativeEventConstructorFamily,
+    severity: &str,
     event_time: Option<String>,
-    event_type: &'static str,
-    severity: &'static str,
-    risk_score: u64,
-    risk_contributions: Vec<RiskContribution>,
     client: String,
-    agent: Option<String>,
-    model: Option<String>,
-    provider: Option<String>,
     session_id: String,
-    source_path_hash: Option<String>,
-    tool_name: Option<String>,
-    rule_ids: Vec<String>,
-    categories: Vec<String>,
-    detection_classes: Vec<String>,
-    signal_types: Vec<String>,
-    analytic_intents: Vec<String>,
-    atlas_tags: Vec<String>,
-    tags: Vec<String>,
-    evidence: Vec<Evidence>,
-    timeline_anchors: Vec<TimelineAnchor>,
-    response: Option<ResponseMetadata>,
-    source_counts: Option<BTreeMap<String, u32>>,
-    component: Option<String>,
-    check_name: Option<String>,
-    status: Option<String>,
-    scan_duration_ms: Option<u64>,
-    rule_count: Option<usize>,
-    threshold_config: Option<RiskThresholds>,
-    active_policy_name: Option<String>,
-    emitted_count: Option<u64>,
-    suppressed_count: Option<u64>,
-    scanner_error_count: Option<u64>,
-}
-
-impl EventBuilder {
-    fn build(self) -> Event {
-        require_constructor_coverage(self.constructor_family, self.event_type);
-        let observed_at_dt = ::time::OffsetDateTime::now_utc();
-        let observed_at = time::format_timestamp(observed_at_dt);
-        let resolved_time = time::resolve_event_time(self.event_time.as_deref(), observed_at_dt);
-        Event {
-            timestamp: resolved_time.timestamp,
-            event_time: resolved_time.event_time,
-            observed_at: observed_at.clone(),
-            ingested_at: observed_at,
-            time_source: resolved_time.time_source,
-            time_confidence: resolved_time.time_confidence,
-            time_override_reason: resolved_time.time_override_reason,
-            schema_version: NATIVE_SCHEMA_VERSION.to_string(),
-            event_id: format!("telltale-{}", Uuid::new_v4()),
-            telltale_version: TELLTALE_VERSION.to_string(),
-            event_type: self.event_type.to_string(),
-            severity: self.severity.to_string(),
-            risk_score: self.risk_score,
-            risk_contributions: self.risk_contributions,
-            client: self.client,
-            agent: self.agent,
-            model: self.model,
-            provider: self.provider,
-            session_id: self.session_id,
-            source_path_hash: self.source_path_hash,
-            tool_name: self.tool_name.filter(|value| value != "null"),
-            rule_ids: self.rule_ids,
-            categories: self.categories,
-            detection_classes: self.detection_classes,
-            signal_types: self.signal_types,
-            analytic_intents: self.analytic_intents,
-            atlas_tags: self.atlas_tags,
-            tags: self.tags,
-            evidence: self.evidence,
-            timeline_anchors: canonicalize_timeline_anchors(self.timeline_anchors),
-            response: self.response,
-            source_counts: self.source_counts,
-            component: self.component,
-            check_name: self.check_name,
-            status: self.status,
-            scan_duration_ms: self.scan_duration_ms,
-            rule_count: self.rule_count,
-            threshold_config: self.threshold_config,
-            active_policy_name: self.active_policy_name,
-            emitted_count: self.emitted_count,
-            suppressed_count: self.suppressed_count,
-            scanner_error_count: self.scanner_error_count,
-            // Detection-detail fields are attached by the constructors that
-            // have them; every other event type leaves them unset.
-            informational: None,
-            confidence: None,
-            detection_reason: None,
-            mitre_attack_techniques: Vec::new(),
-            risk_entity_type: None,
-            risk_entity_value: None,
-            process: None,
-        }
+) -> Event {
+    require_constructor_coverage(family);
+    let observed_at_dt = ::time::OffsetDateTime::now_utc();
+    let observed_at = time::format_timestamp(observed_at_dt);
+    let resolved_time = time::resolve_event_time(event_time.as_deref(), observed_at_dt);
+    Event {
+        timestamp: resolved_time.timestamp,
+        event_time: resolved_time.event_time,
+        observed_at: observed_at.clone(),
+        ingested_at: observed_at,
+        time_source: resolved_time.time_source,
+        time_confidence: resolved_time.time_confidence,
+        time_override_reason: resolved_time.time_override_reason,
+        schema_version: NATIVE_SCHEMA_VERSION.to_string(),
+        event_id: format!("telltale-{}", Uuid::new_v4()),
+        telltale_version: TELLTALE_VERSION.to_string(),
+        event_type: family.event_type.to_string(),
+        severity: severity.to_string(),
+        risk_score: 0,
+        risk_contributions: Vec::new(),
+        client,
+        agent: None,
+        model: None,
+        provider: None,
+        session_id,
+        source_path_hash: None,
+        tool_name: None,
+        rule_ids: Vec::new(),
+        categories: Vec::new(),
+        detection_classes: Vec::new(),
+        signal_types: Vec::new(),
+        analytic_intents: Vec::new(),
+        atlas_tags: Vec::new(),
+        tags: Vec::new(),
+        evidence: Vec::new(),
+        timeline_anchors: Vec::new(),
+        response: None,
+        source_counts: None,
+        component: None,
+        check_name: None,
+        status: None,
+        scan_duration_ms: None,
+        rule_count: None,
+        threshold_config: None,
+        active_policy_name: None,
+        emitted_count: None,
+        suppressed_count: None,
+        scanner_error_count: None,
+        informational: None,
+        confidence: None,
+        detection_reason: None,
+        mitre_attack_techniques: Vec::new(),
+        risk_entity_type: None,
+        risk_entity_value: None,
+        process: None,
     }
 }
 
-fn require_constructor_coverage(family: NativeEventConstructorFamily, event_type: &str) {
+/// Sources can report the literal string `"null"` for a missing tool.
+fn native_tool_name(tool_name: Option<String>) -> Option<String> {
+    tool_name.filter(|value| value != "null")
+}
+
+fn require_constructor_coverage(family: NativeEventConstructorFamily) {
     assert!(
         NATIVE_EVENT_CONSTRUCTOR_FAMILIES.contains(&family),
         "new Event 3.0 constructor family requires conformance registry coverage"
     );
-    assert_eq!(
-        family.event_type, event_type,
-        "native constructor family and wire event type disagree"
-    );
     assert!(
-        TEXT_BEARING_EVENT_TYPES.contains(&event_type),
+        TEXT_BEARING_EVENT_TYPES.contains(&family.event_type),
         "new Event 3.0 family requires privacy coverage inventory"
     );
 }
@@ -2705,31 +2673,46 @@ fn validate_detection_dimensions(
     require_non_empty_array(event_type, "detection_classes", detection_classes)?;
     require_non_empty_array(event_type, "signal_types", signal_types)?;
     require_non_empty_array(event_type, "analytic_intents", analytic_intents)?;
+    validate_dimension_values(
+        event_type,
+        detection_classes,
+        signal_types,
+        analytic_intents,
+    )
+}
+
+fn validate_dimension_values(
+    event_type: &'static str,
+    detection_classes: &[String],
+    signal_types: &[String],
+    analytic_intents: &[String],
+) -> Result<(), RiskAccountingError> {
     validate_allowed_values(
         event_type,
         "detection_classes",
         detection_classes,
-        &[
-            "security_detection",
-            "policy_violation",
-            "threat_hunting",
-            "compliance_observation",
-            "operational_health",
-            "baseline_deviation",
-        ],
+        VALID_DETECTION_CLASSES,
     )?;
-    validate_allowed_values(
-        event_type,
-        "signal_types",
-        signal_types,
-        &["atomic", "chain", "correlation", "baseline_deviation"],
-    )?;
+    validate_allowed_values(event_type, "signal_types", signal_types, VALID_SIGNAL_TYPES)?;
     validate_allowed_values(
         event_type,
         "analytic_intents",
         analytic_intents,
-        &["alert", "hunt", "enrich", "baseline", "audit"],
-    )?;
+        VALID_ANALYTIC_INTENTS,
+    )
+}
+
+fn validate_atlas_tags(
+    event_type: &'static str,
+    atlas_tags: &[String],
+) -> Result<(), RiskAccountingError> {
+    validate_optional_array_values(event_type, "atlas_tags", atlas_tags)?;
+    if atlas_tags.iter().any(|tag| !is_safe_atlas_tag(tag)) {
+        return Err(RiskAccountingError::InvalidEventValue {
+            event_type,
+            field: "atlas_tags",
+        });
+    }
     Ok(())
 }
 
@@ -2758,56 +2741,33 @@ fn validate_process_context(process: &ProcessContext) -> Result<(), RiskAccounti
             });
         }
     }
-    require_optional_non_empty("process_chain", "host", process.host.as_deref())?;
-    require_optional_non_empty("process_chain", "user", process.user.as_deref())?;
-    require_optional_non_empty(
-        "process_chain",
-        "source_process_path",
-        process.source_process_path.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "source_process_command_line",
-        process.source_process_command_line.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "target_process_path",
-        process.target_process_path.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "target_process_command_line",
-        process.target_process_command_line.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "parent_process_name",
-        process.parent_process_name.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "parent_process_path",
-        process.parent_process_path.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "source_event_id",
-        process.source_event_id.as_deref(),
-    )?;
-    require_optional_non_empty(
-        "process_chain",
-        "risk_adjustment",
-        process.risk_adjustment.as_deref(),
-    )?;
+    for (field, value) in [
+        ("host", &process.host),
+        ("user", &process.user),
+        ("source_process_path", &process.source_process_path),
+        (
+            "source_process_command_line",
+            &process.source_process_command_line,
+        ),
+        ("target_process_path", &process.target_process_path),
+        (
+            "target_process_command_line",
+            &process.target_process_command_line,
+        ),
+        ("parent_process_name", &process.parent_process_name),
+        ("parent_process_path", &process.parent_process_path),
+        ("source_event_id", &process.source_event_id),
+        ("risk_adjustment", &process.risk_adjustment),
+    ] {
+        require_optional_non_empty("process_chain", field, value.as_deref())?;
+    }
     validate_rule_ids(&process.secondary_rule_ids)?;
     validate_allowed_values(
         "process_chain",
         "rule_severity",
         std::slice::from_ref(&process.rule_severity),
-        &["informational", "low", "medium", "high", "critical"],
-    )?;
-    Ok(())
+        &VALID_DETECTION_SEVERITIES,
+    )
 }
 
 fn validate_correlation_input(input: &CorrelationEventInput) -> Result<(), RiskAccountingError> {
@@ -2869,7 +2829,7 @@ fn validate_correlation_input(input: &CorrelationEventInput) -> Result<(), RiskA
             "correlation",
             "severity",
             std::slice::from_ref(&session.severity),
-            &["informational", "low", "medium", "high", "critical"],
+            &VALID_DETECTION_SEVERITIES,
         )?;
         if !session_ids.insert(&session.session_id) {
             return Err(RiskAccountingError::DuplicateCorrelationValue {
@@ -2911,34 +2871,15 @@ pub fn health_event_with_metadata(input: HealthEventInput<'_>) -> Event {
         evidence.push(inventory::source_inventory_change_evidence(change));
     }
 
-    EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_HEALTH,
-        event_time: None,
-        event_type: "health",
-        severity: "informational",
-        risk_score: 0,
-        risk_contributions: Vec::new(),
-        client: if clients.is_empty() {
-            "none".to_string()
-        } else {
-            clients.into_iter().collect::<Vec<_>>().join(",")
-        },
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "scanner".to_string(),
-        source_path_hash: None,
-        tool_name: None,
-        rule_ids: Vec::new(),
-        categories: Vec::new(),
-        detection_classes: Vec::new(),
-        signal_types: Vec::new(),
-        analytic_intents: Vec::new(),
-        atlas_tags: Vec::new(),
+    let client = if clients.is_empty() {
+        "none".to_string()
+    } else {
+        clients.into_iter().collect::<Vec<_>>().join(",")
+    };
+
+    Event {
         tags: vec!["scanner".to_string(), "discovery".to_string()],
         evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
         source_counts: Some(inventory::source_counts(sources)),
         component: Some("scanner".to_string()),
         check_name: Some("source_discovery".to_string()),
@@ -2953,14 +2894,29 @@ pub fn health_event_with_metadata(input: HealthEventInput<'_>) -> Event {
         emitted_count: Some(input.emitted_count),
         suppressed_count: Some(input.suppressed_count),
         scanner_error_count: Some(input.scanner_error_count),
+        ..native_event(
+            CONSTRUCTOR_FAMILY_HEALTH,
+            "informational",
+            None,
+            client,
+            "scanner".to_string(),
+        )
     }
-    .build()
 }
 
-fn score_for_contributions(
-    contributions: &[RiskContribution],
-) -> Result<u64, crate::scoring::RiskAccountingError> {
-    checked_risk_sum(contributions)
+/// Canonicalize contributions, check them against the accounting scope of
+/// `scope_event_type`, and score them against the caller's `thresholds`.
+fn score_contributions(
+    scope_event_type: &str,
+    rule_ids: &[String],
+    contributions: Vec<RiskContribution>,
+    thresholds: RiskThresholds,
+) -> Result<(Vec<RiskContribution>, u64, RiskAssessment), RiskAccountingError> {
+    let contributions = canonicalize_contributions(contributions)?;
+    validate_risk_accounting_scope(scope_event_type, rule_ids, &contributions)?;
+    let risk_score = checked_risk_sum(&contributions)?;
+    let assessment = assess_risk_with_thresholds(risk_score, thresholds);
+    Ok((contributions, risk_score, assessment))
 }
 
 pub fn validate_risk_accounting_scope(
@@ -3072,38 +3028,28 @@ pub fn detection_event(
         &input.signal_types,
         &input.analytic_intents,
     )?;
-    validate_optional_array_values("detection", "atlas_tags", &input.atlas_tags)?;
-    if input.atlas_tags.iter().any(|tag| !is_safe_atlas_tag(tag)) {
-        return Err(RiskAccountingError::InvalidEventValue {
-            event_type: "detection",
-            field: "atlas_tags",
-        });
-    }
+    validate_atlas_tags("detection", &input.atlas_tags)?;
     validate_evidence("detection", &input.evidence)?;
-    let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
-    validate_risk_accounting_scope("detection", &input.rule_ids, &risk_contributions)?;
-    let risk_score = score_for_contributions(&risk_contributions)?;
-    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
+    let (risk_contributions, risk_score, assessment) = score_contributions(
+        "detection",
+        &input.rule_ids,
+        input.risk_contributions,
+        input.risk_thresholds,
+    )?;
     let response = time::response_metadata(
         assessment.severity.as_str(),
         &input.rule_ids,
         &input.categories,
         assessment.high_required,
     );
-    Ok(EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_DETECTION,
-        event_time: input.event_time,
-        event_type: "detection",
-        severity: assessment.severity.as_str(),
+    Ok(Event {
         risk_score,
         risk_contributions,
-        client: input.client.as_str().to_string(),
         agent: input.agent,
         model: input.model,
         provider: input.provider,
-        session_id: input.session_id,
         source_path_hash: Some(input.source_path_hash),
-        tool_name: input.tool_name,
+        tool_name: native_tool_name(input.tool_name),
         rule_ids: input.rule_ids,
         categories: input.categories,
         detection_classes: input.detection_classes,
@@ -3112,21 +3058,15 @@ pub fn detection_event(
         atlas_tags: input.atlas_tags,
         tags: input.tags,
         evidence: input.evidence,
-        timeline_anchors: Vec::new(),
         response: Some(response),
-        source_counts: None,
-        component: None,
-        check_name: None,
-        status: None,
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build())
+        ..native_event(
+            CONSTRUCTOR_FAMILY_DETECTION,
+            assessment.severity.as_str(),
+            input.event_time,
+            input.client.as_str().to_string(),
+            input.session_id,
+        )
+    })
 }
 
 #[derive(Debug)]
@@ -3188,7 +3128,7 @@ pub fn process_chain_event(
         "process_chain",
         "confidence",
         std::slice::from_ref(&input.confidence),
-        &["low", "medium", "high"],
+        VALID_CONFIDENCES,
     )?;
     require_non_empty("process_chain", "detection_reason", &input.detection_reason)?;
     require_non_empty("process_chain", "risk_entity_type", &input.risk_entity_type)?;
@@ -3196,7 +3136,7 @@ pub fn process_chain_event(
         "process_chain",
         "risk_entity_type",
         std::slice::from_ref(&input.risk_entity_type),
-        &["host", "user", "session"],
+        VALID_RISK_ENTITY_TYPES,
     )?;
     let risk_entity_value =
         input
@@ -3215,12 +3155,14 @@ pub fn process_chain_event(
         &input.mitre_attack_techniques,
     )?;
     validate_rule_ids(&input.rule_ids)?;
-    let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
     // Process-chain risk must be attributable to a rule ID, exactly like a
     // regular detection.
-    validate_risk_accounting_scope("detection", &input.rule_ids, &risk_contributions)?;
-    let risk_score = score_for_contributions(&risk_contributions)?;
-    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
+    let (risk_contributions, risk_score, assessment) = score_contributions(
+        "detection",
+        &input.rule_ids,
+        input.risk_contributions,
+        input.risk_thresholds,
+    )?;
     let response = time::response_metadata(
         assessment.severity.as_str(),
         &input.rule_ids,
@@ -3228,52 +3170,37 @@ pub fn process_chain_event(
         assessment.high_required,
     );
 
-    let mut event = EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_PROCESS_CHAIN,
-        event_time: input.event_time,
-        event_type: "process_chain",
-        severity: assessment.severity.as_str(),
+    Ok(Event {
         risk_score,
         risk_contributions,
-        client: input.client.as_str().to_string(),
         agent: input.agent,
         model: input.model,
         provider: input.provider,
-        session_id: input.session_id,
         source_path_hash: Some(input.source_path_hash),
-        tool_name: input.tool_name,
+        tool_name: native_tool_name(input.tool_name),
         rule_ids: input.rule_ids,
         categories: input.categories,
         detection_classes: input.detection_classes,
         signal_types: input.signal_types,
         analytic_intents: input.analytic_intents,
-        atlas_tags: Vec::new(),
         tags: input.tags,
         evidence: input.evidence,
-        timeline_anchors: Vec::new(),
         response: Some(response),
-        source_counts: None,
-        component: None,
-        check_name: None,
-        status: None,
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build();
-
-    event.informational = Some(risk_score == 0);
-    event.confidence = Some(input.confidence);
-    event.detection_reason = Some(input.detection_reason);
-    event.mitre_attack_techniques = input.mitre_attack_techniques;
-    event.risk_entity_type = Some(input.risk_entity_type);
-    event.risk_entity_value = input.risk_entity_value;
-    event.process = Some(input.process);
-    Ok(event)
+        informational: Some(risk_score == 0),
+        confidence: Some(input.confidence),
+        detection_reason: Some(input.detection_reason),
+        mitre_attack_techniques: input.mitre_attack_techniques,
+        risk_entity_type: Some(input.risk_entity_type),
+        risk_entity_value: input.risk_entity_value,
+        process: Some(input.process),
+        ..native_event(
+            CONSTRUCTOR_FAMILY_PROCESS_CHAIN,
+            assessment.severity.as_str(),
+            input.event_time,
+            input.client.as_str().to_string(),
+            input.session_id,
+        )
+    })
 }
 
 pub fn activity_event(
@@ -3289,47 +3216,30 @@ pub fn activity_event(
     )?;
     require_optional_non_empty("activity", "tool_name", input.tool_name.as_deref())?;
     validate_evidence("activity", &input.evidence)?;
-    let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
-    validate_risk_accounting_scope("activity", &[], &risk_contributions)?;
-    let risk_score = score_for_contributions(&risk_contributions)?;
-    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
-    Ok(EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_STANDARD_ACTIVITY,
-        event_time: input.event_time,
-        event_type: "activity",
-        severity: assessment.severity.as_str(),
+    let (risk_contributions, risk_score, assessment) = score_contributions(
+        "activity",
+        &[],
+        input.risk_contributions,
+        input.risk_thresholds,
+    )?;
+    Ok(Event {
         risk_score,
         risk_contributions,
-        client: input.client.as_str().to_string(),
         agent: input.agent,
         model: input.model,
         provider: input.provider,
-        session_id: input.session_id,
         source_path_hash: Some(input.source_path_hash),
-        tool_name: input.tool_name,
-        rule_ids: Vec::new(),
-        categories: Vec::new(),
-        detection_classes: Vec::new(),
-        signal_types: Vec::new(),
-        analytic_intents: Vec::new(),
-        atlas_tags: Vec::new(),
+        tool_name: native_tool_name(input.tool_name),
         tags: input.tags,
         evidence: input.evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
-        component: None,
-        check_name: None,
-        status: None,
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build())
+        ..native_event(
+            CONSTRUCTOR_FAMILY_STANDARD_ACTIVITY,
+            assessment.severity.as_str(),
+            input.event_time,
+            input.client.as_str().to_string(),
+            input.session_id,
+        )
+    })
 }
 
 pub fn install_inventory_event(
@@ -3342,47 +3252,24 @@ pub fn install_inventory_event(
         });
     }
     validate_evidence("activity", &evidence)?;
-    Ok(EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_INSTALL_INVENTORY,
-        event_time: None,
-        event_type: "activity",
-        severity: "informational",
-        risk_score: 0,
-        risk_contributions: Vec::new(),
-        client: "install_inventory".to_string(),
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "scanner".to_string(),
-        source_path_hash: None,
-        tool_name: None,
-        rule_ids: Vec::new(),
-        categories: Vec::new(),
-        detection_classes: Vec::new(),
-        signal_types: Vec::new(),
-        analytic_intents: Vec::new(),
-        atlas_tags: Vec::new(),
+    Ok(Event {
         tags: vec![
             "scanner".to_string(),
             "install_inventory".to_string(),
             "metadata_only".to_string(),
         ],
         evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
         component: Some("scanner".to_string()),
         check_name: Some("install_inventory".to_string()),
         status: Some("ok".to_string()),
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build())
+        ..native_event(
+            CONSTRUCTOR_FAMILY_INSTALL_INVENTORY,
+            "informational",
+            None,
+            "install_inventory".to_string(),
+            "scanner".to_string(),
+        )
+    })
 }
 
 pub fn session_risk_summary_event(
@@ -3414,57 +3301,27 @@ pub fn session_risk_summary_event(
         "analytic_intents",
         &input.analytic_intents,
     )?;
-    validate_allowed_values(
+    validate_dimension_values(
         "session_risk_summary",
-        "detection_classes",
         &input.detection_classes,
-        &[
-            "security_detection",
-            "policy_violation",
-            "threat_hunting",
-            "compliance_observation",
-            "operational_health",
-            "baseline_deviation",
-        ],
-    )?;
-    validate_allowed_values(
-        "session_risk_summary",
-        "signal_types",
         &input.signal_types,
-        &["atomic", "chain", "correlation", "baseline_deviation"],
-    )?;
-    validate_allowed_values(
-        "session_risk_summary",
-        "analytic_intents",
         &input.analytic_intents,
-        &["alert", "hunt", "enrich", "baseline", "audit"],
     )?;
-    validate_optional_array_values("session_risk_summary", "atlas_tags", &input.atlas_tags)?;
-    if input.atlas_tags.iter().any(|tag| !is_safe_atlas_tag(tag)) {
-        return Err(RiskAccountingError::InvalidEventValue {
-            event_type: "session_risk_summary",
-            field: "atlas_tags",
-        });
-    }
+    validate_atlas_tags("session_risk_summary", &input.atlas_tags)?;
     validate_evidence("session_risk_summary", &input.evidence)?;
-    let risk_contributions = canonicalize_contributions(input.risk_contributions)?;
-    validate_risk_accounting_scope("session_risk_summary", &input.rule_ids, &risk_contributions)?;
-    let risk_score = score_for_contributions(&risk_contributions)?;
-    let assessment = assess_risk_with_thresholds(risk_score, input.risk_thresholds);
-    Ok(EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_SESSION_RISK_SUMMARY,
-        event_time: input.event_time,
-        event_type: "session_risk_summary",
-        severity: assessment.severity.as_str(),
+    let (risk_contributions, risk_score, assessment) = score_contributions(
+        "session_risk_summary",
+        &input.rule_ids,
+        input.risk_contributions,
+        input.risk_thresholds,
+    )?;
+    Ok(Event {
         risk_score,
         risk_contributions,
-        client: input.client,
         agent: input.agent,
         model: input.model,
         provider: input.provider,
-        session_id: input.session_id,
         source_path_hash: input.source_path_hash,
-        tool_name: None,
         rule_ids: input.rule_ids,
         categories: input.categories,
         detection_classes: input.detection_classes,
@@ -3473,21 +3330,14 @@ pub fn session_risk_summary_event(
         atlas_tags: input.atlas_tags,
         tags: input.tags,
         evidence: input.evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
-        component: None,
-        check_name: None,
-        status: None,
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build())
+        ..native_event(
+            CONSTRUCTOR_FAMILY_SESSION_RISK_SUMMARY,
+            assessment.severity.as_str(),
+            input.event_time,
+            input.client,
+            input.session_id,
+        )
+    })
 }
 
 pub fn correlation_event(
@@ -3530,43 +3380,26 @@ pub fn correlation_event(
         rule_id: None,
     }));
 
-    Ok(EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_CORRELATION,
-        event_time: Some(input.window_end.clone()),
-        event_type: "correlation",
-        severity: assessment.severity.as_str(),
+    Ok(Event {
         risk_score: input.max_risk_score,
-        risk_contributions: Vec::new(),
-        client: input.client,
         agent: input.agent,
         model: input.model,
         provider: input.provider,
-        session_id: "correlation".to_string(),
-        source_path_hash: None,
-        tool_name: None,
         rule_ids: input.shared_rule_ids,
         categories: vec!["cross_session_correlation".to_string()],
         detection_classes: vec!["security_detection".to_string()],
         signal_types: vec!["correlation".to_string()],
         analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
         tags: vec!["correlation".to_string(), "cross_session".to_string()],
         evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
-        component: None,
-        check_name: None,
-        status: None,
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
-    }
-    .build())
+        ..native_event(
+            CONSTRUCTOR_FAMILY_CORRELATION,
+            assessment.severity.as_str(),
+            Some(input.window_end),
+            input.client,
+            "correlation".to_string(),
+        )
+    })
 }
 
 pub fn scanner_error_event(source: &Source, error: &impl std::fmt::Display) -> Event {
@@ -3577,26 +3410,8 @@ pub fn scanner_error_event(source: &Source, error: &impl std::fmt::Display) -> E
         source.kind.as_str(),
         inventory::display_name(source)
     );
-    EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_SCANNER_ERROR,
-        event_time: None,
-        event_type: "scanner_error",
-        severity: "informational",
-        risk_score: 0,
-        risk_contributions: Vec::new(),
-        client: source.client.as_str().to_string(),
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "scanner".to_string(),
+    Event {
         source_path_hash: Some(inventory::path_hash(&source.path)),
-        tool_name: None,
-        rule_ids: Vec::new(),
-        categories: Vec::new(),
-        detection_classes: Vec::new(),
-        signal_types: Vec::new(),
-        analytic_intents: Vec::new(),
-        atlas_tags: Vec::new(),
         tags: vec!["scanner".to_string(), "parse_failure".to_string()],
         evidence: vec![
             Evidence {
@@ -3612,21 +3427,17 @@ pub fn scanner_error_event(source: &Source, error: &impl std::fmt::Display) -> E
                 rule_id: None,
             },
         ],
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
         component: Some("scanner".to_string()),
         check_name: Some("source_parse".to_string()),
         status: Some("degraded".to_string()),
-        scan_duration_ms: None,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
+        ..native_event(
+            CONSTRUCTOR_FAMILY_SCANNER_ERROR,
+            "informational",
+            None,
+            source.client.as_str().to_string(),
+            "scanner".to_string(),
+        )
     }
-    .build()
 }
 
 pub fn operational_alert_event(input: OperationalAlertInput) -> Event {
@@ -3667,43 +3478,25 @@ pub fn operational_alert_event(input: OperationalAlertInput) -> Event {
         });
     }
 
-    EventBuilder {
-        constructor_family: CONSTRUCTOR_FAMILY_OPERATIONAL_ALERT,
-        event_time: None,
-        event_type: "operational_alert",
-        severity: "warning",
-        risk_score: 0,
-        risk_contributions: Vec::new(),
-        client: "scanner".to_string(),
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "scanner".to_string(),
-        source_path_hash: None,
-        tool_name: None,
-        rule_ids: Vec::new(),
+    Event {
         categories: vec!["operational".to_string()],
         detection_classes: vec!["operational_health".to_string()],
         signal_types: vec!["atomic".to_string()],
         analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
         tags: vec!["operational".to_string(), "scanner_health".to_string()],
         evidence,
-        timeline_anchors: Vec::new(),
-        response: None,
-        source_counts: None,
         component: Some("scanner".to_string()),
         check_name: Some(operational_alert_check_name(&input.alert_type).to_string()),
         status: Some("degraded".to_string()),
         scan_duration_ms: input.scan_duration_ms,
-        rule_count: None,
-        threshold_config: None,
-        active_policy_name: None,
-        emitted_count: None,
-        suppressed_count: None,
-        scanner_error_count: None,
+        ..native_event(
+            CONSTRUCTOR_FAMILY_OPERATIONAL_ALERT,
+            "warning",
+            None,
+            "scanner".to_string(),
+            "scanner".to_string(),
+        )
     }
-    .build()
 }
 
 fn operational_alert_check_name(alert_type: &str) -> &str {

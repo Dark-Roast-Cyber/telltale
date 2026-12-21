@@ -1,8 +1,9 @@
 //! Command-line surface: argument parsing, subcommand dispatch, and resolution
 //! of flags, environment and local configuration into run settings.
 //!
-//! Each subcommand's work lives in its own module (`scan`, `export`, `cursor`,
-//! `coverage`); keep this module to wiring.
+//! Scan/watch and status live in `scan`. Rule commands resolve `RuleInputs`
+//! here and share fixture evaluation in `coverage`. See `config` and `settings`
+//! at the crate root for file discovery and typed settings.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -1964,29 +1965,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     source_id: "codex.sessions".to_string(),
                     path: fixture,
                 };
-                let rules = telltale_detect::v2::compile_rule_v1(
-                    &resolution.rule_set.compatibility_export(),
-                )?;
-                let observed_at = telltale_schema::observation::ObservedAt::new(
-                    time::OffsetDateTime::now_utc()
-                        .format(&time::format_description::well_known::Rfc3339)?,
-                )?;
-                let result = telltale_core::canonical_runtime::process_source(
-                    &source,
-                    observed_at,
-                    None,
-                    telltale_core::canonical_runtime::SourceContext {
-                        mcp_servers: &[],
-                        rules: &rules,
-                        pre_policy_rules: None,
-                        process: None,
-                        prior: &crate::baseline::BaselineSnapshotStore::default(),
-                        baseline_deviation: Default::default(),
-                        tokenization: None,
-                        risk_thresholds,
-                    },
-                )
-                .map_err(|error| format!("rules test failed: {error}"))?;
+                let evaluate = coverage::fixture_evaluator(&resolution.rule_set, risk_thresholds)?;
+                let result =
+                    evaluate(&source).map_err(|error| format!("rules test failed: {error}"))?;
                 let matches = result.events
                     .iter()
                     .filter(|event| event.event_type == "detection")

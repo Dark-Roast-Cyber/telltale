@@ -12,8 +12,9 @@ For exact non-production canary identity and output-routing requirements, see
 [Controlled development deployment](controlled-deployment.md). Its tested
 compatibility record and pinned rollback recipe are historical evidence
 against `v0.5.0`, not proof of rollback from the current stable release.
-For the next minor line, see the [0.7.0 migration guide](migrations/0.7.0.md); for
-the 0.8 line, the [0.8.0 migration guide](migrations/0.8.0.md).
+See the [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from
+0.7.x, and the [0.7.0 migration guide](migrations/0.7.0.md) before upgrading
+from 0.6.x.
 
 ## Prerequisites
 

@@ -195,6 +195,16 @@ pub enum FeedNoticeCode {
     NoticeBound,
 }
 
+impl FeedNoticeCode {
+    pub(crate) fn discovery_error(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::WouldBlock => Self::ReadRace,
+            std::io::ErrorKind::Other => Self::UnsafeFile,
+            _ => Self::JournalUnavailable,
+        }
+    }
+}
+
 /// A bounded static-code notice with an aggregated count.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct FeedNotice {
@@ -553,12 +563,7 @@ impl LocalEventFeed {
                 return Ok(self.finish(context, false));
             }
             Err(error) => {
-                let code = if error.kind() == std::io::ErrorKind::Other {
-                    FeedNoticeCode::UnsafeFile
-                } else {
-                    FeedNoticeCode::JournalUnavailable
-                };
-                context.notices.add(code);
+                context.notices.add(FeedNoticeCode::discovery_error(&error));
                 return Ok(self.finish(context, false));
             }
         };
@@ -1774,7 +1779,7 @@ fn emit_body(
     dedup.insert(event_id.clone(), digest);
     dedup_order.push_back(event_id);
     if let Some((recent, max_events)) = recent {
-        recent.push_back(record.clone());
+        recent.push_back(record);
         while recent.len() > max_events {
             recent.pop_front();
         }

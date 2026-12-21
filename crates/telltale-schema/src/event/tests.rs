@@ -63,7 +63,11 @@ fn controlled_health_event() -> super::Event {
 }
 
 fn controlled_process_event() -> super::Event {
-    process_chain_event(ProcessChainEventInput {
+    process_chain_event(controlled_process_input()).expect("controlled process event")
+}
+
+fn controlled_process_input() -> ProcessChainEventInput {
+    ProcessChainEventInput {
         risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
@@ -110,8 +114,7 @@ fn controlled_process_event() -> super::Event {
             rule_severity: "low".to_string(),
             risk_adjustment: None,
         },
-    })
-    .expect("controlled process event")
+    }
 }
 
 fn controlled_install_inventory_event() -> super::Event {

@@ -163,14 +163,12 @@ fn overrides_and_policies_reach_rule_v2_rules_by_name() {
         deployment: vec![rules_path],
         ..RulePackPaths::default()
     };
-    let tuned = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &paths,
-        &[],
-        None,
-        RuleLoadMode::IncludeDefault,
-        std::slice::from_ref(&override_path),
-        &[],
-    )
+    let tuned = RuleInputs {
+        packs: paths.clone(),
+        overrides: vec![override_path.clone()],
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("override applies");
     let summary = tuned
         .rule_set
@@ -179,14 +177,13 @@ fn overrides_and_policies_reach_rule_v2_rules_by_name() {
         .find(|summary| summary.id == "v2.tuned")
         .expect("tuned rule");
     assert_eq!(summary.score, 40);
-    let filtered = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &paths,
-        &[],
-        Some(&policy_path),
-        RuleLoadMode::IncludeDefault,
-        &[override_path],
-        &[],
-    )
+    let filtered = RuleInputs {
+        packs: paths.clone(),
+        overrides: vec![override_path],
+        policy: Some(policy_path.clone()),
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("policy applies");
     assert!(
         !filtered

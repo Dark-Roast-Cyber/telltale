@@ -1186,13 +1186,7 @@ impl Runtime {
     /// whether the failure surfaces before evaluation (`handle`) or inside
     /// it (`tool_requested`).
     fn strict_failure_policy(&self) -> OnError {
-        let (a, b) = (self.config.on_error, self.config.on_unevaluable);
-        let strict = |p: OnError| match p {
-            OnError::Allow => 0,
-            OnError::Ask => 1,
-            OnError::Deny => 2,
-        };
-        if strict(a) >= strict(b) { a } else { b }
+        self.config.on_error.max(self.config.on_unevaluable)
     }
 
     fn fail_with(
@@ -1222,10 +1216,9 @@ impl Runtime {
         let cause = format!(
             "Telltale could not evaluate it ({code}), so the configured failure policy applies; `telltale hooks check` shows the state of the hook."
         );
-        match policy {
-            OnError::Allow => Response::None,
-            OnError::Ask => Response::failure(self.prompts_human(ctx), Verdict::Ask, &cause),
-            OnError::Deny => Response::failure(self.prompts_human(ctx), Verdict::Deny, &cause),
+        match verdict_floor(policy) {
+            Verdict::Allow => Response::None,
+            verdict => Response::failure(self.prompts_human(ctx), verdict, &cause),
         }
     }
 

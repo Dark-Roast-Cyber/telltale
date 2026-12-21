@@ -12,7 +12,7 @@ documentation = "https://docs.rs/telltale-sources"
 readme = "README.md"
 keywords = ["security", "agents", "sessions", "parsing", "discovery"]
 categories = ["filesystem", "parsing", "os"]
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/src/**", "/tests/fixtures/**"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/src/**", "/tests/fixtures/**"]
 
 [features]
 default = []
@@ -29,7 +29,6 @@ telltale-schema.workspace = true
 telltale-discover.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-serde_yaml.workspace = true
 sha2.workspace = true
 time.workspace = true
 walkdir = "2.5"

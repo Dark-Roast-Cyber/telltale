@@ -18,12 +18,12 @@ overrides:
     )
     .expect("write override");
 
-    let rule_set = super::super::load_rule_set_from_paths_with_mode_and_override_paths(
-        &[],
-        None,
-        super::super::RuleLoadMode::IncludeDefault,
-        &[override_path],
-    )
+    let rule_set = RuleInputs {
+        overrides: vec![override_path],
+        ..RuleInputs::default()
+    }
+    .resolve()
+    .map(|resolution| resolution.rule_set)
     .expect("load overridden rules");
 
     assert!(
@@ -64,12 +64,12 @@ overrides:
     )
     .expect("write override");
 
-    let rule_set = super::super::load_rule_set_from_paths_with_mode_and_override_paths(
-        &[],
-        None,
-        super::super::RuleLoadMode::IncludeDefault,
-        &[override_path],
-    )
+    let rule_set = RuleInputs {
+        overrides: vec![override_path],
+        ..RuleInputs::default()
+    }
+    .resolve()
+    .map(|resolution| resolution.rule_set)
     .expect("an unknown rule_id is left out");
 
     assert!(
@@ -102,12 +102,12 @@ overrides:
     )
     .expect("write override");
 
-    let error = super::super::load_rule_set_from_paths_with_mode_and_override_paths(
-        &[],
-        None,
-        super::super::RuleLoadMode::IncludeDefault,
-        &[override_path],
-    )
+    let error = RuleInputs {
+        overrides: vec![override_path],
+        ..RuleInputs::default()
+    }
+    .resolve()
+    .map(|resolution| resolution.rule_set)
     .expect_err("invalid override should fail")
     .to_string();
 
@@ -140,12 +140,12 @@ overrides:
     )
     .expect("write second override");
 
-    let rule_set = super::super::load_rule_set_from_paths_with_mode_and_override_paths(
-        &[],
-        None,
-        super::super::RuleLoadMode::IncludeDefault,
-        &[first_override, second_override],
-    )
+    let rule_set = RuleInputs {
+        overrides: vec![first_override, second_override],
+        ..RuleInputs::default()
+    }
+    .resolve()
+    .map(|resolution| resolution.rule_set)
     .expect("load overridden rules");
 
     assert_eq!(

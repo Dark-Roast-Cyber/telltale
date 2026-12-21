@@ -225,10 +225,9 @@ fn rotate_file(
     preserve_rotated: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let date = current_date_utc();
-    let rotated = rotated_path(path, &date)?;
+    let mut final_path = rotated_path(path, &date)?;
 
     // If the date-stamped file already exists (same-day rotation), append a counter.
-    let mut final_path = rotated.clone();
     let mut counter = 1;
     while final_path.exists() {
         final_path = rotated_with_counter(path, &date, counter)?;

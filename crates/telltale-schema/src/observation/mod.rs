@@ -1530,7 +1530,7 @@ impl ObservationBuilder {
                     self.child_ordinal,
                 )?;
                 (
-                    id.clone(),
+                    id,
                     IdentityBasis::stable(
                         expected_domain,
                         coordinate_kind,

@@ -145,7 +145,7 @@ fn install_generation_state(
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure_journal_path(&transaction, &path_hash)?;
-    ensure_generation_metadata(&transaction, &path_hash, generations, &[])?;
+    ensure_generation_metadata(&transaction, &path_hash, generations)?;
     if let Some((generation, offset)) = cursor {
         let snapshot = JournalSnapshot {
             identity: generation.identity.clone(),

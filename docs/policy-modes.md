@@ -1,24 +1,25 @@
 # Policy Modes
 
-Telltale uses policy YAML to select rule detections. The names below describe configuration outcomes and proposed future behavior, not selectable scanner modes.
+Telltale uses policy YAML to select which rules stay active. The names below
+are configuration outcomes, not selectable scanner modes. There is no
+policy-mode flag and no `policy_mode` event field.
 
-## Current Phase: Log-Review
+`telltale scan` and `telltale watch` are batch log review. They discover agent
+session stores, parse transcripts, apply deterministic rules, and emit JSONL.
+They do not intercept tool calls or terminate sessions. Policy YAML selects
+active rule categories and rule IDs. Emitted response metadata is a review
+artifact, not an enforcement decision.
 
-Telltale currently operates as a batch log-review system. It discovers agent
-session stores, parses transcripts, applies deterministic detection rules, and
-emits JSONL events for SIEM ingestion. It does not hook into agent processes,
-intercept tool calls, make outbound review requests, or terminate sessions.
+[`telltale hooks`](hooks/README.md) is a separate, experimental, opt-in
+integration. It records verdicts and, unless
+[`hooks.mode: enforce`](hooks/README.md#detect-only-and-enforce), returns
+nothing to the harness. Enforcement can ask or deny a tool call. It does not
+terminate a session or wait on an external approval ticket.
 
-The long-term
-engine separates detection (produces signals) from policy (produces decisions
-such as allow, observe, warn, require approval, reprompt, block, and remediate)
-and capability-driven action adapters. This document's "modes" describe the
-current phase's configuration vocabulary, not that future engine stage; today's
-policy YAML selects active rule categories and rule IDs, and the emitted
-deterministic response metadata is the review artifact downstream consumers
-use.
+`simulate-block` is not a mode. Review `response.recommended_action` on
+detection events instead.
 
-There is no policy-mode flag and no `policy_mode` event field. `observe` and `alert` below describe configuration outcomes, not a mode enum. `simulate-block` is not implemented.
+## Configuration outcomes
 
 ### `observe`
 
@@ -98,61 +99,6 @@ the policy file; omitting it can still load an auto-discovered `policies.d` file
 `--no-local-config` disables that discovery, not an explicit policy. An effective
 policy filters rules; process-chain enablement is independent.
 
-### `simulate-block`
-
-Not implemented. There is no `--mode` flag, and events are not stamped with `policy_mode`. The table below is not current behavior.
-
-| Behavior | Setting |
-| --- | --- |
-| Activity events | not implemented |
-| Health events | not implemented as a distinct mode |
-| Detection events | not implemented; no `policy_mode` field is emitted |
-| Review metadata | not implemented as a distinct mode |
-| Operational alerts | not implemented as a distinct mode |
-| Session termination | never |
-
-`simulate-block` is not yet implemented as a distinct CLI mode. Today, the same effect can be approximated by using a strict policy with `alert` behavior and reviewing the `response.recommended_action` field on detection events. A dedicated `--mode simulate-block` flag that stamps events with the policy mode is a future enhancement.
-
-## Future Phases: Active Hook
-
-The following modes are historical forward-looking intent predating the adopted
-development principles. They require integration with agent runtimes or process
-control and belong to a later phase after the log-review model proves accurate
-and the false-positive profile is stable; the principles' provider-neutral
-decision/action model supersedes this older mode vocabulary when that work is
-accepted.
-
-### `confirm`
-
-Require a human to approve containment before Telltale takes action.
-
-| Behavior | Setting |
-| --- | --- |
-| Detection events | emitted |
-| Review metadata | deterministic Event 3.0 response metadata |
-| Containment action | queued for human approval |
-| Session termination | only after explicit approval |
-
-`confirm` would integrate with a ticketing system, chat bot, or approval UI. Telltale would emit a `containment_pending` event and wait for a `containment_approved` or `containment_denied` response before acting.
-
-### `block`
-
-Automatically deny or terminate sessions for high-confidence detections that match configured containment rules.
-
-| Behavior | Setting |
-| --- | --- |
-| Detection events | emitted |
-| Triage calls | none; downstream analyst review remains outside the scanner |
-| Containment action | automatic for configured rules |
-| Session termination | on match, without human approval |
-
-`block` is the most aggressive mode. It requires:
-- a mature detection corpus with documented false-positive rates below 5%;
-- analyst review procedures tuned per rule category;
-- explicit per-rule opt-in for automatic containment;
-- audit logging of every containment action;
-- a kill switch to revert to `alert` or `simulate-block`.
-
 ## Policy YAML
 
 Telltale uses policy YAML to select active rule categories (`telltale.category`) and rule names:
@@ -176,9 +122,9 @@ telltale scan --once --policy config/policy.yaml --root "$HOME"
 ```
 
 Policy YAML controls which rules remain active, not an enforcement
-response or scanner mode. Matching active rules emit the current deterministic
-review metadata. Future decisions, capabilities, and enforcement degradation
-belong to the separately accepted policy layer.
+response or scanner mode. Matching active rules emit deterministic review
+metadata. To ask or deny a tool call, use
+[hooks enforcement](hooks/README.md#detect-only-and-enforce).
 
 ## Relationship to Other Features
 
@@ -186,9 +132,9 @@ belong to the separately accepted policy layer.
 | --- | --- |
 | Allowlists | Suppressed detections are logged at `informational` with the `suppressed` tag. |
 | Analyst review | Above-threshold events carry deterministic response metadata and optional anchors; suppressed detections remain informational. |
-| Response contract | Non-suppressed emitted detections carry response metadata. Allowlist suppression clears `response`. `simulate-block` is not implemented. |
+| Response contract | Non-suppressed emitted detections carry response metadata. Allowlist suppression clears `response`. There is no simulation mode. |
 | Operational alerts | Independent of rule category/name selection. |
-| Correlation | Cross-session correlation operates on emitted detection events; there is no distinct `simulate-block` path. |
+| Correlation | Cross-session correlation operates on emitted detection events. |
 
 ## Configuration Guidance
 
@@ -197,5 +143,5 @@ belong to the separately accepted policy layer.
 | First deployment on a new host | Disable all active rule categories/rules and set `TELLTALE_PROCESS_CHAIN_DETECTIONS=0`; add `--emit-activity` for activity telemetry |
 | Tuning rules on a developer workstation | Keep relevant detections active and use `--policy` to select them |
 | Production SIEM ingestion | Normal scan with reviewed policy and sink configuration |
-| Evaluating containment rules | Review response recommendations; no simulation mode is implemented |
-| Automated response | No active blocking or termination is implemented |
+| Evaluating a recommended response | Review `response.recommended_action`; no simulation mode is implemented |
+| Deny a tool call | Opt-in [hooks enforcement](hooks/README.md#detect-only-and-enforce). Scan and watch do not block or terminate sessions |

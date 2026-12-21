@@ -113,7 +113,31 @@ fn detection_event_populates_response_metadata() {
 }
 
 #[test]
-fn event_builder_sanitizes_null_string_tool_name() {
+fn tool_bearing_constructors_drop_null_string_tool_name() {
+    let activity = activity_event(ActivityEventInput {
+        risk_thresholds: Default::default(),
+        client: ClientId::Codex,
+        agent: None,
+        model: None,
+        provider: None,
+        session_id: "session".to_string(),
+        source_path_hash: "hash".to_string(),
+        tool_name: Some("null".to_string()),
+        tags: Vec::new(),
+        evidence: Vec::new(),
+        risk_contributions: Vec::new(),
+        event_time: None,
+    })
+    .expect("build activity event");
+    assert_eq!(activity.tool_name, None);
+
+    let process = process_chain_event(ProcessChainEventInput {
+        tool_name: Some("null".to_string()),
+        ..controlled_process_input()
+    })
+    .expect("build process-chain event");
+    assert_eq!(process.tool_name, None);
+
     let event = detection_event(DetectionEventInput {
         risk_thresholds: Default::default(),
         client: ClientId::Codex,

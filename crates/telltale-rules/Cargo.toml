@@ -12,7 +12,7 @@ documentation = "https://docs.rs/telltale-rules"
 readme = "README.md"
 keywords = ["security", "rules", "regex", "yaml"]
 categories = ["parser-implementations", "development-tools"]
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/data/**", "/examples/**", "/src/**"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/data/**", "/examples/**", "/src/**"]
 
 [dependencies]
 hex.workspace = true

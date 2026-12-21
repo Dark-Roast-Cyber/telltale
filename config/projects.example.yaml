@@ -1,12 +1,8 @@
 # Telltale project roots configuration
 #
-# Declare project directories where Telltale should look for project-local
-# session stores. The registry in src/clients.rs defines the per-client subpath
-# for each project (e.g., logs/copilot for Copilot, .opencode for OpenCode,
-# .codex-worktree for Codex).
-#
-# If a project has a non-standard subpath, rename the directory to match the
-# registry subpath rather than overriding per-project paths in this file.
+# List project roots, not log directories. Telltale looks for Copilot sessions
+# under logs/copilot in each project and still scans home-relative sources
+# under --root. See docs/session-sources.md for discovery options.
 #
 projects:
   - name: example-project

@@ -12,7 +12,7 @@ documentation = "https://docs.rs/telltale-core"
 readme = "README.md"
 keywords = ["security", "agents", "detection", "embedding"]
 categories = ["development-tools"]
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/examples/**", "/src/**"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/examples/**", "/src/**"]
 
 [features]
 default = []

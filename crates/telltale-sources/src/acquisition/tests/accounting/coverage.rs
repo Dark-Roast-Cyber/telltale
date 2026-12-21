@@ -341,6 +341,7 @@ fn gemini_native_units_count_as_assistant_messages() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("synthetic.jsonl");
     for (client, source_id) in [
+        (ClientId::Claude, "claude.projects"),
         (ClientId::Codex, "codex.sessions"),
         (ClientId::OpenClaw, "openclaw.agents"),
         (ClientId::Qwen, "qwen.projects"),
