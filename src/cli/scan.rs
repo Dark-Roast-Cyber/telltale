@@ -654,6 +654,9 @@ fn run_scan_with_recorder(
         }
     }
     if rebuild && !config.execution.dry_run && !config.backfill {
+        if config.rebuild_baselines {
+            state.drop_retired_baseline_source_contributions(config.execution.clients);
+        }
         state.rebuild_baseline_snapshots_from_source_contributions()?;
     }
     // MCP discovery walks host-wide config directories; targeted scans only

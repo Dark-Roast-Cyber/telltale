@@ -21,7 +21,7 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::source::Source;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
@@ -338,6 +338,21 @@ impl ScanState {
             },
         );
         Ok(())
+    }
+
+    /// Drops the contributions of source identities the registry no longer
+    /// has, for `clients` (every client when empty). Only an explicit baseline
+    /// rebuild calls this: loading and ordinary scans never prune state.
+    pub(crate) fn drop_retired_baseline_source_contributions(&mut self, clients: &[ClientId]) {
+        self.baseline_source_contributions
+            .retain(|_, contribution| {
+                let client = ClientId::from_name(&contribution.client);
+                let in_scope = clients.is_empty() || client.is_some_and(|id| clients.contains(&id));
+                !in_scope
+                    || client
+                        .and_then(|id| NativeSource::lookup(id, &contribution.source_id))
+                        .is_some()
+            });
     }
 
     pub(crate) fn rebuild_baseline_snapshots_from_source_contributions(

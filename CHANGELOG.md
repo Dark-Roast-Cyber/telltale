@@ -35,7 +35,8 @@
   remain for compatibility, and Event 3.0 events that name the source stay
   readable. Project roots now only scope project MCP configuration
   inventory. A baseline contribution of the source in existing scanner state
-  is kept in the baseline snapshots but never refreshed. See the
+  is kept, unrefreshed, in the baseline snapshots until `scan
+  --rebuild-baselines` drops it. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
 
 ## 0.8.6 — published stable (2026-12-21)

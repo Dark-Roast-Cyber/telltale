@@ -3694,6 +3694,199 @@ fn scan_once_rebuild_baselines_reparses_unchanged_sources_without_reemitting_det
     assert_eq!(lines.lines().count(), 4);
 }
 
+/// Scanner state from an earlier release can hold baseline contributions of a
+/// source identity the registry no longer has. Ordinary scans keep them and
+/// they keep shaping the snapshots; only an explicit `--rebuild-baselines`
+/// drops them, and only for the clients that rebuild covers.
+#[test]
+fn rebuild_baselines_drops_contributions_of_retired_source_identities_in_scope() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("session_store");
+    let source_dir = root.join("codex/sessions/2026/05");
+    fs::create_dir_all(&source_dir).expect("source dir");
+    let source_path = source_dir.join("session-a.jsonl");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let state_path = temp.path().join("telltale-state.json");
+    let session = concat!(
+        r#"{"type":"session_meta","session_id":"session-a","timestamp":"2026-05-17T10:00:00Z","payload":{"source":"cli","model_provider":"openai","agent_nickname":"codex-baseline-test","model":"o3"}}"#,
+        "\n",
+        r#"{"type":"event_msg","timestamp":"2026-05-17T10:00:01Z","payload":{"type":"user_message","message":"Inspect the project files."}}"#,
+        "\n",
+    );
+    fs::write(&source_path, session).expect("write source");
+
+    let run_scan = |clients: &[&str], extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
+            .env_clear()
+            .env("HOME", temp.path())
+            .args([
+                "scan",
+                "--once",
+                "--allow-fixtures",
+                "--no-local-config",
+                "--install-inventory-disabled",
+                "--root",
+            ])
+            .arg(&root)
+            .arg("--log-path")
+            .arg(&log_path)
+            .arg("--state-path")
+            .arg(&state_path)
+            .args(extra);
+        for client in clients {
+            command.args(["--client", client]);
+        }
+        let output = command.output().expect("run telltale");
+        assert_success(&output);
+    };
+    let read_state = || -> Value {
+        serde_json::from_str(&fs::read_to_string(&state_path).expect("state json"))
+            .expect("state parses")
+    };
+    let contribution_ids = |state: &Value| -> Vec<String> {
+        let mut ids: Vec<String> = state["baseline_source_contributions"]
+            .as_object()
+            .expect("contributions")
+            .values()
+            .map(|contribution| {
+                format!(
+                    "{}/{}",
+                    contribution["client"].as_str().unwrap(),
+                    contribution["source_id"].as_str().unwrap()
+                )
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    let snapshot_agents = |state: &Value| -> Vec<String> {
+        let mut agents: Vec<String> = state["baseline_snapshots"]["snapshots"]
+            .as_object()
+            .expect("snapshots")
+            .values()
+            .map(|snapshot| snapshot["key"]["agent"].as_str().unwrap().to_string())
+            .collect();
+        agents.sort();
+        agents
+    };
+    let current_contribution = |state: &Value| -> Value {
+        state["baseline_source_contributions"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|contribution| contribution["source_id"] == "codex.sessions")
+            .expect("current contribution")
+            .clone()
+    };
+
+    run_scan(&["codex"], &[]);
+    let mut state = read_state();
+    let current = current_contribution(&state);
+    let snapshot = current["snapshots"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .expect("current snapshot")
+        .clone();
+    let contributions = state["baseline_source_contributions"]
+        .as_object_mut()
+        .unwrap();
+    for (client, source_id, agent) in [
+        // Retired in 0.8.6.
+        (
+            "copilot",
+            "copilot.process_log",
+            "retired-process-log-agent",
+        ),
+        // A synthetic future retirement of a client that is still supported.
+        ("codex", "codex.retired_store", "retired-store-agent"),
+    ] {
+        let mut retired_snapshot = snapshot.clone();
+        retired_snapshot["key"]["client"] = Value::from(client);
+        retired_snapshot["key"]["agent"] = Value::from(agent);
+        contributions.insert(
+            format!("{client}\u{1f}{source_id}\u{1f}instance"),
+            serde_json::json!({
+                "client": client,
+                "source_id": source_id,
+                "source_instance_id": "instance",
+                "source_fingerprint": format!("{source_id}-fingerprint"),
+                "snapshots": { "retired": retired_snapshot },
+            }),
+        );
+    }
+    fs::write(
+        &state_path,
+        serde_json::to_string_pretty(&state).expect("serialize state"),
+    )
+    .expect("rewrite state");
+
+    // An ordinary scan that replaces the current source's contribution keeps
+    // the retired ones, and they still shape the rebuilt snapshots.
+    fs::write(
+        &source_path,
+        format!(
+            "{session}{}\n",
+            r#"{"type":"event_msg","timestamp":"2026-05-17T10:00:02Z","payload":{"type":"user_message","message":"List the tests."}}"#
+        ),
+    )
+    .expect("append source");
+    run_scan(&["codex"], &[]);
+    let ordinary = read_state();
+    assert_eq!(
+        contribution_ids(&ordinary),
+        [
+            "codex/codex.retired_store",
+            "codex/codex.sessions",
+            "copilot/copilot.process_log"
+        ]
+    );
+    assert_eq!(
+        snapshot_agents(&ordinary),
+        [
+            "codex-baseline-test",
+            "retired-process-log-agent",
+            "retired-store-agent"
+        ]
+    );
+    let current = current_contribution(&ordinary);
+
+    // A dry run writes nothing.
+    let before_dry_run = fs::read(&state_path).expect("state bytes");
+    run_scan(&["codex"], &["--rebuild-baselines", "--dry-run"]);
+    assert_eq!(fs::read(&state_path).expect("state bytes"), before_dry_run);
+
+    // A rebuild scoped to codex drops only codex's retired identity.
+    run_scan(&["codex"], &["--rebuild-baselines"]);
+    let codex_rebuilt = read_state();
+    assert_eq!(
+        contribution_ids(&codex_rebuilt),
+        ["codex/codex.sessions", "copilot/copilot.process_log"]
+    );
+    assert_eq!(
+        snapshot_agents(&codex_rebuilt),
+        ["codex-baseline-test", "retired-process-log-agent"]
+    );
+    assert_eq!(current_contribution(&codex_rebuilt), current);
+
+    // An ordinary scan after that drops nothing more.
+    run_scan(&[], &[]);
+    assert_eq!(
+        contribution_ids(&read_state()),
+        ["codex/codex.sessions", "copilot/copilot.process_log"]
+    );
+
+    // An unscoped rebuild drops the other client's retired identity too and
+    // rebuilds the current source's contribution as before.
+    run_scan(&[], &["--rebuild-baselines"]);
+    let rebuilt = read_state();
+    assert_eq!(contribution_ids(&rebuilt), ["codex/codex.sessions"]);
+    assert_eq!(snapshot_agents(&rebuilt), ["codex-baseline-test"]);
+    assert_eq!(current_contribution(&rebuilt), current);
+}
+
 #[test]
 fn scan_once_can_emit_activity_events() {
     let temp = tempdir().expect("tempdir");
