@@ -119,8 +119,8 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_bind_to_their_source() {
     assert!(plain.resume_token().is_none());
 
     // An older OpenCode `message`/`part` store is no longer read: with or
-    // without a token it fails closed as an unsupported schema and issues no
-    // token, instead of scanning clean.
+    // without a token it fails closed as the retired format, distinct from an
+    // unsupported schema, and issues no token, instead of scanning clean.
     let legacy_path = root.path().join("legacy.db");
     rusqlite::Connection::open(&legacy_path)
         .unwrap()
@@ -154,7 +154,9 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_bind_to_their_source() {
             legacy_scan
                 .failure()
                 .and_then(|failure| failure.acquisition_error()),
-            Some(AcquisitionError::UnsupportedSourceSchema)
+            Some(AcquisitionError::RetiredFormat {
+                format: "opencode_message_part"
+            })
         );
         assert!(legacy_scan.resume_token().is_none());
         assert!(legacy_scan.coverage().is_none());

@@ -13,11 +13,15 @@ Telltale reads one schema, checked inside the same read snapshot as its rows:
 - **OpenCode v2** (`session_v2` and `session_message`, verified against
   OpenCode v2.0.27): read whenever both tables and their required columns exist,
   even beside the older `message`/`part` tables, whose rows are not read.
+- **An older store** with only the `message`/`part` tables is not read. It is
+  reported as the [retired format](session-sources.md#retired-formats)
+  `opencode_message_part`: in `source_processing.unsupported_formats`, with one
+  `unsupported_harness_format` alert per episode, never as a failure or a clean
+  empty scan. Such a store is evaluated once OpenCode migrates it.
 - **Anything else** fails the source as `unsupported_source_schema`, reported
   in `source_processing.failures` with a `scanner_error`, never as a clean
   empty scan. That includes one v2 table alone, a missing required column and
-  an older store with only `message`/`part` tables: Telltale no longer reads
-  those tables, so such a store is evaluated once OpenCode migrates it.
+  a v2 name used as a view or in another case beside the older tables.
 
 For v2, one `session_message` row is one native unit. Only the message columns
 and the session `agent`/`model` are selected; other session columns and tables

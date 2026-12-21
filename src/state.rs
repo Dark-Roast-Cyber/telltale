@@ -246,6 +246,19 @@ impl ScanState {
             .remove(&source_outage_fingerprint(client));
     }
 
+    /// Records that a scan found an artifact of a retired harness format.
+    /// True when that episode is new: it stays recorded, and quiet, until a
+    /// scan that looked at every source of the client finds none.
+    pub(crate) fn enter_unsupported_format(&mut self, client: &str, format: &str) -> bool {
+        self.seen_detection_fingerprints
+            .insert(unsupported_format_fingerprint(client, format))
+    }
+
+    pub(crate) fn clear_unsupported_format(&mut self, client: &str, format: &str) {
+        self.seen_detection_fingerprints
+            .remove(&unsupported_format_fingerprint(client, format));
+    }
+
     /// Records that a durable full scan saw the pre-dedup `scanner_error` count
     /// above the threshold. True when that crossing is new: it stays recorded,
     /// and quiet, until a durable full scan is at or below the threshold, so a
@@ -1139,6 +1152,14 @@ fn content_source_fingerprint(source: &Source) -> Option<String> {
 fn source_outage_fingerprint(client: &str) -> String {
     hex::encode(Sha256::digest(
         format!("telltale:source_parse_outage:{client}").as_bytes(),
+    ))
+}
+
+/// Kept among the detection fingerprints like the outage latch, so state
+/// written before retired formats were reported loads unchanged.
+fn unsupported_format_fingerprint(client: &str, format: &str) -> String {
+    hex::encode(Sha256::digest(
+        format!("telltale:unsupported_harness_format:{client}:{format}").as_bytes(),
     ))
 }
 

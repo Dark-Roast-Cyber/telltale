@@ -11,11 +11,12 @@ use telltale_rules::process_chain::CompiledProcessChainRules;
 #[cfg(test)]
 use telltale_schema::event::path_hash;
 use telltale_schema::observation::{MAX_CANONICAL_RETAINED_BYTES, ObservedAt};
+use telltale_sources::acquisition::{
+    AcquisitionError, AcquisitionProgress, BoundedUnit, QuarantinedUnit, SourceAccounting,
+    resume_descriptor,
+};
 #[cfg(test)]
 use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
-use telltale_sources::acquisition::{
-    AcquisitionProgress, BoundedUnit, QuarantinedUnit, SourceAccounting, resume_descriptor,
-};
 
 use super::{
     Event, ProcessChainConfig, ScanState, Source, SourceProcessingStatus,
@@ -43,6 +44,12 @@ pub(super) struct CanonicalProcessingResult {
     pub quarantined: Vec<(String, QuarantinedUnit)>,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
+    /// The retired format code when the source was skipped as one: not a
+    /// failure, not evaluated, and never progress or a baseline.
+    pub unsupported_format: Option<&'static str>,
+    /// The retired format code a store matched although scanner state shows
+    /// it was read in the current format before; the source failed instead.
+    pub retired_after_current_read: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -143,6 +150,24 @@ pub(super) fn process_canonical_source(
         .ok()
         .and_then(|result| result.message_overlap_from);
     let mut result = adapt_result(source, first);
+    if let Some(format) = retired_format(&result) {
+        // A store already read in the current format (its windowed stream
+        // has a cursor; the retired `part` stream does not count) that now
+        // looks retired may have been altered to hide its sessions: it fails
+        // as an unsupported schema, as before retired formats were reported.
+        let read_before = resume_descriptor(source).is_some_and(|descriptor| {
+            state
+                .sqlite_ingestion_cursor_time_updated(source, descriptor.windowed_stream())
+                .is_some()
+        });
+        if !read_before {
+            return CanonicalProcessingResult::unsupported(format);
+        }
+        if let Some(failure) = result.failure.as_mut() {
+            failure.acquisition = Some(AcquisitionError::UnsupportedSourceSchema);
+        }
+        result.retired_after_current_read = Some(format);
+    }
     // A backlog larger than one window (OpenCode v2) is drained here, window
     // after window. Each next window re-reads the tail of the last one, at
     // most half of it and at most an hour before its high-water, so a
@@ -325,6 +350,39 @@ fn merge_policy_accounting(left: PolicyAccounting, right: PolicyAccounting) -> P
     })())
 }
 
+/// The retired format a first read recognized, when an adapter declares it.
+/// Any other acquisition failure, including a later drain window that finds
+/// the store changed, stays a failure.
+fn retired_format(result: &CanonicalProcessingResult) -> Option<&'static str> {
+    match result.failure.as_ref()?.acquisition? {
+        AcquisitionError::RetiredFormat { format }
+            if telltale_sources::retired::retired_source_format(format).is_some() =>
+        {
+            Some(format)
+        }
+        _ => None,
+    }
+}
+
+impl CanonicalProcessingResult {
+    pub(super) fn unsupported(format: &'static str) -> Self {
+        Self {
+            events: Vec::new(),
+            status: SourceProcessingStatus::Failed,
+            progress: AcquisitionProgress::None,
+            completion: None,
+            failure: None,
+            accounting: Vec::new(),
+            baseline_replacement: BaselineReplacement::NoReplacement,
+            policy_accounting: None,
+            quarantined: Vec::new(),
+            bounded: Vec::new(),
+            unsupported_format: Some(format),
+            retired_after_current_read: None,
+        }
+    }
+}
+
 fn adapt_result(
     source: &Source,
     result: Result<SourceResult, telltale_core::canonical_runtime::SourceFailure>,
@@ -361,6 +419,8 @@ fn adapt_result(
             accounting: vec![result.accounting],
             baseline_replacement: result.baseline_replacement,
             policy_accounting: result.policy_accounting,
+            unsupported_format: None,
+            retired_after_current_read: None,
         },
         Err(error) => CanonicalProcessingResult {
             events: vec![error.event(source)],
@@ -373,6 +433,8 @@ fn adapt_result(
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            unsupported_format: None,
+            retired_after_current_read: None,
         },
     }
 }

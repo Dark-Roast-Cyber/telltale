@@ -1095,7 +1095,8 @@ store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
 `session_id` they fail as `transcript_session_required`; if the session's rows
 lack a distinct non-negative integer `seq`, the read fails as
 `transcript_order_unavailable`; an OpenCode store without the v2 tables fails
-as `unsupported_source_schema`. An
+as `unsupported_source_schema`, or as `retired_source_format` when it is the
+older `message`/`part` store. An
 `openclaw.sqlite` row stored zstd-compressed is decoded and read like a text
 row; a row larger than 8 MiB stored or decoded, or whose frame is invalid, is
 not read and counts in `quarantined_units()`. Hook journals are not transcripts
@@ -1622,9 +1623,16 @@ source, return `None`.
   reject the new coordinate. A `part` token from a release that read older
   `message`/`part` stores still parses but is not applied: the scan reads the
   bootstrap selection and returns a `session_message` token. A store without
-  the complete v2 schema, including an older `message`/`part` store, fails as
-  `UnsupportedSourceSchema` (`unsupported_source_schema`) without a token; keep
-  the prior token and scan again once the store's schema is complete.
+  the complete v2 schema fails as `UnsupportedSourceSchema`
+  (`unsupported_source_schema`) without a token; keep the prior token and scan
+  again once the store's schema is complete. An older `message`/`part` store
+  fails as `AcquisitionError::RetiredFormat { format: "opencode_message_part" }`
+  (`retired_source_format`), also without a token. Its
+  `SourceScan::failure()` is set as for any failed source, and its
+  `acquisition_error()` tells it apart from other failures and from an empty
+  scan. A host that reports it as a coverage limitation rather than an error
+  matches the variant; nothing in the store was read beyond its schema
+  catalog.
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
   must not exceed its checkpoint. For example, checkpoint `0` can have an

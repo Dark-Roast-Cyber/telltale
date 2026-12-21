@@ -323,7 +323,8 @@ fn store_transcript(
 /// A store read per session, in windows. Positions are `seq`-based, so a
 /// session's rows must each hold a distinct integer `seq`; otherwise the read
 /// fails as `transcript_order_unavailable`. A store without the OpenCode v2
-/// tables fails as `unsupported_source_schema`.
+/// tables fails as `unsupported_source_schema`, or as `retired_source_format`
+/// when it is OpenCode's older `message`/`part` store.
 #[cfg(feature = "opencode-sqlite")]
 fn store_transcript(
     source: &Source,

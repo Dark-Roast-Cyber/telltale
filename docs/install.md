@@ -1100,7 +1100,8 @@ still be reported while the journal is unavailable (see
 Use `attention_required` and `attention_reasons` instead. Reasons are closed
 codes: `scanner_errors` when the latest health event counted scanner errors,
 plus one code for each kind of operational alert recorded after it
-(`source_parse_outage`, `scanner_error_threshold_exceeded`,
+(`source_parse_outage`, `unsupported_harness_format`,
+`scanner_error_threshold_exceeded`,
 `scan_duration_threshold_exceeded`, `sink_delivery_failure`, or
 `operational_alert` for any other type).
 

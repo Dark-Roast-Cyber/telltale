@@ -15,6 +15,7 @@ pub mod journal;
 pub mod mcp;
 pub mod paths;
 pub mod projects;
+pub mod retired;
 pub(crate) mod source_read;
 pub mod sources;
 pub(crate) mod tool_operation;

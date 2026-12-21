@@ -297,7 +297,7 @@ pub enum AcquisitionProgress {
     None,
     /// The retired legacy `message`/`part` store's part high-water. No
     /// acquisition returns it: that store is no longer read and fails as
-    /// [`AcquisitionError::UnsupportedSourceSchema`]. Kept for API stability.
+    /// [`AcquisitionError::RetiredFormat`]. Kept for API stability.
     OpenCodeSqlite {
         part_max_time_updated: Option<i64>,
     },
@@ -609,10 +609,16 @@ pub enum AcquisitionError {
     /// deletion). Recover with a read that carries no resume position.
     ResumeRegressed,
     /// The store does not hold a complete supported native schema (for
-    /// OpenCode, both v2 tables with their required columns; an older
-    /// `message`/`part` store is no longer read). No other schema is read in
-    /// its place.
+    /// OpenCode, both v2 tables with their required columns). No other schema
+    /// is read in its place.
     UnsupportedSourceSchema,
+    /// The store is a retired harness format, recognized from schema metadata
+    /// alone and never read: `format` is a
+    /// [`RetiredSourceFormat`](crate::retired::RetiredSourceFormat) code, such
+    /// as `opencode_message_part` for OpenCode's older `message`/`part` store.
+    /// A coverage limitation the host may report, distinct from
+    /// [`Self::UnsupportedSourceSchema`]; nothing in the store was evaluated.
+    RetiredFormat { format: &'static str },
     /// A bounded or transcript read failed for this reason.
     BoundedSourceRead(BoundedReadError),
     /// A session attestation is not valid.
@@ -651,6 +657,7 @@ impl AcquisitionError {
             Self::CapabilityNotCompiled => "capability_not_compiled",
             Self::ResumeRegressed => "resume_regressed",
             Self::UnsupportedSourceSchema => "unsupported_source_schema",
+            Self::RetiredFormat { .. } => "retired_source_format",
             Self::BoundedSourceRead(reason) => reason.code(),
             Self::InvalidAttestation => "invalid_session_attestation",
             Self::ConflictingSessionOwnership => "conflicting_session_ownership",
@@ -1155,6 +1162,7 @@ fn map_source_read(error: SourceReadError, access: SourceAccess<'_>) -> Acquisit
 fn map_store_read(error: SourceReadError) -> AcquisitionError {
     match error {
         SourceReadError::UnsupportedSchema => AcquisitionError::UnsupportedSourceSchema,
+        SourceReadError::RetiredFormat(format) => AcquisitionError::RetiredFormat { format },
         error => map_source_read(error, SourceAccess::ByName),
     }
 }

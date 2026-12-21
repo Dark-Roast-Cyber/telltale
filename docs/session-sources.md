@@ -288,6 +288,50 @@ cannot be read stops the search with its code. Options, limits, and the privacy
 boundary are those of the
 [embedding API](embedding.md#session-records).
 
+## Retired Formats
+
+A retired format is a harness storage format Telltale recognizes but no
+longer reads. It has no reader and no source identity. Recognition uses
+metadata only, and finding one is a coverage limitation, not a source
+failure:
+
+- The scan summary lists each artifact under
+  `source_processing.unsupported_formats` and adds the
+  `unsupported_harness_format` warning (`coverage_limitation`) on every full
+  scan while the artifact exists. Targeted watch scans report an OpenCode
+  store only when it changes. A selected source skipped this way makes
+  `selected_source_coverage` `partial`. It is not in `failures` and emits no
+  `scanner_error`. It never changes the exit status, including under
+  `--fail-on-source-errors`. Cursors and baselines do not change, and the
+  other sources scan normally.
+- One `operational_alert` with `alert_type=unsupported_harness_format` marks
+  each (client, format) episode, and `telltale status` lists it as an
+  attention reason. Every `health` event a scan writes while the format is
+  present, including a heartbeat, is followed by the alert again, so the
+  attention reason stays current. See
+  [scan diagnostics](telemetry-output.md#scan-diagnostics) for the summary keys and
+  when the episode ends.
+- The report gives the file's last modification time, which does not show
+  that the harness was used.
+
+| Client | Format code | Recognized when |
+| --- | --- | --- |
+| OpenCode | `opencode_message_part` | An `opencode.sqlite` store has `message` and `part` tables, each with `id`, `session_id` and `data` columns, and no object (table, view, index or trigger) named `session_v2` or `session_message` in any case. Only the schema catalog is queried. |
+
+Anything ambiguous stays `unsupported_source_schema`, including one v2 table,
+a v2 name used as a view or in another case, or missing older columns. A
+store with both generations is read through its v2 tables, and nothing is
+reported. A store altered to look like the older format hides any current
+sessions in it. The report covers that case: it repeats on every full scan and
+alerts once per episode, so the store's presence is never silent. A store
+that scanner state shows was already read in the current format (it holds a
+`session_message` cursor for that store; an older `part` cursor does not
+count) is not trusted to be retired: it fails as `unsupported_source_schema`
+on every scan, with a `scanner_error`, an entry in `failures` and exit 3 under
+`--fail-on-source-errors`, and stderr says that it now matches the retired
+format. `telltale cursor reset` for that store discards the cursor, after
+which the store is reported as a retired format again.
+
 ## Linux Operational Notes
 
 Linux-specific live validation should use bounded, redacted excerpts and
@@ -530,9 +574,10 @@ OpenCode adapter notes:
   Detailed evidence remains local; canonical limits were not relaxed.
 
 - Telltale reads the OpenCode v2 `session_v2`/`session_message` tables of
-  `opencode.db`. A database without both tables, including an older store that
-  holds only the `message`/`part` tables, fails as `unsupported_source_schema`
-  instead of scanning empty; see
+  `opencode.db`. An older store that holds only the `message`/`part` tables is
+  reported as the [retired format](#retired-formats) `opencode_message_part`
+  and not read. Any other database without both tables fails as
+  `unsupported_source_schema` instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).

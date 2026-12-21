@@ -45,6 +45,7 @@ mod canonical;
 mod diagnostics;
 mod discovery;
 mod processing;
+mod unsupported;
 pub(super) mod watch;
 
 pub(crate) use diagnostics::{ScanCommand, ScanDiagnosticsOptions};
@@ -538,8 +539,28 @@ fn run_scan_with_recorder(
     recorder.enter(ScanPhase::DetectionAssembly);
     let mut source_processing = source_processing_accounting(&processed_sources)?;
     source_processing.record_admission(source_admission);
+    for (source, result) in admitted.iter().zip(&processed_sources) {
+        if let Some(format) = result.unsupported_format {
+            source_processing
+                .unsupported_formats
+                .record(format, &source.path);
+        }
+    }
+    // A client with a source that failed was not fully looked at for
+    // retired formats.
+    let mut partly_seen_clients = BTreeSet::new();
+    let retired_after_current_read: BTreeSet<&'static str> = processed_sources
+        .iter()
+        .filter_map(|result| result.retired_after_current_read)
+        .collect();
+    for (source, result) in admitted.iter().zip(&processed_sources) {
+        if result.failure.is_some() {
+            partly_seen_clients.insert(source.client);
+        }
+    }
     // Targeted scans see only changed sources. Deferral is neither success
-    // nor failure; the outage decision also needs the deferred client set.
+    // nor failure, and neither is a retired format; the outage decision also
+    // needs the deferred client set.
     let parse_outcomes = if targeted {
         Vec::new()
     } else {
@@ -547,6 +568,7 @@ fn run_scan_with_recorder(
             admitted
                 .iter()
                 .zip(&processed_sources)
+                .filter(|(_, result)| result.unsupported_format.is_none())
                 .map(|(source, result)| (source.client, result.accounting.is_empty())),
         )
     };
@@ -718,6 +740,22 @@ fn run_scan_with_recorder(
             outage_alerts.push(source_parse_outage_alert(client, selected_sources));
         }
     }
+    // A retired format alerts once per episode; only a scan that looked at
+    // every source of its client, none of which failed, can end it.
+    let discovery_complete = !source_discovery.best_effort_fallback_used
+        && source_discovery.returned_source_count == source_discovery.operational_source_count;
+    outage_alerts.extend(source_processing.unsupported_formats.alerts(
+        &mut state,
+        |client| {
+            !targeted
+                && discovery_complete
+                && (config.execution.clients.is_empty()
+                    || config.execution.clients.contains(&client))
+                && !deferred_clients.contains(&client)
+                && !partly_seen_clients.contains(&client)
+        },
+        config.backfill,
+    ));
     let outage_alert_emitted = !outage_alerts.is_empty();
     emitted_events.extend(outage_alerts);
     emitted_events.extend(selected.events);
@@ -746,6 +784,12 @@ fn run_scan_with_recorder(
         || outage_alert_emitted
         || has_operational_alerts
         || heartbeat_due;
+    // Status reads alerts after the latest health event, so a health event
+    // is followed by the alert of every retired format still present, even
+    // when its episode is latched. Decided after health, these never cause it.
+    if health_emitted {
+        emitted_events.extend(source_processing.unsupported_formats.repeat_alerts());
+    }
     let emitted_count = emitted_events.len() as u64;
     let health = health_event_with_metadata(HealthEventInput {
         sources: &sources,
@@ -980,6 +1024,14 @@ fn run_scan_with_recorder(
         summary["history"] = "all".into();
     }
     apply_summary_form(&mut summary, config.execution.summary);
+    for line in source_processing.unsupported_formats.operator_lines() {
+        eprintln!("warning: {line}");
+    }
+    for format in &retired_after_current_read {
+        if let Some(line) = unsupported::retired_after_current_read_line(format) {
+            eprintln!("warning: {line}");
+        }
+    }
     recorder.observe_counts(ScanCounts {
         selected_source_count: source_processing.selected_source_count as u64,
         parsed_record_count: source_processing.parsed_record_count,
@@ -1579,6 +1631,11 @@ struct SourceProcessingAccounting {
     /// Selected sources deferred by `scan.max_source_bytes`; counted in
     /// `selected_source_count` but in none of the parse counts.
     admission: admission::AdmissionAccounting,
+    /// Selected sources skipped as a retired format; like deferred sources,
+    /// counted in `selected_source_count` but in none of the parse counts.
+    unsupported_format_source_count: usize,
+    /// Every retired-format artifact this scan found.
+    unsupported_formats: unsupported::UnsupportedFormats,
 }
 
 /// Quarantined units listed in one summary; the count is always complete.
@@ -1657,6 +1714,10 @@ fn source_processing_accounting(
     );
     for result in results {
         use telltale_detect::v2::EvaluationCompletion;
+        if result.unsupported_format.is_some() {
+            accounting.unsupported_format_source_count += 1;
+            continue;
+        }
         use telltale_sources::acquisition::AccountingCoverage;
         match result.completion {
             Some(EvaluationCompletion::Complete) => {
@@ -2096,6 +2157,7 @@ fn operational_alert_reason(alert: &serde_json::Value) -> &'static str {
         Some("scanner_error_threshold_exceeded") => "scanner_error_threshold_exceeded",
         Some("scan_duration_threshold_exceeded") => "scan_duration_threshold_exceeded",
         Some("source_parse_outage") => "source_parse_outage",
+        Some("unsupported_harness_format") => "unsupported_harness_format",
         Some("sink_delivery_failure") => "sink_delivery_failure",
         _ => "operational_alert",
     }
@@ -2243,7 +2305,10 @@ fn compute_policy_match_accounting(
         fully_filtered_detection_candidate_count: 0,
         filtered_rule_id_count: 0,
     };
-    for result in results {
+    for result in results
+        .iter()
+        .filter(|result| result.unsupported_format.is_none())
+    {
         let Some(Ok(accounting)) = result.policy_accounting else {
             return PolicyMatchAccountingState::Unavailable;
         };
@@ -2261,15 +2326,19 @@ impl SourceProcessingAccounting {
         self.admission = admission;
     }
 
-    /// Selected sources that were not deferred and so were processed.
+    /// Selected sources that were neither deferred nor skipped as a retired
+    /// format, and so were processed.
     fn admitted_source_count(&self) -> usize {
-        self.selected_source_count - self.admission.deferred_source_count
+        self.selected_source_count
+            - self.admission.deferred_source_count
+            - self.unsupported_format_source_count
     }
 
     fn selected_source_coverage(&self) -> &'static str {
         if self.selected_source_count == 0 {
             "no_sources"
         } else if self.admission.deferred_source_count > 0
+            || self.unsupported_format_source_count > 0
             || self.parse_error_source_count > 0
             || self.quarantined_unit_count > 0
             || self.bounded_value_unit_count > 0
@@ -2319,6 +2388,7 @@ impl SourceProcessingAccounting {
             "bounded_value_units": self.bounded_value_units,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
+            "unsupported_formats": self.unsupported_formats.json(),
         });
         if let Some(admission) = self.admission.json() {
             json["admission"] = admission;
@@ -2385,6 +2455,13 @@ fn diagnostic_warnings(
     if source_processing.admission.deferred_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_admission_deferred",
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
+    if source_processing.unsupported_formats.count() > 0 {
+        warnings.push(diagnostic_warning(
+            "unsupported_harness_format",
             "coverage_limitation",
             "source_processing",
         ));

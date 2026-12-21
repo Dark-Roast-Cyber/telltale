@@ -623,13 +623,15 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
 }
 
 /// OpenCode's older `message`/`part` store is no longer read. Until it
-/// migrates, a scan reports it as a failed source with the unsupported-schema
-/// class, through the same accounting a partial v2 schema uses: never a clean
-/// zero-record scan. `--fail-on-source-errors` turns that into exit status 3.
-/// A cursor of the retired `part` stream left in older state is kept but never
-/// resumes the migrated store.
+/// migrates, a scan reports it as an unsupported harness format, a coverage
+/// limitation: not a failed source, no `scanner_error`, and never a clean
+/// zero-record scan. `--fail-on-source-errors` keeps exit status 0. One
+/// operational alert marks the episode; repeated scans stay quiet, and the
+/// store returning after it migrated alerts again. A cursor of the retired
+/// `part` stream left in older state is kept but never resumes the migrated
+/// store. Anything ambiguous (a partial v2 schema) still fails closed.
 #[test]
-fn an_older_opencode_store_fails_closed_until_it_migrates() {
+fn an_older_opencode_store_is_reported_unsupported_until_it_migrates() {
     let harness = Harness::new();
     let writer = Connection::open(&harness.database).unwrap();
     writer
@@ -649,31 +651,78 @@ fn an_older_opencode_store_fails_closed_until_it_migrates() {
             ],
         )
         .unwrap();
-    let unsupported = |summary: &Value| {
+    let reported = |output: &std::process::Output| {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
         let processing = &summary["source_processing"];
         assert_eq!(processing["selected_source_count"], 1, "{summary}");
-        assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+        assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
         assert_eq!(processing["parse_success_source_count"], 0, "{summary}");
         assert_eq!(processing["parsed_record_count"], 0, "{summary}");
-        assert_eq!(
-            processing["failures"][0]["acquisition_code"],
-            "unsupported_source_schema"
+        assert_eq!(processing["failures"], serde_json::json!([]), "{summary}");
+        assert_eq!(processing["selected_source_coverage"], "partial");
+        let unsupported = &processing["unsupported_formats"];
+        assert_eq!(unsupported["count"], 1, "{summary}");
+        let detail = &unsupported["details"][0];
+        assert_eq!(detail["client"], "opencode");
+        assert_eq!(detail["format"], "opencode_message_part");
+        let hash = detail["source_path_hash"].as_str().unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        let modified = detail["last_modified_at"].as_str().unwrap();
+        assert!(
+            time::OffsetDateTime::parse(modified, &time::format_description::well_known::Rfc3339)
+                .is_ok(),
+            "{modified}"
         );
+        let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+        assert!(warnings.contains(&serde_json::json!({
+            "code": "unsupported_harness_format",
+            "classification": "coverage_limitation",
+            "basis": "source_processing",
+        })));
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning["classification"] == "observed_failure"),
+            "{summary}"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "OpenCode: unsupported message/part SQLite format; sessions not scanned; last modified {modified}."
+            )),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("last used"), "{stderr}");
     };
-    let result = harness.scan();
-    assert!(result.status.success());
-    unsupported(&serde_json::from_slice(&result.stdout).unwrap());
-    let strict = harness.scan_with(&["--fail-on-source-errors"]);
-    assert_eq!(strict.status.code(), Some(3));
-    unsupported(&serde_json::from_slice(&strict.stdout).unwrap());
+    reported(&harness.scan());
+    reported(&harness.scan_with(&["--fail-on-source-errors"]));
     assert!(harness.cursors().is_empty());
-    assert_eq!(detections(&harness.events(), "synthetic.v2.command"), 0);
-    assert!(
-        harness
-            .events()
-            .iter()
-            .any(|event| event["event_type"] == "scanner_error" && event["client"] == "opencode")
+    let events = harness.events();
+    assert_eq!(detections(&events, "synthetic.v2.command"), 0);
+    assert_eq!(scanner_errors(&events), Vec::<String>::new());
+    assert_eq!(
+        unsupported_alerts(&events),
+        vec!["client=opencode; format=opencode_message_part; artifact_count=1".to_owned()]
     );
+    for event in &events {
+        assert!(event_schema_validator().is_valid(event), "{event}");
+    }
+
+    // The store going away ends the episode; its return alerts again.
+    drop(writer);
+    let parked = harness.temp.path().join("parked.db");
+    fs::rename(&harness.database, &parked).unwrap();
+    assert!(harness.scan().status.success());
+    fs::rename(&parked, &harness.database).unwrap();
+    let writer = Connection::open(&harness.database).unwrap();
+    reported(&harness.scan());
+    assert_eq!(unsupported_alerts(&harness.events()).len(), 2);
 
     // Older Telltale state holds a part cursor far beyond the v2 history.
     let legacy_high_water = T0 + 100 * HOUR;
@@ -692,8 +741,13 @@ fn an_older_opencode_store_fails_closed_until_it_migrates() {
         "source_instance_id": instance, "table": "part",
         "last_time_updated": legacy_high_water, "observed_at_unix_ms": 1});
     fs::write(&harness.state, serde_json::to_vec(&saved).unwrap()).unwrap();
+    // A cursor of the old reader is no evidence of a current-format read:
+    // the store is still skipped as the retired format.
+    reported(&harness.scan_with(&["--fail-on-source-errors"]));
 
     // The same store migrates; v2 history is older than the retired cursor.
+    // A store holding both generations is read through the v2 tables, and
+    // nothing is reported as unsupported.
     writer.execute_batch(SESSION_SCHEMA).unwrap();
     session(&writer, "ses_migrated");
     message(
@@ -710,6 +764,10 @@ fn an_older_opencode_store_fails_closed_until_it_migrates() {
     );
     let migrated = harness.successful();
     assert_eq!(migrated["source_processing"]["parsed_record_count"], 3);
+    assert_eq!(
+        migrated["source_processing"]["unsupported_formats"],
+        serde_json::json!({"count": 0, "details": []})
+    );
     assert_eq!(detections(&harness.events(), "synthetic.v2.command"), 1);
     assert_eq!(
         harness.cursors(),
@@ -723,9 +781,21 @@ fn an_older_opencode_store_fails_closed_until_it_migrates() {
 
     // A partial v2 schema fails closed instead of falling back to legacy rows.
     writer.execute_batch("drop table session_v2;").unwrap();
+    let unsupported = |summary: &Value| {
+        let processing = &summary["source_processing"];
+        assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+        assert_eq!(
+            processing["failures"][0]["acquisition_code"],
+            "unsupported_source_schema"
+        );
+        assert_eq!(processing["unsupported_formats"]["count"], 0, "{summary}");
+    };
     let result = harness.scan();
     assert!(result.status.success());
     unsupported(&serde_json::from_slice(&result.stdout).unwrap());
+    let strict = harness.scan_with(&["--fail-on-source-errors"]);
+    assert_eq!(strict.status.code(), Some(3));
+    unsupported(&serde_json::from_slice(&strict.stdout).unwrap());
     assert_eq!(
         harness.cursors(),
         BTreeMap::from([
@@ -733,6 +803,219 @@ fn an_older_opencode_store_fails_closed_until_it_migrates() {
             ("session_message".to_owned(), T0),
         ])
     );
+
+    // Tamper rule: a store already read in the current format whose v2
+    // tables disappear, leaving only the older ones, is not trusted as a
+    // retired store. It fails as before, on every scan, and is not reported
+    // as an unsupported format.
+    writer.execute_batch("drop table session_message;").unwrap();
+    for _ in 0..2 {
+        let strict = harness.scan_with(&["--fail-on-source-errors"]);
+        assert_eq!(strict.status.code(), Some(3));
+        unsupported(&serde_json::from_slice(&strict.stdout).unwrap());
+        let stderr = String::from_utf8_lossy(&strict.stderr);
+        assert!(
+            stderr.contains(
+                "OpenCode: a store read earlier in the current format now matches the retired format opencode_message_part; reported as a source failure."
+            ),
+            "{stderr}"
+        );
+    }
+    assert_eq!(unsupported_alerts(&harness.events()).len(), 2);
+    assert!(
+        scanner_errors(&harness.events())
+            .iter()
+            .any(|code| code == "canonical_acquisition_failed")
+    );
+
+    // `cursor reset` discards that evidence: the store is retired again.
+    let telltale = || Command::new(env!("CARGO_BIN_EXE_telltale"));
+    let list = telltale()
+        .args(["cursor", "list", "--state-path"])
+        .arg(&harness.state)
+        .output()
+        .unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let cursor = list["cursors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cursor| cursor["table"] == "session_message")
+        .unwrap();
+    let reset = telltale()
+        .args(["cursor", "reset", "--state-path"])
+        .arg(&harness.state)
+        .arg("--source-instance-id")
+        .arg(cursor["source_instance_id"].as_str().unwrap())
+        .args(["--table", "session_message", "--expect-cursor"])
+        .arg(cursor["cursor_digest"].as_str().unwrap())
+        .args(["--accept-history-gap", "--abandon-incomplete-drain"])
+        .output()
+        .unwrap();
+    assert!(reset.status.success(), "{reset:?}");
+    reported(&harness.scan_with(&["--fail-on-source-errors"]));
+}
+
+/// A scan in which the older store fails before its schema check (here it
+/// cannot be opened) did not see the format, so the episode stays open and
+/// its return is no new alert. `--backfill` repeats the alert on each scan.
+#[cfg(unix)]
+#[test]
+fn a_transient_read_failure_does_not_end_an_unsupported_format_episode() {
+    use std::os::unix::fs::PermissionsExt;
+    let harness = Harness::new();
+    Connection::open(&harness.database)
+        .unwrap()
+        .execute_batch(
+            "create table message (id text, session_id text, data text);
+             create table part (id text, session_id text, data text);",
+        )
+        .unwrap();
+    let count = |output: std::process::Output| {
+        assert!(output.status.success(), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        summary["source_processing"]["unsupported_formats"]["count"].clone()
+    };
+    assert_eq!(count(harness.scan()), 1);
+    fs::set_permissions(&harness.database, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(count(harness.scan()), 0);
+    fs::set_permissions(&harness.database, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(count(harness.scan()), 1);
+    assert_eq!(unsupported_alerts(&harness.events()).len(), 1);
+
+    assert_eq!(count(harness.scan_with(&["--backfill"])), 1);
+    assert_eq!(count(harness.scan_with(&["--backfill"])), 1);
+    assert_eq!(unsupported_alerts(&harness.events()).len(), 3);
+}
+
+/// A latched episode stays quiet on ordinary scans, but every health event
+/// a scan writes for any reason (here an opt-in heartbeat) is followed by the
+/// format's alert, so `telltale status` keeps requiring attention while the
+/// store is present.
+#[test]
+fn a_latched_unsupported_format_repeats_after_each_health_event() {
+    let harness = Harness::new();
+    Connection::open(&harness.database)
+        .unwrap()
+        .execute_batch(
+            "create table message (id text, session_id text, data text);
+             create table part (id text, session_id text, data text);",
+        )
+        .unwrap();
+    let appended = |extra: &[&str]| {
+        let before = if harness.log.exists() {
+            harness.events().len()
+        } else {
+            0
+        };
+        let output = harness.scan_with(extra);
+        assert!(output.status.success(), "{output:?}");
+        harness.events()[before..]
+            .iter()
+            .map(|event| {
+                let kind = event["event_type"].as_str().unwrap().to_owned();
+                match event["evidence"][0]["redacted_value"].as_str() {
+                    Some(alert) if kind == "operational_alert" => format!("{kind}:{alert}"),
+                    _ => kind,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let status = || -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .arg("status")
+            .arg("--log-path")
+            .arg(&harness.log)
+            .arg("--state-path")
+            .arg(&harness.state)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let alert = "operational_alert:unsupported_harness_format";
+    assert_eq!(appended(&[]), ["health", alert]);
+    assert!(appended(&[]).is_empty(), "a latched episode is quiet");
+    let heartbeat = ["--health-heartbeat-interval-seconds", "3600"];
+    assert_eq!(appended(&heartbeat), ["health", alert]);
+    let status = status();
+    assert_eq!(status["attention_required"], true, "{status}");
+    assert!(
+        status["attention_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("unsupported_harness_format")),
+        "{status}"
+    );
+    assert!(appended(&heartbeat).is_empty());
+}
+
+/// Stores that are not unambiguously the older format keep failing closed as
+/// `unsupported_source_schema`: exit status 3 under `--fail-on-source-errors`
+/// and nothing reported as an unsupported format.
+#[test]
+fn ambiguous_opencode_stores_still_fail_as_unsupported_schemas() {
+    const OLDER: &str = "create table message (id text, session_id text, data text);
+        create table part (id text, session_id text, time_updated integer, data text);";
+    for schema in [
+        "create table unrelated (id text);".to_owned(),
+        "create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);".to_owned(),
+        format!("{OLDER}create table session_v2 (id text, agent text, model text);"),
+        format!("{OLDER}create view session_v2 as select 1 as id;"),
+        format!("{OLDER}create table SESSION_MESSAGE (id text);"),
+        "create table message (id text, session_id text); create table part (id text, session_id text);".to_owned(),
+    ] {
+        let harness = Harness::new();
+        Connection::open(&harness.database)
+            .unwrap()
+            .execute_batch(&schema)
+            .unwrap();
+        for (extra, code) in [(&[][..], 0), (&["--fail-on-source-errors"][..], 3)] {
+            let output = harness.scan_with(extra);
+            assert_eq!(output.status.code(), Some(code), "{schema}");
+            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let processing = &summary["source_processing"];
+            assert_eq!(
+                processing["failures"][0]["acquisition_code"], "unsupported_source_schema",
+                "{schema}"
+            );
+            assert_eq!(processing["unsupported_formats"]["count"], 0, "{schema}");
+        }
+        assert!(unsupported_alerts(&harness.events()).is_empty(), "{schema}");
+        assert!(!scanner_errors(&harness.events()).is_empty(), "{schema}");
+    }
+}
+
+/// The controlled `actual_value` of each `unsupported_harness_format` alert
+/// up to its newest last-modified time, in log order.
+fn unsupported_alerts(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| {
+            event["event_type"] == "operational_alert"
+                && event["evidence"][0]["redacted_value"] == "unsupported_harness_format"
+        })
+        .map(|event| {
+            assert_eq!(event["check_name"], "operational_alert");
+            assert_eq!(event["evidence"][1]["field"], "threshold");
+            assert_eq!(
+                event["evidence"][1]["redacted_value"],
+                "supported_format_required"
+            );
+            assert_eq!(event["evidence"][2]["field"], "actual_value");
+            let actual = event["evidence"][2]["redacted_value"].as_str().unwrap();
+            let (head, newest) = actual
+                .rsplit_once("; newest_last_modified_at=")
+                .expect("newest last-modified time");
+            assert!(
+                time::OffsetDateTime::parse(newest, &time::format_description::well_known::Rfc3339)
+                    .is_ok(),
+                "{actual}"
+            );
+            head.to_owned()
+        })
+        .collect()
 }
 
 const HOUR: i64 = 3_600_000;

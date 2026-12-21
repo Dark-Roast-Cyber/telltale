@@ -107,12 +107,17 @@ fn acquisition_errors_do_not_expose_source_details() {
     assert!(!format!("{error:?}").contains(private_path.to_string_lossy().as_ref()));
 
     // OpenCode's older `message`/`part` store is refused as a whole: a typed,
-    // content-free schema failure, never a clean empty read.
+    // content-free retired-format result, never a clean empty read.
     let (directory, connection, source) = database();
     drop(connection);
     let error = acquisition_error(super::super::acquire_source(&source, options()));
-    assert_eq!(error, AcquisitionError::UnsupportedSourceSchema);
-    assert_eq!(error.code(), "unsupported_source_schema");
+    assert_eq!(
+        error,
+        AcquisitionError::RetiredFormat {
+            format: "opencode_message_part"
+        }
+    );
+    assert_eq!(error.code(), "retired_source_format");
     let rendered = format!("{error:?} {error}");
     let directory_marker = directory.path().to_string_lossy().into_owned();
     for marker in [

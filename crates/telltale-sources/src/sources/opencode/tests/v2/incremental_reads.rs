@@ -67,7 +67,9 @@ fn bootstrap_sampling_incremental_limits_and_regression() {
     let legacy = Store::new(LEGACY_SCHEMA);
     assert!(matches!(
         legacy.acquire(OpenCodeSqliteReadOptions::default().resume_session_messages_after(T0)),
-        Err(AcquisitionError::UnsupportedSourceSchema)
+        Err(AcquisitionError::RetiredFormat {
+            format: "opencode_message_part"
+        })
     ));
 }
 

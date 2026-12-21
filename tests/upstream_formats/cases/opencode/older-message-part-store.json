@@ -5,7 +5,7 @@
     "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/database/schema.gen.ts#L148-L224"
   ],
   "status": "out_of_scope",
-  "note": "Retired legacy format: the pinned schema creates session_v2 and session_message and no message or part table, and Telltale no longer reads the older tables. Such a store fails closed as an unsupported schema instead of scanning empty; it is read once OpenCode migrates it. The rows are synthetic.",
+  "note": "Retired legacy format: the pinned schema creates session_v2 and session_message and no message or part table, and Telltale no longer reads the older tables. Such a store is recognized from its schema names as the retired format opencode_message_part and reported, never read or scanned empty; it is read once OpenCode migrates it. The rows are synthetic.",
   "acquire": {
     "source_id": "opencode.sqlite",
     "sqlite": {
@@ -50,6 +50,6 @@
     }
   },
   "expect": {
-    "error": "unsupported_source_schema"
+    "error": "retired_source_format"
   }
 }

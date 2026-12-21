@@ -6125,11 +6125,191 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
     }
 }
 
-/// An older OpenCode store and a partial v2 schema fail the same way under
-/// watch: one write leads to a bounded number of scans, each reporting the
-/// store as `unsupported_source_schema`, and then watch settles.
+/// Detection rule IDs in a log, one sorted entry per detection, sorted.
+fn detection_rule_ids(log: &Path) -> Vec<String> {
+    let mut detections = log_events(log)
+        .into_iter()
+        .filter(|event| event["event_type"] == "detection")
+        .map(|event| {
+            let mut ids = event["rule_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids.join(",")
+        })
+        .collect::<Vec<_>>();
+    detections.sort();
+    detections
+}
+
+/// Whether scanner state holds the open (client, format) episode.
+fn unsupported_format_episode_open(state: &Path, client: &str, format: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let key = hex::encode(Sha256::digest(
+        format!("telltale:unsupported_harness_format:{client}:{format}").as_bytes(),
+    ));
+    let state: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    state["seen_detection_fingerprints"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String(key))
+}
+
+fn unsupported_format_alert_count(log: &Path) -> usize {
+    log_events(log)
+        .iter()
+        .filter(|event| {
+            event["event_type"] == "operational_alert"
+                && event["evidence"][0]["redacted_value"] == "unsupported_harness_format"
+        })
+        .count()
+}
+
+/// An older OpenCode store beside another client's sources is reported as an
+/// unsupported harness format and nothing else changes: the other sources
+/// produce the same detections as without it, the exit status stays 0 under
+/// `--fail-on-source-errors`, and no `scanner_error` is written. The episode
+/// alerts once, across restarts and a `--client` scan that did not look at
+/// OpenCode; state written before the format was seen loads unchanged. No
+/// path, home directory or secret-looking path component reaches the summary,
+/// diagnostics, events or `telltale status`.
 #[test]
-fn opencode_watch_settles_on_unsupported_stores_like_a_partial_schema() {
+fn an_older_opencode_store_leaves_other_clients_and_the_exit_status_unchanged() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("rollout-synthetic.jsonl"), UC001_POSITIVE).unwrap();
+    let secret = "ghp_SYNTHETICretiredFormatMarker0123456789abcd";
+    let database = home.join(".local/share").join(secret).join("opencode.db");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+             CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
+             INSERT INTO part VALUES ('p', 'm', 's', 1, '{\"text\":\"PRIVATE-ROW-MARKER\"}');",
+        )
+        .unwrap();
+    let mut outputs = Vec::new();
+    let mut scan = |work: &Path, store: bool, extra: &[&str]| {
+        fs::create_dir_all(work).unwrap();
+        let mut command = isolated_session_store_command(&home, work, "scan");
+        if store {
+            command.env("OPENCODE_DB", &database);
+        }
+        let output = command
+            .arg("--fail-on-source-errors")
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        outputs.push(output);
+        summary
+    };
+
+    let baseline = root.join("baseline");
+    let without = scan(&baseline, false, &[]);
+    assert_eq!(
+        without["source_processing"]["unsupported_formats"]["count"],
+        0
+    );
+    let work = root.join("work");
+    let with = scan(&work, true, &[]);
+    let processing = &with["source_processing"];
+    assert_eq!(processing["unsupported_formats"]["count"], 1, "{with}");
+    assert_eq!(processing["parse_error_source_count"], 0, "{with}");
+    assert_eq!(
+        processing["parse_success_source_count"],
+        without["source_processing"]["parse_success_source_count"]
+    );
+    assert_eq!(processing["failures"], serde_json::json!([]));
+    let (baseline_log, log) = (baseline.join("events.jsonl"), work.join("events.jsonl"));
+    assert!(!detection_rule_ids(&baseline_log).is_empty());
+    assert_eq!(detection_rule_ids(&log), detection_rule_ids(&baseline_log));
+    assert_eq!(unsupported_format_alert_count(&log), 1);
+
+    // A scan that did not look at OpenCode keeps the episode; restarts stay
+    // quiet while the store is present.
+    let codex_only = scan(&work, true, &["--client", "codex"]);
+    assert_eq!(
+        codex_only["source_processing"]["unsupported_formats"]["count"],
+        0
+    );
+    let state_path = work.join("state.json");
+    assert!(unsupported_format_episode_open(
+        &state_path,
+        "opencode",
+        "opencode_message_part"
+    ));
+    // The scan back to every client changes the inventory, so its health
+    // event is followed by the alert again; the next quiet scan adds nothing.
+    scan(&work, true, &[]);
+    let alerts = unsupported_format_alert_count(&log);
+    scan(&work, true, &[]);
+    assert_eq!(unsupported_format_alert_count(&log), alerts);
+
+    // State written before any unsupported format was seen loads and alerts.
+    let earlier = root.join("earlier");
+    scan(&earlier, false, &[]);
+    scan(&earlier, true, &[]);
+    scan(&earlier, true, &[]);
+    assert_eq!(
+        unsupported_format_alert_count(&earlier.join("events.jsonl")),
+        1
+    );
+    assert!(unsupported_format_episode_open(
+        &earlier.join("state.json"),
+        "opencode",
+        "opencode_message_part"
+    ));
+
+    // Status reports the alert until the next health record.
+    let status = scan_status(&earlier.join("events.jsonl"), &earlier.join("state.json"));
+    let status_text = status.to_string();
+    assert!(
+        status["attention_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("unsupported_harness_format")),
+        "{status}"
+    );
+
+    let mut rendered = vec![status_text];
+    for log in [&log, &earlier.join("events.jsonl")] {
+        rendered.push(fs::read_to_string(log).unwrap());
+        for event in log_events(log) {
+            assert!(event_schema_validator().is_valid(&event), "{event}");
+            assert_ne!(event["event_type"], "scanner_error", "{event}");
+        }
+    }
+    for output in &outputs {
+        rendered.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        rendered.push(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let home_text = home.to_string_lossy().into_owned();
+    for (index, text) in rendered.iter().enumerate() {
+        for marker in [secret, home_text.as_str(), "PRIVATE-ROW-MARKER"] {
+            assert!(
+                !text.contains(marker),
+                "output {index} names a private marker"
+            );
+        }
+    }
+}
+
+/// Under watch, one write to an older OpenCode store or to a partial v2
+/// schema leads to a bounded number of scans, and then watch settles. The
+/// older store is reported as an unsupported format on every scan, with one
+/// alert and no `scanner_error`; the partial schema fails each scan as
+/// `unsupported_source_schema` with one `scanner_error` each.
+#[test]
+fn opencode_watch_settles_on_older_and_partial_stores() {
     let _guard = watch_process_guard();
     let older = "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
         CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);";
@@ -6189,20 +6369,35 @@ fn opencode_watch_settles_on_unsupported_stores_like_a_partial_schema() {
                 summaries.push(summary);
                 assert!(summaries.len() <= 3, "watch kept rescanning: {summaries:?}");
             }
+            let older = schema == older;
             for summary in &summaries {
                 let processing = &summary["source_processing"];
-                assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
-                assert_eq!(
-                    processing["failures"][0]["acquisition_code"], "unsupported_source_schema",
-                    "{summary}"
-                );
+                if older {
+                    assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
+                    assert_eq!(processing["failures"], serde_json::json!([]), "{summary}");
+                    assert_eq!(processing["unsupported_formats"]["count"], 1, "{summary}");
+                } else {
+                    assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+                    assert_eq!(
+                        processing["failures"][0]["acquisition_code"], "unsupported_source_schema",
+                        "{summary}"
+                    );
+                    assert_eq!(processing["unsupported_formats"]["count"], 0, "{summary}");
+                }
             }
             assert!(child.try_wait().unwrap().is_none());
-            let errors = log_events(&work.join("events.jsonl"))
+            let log = work.join("events.jsonl");
+            let errors = log_events(&log)
                 .iter()
                 .filter(|event| event["event_type"] == "scanner_error")
                 .count();
-            assert_eq!(errors, summaries.len());
+            if older {
+                assert_eq!(errors, 0);
+                assert_eq!(unsupported_format_alert_count(&log), 1);
+            } else {
+                assert_eq!(errors, summaries.len());
+                assert_eq!(unsupported_format_alert_count(&log), 0);
+            }
             summaries.len()
         }));
         if child.try_wait().unwrap().is_none() {

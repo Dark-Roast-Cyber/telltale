@@ -312,6 +312,25 @@ otherwise ambiguous zero-detection result without exposing session content:
   `source_admission_deferred` warning. A full scan with deferred sources
   cannot establish a new client-wide parse outage for their client.
   Without the setting there is no `admission` key.
+- `source_processing.unsupported_formats` reports `{count, details}` for
+  harness storage formats Telltale recognizes but no longer reads (see
+  [retired formats](session-sources.md#retired-formats)). `count` covers every
+  artifact found; `details` lists up to 100, at least one of each (client,
+  format) found, each
+  `{client, format, source_path_hash, last_modified_at}`: the closed format
+  code (such as `opencode_message_part`), the Event 3 path hash of the
+  artifact, and its file modification time as RFC 3339 UTC, or null when the
+  filesystem does not report one. Modification time does not show that the
+  harness was used. Only file and schema metadata are read, never a row or
+  record. A selected source skipped as a retired format counts in
+  `selected_source_count` and in none of the parse counts, `failures` or
+  scanner errors, advances no cursor and changes no baseline. It makes
+  `selected_source_coverage` `partial` and adds the
+  `unsupported_harness_format` warning, and stderr gets one plain line per
+  format, such as `warning: OpenCode: unsupported message/part SQLite
+  format; sessions not scanned; last modified 2026-12-20T14:32:00Z.` The
+  entry repeats on every full scan while the artifact exists; targeted watch
+  scans report an OpenCode store only when it changes.
 - `detection_flow` reports effective detection candidates before state
   deduplication, matched rule-ID references, allowlist-marked candidates,
   state-deduplicated candidates, and emitted detections. Effective candidates
@@ -354,7 +373,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with
-  `--fail-on-source-errors`. Suspicious
+  `--fail-on-source-errors`. `unsupported_harness_format`
+  (`classification=coverage_limitation`, `basis=source_processing`) reports
+  a retired harness format and does not change the exit status either.
+  Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,
   `all_selected_sources_parse_failed_or_empty`, `no_tool_records_observed`,
@@ -547,6 +569,24 @@ Common event types include:
   recurrence alerts again.
   `--backfill` re-emits all events, so each full backfill scan repeats the
   alert while the outage lasts.
+  `alert_type=unsupported_harness_format` (check name `operational_alert`,
+  `threshold=supported_format_required`) marks a harness format Telltale no
+  longer reads, once per (client, format) episode however many artifacts or
+  projects it spans. `actual_value` carries only
+  `client=<id>; format=<code>; artifact_count=<n>; newest_last_modified_at=<RFC 3339 or unknown>`.
+  State records the episode, so later scans, restarts and watch stay quiet
+  while the format is present, except that every `health` event a scan
+  writes is followed by the alert again, so `telltale status` keeps it as an
+  attention reason. The repeat never causes a health event or a rescan. The
+  episode clears when a scan that looked at every source of that client finds
+  none: a targeted (watch) scan, a `--client` scan of another client, a
+  degraded or `--max-sources`-truncated discovery, a scan that deferred one
+  of the client's sources, or one in which one of its sources failed never
+  clears it. A
+  recurrence after that alerts again; `--backfill` repeats it on every scan.
+  A store already read in the current format that now looks retired is a
+  source failure instead (see
+  [retired formats](session-sources.md#retired-formats)).
 - `correlation`: cross-session patterns built from emitted telemetry.
 - `process_chain`: process-relationship detections with risk attribution and a
   terminally sanitized `process` context.

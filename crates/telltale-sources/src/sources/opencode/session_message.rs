@@ -86,16 +86,46 @@ const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
 
 /// Checked inside the caller's read snapshot. Only complete v2 tables are
 /// read; legacy `message`/`part` tables beside them are ignored. A store
-/// without both v2 tables (an older OpenCode store, or a partial v2 schema)
-/// and one missing a required column fail as unsupported: nothing else is
-/// read in their place, and an older store never reads as empty.
+/// without both v2 tables and one missing a required column fail as
+/// unsupported: nothing else is read in their place, and an older store never
+/// reads as empty. The one exception is an unambiguous older store (see
+/// [`is_retired_message_part_store`]), which fails as the retired format.
 pub(super) fn require_session_message_schema(conn: &Connection) -> Result<(), SourceReadError> {
     if !(sqlite_table_exists(conn, "session_message")? && sqlite_table_exists(conn, "session_v2")?)
     {
-        return Err(SourceReadError::UnsupportedSchema);
+        return Err(if is_retired_message_part_store(conn)? {
+            SourceReadError::RetiredFormat(super::RETIRED_MESSAGE_PART.code)
+        } else {
+            SourceReadError::UnsupportedSchema
+        });
     }
     require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
     require_columns(conn, "session_v2", SESSION_COLUMNS)
+}
+
+/// Columns every older OpenCode `message` and `part` table has.
+const RETIRED_MESSAGE_COLUMNS: &[&str] = &["id", "session_id", "data"];
+const RETIRED_PART_COLUMNS: &[&str] = &["id", "session_id", "data"];
+
+/// Schema metadata only: no object of either v2 name exists in any case or
+/// kind (table, view, index or trigger), and `message` and `part` are tables
+/// with their identifying columns. Anything else, including one v2 table or a
+/// v2 name present as a view, stays an unsupported schema. No row is read.
+fn is_retired_message_part_store(conn: &Connection) -> Result<bool, SourceReadError> {
+    let current_named: bool = conn.query_row(
+        "select exists(select 1 from sqlite_master \
+         where lower(name) in ('session_v2', 'session_message'))",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_named
+        || !sqlite_table_exists(conn, "message")?
+        || !sqlite_table_exists(conn, "part")?
+    {
+        return Ok(false);
+    }
+    Ok(has_columns(conn, "message", RETIRED_MESSAGE_COLUMNS)?
+        && has_columns(conn, "part", RETIRED_PART_COLUMNS)?)
 }
 
 fn require_columns(
@@ -103,18 +133,21 @@ fn require_columns(
     table: &str,
     required: &[&str],
 ) -> Result<(), SourceReadError> {
-    let mut stmt = conn.prepare("select lower(name) from pragma_table_info(?1)")?;
-    let present = stmt
-        .query_map([table], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if required
-        .iter()
-        .all(|column| present.iter().any(|name| name == column))
-    {
+    if has_columns(conn, table, required)? {
         Ok(())
     } else {
         Err(SourceReadError::UnsupportedSchema)
     }
+}
+
+fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> Result<bool, SourceReadError> {
+    let mut stmt = conn.prepare("select lower(name) from pragma_table_info(?1)")?;
+    let present = stmt
+        .query_map([table], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(required
+        .iter()
+        .all(|column| present.iter().any(|name| name == column)))
 }
 
 #[derive(Debug)]

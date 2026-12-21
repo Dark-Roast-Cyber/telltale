@@ -184,7 +184,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
 }
 
 #[test]
-fn only_complete_v2_tables_are_read_and_older_stores_fail_closed() {
+fn only_complete_v2_tables_are_read_and_older_stores_are_never_read() {
     let legacy_rows = |store: &Store| {
         store
             .connection
@@ -227,12 +227,32 @@ fn only_complete_v2_tables_are_read_and_older_stores_fail_closed() {
         }
     );
 
-    // An older `message`/`part` store, a store with neither, and partial or
-    // column-incomplete v2 schemas fail as unsupported: never a clean empty
-    // read, and no legacy rows are read in their place.
+    // An older `message`/`part` store is recognized from its schema names
+    // alone as the retired format: never a clean empty read, and none of its
+    // rows are read.
+    let older = Store::new(LEGACY_SCHEMA);
+    legacy_rows(&older);
+    let error = older.acquire_default_error();
+    assert_eq!(
+        error,
+        AcquisitionError::RetiredFormat {
+            format: "opencode_message_part"
+        }
+    );
+    assert_eq!(error.code(), "retired_source_format");
+
+    // A store with neither, partial or column-incomplete v2 schemas, and
+    // anything ambiguous about the older one (a v2 name as a view or in
+    // another case, missing identifying columns, only one older table) fail
+    // as unsupported: no legacy rows are read in their place.
     for schema in [
-        LEGACY_SCHEMA.to_owned(),
         "create table unrelated (id text);".to_owned(),
+        format!("{LEGACY_SCHEMA}create view session_v2 as select 1 as id;"),
+        format!("{LEGACY_SCHEMA}create table SESSION_MESSAGE (id text);"),
+        format!("{LEGACY_SCHEMA}create index session_message on part (id);"),
+        "create table message (id text, session_id text); create table part (id text, session_id text, data text);".to_owned(),
+        "create table message (id text, session_id text, data text);".to_owned(),
+        format!("create table session_v2 (id text, agent text, model text);{LEGACY_SCHEMA}"),
         "create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);".to_owned(),
         "create table session_v2 (id text, agent text, model text);".to_owned(),
         format!("create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);{LEGACY_SCHEMA}"),
@@ -242,7 +262,7 @@ fn only_complete_v2_tables_are_read_and_older_stores_fail_closed() {
          create table session_v2 (id text, agent text);".to_owned(),
     ] {
         let store = Store::new(&schema);
-        if schema.contains("create table part") {
+        if schema.contains(LEGACY_SCHEMA) {
             legacy_rows(&store);
         }
         let error = store.acquire_default_error();

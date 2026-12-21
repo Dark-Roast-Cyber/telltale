@@ -1042,14 +1042,15 @@ mod opencode {
             Some("transcript_order_unavailable")
         );
 
-        // An older `message`/`part` store is not read at all.
+        // An older `message`/`part` store is not read at all: a typed
+        // retired-format error, not a panic or an empty transcript.
         let legacy = Store::new(
             "create table message (id text, session_id text, time_created integer, time_updated integer, data text);
              create table part (id text, message_id text, session_id text, time_created integer, time_updated integer, data text);",
         );
         assert_eq!(
             read(&legacy.source, &options()).err(),
-            Some("unsupported_source_schema")
+            Some("retired_source_format")
         );
     }
 

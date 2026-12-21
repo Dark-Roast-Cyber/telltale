@@ -54,22 +54,24 @@ fn sqlite_identity_does_not_accept_json_bytes() {
     assert!(!error.to_string().contains("synthetic"));
 }
 
-/// OpenCode's older `message`/`part` store, and a store with neither those nor
-/// the v2 tables, are refused as an unsupported schema: never read as empty.
+/// OpenCode's older `message`/`part` store is recognized as the retired
+/// format, and a store with neither those nor the v2 tables is refused as an
+/// unsupported schema: neither is read as empty, and no row reaches the error.
 #[test]
-fn stores_without_v2_tables_fail_as_unsupported_instead_of_empty() {
+fn stores_without_v2_tables_fail_as_retired_or_unsupported_instead_of_empty() {
     let temp = tempdir().expect("tempdir");
-    for (name, schema) in [
+    for (name, schema, retired) in [
         (
             "legacy.db",
             "create table message (id text, session_id text, data text);
              create table part (id text, message_id text, session_id text, time_updated integer, data text);
              insert into message values ('m', 's', '{\"role\":\"user\"}');
              insert into part values ('p', 'm', 's', 1, '{\"type\":\"text\",\"text\":\"private-legacy-text\"}');",
+            true,
         ),
-        ("message-only.db", "create table message (id text, session_id text, data text);"),
-        ("unrelated.db", "create table unrelated (id text);"),
-        ("empty.db", ""),
+        ("message-only.db", "create table message (id text, session_id text, data text);", false),
+        ("unrelated.db", "create table unrelated (id text);", false),
+        ("empty.db", "", false),
     ] {
         let path = temp.path().join(name);
         Connection::open(&path)
@@ -77,7 +79,14 @@ fn stores_without_v2_tables_fail_as_unsupported_instead_of_empty() {
             .execute_batch(schema)
             .unwrap();
         let error = read(path).expect_err(name);
-        assert!(matches!(error, SourceReadError::UnsupportedSchema), "{name}");
+        if retired {
+            assert!(
+                matches!(error, SourceReadError::RetiredFormat("opencode_message_part")),
+                "{name}"
+            );
+        } else {
+            assert!(matches!(error, SourceReadError::UnsupportedSchema), "{name}");
+        }
         assert!(!format!("{error} {error:?}").contains("private-"));
     }
 }
