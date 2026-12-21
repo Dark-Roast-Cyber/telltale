@@ -1,9 +1,9 @@
 # Embedding Telltale 0.9
 
-Note, 2026-12-20: by maintainer decision this design ships in 0.8.6, a patch
-release, instead of a 0.9 line; 0.8.6 is prepared but not yet tagged or
-published. Elsewhere in this record "0.9" is the planning name for that
-release. See the [0.8.6 migration guide](../migrations/0.8.6.md).
+Note, 2026-12-20, updated 2026-12-21: by maintainer decision this design
+ships in 0.8.6, a patch release published on 2026-12-21, instead of a 0.9
+line. Elsewhere in this record "0.9" is the planning name for that release.
+See the [0.8.6 migration guide](../migrations/0.8.6.md).
 
 Approved direction for [#500](https://github.com/Dark-Roast-Cyber/telltale/issues/500).
 Baseline: Telltale 0.8.5 (`aa0886c`). The [embedding guide](../embedding.md)
