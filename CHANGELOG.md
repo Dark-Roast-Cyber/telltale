@@ -143,9 +143,10 @@ Records already written are not rewritten. Read
   (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
   for the `telltale` executable only. The root also re-exports
   `Event3ConsumerError`, `path_hash` and other types its results name; the
-  strict reader's family and field types stay in `telltale_schema::event`. Wire formats
-  are unchanged. A detailed scan can fail a source whose actions exceed
-  per-source capacity while its session events fit;
+  strict reader's family and field types stay in `telltale_schema::event`. These
+  changes leave the wire formats unchanged; the Hooks record gains
+  `decision.risk_window` separately (see Hooks). A detailed scan can fail a
+  source whose actions exceed per-source capacity while its session events fit;
   `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
   ones to retry with `scan_sessions`, whose empty `action_findings` mean
   actions were not requested, not a clean result. See the
@@ -465,33 +466,56 @@ Records already written are not rewritten. Read
   Redacted text, excerpts and their highlights are unchanged. A text or URL
   part under 32 bytes with an escape is charged a little more than before, a few
   KB at most.
+- `scan` and `watch` with `--client` now discover only the selected clients'
+  sources, where they used to discover every client's and filter afterwards
+  (#448). `source_discovery.returned_source_count` counts only the selected
+  clients' sources before `max_sources`. A store of an unselected client that
+  discovery cannot read no longer fails or degrades the scan: it no longer
+  sets `best_effort_fallback_used` or `first_error_category`, or makes
+  `--fail-on-source-errors` exit with status 3. Configured project roots are
+  checked and searched only when a selected client reads project-local stores. Scans
+  without `--client` are unchanged.
 
 ### Upgrading from 0.8.5
 
 - **Embedding hosts.** Follow the [0.8.6 migration guide](docs/migrations/0.8.6.md)
-  before building against 0.8.6. Cargo treats 0.8.6 as compatible with 0.8.5:
-  a requirement such as `0.8` or `^0.8.5` accepts it. A host that has not
-  migrated keeps an exact `=0.8.5` requirement or its Git revision pin. No
-  feature is on by default: enable `hooks`, `local-event-feed`,
-  `hooks-record-feed` or `investigation` for the surfaces they gate. The Rust
-  1.89 minimum for embedders is unchanged.
+  before building against 0.8.6. The 0.8.6 GitHub Release does not publish
+  crates: depend on its Git tag or a revision until the crates are published
+  separately. Where a Cargo requirement applies, Cargo treats 0.8.6 as
+  compatible with 0.8.5: a requirement such as `0.8` or `^0.8.5` accepts it. A
+  host that has not migrated keeps an exact `=0.8.5` requirement or its Git
+  revision pin. No feature is on by default. `opencode-sqlite` and
+  `local-event-feed` are supported and opt-in; `hooks-record-feed` and
+  `investigation` are unstable. `hooks` is not an embedding API: the
+  `telltale` executable enables it. The Rust 1.89 minimum for embedders is
+  unchanged.
 - **Hooks.** An enforcing hook now escalates on the time and command windows
   and no longer on a session's lifetime total, unless `session_ask` and
-  `session_deny` are set. To keep the previous behaviour, set
-  `session_ask: 150`, `session_deny: 300` and both window lists to `[]`. An
-  earlier build rejects the new settings keys, and a strict Hooks record
-  reader of an earlier release rejects a record that carries
+  `session_deny` are set, so it can deny a burst of calls it would have asked
+  about. To keep the previous behaviour, set `session_ask: 150`,
+  `session_deny: 300` and both window lists to `[]`. A settings file copied
+  from the documentation of earlier releases sets both keys and keeps lifetime
+  escalation on beside the windows until they are removed from it. A strict
+  Hooks record reader of an earlier release rejects a record that carries
   `decision.risk_window`, so update readers of Hooks records before they read
-  records written by 0.8.6.
+  records written by 0.8.6. Before downgrading, remove `time_windows` and
+  `command_windows`: an earlier build rejects them as unknown keys, and a hook
+  whose settings say `enforce` then denies every tool call.
 - **Detections.** `credential.api_key.pattern` matches more token forms, so
-  sessions holding them can produce new detections. The native action profile
-  is 20 and the bundled rule set's fingerprint changes, so every
-  `semantic_identity` changes once (replay identities do not); rebaseline as
-  after a rule change. A rule tier that replaces `credential.api_key.pattern`
-  with a copy of the previous pattern loses the native refinements, and
-  `rules validate` reports `native_profile_not_applied`; copy the new pattern
-  from `telltale rules export-default`. Allowlist entries that hold a
-  `[session:<sha256>]` marker now suppress.
+  sessions holding them can produce new detections. Codex messages of more
+  than 64 text parts, Codex `FileChange` results and `McpToolCall` structured
+  content that rules did not read before, and sources or rows that failed only
+  for the percent-escape charge, can also produce detections they did not
+  before. The native action profile is 20 and the bundled rule set's
+  fingerprint changes, so every `semantic_identity` changes once (replay
+  identities do not); rebaseline as after a rule change. A rule tier that
+  replaces `credential.api_key.pattern` with a copy of the previous pattern
+  loses the native refinements, and `rules validate` reports
+  `native_profile_not_applied`; copy the new pattern from
+  `telltale rules export-default`. Allowlist entries that hold a
+  `[session:<sha256>]` marker now suppress. The first scan after the upgrade
+  can emit a detection once more, with the value masked, where the new
+  redaction changes its evidence.
 - **Stored output.** Events, action and hooks records and session-record text
   already written keep any value they show. Search stored output for the forms
   listed under Security, rotate any credential found there, and restrict or
@@ -503,12 +527,21 @@ Records already written are not rewritten. Read
   beginning.
 - **CLI.** `scan` and `watch` exit 1 at startup with
   `process_chain_pack_invalid` when the bundled process-chain pack fails to
-  compile. Over-limit sources report `source_limit_exceeded` instead of
+  compile, and the pack's compile time moves from each scan's
+  `preparation_us` and `scan_duration_ms` to the first diagnostics record's
+  `startup_us`. Over-limit sources report `source_limit_exceeded` instead of
   `source_read` in the scan summary's `failures[].acquisition_code`, and an
-  activity-stage failure's `failures[].processing_code` is no longer null;
-  check monitoring that matches on these codes. `--root .` in a directory
-  holding the synthetic fixture layout anchors trust at that directory instead
-  of `HOME`.
+  activity-stage failure's `failures[].processing_code` is no longer null.
+  With `--client`, `source_discovery.returned_source_count` counts only the
+  selected clients' sources, and a store of an unselected client that
+  discovery cannot read no longer fails or degrades the scan. Check
+  monitoring that matches on these fields. A bundled core rule failure's
+  message gains the prefix `bundled core rules: `. `telltale hooks check`
+  prints the thresholds on four lines. `telltale export --session-id` also
+  accepts the raw session id, and for a journal holding raw session ids,
+  `--timeline` and `--correlate` results can change. `--root .` in a
+  directory holding the synthetic fixture layout anchors trust at that
+  directory instead of `HOME`.
 
 ## 0.8.5 — published stable (2026-12-13)
 
