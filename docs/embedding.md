@@ -25,10 +25,10 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This section classifies the surface on Git `main`, prepared as 0.8.6. 0.8.6 makes
+This section classifies the surface on Git `main`, which v0.8.6 published. 0.8.6 makes
 the `telltale_core` crate root the supported API; the
 [0.8.6 migration guide](migrations/0.8.6.md) lists each removed or moved path.
-For the surface published through v0.8.5, see the [0.8.0 migration guide](migrations/0.8.0.md)
+For the surface published in v0.8.0 through v0.8.5, see the [0.8.0 migration guide](migrations/0.8.0.md)
 and the [changelog](../CHANGELOG.md). The last 0.7 stable, v0.7.5, has a smaller
 surface; see [What published 0.7.5 has](#what-published-075-has).
 
@@ -113,7 +113,7 @@ New in 0.8 (published v0.8.0, v0.8.1, v0.8.3, v0.8.4 and v0.8.5), and not in v0.
 The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes of
 0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md). The
 [0.8.6 migration guide](migrations/0.8.6.md) lists the breaking changes of
-0.8.6, which is not yet published.
+0.8.6.
 Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
 their records are historical (see the [changelog](../CHANGELOG.md) and the
 [v0.7.3 native verification record](release-verification-v0.7.3.md)). This

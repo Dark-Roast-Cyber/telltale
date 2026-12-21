@@ -7,24 +7,19 @@ format.
 
 ## Current Series
 
-- `v0.8.5` is the current stable GitHub Release; `v0.8.4` is the previous stable.
+- `v0.8.6` is the current stable GitHub Release; `v0.8.5` is the previous stable.
   The 0.8 line replaces Rule v1 with Rule v2; see the
   [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from 0.7.x, and
   the [0.7 migration guide](migrations/0.7.0.md) before upgrading from 0.6.x.
-- `v0.8.5` is a patch release tagged at
-  `02301b426cf732c074c56ccb2801e97cc5722c15`. By maintainer decision it
-  adds a compatible API (`ActionFinding::session_record_link()`); see the
-  [CHANGELOG](../CHANGELOG.md). For verification results and open
-  qualification gates, see the
-  [v0.8.5 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.5)
-  and the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357).
-- The workspace is prepared at stable `0.8.6`, a patch release that is not yet
-  tagged or published and requires its own exact-source qualification.
-  `v0.8.5` stays the current stable until `v0.8.6` is published. By
-  maintainer decision it carries breaking embedding API changes, which the
+- `v0.8.6` is a patch release tagged at
+  `b3f904d5aeeb9e2c5a594beb679c009c8454c65c`. By maintainer decision it
+  carries breaking embedding API changes, which the
   [SemVer policy](#semver-policy) assigns to the next minor line; see the
   [0.8.6 migration guide](migrations/0.8.6.md) and the
-  [CHANGELOG](../CHANGELOG.md).
+  [CHANGELOG](../CHANGELOG.md). For verification results and open
+  qualification gates, see the
+  [v0.8.6 Release](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.6)
+  and the [release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/513).
 - `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has
   no Release: its release workflow stopped at the dependency audit, before
   any build, because crates.io had yanked serde 1.0.229. The tag is not
