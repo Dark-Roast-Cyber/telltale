@@ -422,18 +422,6 @@ fn a_scan_that_retries_a_smaller_window_keeps_its_row_budget() {
     }
 }
 
-#[test]
-fn a_legacy_opencode_store_is_not_linked() {
-    let store = Store::new(
-        r#"create table message (id text, session_id text, data text);
-        create table part (id text, message_id text, session_id text, time_updated integer, data text);
-        insert into message values ('a', 'ses_a', '{"role":"assistant","time":{"created":1775000000000}}');
-        insert into part values ('p', 'a', 'ses_a', 1000, '{"type":"tool","tool":"bash","callID":"c1",
-            "state":{"status":"running","input":{"command":"echo needle"},"time":{"start":1775000000000}}}');"#,
-    );
-    assert!(unlinked(&scan(&store.source), "ses_a"));
-}
-
 /// An OpenClaw entry with text and one call per `(id, command)`. Without
 /// `entry` the row has no native id.
 fn request(entry: Option<&str>, tools: &[(&str, &str)]) -> Value {

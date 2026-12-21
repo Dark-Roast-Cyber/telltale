@@ -246,14 +246,15 @@ fn metadata_only_sessions_do_not_break_projection_and_ambiguous_sqlite_can_progr
 
     let source = database(&dir.path().join("synthetic.db"));
     let conn = rusqlite::Connection::open(&source.path).unwrap();
+    // The message and its session report different models.
     conn.execute(
-        "UPDATE message SET data = ?1",
-        [r#"{"role":"user","model":"model-a","provider":"source-provider"}"#],
+        "UPDATE session_message SET data = ?1",
+        [r#"{"text":"needle","model":{"id":"model-a","providerID":"source-provider"}}"#],
     )
     .unwrap();
     conn.execute(
-        "UPDATE part SET data = ?1",
-        [r#"{"type":"text","text":"needle","model":"model-b"}"#],
+        "UPDATE session_v2 SET model = ?1",
+        [r#"{"id":"model-b","providerID":"source-provider"}"#],
     )
     .unwrap();
     let state = ScanState::default();
@@ -266,7 +267,7 @@ fn metadata_only_sessions_do_not_break_projection_and_ambiguous_sqlite_can_progr
         None,
     );
     assert_eq!(result.status, SourceProcessingStatus::Succeeded);
-    // URL is an observable tool-argument fact; text parts have none.
+    // URL is an observable tool-argument fact; user text has none.
     assert_eq!(result.completion, Some(EvaluationCompletion::Complete));
     assert_eq!(
         result.accounting.first().unwrap().sessions[0]
@@ -277,7 +278,7 @@ fn metadata_only_sessions_do_not_break_projection_and_ambiguous_sqlite_can_progr
     assert_eq!(result.sqlite_progress_candidate(false, false), Some(1000));
     assert_eq!(result.sqlite_progress_candidate(true, false), None);
     assert_eq!(
-        state.sqlite_ingestion_cursor_time_updated(&source, "part"),
+        state.sqlite_ingestion_cursor_time_updated(&source, "session_message"),
         None
     );
 }

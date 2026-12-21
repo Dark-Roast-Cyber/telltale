@@ -184,7 +184,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
 }
 
 #[test]
-fn schema_selection_is_deterministic_and_never_falls_back_to_legacy() {
+fn only_complete_v2_tables_are_read_and_older_stores_fail_closed() {
     let legacy_rows = |store: &Store| {
         store
             .connection
@@ -227,20 +227,12 @@ fn schema_selection_is_deterministic_and_never_falls_back_to_legacy() {
         }
     );
 
-    // Legacy-only stores keep the legacy path and progress coordinate.
-    let legacy = Store::new(LEGACY_SCHEMA);
-    legacy_rows(&legacy);
-    let batch = legacy.acquire_default();
-    assert_eq!(batch.observations.len(), 1);
-    assert_eq!(
-        batch.progress,
-        AcquisitionProgress::OpenCodeSqlite {
-            part_max_time_updated: Some(9_999_999_999_999)
-        }
-    );
-
-    // Partial or column-incomplete v2 schemas fail, with or without legacy tables.
+    // An older `message`/`part` store, a store with neither, and partial or
+    // column-incomplete v2 schemas fail as unsupported: never a clean empty
+    // read, and no legacy rows are read in their place.
     for schema in [
+        LEGACY_SCHEMA.to_owned(),
+        "create table unrelated (id text);".to_owned(),
         "create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);".to_owned(),
         "create table session_v2 (id text, agent text, model text);".to_owned(),
         format!("create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);{LEGACY_SCHEMA}"),

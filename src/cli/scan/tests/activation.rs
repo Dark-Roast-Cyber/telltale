@@ -41,10 +41,11 @@ impl Fixture {
         let db = telltale_sources::discovery::source_search_root(dir.path(), *sqlite);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-            CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-            INSERT INTO message VALUES ('m','s','{"role":"assistant"}');
-            INSERT INTO part VALUES ('p','m','s',10,'{"type":"tool","tool":"shell","callID":"c","state":{"status":"running","input":{"command":"echo synthetic"}}}');"#).unwrap();
+        conn.execute_batch(r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+                time_created INTEGER, time_updated INTEGER, data TEXT);
+            INSERT INTO session_v2 VALUES ('s', NULL, NULL);
+            INSERT INTO session_message VALUES ('m','s','assistant',1,10,10,'{"content":[{"type":"tool","id":"c","name":"shell","state":{"status":"running","input":{"command":"echo synthetic"}}}]}');"#).unwrap();
         drop(conn);
         let state = dir.path().join("state.json");
         let log = dir.path().join("events.jsonl");

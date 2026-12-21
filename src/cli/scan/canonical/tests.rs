@@ -39,12 +39,19 @@ fn plan(target: &str) -> RuleV1CompatibilityPlan {
     .unwrap()
 }
 
+/// An OpenCode v2 store: session `s` with one user message `m` whose text is
+/// `needle`, updated at 1000.
 fn database(path: &std::path::Path) -> Source {
     let connection = rusqlite::Connection::open(path).unwrap();
-    connection.execute_batch("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('m','s',1000,1000,'{\"role\":\"user\"}');
-        INSERT INTO part VALUES ('p','m','s',1000,1000,'{\"type\":\"text\",\"text\":\"needle\"}');").unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session_v2 VALUES ('s', NULL, NULL);
+        INSERT INTO session_message VALUES ('m','s','user',1,1000,1000,'{\"text\":\"needle\"}');",
+        )
+        .unwrap();
     Source {
         client: ClientId::OpenCode,
         kind: SourceKind::Sqlite,

@@ -4,6 +4,20 @@
 
 ---
 
+## Unreleased
+
+- Breaking, sources: OpenCode's older `message`/`part` SQLite store is no
+  longer read. Current OpenCode writes the v2 `session_v2`/`session_message`
+  tables, which are read as before. A database without both v2 tables now
+  fails as `unsupported_source_schema` with a `scanner_error`, instead of
+  being read or scanning as a clean, empty source; `--fail-on-source-errors`
+  turns it into exit status 3. A `part` cursor or resume token kept from an
+  earlier release still loads but resumes nothing, and `telltale cursor
+  reset --table part` can discard it. `SessionTranscript` reads of such a
+  store fail as `unsupported_source_schema` instead of
+  `transcript_order_unavailable`. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+
 ## 0.8.6 — published stable (2026-12-21)
 
 **0.8.6 has breaking changes for embedding hosts.** By maintainer decision,

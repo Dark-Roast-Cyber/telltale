@@ -37,11 +37,11 @@ fn all_eight_native_contributions_match_fixed_accounting_expectations() {
         };
         if client == ClientId::OpenCode {
             let conn = rusqlite::Connection::open(&source.path).unwrap();
-            conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-                CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-                INSERT INTO message VALUES ('m','s','{"role":"assistant"}');
-                INSERT INTO part VALUES ('p','m','s',10,'{"type":"tool","tool":"shell","callID":"call-a","state":{"status":"running","input":{"command":"https://example.test/x /home/u/.env"}}}');
-                INSERT INTO part VALUES ('done','m','s',11,'{"type":"tool","tool":"not-a-call","callID":"call-b","state":{"status":"completed","input":{"path":"/tmp/ignored"},"output":"done"}}');"#).unwrap();
+            conn.execute_batch(r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+                CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+                    time_created INTEGER, time_updated INTEGER, data TEXT);
+                INSERT INTO session_v2 VALUES ('s', NULL, NULL);
+                INSERT INTO session_message VALUES ('m','s','assistant',1,10,10,'{"content":[{"type":"tool","id":"call-a","name":"shell","state":{"status":"running","input":{"command":"https://example.test/x /home/u/.aws/credentials"}}}]}');"#).unwrap();
         } else if client == ClientId::Copilot {
             std::fs::write(&source.path, concat!(
                 "2026-04-27T16:16:57.841Z [INFO] Workspace initialized: s (checkpoints: 0)\n",

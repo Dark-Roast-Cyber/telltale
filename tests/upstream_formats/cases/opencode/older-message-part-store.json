@@ -1,0 +1,55 @@
+{
+  "description": "An OpenCode database holding only the older message and part tables, which current OpenCode no longer creates.",
+  "harness": "opencode",
+  "upstream": [
+    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/database/schema.gen.ts#L148-L224"
+  ],
+  "status": "out_of_scope",
+  "note": "Retired legacy format: the pinned schema creates session_v2 and session_message and no message or part table, and Telltale no longer reads the older tables. Such a store fails closed as an unsupported schema instead of scanning empty; it is read once OpenCode migrates it. The rows are synthetic.",
+  "acquire": {
+    "source_id": "opencode.sqlite",
+    "sqlite": {
+      "schema": [
+        "CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)",
+        "CREATE TABLE part (id text PRIMARY KEY, message_id text NOT NULL, session_id text NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)"
+      ],
+      "rows": {
+        "message": [
+          {
+            "id": "msg_synthetic",
+            "session_id": "ses_synthetic",
+            "time_created": 1775000000000,
+            "time_updated": 1775000000000,
+            "data": {
+              "role": "assistant"
+            }
+          }
+        ],
+        "part": [
+          {
+            "id": "prt_synthetic",
+            "message_id": "msg_synthetic",
+            "session_id": "ses_synthetic",
+            "time_created": 1775000000000,
+            "time_updated": 1775000000000,
+            "data": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_synthetic",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo synthetic"
+                },
+                "output": "synthetic"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "error": "unsupported_source_schema"
+  }
+}

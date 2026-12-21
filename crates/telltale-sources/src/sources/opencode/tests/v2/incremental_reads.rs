@@ -51,8 +51,8 @@ fn bootstrap_sampling_incremental_limits_and_regression() {
     let at_high_water = OpenCodeSqliteReadOptions::default().resume_session_messages_after(T0 + 3);
     assert_eq!(store.acquire(at_high_water).unwrap().observations.len(), 3);
 
-    // A legacy part watermark far beyond every v2 row neither regresses nor
-    // skips v2 history: the v2 store reads its own bootstrap selection.
+    // The retired legacy part controls have no effect: a part watermark far
+    // beyond every v2 row neither regresses nor skips v2 history.
     let legacy_cursor = OpenCodeSqliteReadOptions::resume_after(T0 + 100 * HOUR);
     let batch = store.acquire(legacy_cursor).unwrap();
     assert_eq!(batch.observations.len(), 3);
@@ -63,15 +63,12 @@ fn bootstrap_sampling_incremental_limits_and_regression() {
             window_complete: true,
         }
     );
-    // And a v2 cursor does not apply to a legacy store.
+    // A v2 cursor on an older store fails closed instead of reading nothing.
     let legacy = Store::new(LEGACY_SCHEMA);
-    assert!(
-        legacy
-            .acquire(OpenCodeSqliteReadOptions::default().resume_session_messages_after(T0))
-            .unwrap()
-            .observations
-            .is_empty()
-    );
+    assert!(matches!(
+        legacy.acquire(OpenCodeSqliteReadOptions::default().resume_session_messages_after(T0)),
+        Err(AcquisitionError::UnsupportedSourceSchema)
+    ));
 }
 
 #[test]

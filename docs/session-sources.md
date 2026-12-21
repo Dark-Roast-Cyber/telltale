@@ -530,9 +530,10 @@ OpenCode adapter notes:
   and inventory, not successful full-store live ingestion or complete history.
   Detailed evidence remains local; canonical limits were not relaxed.
 
-- `opencode.db` holds the legacy `message`/`part` tables, OpenCode v2
-  `session_v2`/`session_message`, or both after a migration. One schema is
-  read per scan, and complete v2 tables take precedence; see
+- Telltale reads the OpenCode v2 `session_v2`/`session_message` tables of
+  `opencode.db`. A database without both tables, including an older store that
+  holds only the `message`/`part` tables, fails as `unsupported_source_schema`
+  instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).
@@ -544,63 +545,31 @@ OpenCode adapter notes:
 - Live OpenCode SQLite stores also carry a top-level `message.session_id` column even when the JSON payload does not.
 - Telltale needs all roles and tool records, not only assistant token-usage rows.
 
-### OpenCode incremental saturation and recovery
+### OpenCode windows and admission
 
-This section describes legacy `message`/`part` stores. OpenCode v2
-(`session_message`) stores evaluate rolling windows instead: a selection over
-the row limit or the 8 MiB retained budget is drained in overlapping windows
-within one scan (up to 64), and later scans continue any remainder. Only a
-window that cannot pass its resume point fails. For a forensic pass over a
-whole v2 store, use `telltale scan --once --history all --client opencode --log-path <file>`,
-which reads from the earliest message and never touches scan state. See
+OpenCode stores are evaluated in rolling windows: a selection over the row
+limit or the 8 MiB retained budget is drained in overlapping windows within one
+scan (up to 64), and later scans continue any remainder. Only a window that
+cannot pass its resume point fails. For a forensic pass over a whole store, use
+`telltale scan --once --history all --client opencode --log-path <file>`, which
+reads from the earliest message and never touches scan state. See
 [OpenCode live ingestion](opencode-live-ingestion.md).
 
-Current development supports source-atomic recovery of an incremental selection
-up to 25,000 text/tool parts. Queries return at most 5,000 parts per page from
-one read snapshot, including ties in `time_updated`; the complete selection is
-mapped and evaluated once. All messages are still read. The public acquisition
-default and CLI bootstrap, `--backfill` and `--dry-run` remain newest-5,000
-sampling. Those modes do not recover or advance an existing production cursor.
-An ordinary bootstrap can initialize a timestamp cursor while omitting older
-parts; this sampling does not establish complete historical coverage.
+SQLite extraction additionally admits at most 100,000 delivered rows,
+134,217,728 aggregate projected row-envelope bytes, and 8,388,608 bytes per
+TEXT/BLOB cell or UTF-8 column name (inclusive). Every column occurrence charges
+its name plus SQLite-exposed UTF-8 TEXT bytes, BLOB bytes, zero for NULL or eight
+for numeric cells, including repeated joined session context. Zero-row schemas
+check names but charge no aggregate bytes. Oversized sources fail atomically as
+`source_limit_exceeded`, with unchanged source baseline/cursor. These fixed
+internal limits have no public configuration.
 
-Recognition and safe response:
-
-1. Check scan summaries for an OpenCode parse failure and the bounded
-   `canonical_acquisition_failed` scanner error. This can indicate saturation,
-   schema/payload failure or contention; it does not uniquely diagnose overflow.
-2. Retry ordinary scans with the same state using a binary containing this
-   recovery implementation. Successful incremental acquisition must exhaust its
-   selection; required output persistence gates cursor installation. A failed
-   acquisition or required output write leaves the committed cursor unchanged.
-   Restart retries the whole selection from that timestamp minus ten minutes.
-   If that unchanged overlap selection still exceeds a budget, retries and
-   restarts can remain saturated; they do not drain it in smaller batches.
-3. If failures persist, preserve the database, state and output artifacts under
-   their existing privacy controls and seek support. More than 25,000 selected
-   parts, malformed data, or independent canonical/projection budgets still fail
-   closed. There is no supported arbitrary-backlog recovery command. Do not
-   delete state, shrink overlap, or use backfill/dry-run as a recovery workaround.
-
-SQLite extraction additionally admits at most 100,000 delivered rows shared by
-all messages and selected part pages, 134,217,728 aggregate projected row-envelope
-bytes, and 8,388,608 bytes per TEXT/BLOB cell or UTF-8 column name (inclusive).
-Every column occurrence charges its name plus SQLite-exposed UTF-8 TEXT bytes,
-BLOB bytes, zero for NULL or eight for numeric cells, including unknown fields,
-overwritten aliases, suppressed metadata and repeated joined context. Zero-row
-schemas check names but charge no aggregate bytes. Oversized sources fail
-atomically as `source_limit_exceeded`, with unchanged source baseline/cursor.
-These fixed internal limits have no public configuration.
-
-Admission precedes owned row construction and retains one complete native batch
-for suppression/evaluation. It does not bound SQLite preparation, filtering,
-UTF-8 conversion or engine allocation, decoded DOM/native heap, RSS, CPU or
-end-to-end memory; unselected payloads are outside its scope. The pre-existing
-nonunique message-ID join can duplicate keyset coordinates: same-page duplicates
-reject, while page-boundary duplicates can be skipped. This is not exhaustive
-join recovery. A snapshot captures currently visible rows, not deleted
-rows or overwritten intermediate revisions; backdated writes outside overlap
-are not guaranteed. Accounting remains partial, not whole-database coverage.
+Admission precedes owned row construction. It does not bound SQLite
+preparation, filtering, UTF-8 conversion or engine allocation, decoded
+DOM/native heap, RSS, CPU or end-to-end memory; unselected payloads are outside
+its scope. A snapshot captures currently visible rows, not deleted rows or
+overwritten intermediate revisions; backdated writes outside overlap are not
+guaranteed. Accounting remains partial, not whole-database coverage.
 
 Claude Code adapter notes:
 

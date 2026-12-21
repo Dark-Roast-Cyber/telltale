@@ -288,18 +288,18 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("resume.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    let tool = |id: &str, call: &str, updated: i64| {
+    let message = |id: &str, seq: i64, updated: i64| {
         format!(
-            r#"INSERT INTO part VALUES ('{id}','a','s',{updated},'{{"type":"tool","tool":"shell","callID":"{call}","state":{{"status":"running","input":{{"command":"cat .env"}},"time":{{"start":{start}}}}}}}');"#,
-            start = 1_789_603_200_000_i64 + updated
+            r#"INSERT INTO session_message VALUES ('{id}','s','user',{seq},0,{updated},'{{"text":"synthetic"}}');"#
         )
     };
     conn.execute_batch(&format!(
-        r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('a','s','{{"role":"assistant","time":{{"created":1789603200000}}}}');
+        r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session_v2 VALUES ('s', 'build', NULL);
         {old}"#,
-        old = tool("old", "call-old", 1_000),
+        old = message("old", 1, 1_000),
     ))
     .unwrap();
     let source = Source {
@@ -310,14 +310,16 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     };
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
-    let token = pipeline
+    let bootstrap = pipeline
         .scan_source_detailed_resuming(&source, None, &options)
-        .unwrap()
-        .resume_token()
-        .cloned()
-        .expect("bootstrap token");
-    conn.execute_batch(&tool("new", "call-new", 9_000_000))
         .unwrap();
+    assert!(
+        bootstrap.failure().is_none(),
+        "{:?}",
+        bootstrap.failure().and_then(|f| f.acquisition_error())
+    );
+    let token = bootstrap.resume_token().cloned().expect("bootstrap token");
+    conn.execute_batch(&message("new", 2, 9_000_000)).unwrap();
 
     // Stopped before the read: the same token, nothing read.
     let before = pipeline

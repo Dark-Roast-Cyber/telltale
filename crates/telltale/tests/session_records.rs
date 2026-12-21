@@ -1059,13 +1059,14 @@ mod opencode {
             Some("transcript_order_unavailable")
         );
 
+        // An older `message`/`part` store is not read at all.
         let legacy = Store::new(
             "create table message (id text, session_id text, time_created integer, time_updated integer, data text);
              create table part (id text, message_id text, session_id text, time_created integer, time_updated integer, data text);",
         );
         assert_eq!(
             read(&legacy.source, &options()).err(),
-            Some("transcript_order_unavailable")
+            Some("unsupported_source_schema")
         );
     }
 

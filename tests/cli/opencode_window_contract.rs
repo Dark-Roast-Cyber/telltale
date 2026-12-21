@@ -11,16 +11,23 @@ fn opencode_window_transition_reemits_changed_aggregates_without_cursor_retreat(
     writer
         .execute_batch(
             "pragma journal_mode=WAL; pragma wal_autocheckpoint=0;
-        create table part (id text primary key, session_id text, time_updated integer, data text);",
+        create table session_v2 (id text primary key, agent text, model text);
+        create table session_message (id text primary key, session_id text, type text, seq integer,
+            time_created integer, time_updated integer, data text);",
         )
         .unwrap();
     let high_water = 1_775_002_000_000_i64;
-    for (id, time, command) in [
-        ("old", high_water - 1_200_000, "echo synthetic-window-old"),
-        ("recent", high_water, "echo synthetic-window-recent"),
+    for (seq, id, time, command) in [
+        (
+            1,
+            "old",
+            high_water - 1_200_000,
+            "echo synthetic-window-old",
+        ),
+        (2, "recent", high_water, "echo synthetic-window-recent"),
     ] {
-        writer.execute("insert into part values (?1,'window-session',?2,?3)", rusqlite::params![id, time,
-            serde_json::json!({"type":"tool","tool":"bash","callID":id,"state":{"status":"completed","input":{"command":command},"output":"ok","time":{"start":time,"end":time}}}).to_string()]).unwrap();
+        writer.execute("insert into session_message values (?1,'window-session','assistant',?2,?3,?3,?4)", rusqlite::params![id, seq, time,
+            serde_json::json!({"time":{"created":time},"content":[{"type":"tool","id":id,"name":"bash","state":{"status":"completed","input":{"command":command},"content":[{"type":"text","text":"ok"}]},"time":{"created":time,"completed":time}}]}).to_string()]).unwrap();
     }
     let rules = temp.path().join("rules.yaml");
     fs::write(
@@ -173,11 +180,11 @@ telltale:
         saved
     };
     let (bootstrap, first_state) = scan();
-    assert_eq!(bootstrap["source_processing"]["parsed_record_count"], 2);
+    assert_eq!(bootstrap["source_processing"]["parsed_record_count"], 6);
     assert_eq!(bootstrap["emitted_count"], 2);
     let first_log = fs::read_to_string(&log).unwrap();
     let (incremental, second_state) = scan();
-    assert_eq!(incremental["source_processing"]["parsed_record_count"], 1);
+    assert_eq!(incremental["source_processing"]["parsed_record_count"], 3);
     assert_eq!(incremental["emitted_count"], 2);
     let first_state = semantic_state(first_state);
     let second_state = semantic_state(second_state);
@@ -223,7 +230,7 @@ telltale:
         "repeat is changed selected-window evidence, not a newly observed action"
     );
     let (settled, third_state) = scan();
-    assert_eq!(settled["source_processing"]["parsed_record_count"], 1);
+    assert_eq!(settled["source_processing"]["parsed_record_count"], 3);
     assert_eq!(settled["emitted_count"], 0);
     assert_eq!(semantic_state(third_state), second_state);
     assert_eq!(fs::read_to_string(&log).unwrap(), transitioned_log);
@@ -243,23 +250,26 @@ fn opencode_regressed_store_fails_closed_and_keeps_cursor() {
     let writer = Connection::open(&database).unwrap();
     writer
         .execute_batch(
-            "create table part (id text primary key, session_id text, time_updated integer, data text);",
+            "create table session_v2 (id text primary key, agent text, model text);
+        create table session_message (id text primary key, session_id text, type text, seq integer,
+            time_created integer, time_updated integer, data text);",
         )
         .unwrap();
-    let insert = |id: &str, time: i64| {
+    let insert = |id: &str, seq: i64, time: i64| {
         writer
             .execute(
-                "insert into part values (?1,'regressed-session',?2,?3)",
+                "insert into session_message values (?1,'regressed-session','assistant',?2,?3,?3,?4)",
                 rusqlite::params![
                     id,
+                    seq,
                     time,
-                    serde_json::json!({"type":"tool","tool":"bash","callID":id,"state":{"status":"completed","input":{"command":format!("echo synthetic-{id}")},"output":"ok","time":{"start":time,"end":time}}}).to_string()
+                    serde_json::json!({"time":{"created":time},"content":[{"type":"tool","id":id,"name":"bash","state":{"status":"completed","input":{"command":format!("echo synthetic-{id}")},"content":[{"type":"text","text":"ok"}]},"time":{"created":time,"completed":time}}]}).to_string()
                 ],
             )
             .unwrap();
     };
     let high_water = 1_775_002_000_000_i64;
-    insert("recent", high_water);
+    insert("recent", 1, high_water);
     let log = temp.path().join("events.jsonl");
     let state = temp.path().join("state.json");
     let scan = |extra: &[&str]| {
@@ -301,9 +311,9 @@ fn opencode_regressed_store_fails_closed_and_keeps_cursor() {
     let (_, cursor, _) = scan(&[]);
     assert_eq!(cursor, high_water);
 
-    // Replace the store with an older copy: every part predates the cursor.
-    writer.execute("delete from part", []).unwrap();
-    insert("restored", high_water - 3_600_000);
+    // Replace the store with an older copy: every message predates the cursor.
+    writer.execute("delete from session_message", []).unwrap();
+    insert("restored", 1, high_water - 3_600_000);
     let before_log = fs::read_to_string(&log).unwrap();
     for _ in 0..2 {
         let (summary, cursor, stderr) = scan(&[]);
@@ -319,7 +329,7 @@ fn opencode_regressed_store_fails_closed_and_keeps_cursor() {
     let failed_log = fs::read_to_string(&log).unwrap();
     let appended = failed_log.strip_prefix(&before_log).unwrap();
     // No activity or detection from the unread store; one deduplicated
-    // scanner error, without the path or any part content, and one
+    // scanner error, without the path or any message content, and one
     // outage alert because the store is the only OpenCode source.
     let appended = appended
         .lines()
@@ -359,7 +369,7 @@ fn opencode_regressed_store_fails_closed_and_keeps_cursor() {
     );
 
     // New activity at or after the cursor resumes without a reset.
-    insert("later", high_water + 1_000);
+    insert("later", 2, high_water + 1_000);
     let (summary, cursor, _) = scan(&[]);
     assert_eq!(cursor, high_water + 1_000);
     assert!(

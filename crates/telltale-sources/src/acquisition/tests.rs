@@ -110,53 +110,20 @@ fn source(path: PathBuf) -> Source {
     }
 }
 
+/// An older OpenCode `message`/`part` store, which is no longer read.
 fn database() -> (tempfile::TempDir, Connection, Source) {
     let directory = tempdir().unwrap();
     let path = directory.path().join("synthetic-opencode.db");
     let connection = Connection::open(&path).unwrap();
     connection
         .execute_batch(
-            "create table message (
-                    id text, session_id text, time_created integer,
-                    time_updated integer, data text
-                 );
-                 create table part (
-                    id text, message_id text, session_id text,
-                    time_created integer, time_updated integer, data text
-                 );",
+            r#"create table message (id text, session_id text, time_created integer, time_updated integer, data text);
+               create table part (id text, message_id text, session_id text, time_created integer, time_updated integer, data text);
+               insert into message values ('private-message-id-marker', 'private-session-id-marker', 1, 1, '{"role":"assistant"}');
+               insert into part values ('private-part-id-marker', 'private-message-id-marker', 'private-session-id-marker', 4000, 4000,
+                   '{"type":"tool","tool":"private-tool-marker","callID":"private-call-marker","state":{"status":"completed","input":{"command":"private-argument-marker"},"output":"private-result-marker"}}');"#,
         )
         .unwrap();
-    connection
-        .execute(
-            "insert into message values (?1, ?2, ?3, ?4, ?5)",
-            (
-                "message-acquisition",
-                "session-acquisition",
-                1_000_i64,
-                1_000_i64,
-                r#"{"role":"assistant","modelID":"fixture-model"}"#,
-            ),
-        )
-        .unwrap();
-    for (id, updated, text) in [
-        ("part-first", 1_000_i64, "first"),
-        ("part-second", 2_000_i64, "second"),
-        ("part-third", 3_000_i64, "third"),
-    ] {
-        connection
-            .execute(
-                "insert into part values (?1, ?2, ?3, ?4, ?5, ?6)",
-                (
-                    id,
-                    "message-acquisition",
-                    "session-acquisition",
-                    updated,
-                    updated,
-                    serde_json::json!({"type":"text","text":text}).to_string(),
-                ),
-            )
-            .unwrap();
-    }
     let source = source(path);
     (directory, connection, source)
 }

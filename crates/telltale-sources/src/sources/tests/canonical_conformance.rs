@@ -6,8 +6,6 @@ use std::fs;
 #[cfg(feature = "opencode-sqlite")]
 use rusqlite::Connection;
 use telltale_schema::clients::{ClientId, SourceKind};
-#[cfg(feature = "opencode-sqlite")]
-use telltale_schema::observation::ToolStatus;
 use telltale_schema::observation::{
     CanonicalObservationV2, CapabilityAvailability, CapabilityId, ContentPartKind, JsonValue,
     MessageRole, ObservationBody, ObservationFamily, ObservationStage, ObservedAt,
@@ -98,43 +96,26 @@ fn project_copilot(contents: &str) -> (TempDir, Result<Vec<CanonicalObservationV
     )
 }
 
+/// An OpenCode v2 store holding one assistant message of `content` entries.
 #[cfg(feature = "opencode-sqlite")]
-fn opencode_fixture(
-    messages: &[(&str, &str, serde_json::Value)],
-    parts: &[(&str, &str, i64, serde_json::Value)],
-) -> (TempDir, Source) {
+fn opencode_fixture(content: serde_json::Value) -> (TempDir, Source) {
     let directory = tempdir().expect("tempdir");
     let path = directory.path().join("opencode-vector.db");
     let connection = Connection::open(&path).expect("OpenCode vector database");
     connection
         .execute_batch(
-            "create table message (id text, session_id text, time_created integer, time_updated integer, data text);
-             create table part (id text, message_id text, session_id text, time_created integer, time_updated integer, data text);",
+            "create table session_v2 (id text primary key, agent text, model text);
+             create table session_message (id text primary key, session_id text, type text,
+                 seq integer, time_created integer, time_updated integer, data text);
+             insert into session_v2 values ('opencode-conformance', 'build', null);",
         )
         .expect("OpenCode vector schema");
-    for (id, session_id, data) in messages {
-        connection
-            .execute(
-                "insert into message values (?1, ?2, ?3, ?4, ?5)",
-                (*id, *session_id, 1_000_i64, 1_000_i64, data.to_string()),
-            )
-            .expect("OpenCode message vector");
-    }
-    for (id, message_id, updated, data) in parts {
-        connection
-            .execute(
-                "insert into part values (?1, ?2, ?3, ?4, ?5, ?6)",
-                (
-                    *id,
-                    *message_id,
-                    "opencode-conformance",
-                    *updated,
-                    *updated,
-                    data.to_string(),
-                ),
-            )
-            .expect("OpenCode part vector");
-    }
+    connection
+        .execute(
+            "insert into session_message values ('tool-context', 'opencode-conformance', 'assistant', 1, 1000, 1000, ?1)",
+            [serde_json::json!({"time": {"created": 1_000}, "content": content}).to_string()],
+        )
+        .expect("OpenCode message vector");
     drop(connection);
     (
         directory,
@@ -145,42 +126,6 @@ fn opencode_fixture(
             path,
         ),
     )
-}
-
-#[cfg(feature = "opencode-sqlite")]
-fn project_opencode(
-    messages: &[(&str, &str, serde_json::Value)],
-    parts: &[(&str, &str, i64, serde_json::Value)],
-) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let (directory, source) = opencode_fixture(messages, parts);
-    let result = crate::acquisition::acquire_source(
-        &source,
-        crate::acquisition::AcquisitionOptions::new(
-            ObservedAt::new(OBSERVED_AT).expect("observed time"),
-        ),
-    )
-    .map(|batch| batch.observations)
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
-}
-
-#[cfg(feature = "opencode-sqlite")]
-fn project_opencode_native(
-    messages: &[(&str, &str, serde_json::Value)],
-    parts: &[(&str, &str, i64, serde_json::Value)],
-) -> (TempDir, Result<Vec<CanonicalObservationV2>, String>) {
-    let (directory, source) = opencode_fixture(messages, parts);
-    let native = super::super::opencode::native::extract_sqlite_native_source(
-        &source,
-        super::super::opencode::native::OpenCodeSqliteReadOptions::default(),
-    )
-    .expect("OpenCode native vector");
-    let result = super::super::opencode::canonical::project_opencode_native_records(
-        &native.records,
-        &ObservedAt::new(OBSERVED_AT).expect("observed time"),
-    )
-    .map_err(|error| error.code().to_owned());
-    (directory, result)
 }
 
 fn assert_semantically_equal(left: &CanonicalObservationV2, right: &CanonicalObservationV2) {
@@ -423,36 +368,19 @@ fn declared_fixture(
         }
         #[cfg(feature = "opencode-sqlite")]
         "opencode.sqlite" => {
-            let part = |id: &str, order: i64, tool: &str, input: serde_json::Value| {
-                (
-                    id.to_owned(),
-                    order,
-                    serde_json::json!({"type":"tool","tool":tool,"callID":id,
-                        "state":{"status":"pending","input":input}}),
-                )
+            let tool = |id: &str, name: &str, input: serde_json::Value| {
+                serde_json::json!({"type":"tool","id":id,"name":name,
+                    "state":{"status":"running","input":input}})
             };
-            let parts = [
-                part(
+            let (directory, source) = opencode_fixture(serde_json::json!([
+                tool(
                     "call-0",
-                    1,
                     "write",
-                    serde_json::json!({"filePath":WRITTEN,"content":"synthetic"}),
+                    serde_json::json!({"path":WRITTEN,"content":"synthetic"}),
                 ),
-                part("call-1", 2, "read", serde_json::json!({"filePath":READ})),
-                part("call-2", 3, "bash", serde_json::json!({"command":COMMAND})),
-            ];
-            let parts = parts
-                .iter()
-                .map(|(id, order, data)| (id.as_str(), "tool-context", *order, data.clone()))
-                .collect::<Vec<_>>();
-            let (directory, source) = opencode_fixture(
-                &[(
-                    "tool-context",
-                    "opencode-conformance",
-                    serde_json::json!({"role":"assistant"}),
-                )],
-                &parts,
-            );
+                tool("call-1", "read", serde_json::json!({"path":READ})),
+                tool("call-2", "bash", serde_json::json!({"command":COMMAND})),
+            ]));
             let batch = crate::acquisition::acquire_source(
                 &source,
                 crate::acquisition::AcquisitionOptions::new(
@@ -478,6 +406,4 @@ fn declared_fixture(
 mod capability_gaps;
 mod cross_source_equivalence;
 mod declared_operations;
-#[cfg(feature = "opencode-sqlite")]
-mod opencode_sqlite;
 mod session_identity;

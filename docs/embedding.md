@@ -1093,8 +1093,9 @@ reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
 and `openclaw.sqlite` are read one session at a time, oldest first by the
 store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
 `session_id` they fail as `transcript_session_required`; if the session's rows
-lack a distinct non-negative integer `seq`, or an OpenCode store has the
-legacy schema, the read fails as `transcript_order_unavailable`. An
+lack a distinct non-negative integer `seq`, the read fails as
+`transcript_order_unavailable`; an OpenCode store without the v2 tables fails
+as `unsupported_source_schema`. An
 `openclaw.sqlite` row stored zstd-compressed is decoded and read like a text
 row; a row larger than 8 MiB stored or decoded, or whose frame is invalid, is
 not read and counts in `quarantined_units()`. Hook journals are not transcripts
@@ -1348,8 +1349,8 @@ The link is `None` for:
 - a row of either store with a `seq` of 2^44 or more, and an `opencode.sqlite`
   message with an entry past the positions an ordinal can number: a read that
   reaches such a row fails as `transcript_order_unavailable`;
-- an `opencode.sqlite` store with the legacy schema, without its unique index
-  on `(session_id, seq)`, or with one that SQLite reports as damaged;
+- an `opencode.sqlite` store without its unique index on `(session_id, seq)`,
+  or with one that SQLite reports as damaged;
 - an `opencode.sqlite` session whose id is reported as a hash and has no row in
   `session_v2`, where the reader looks for it, or whose store declares a
   collation for that table;
@@ -1610,8 +1611,8 @@ source, return `None`.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
-- A token names its coordinate: legacy part tokens keep their form, and OpenCode
-  v2 stores issue `resume:v1:opencode.sqlite:session_message:` tokens. After a
+- A token names its coordinate: OpenCode stores issue
+  `resume:v1:opencode.sqlite:session_message:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
   hold the whole selection), they issue
   `resume:v1:opencode.sqlite:session_message_window:<checkpoint>:<cut>:<binding>`.
@@ -1621,12 +1622,12 @@ source, return `None`.
   backlog; complete windows return to the overlapping form. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
-  reject the new coordinate. A token
-  for the other schema is not applied; the scan reads that store's bootstrap
-  selection and returns a token for the schema it read. A store with an
-  incomplete v2 schema fails as `UnsupportedSourceSchema`
-  (`unsupported_source_schema`) without a token; keep the prior token and scan
-  again once the store's schema is complete.
+  reject the new coordinate. A `part` token from a release that read older
+  `message`/`part` stores still parses but is not applied: the scan reads the
+  bootstrap selection and returns a `session_message` token. A store without
+  the complete v2 schema, including an older `message`/`part` store, fails as
+  `UnsupportedSourceSchema` (`unsupported_source_schema`) without a token; keep
+  the prior token and scan again once the store's schema is complete.
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
   must not exceed its checkpoint. For example, checkpoint `0` can have an
@@ -1634,23 +1635,22 @@ source, return `None`.
   row at `-1`, while a cut at `-1` continues from `0`. This is progress, not
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
-- Legacy part tokens, complete v2 tokens and older drain-token replays read from
+- Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
-  cursor. New v2 cut tokens instead use strict raw-cut continuation as described
+  cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again and deduplicate with replay
   identity or source-bound coordinates. Chains whose earlier steps fall before
   the window are not reconstructed.
-- Legacy resumed reads select every part at or after that lower bound, not only
-  parts inside the overlap. V2 reads evaluate bounded windows and issue cut
-  tokens until the selection completes.
+- Resumed reads evaluate bounded windows and issue cut tokens until the
+  selection completes.
 - These resumed acquisition failures are atomic, with `coverage() == None` and
   no new token. A tokenless bootstrap is a bounded rebaseline with possible
   history gaps, not an overlap-safe rollback:
 
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
-  | `BoundedSourceRead(LimitExceeded)` | Legacy: more than 25,000 selected parts. V2: one whole `time_updated` group cannot fit a bounded window; ordinary larger selections return cut windows instead. Either schema: a read over the store's admission bounds: a selected cell or column name over 8 MiB (a v2 message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized v2 group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No row in the selected schema with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `BoundedSourceRead(LimitExceeded)` | One whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
+  | `ResumeRegressed` (`resume_regressed`) | No message with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows

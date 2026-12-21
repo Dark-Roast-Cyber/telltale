@@ -452,10 +452,11 @@ fn canonical_embedding_opencode_remains_partial_without_persisting_progress() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("synthetic.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('m','s','{"role":"assistant"}');
-        INSERT INTO part VALUES ('p','m','s',10,'{"type":"tool","tool":"shell","callID":"call-a","state":{"status":"running","input":{"command":"echo synthetic"}}}');"#).unwrap();
+    conn.execute_batch(r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session_v2 VALUES ('s', 'build', NULL);
+        INSERT INTO session_message VALUES ('m','s','assistant',1,10,10,'{"content":[{"type":"tool","id":"call-a","name":"bash","state":{"status":"running","input":{"command":"echo synthetic"}}}]}');"#).unwrap();
     drop(conn);
     let before = tree_snapshot(dir.path());
     let sources = [Source {

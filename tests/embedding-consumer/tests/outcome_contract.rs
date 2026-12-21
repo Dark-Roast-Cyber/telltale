@@ -330,17 +330,32 @@ fn resume_tokens_are_parsed_bound_and_rejected_before_io() {
 
 #[cfg(feature = "opencode-sqlite")]
 #[test]
-fn message_only_opencode_stores_issue_no_resume_token() {
-    // Resumption follows part `time_updated`; a store with no part table has
-    // nothing to resume from, so every scan is a bounded bootstrap read.
+fn opencode_v2_stores_resume_and_stores_without_v2_tables_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let source = opencode_source(root.path());
+    let options = DetailedEvaluationOptions::default();
     let scan = pipeline()
-        .scan_source_detailed_resuming(&source, None, &DetailedEvaluationOptions::default())
+        .scan_source_detailed_resuming(&source, None, &options)
         .unwrap();
     assert!(scan.failure().is_none());
     assert_eq!(scan.coverage(), Some(SourceCoverage::Partial));
-    assert!(scan.resume_token().is_none());
+    let token = scan.resume_token().cloned().expect("v2 store resume token");
+    let resumed = pipeline()
+        .scan_source_detailed_resuming(&source, Some(&token), &options)
+        .unwrap();
+    assert!(resumed.failure().is_none());
+
+    // A database without the v2 session tables, such as an older OpenCode
+    // store, is an unsupported schema: never a clean empty scan.
+    std::fs::write(&source.path, b"").unwrap();
+    let older = pipeline()
+        .scan_source_detailed_resuming(&source, None, &options)
+        .unwrap();
+    assert_eq!(
+        older.failure().and_then(|failure| failure.acquisition_error()),
+        Some(AcquisitionError::UnsupportedSourceSchema)
+    );
+    assert!(older.resume_token().is_none());
 }
 
 fn needle_source(root: &std::path::Path, name: &str) -> Source {

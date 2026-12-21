@@ -11,7 +11,7 @@ fn required_output_failure_preserves_entire_state_then_success_installs_baseline
     fixture.scan(&fixture.sinks(), false, false, false).unwrap();
     let state = fixture.load();
     assert_eq!(
-        state.sqlite_ingestion_cursor_time_updated(&fixture.sources[1], "part"),
+        state.sqlite_ingestion_cursor_time_updated(&fixture.sources[1], "session_message"),
         Some(10)
     );
     assert_eq!(state.baseline_source_contributions.len(), 1);
@@ -140,9 +140,9 @@ fn dry_run_and_backfill_never_install_baseline_or_cursor() {
 #[test]
 fn late_canonical_failure_has_no_success_output_or_progress_for_that_source() {
     let fixture = Fixture::new();
-    // A valid first part cannot escape a later conflicting ownership failure.
+    // A valid first message cannot escape a later ambiguous-identity failure.
     let conn = rusqlite::Connection::open(&fixture.sources[1].path).unwrap();
-    conn.execute_batch(r#"INSERT INTO part VALUES ('late','m','s',20,'{"type":"tool","sessionID":"different","tool":"shell","callID":"late","state":{"status":"running","input":{"command":"echo synthetic"}}}');"#).unwrap();
+    conn.execute_batch(r#"INSERT INTO session_message VALUES ('late','s','assistant',2,20,20,'{"type":"assistant","content":[]}');"#).unwrap();
     drop(conn);
     fixture.scan(&fixture.sinks(), true, false, false).unwrap();
     let state = fixture.load();

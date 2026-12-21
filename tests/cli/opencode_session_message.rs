@@ -622,34 +622,78 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
     );
 }
 
+/// OpenCode's older `message`/`part` store is no longer read. Until it
+/// migrates, a scan reports it as a failed source with the unsupported-schema
+/// class, through the same accounting a partial v2 schema uses: never a clean
+/// zero-record scan. `--fail-on-source-errors` turns that into exit status 3.
+/// A cursor of the retired `part` stream left in older state is kept but never
+/// resumes the migrated store.
 #[test]
-fn legacy_part_cursor_does_not_skip_history_after_v2_migration() {
+fn an_older_opencode_store_fails_closed_until_it_migrates() {
     let harness = Harness::new();
     let writer = Connection::open(&harness.database).unwrap();
     writer
         .execute_batch(
-            "create table part (id text primary key, session_id text, time_updated integer, data text);",
+            "create table message (id text primary key, session_id text, data text);
+             create table part (id text primary key, session_id text, time_updated integer, data text);",
         )
         .unwrap();
-    let legacy_high_water = T0 + 100 * HOUR;
     writer
         .execute(
             "insert into part values ('legacy', 'ses_legacy', ?1, ?2)",
             rusqlite::params![
-                legacy_high_water,
+                T0,
                 serde_json::json!({"type": "tool", "tool": "bash", "callID": "legacy",
-                    "state": {"status": "completed", "input": {"command": "true"}, "output": "ok"}})
+                    "state": {"status": "completed", "input": {"command": "printf synthetic-v2-command-marker"}, "output": "ok"}})
                 .to_string()
             ],
         )
         .unwrap();
-    harness.successful();
-    assert_eq!(
-        harness.cursors(),
-        BTreeMap::from([("part".to_owned(), legacy_high_water)])
+    let unsupported = |summary: &Value| {
+        let processing = &summary["source_processing"];
+        assert_eq!(processing["selected_source_count"], 1, "{summary}");
+        assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+        assert_eq!(processing["parse_success_source_count"], 0, "{summary}");
+        assert_eq!(processing["parsed_record_count"], 0, "{summary}");
+        assert_eq!(
+            processing["failures"][0]["acquisition_code"],
+            "unsupported_source_schema"
+        );
+    };
+    let result = harness.scan();
+    assert!(result.status.success());
+    unsupported(&serde_json::from_slice(&result.stdout).unwrap());
+    let strict = harness.scan_with(&["--fail-on-source-errors"]);
+    assert_eq!(strict.status.code(), Some(3));
+    unsupported(&serde_json::from_slice(&strict.stdout).unwrap());
+    assert!(harness.cursors().is_empty());
+    assert_eq!(detections(&harness.events(), "synthetic.v2.command"), 0);
+    assert!(
+        harness
+            .events()
+            .iter()
+            .any(|event| event["event_type"] == "scanner_error" && event["client"] == "opencode")
     );
 
-    // The same store migrates; v2 history is older than the legacy watermark.
+    // Older Telltale state holds a part cursor far beyond the v2 history.
+    let legacy_high_water = T0 + 100 * HOUR;
+    let mut saved: Value = serde_json::from_slice(&fs::read(&harness.state).unwrap()).unwrap();
+    let instance = saved["source_observations"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["source_instance_id"]
+        .clone();
+    saved["sqlite_ingestion_cursors"][format!(
+        "opencode\u{1f}opencode.sqlite\u{1f}{}\u{1f}part",
+        instance.as_str().unwrap()
+    )] = serde_json::json!({"client": "opencode", "source_id": "opencode.sqlite",
+        "source_instance_id": instance, "table": "part",
+        "last_time_updated": legacy_high_water, "observed_at_unix_ms": 1});
+    fs::write(&harness.state, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    // The same store migrates; v2 history is older than the retired cursor.
     writer.execute_batch(SESSION_SCHEMA).unwrap();
     session(&writer, "ses_migrated");
     message(
@@ -673,7 +717,7 @@ fn legacy_part_cursor_does_not_skip_history_after_v2_migration() {
             ("part".to_owned(), legacy_high_water),
             ("session_message".to_owned(), T0),
         ]),
-        "the legacy cursor is preserved and not reused for v2"
+        "the retired cursor is kept and never reused for v2"
     );
     assert_eq!(harness.successful()["emitted_count"], 0);
 
@@ -681,12 +725,7 @@ fn legacy_part_cursor_does_not_skip_history_after_v2_migration() {
     writer.execute_batch("drop table session_v2;").unwrap();
     let result = harness.scan();
     assert!(result.status.success());
-    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(summary["source_processing"]["parse_error_source_count"], 1);
-    assert_eq!(
-        summary["source_processing"]["failures"][0]["acquisition_code"],
-        "unsupported_source_schema"
-    );
+    unsupported(&serde_json::from_slice(&result.stdout).unwrap());
     assert_eq!(
         harness.cursors(),
         BTreeMap::from([

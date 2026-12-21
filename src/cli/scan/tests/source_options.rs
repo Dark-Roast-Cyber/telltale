@@ -22,28 +22,23 @@ fn read(options: OpenCodeSqliteReadOptions) -> Option<OpenCodeSqliteReadOptions>
     Some(options)
 }
 
+/// A cursor of the retired legacy `part` stream stays in state but selects
+/// nothing: the scan reads the bounded bootstrap selection.
 #[test]
-fn opencode_sqlite_scan_options_use_cursor_overlap_for_live_scans() {
+fn a_retired_part_cursor_selects_the_bootstrap_read() {
     let source = opencode_test_source();
     let mut state = ScanState::default();
     state.observe_sqlite_ingestion_cursor(&source, PART, 1_000_000, 42);
-
-    let live_options = OpenCodeSqliteReadOptions::resume_after(1_000_000);
-    assert_eq!(live_options.part_limit, 25_000);
-    assert_eq!(
-        live_options.part_min_time_updated,
-        Some(1_000_000 - telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_OVERLAP_MS)
-    );
-    assert_eq!(scan_read(&source, &state, false, false), read(live_options));
-
     let bootstrap = OpenCodeSqliteReadOptions::default();
-    assert_eq!(bootstrap.part_min_time_updated, None);
-    assert_eq!(bootstrap.part_limit, 5_000);
-    assert_eq!(scan_read(&source, &state, false, true), read(bootstrap));
-    assert_eq!(scan_read(&source, &state, true, false), read(bootstrap));
+    for (backfill, dry_run) in [(false, false), (false, true), (true, false)] {
+        assert_eq!(
+            scan_read(&source, &state, backfill, dry_run),
+            read(bootstrap)
+        );
+    }
     assert_eq!(
-        scan_read(&source, &ScanState::default(), false, false),
-        read(bootstrap)
+        state.sqlite_ingestion_cursor_time_updated(&source, PART),
+        Some(1_000_000)
     );
 }
 

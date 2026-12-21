@@ -873,7 +873,7 @@ fn scan_dry_run_reports_selected_source_coverage_without_private_details() {
         let database = opencode.join("opencode.db");
         let connection = Connection::open(&database).unwrap();
         connection
-            .execute_batch("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT); CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);")
+            .execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT); CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);")
             .unwrap();
         drop(connection);
         let partial_accounting = scan();
@@ -1793,13 +1793,13 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     // A native record counts each of its kinds once, so a Copilot assistant
     // event holding two requests adds one tool-call record.
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 195);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 197);
     assert_eq!(
         summary["source_processing"]["record_kind_counts"],
         serde_json::json!({
             "user_message": 32,
-            "assistant_message": 28,
-            "tool_call": 53,
+            "assistant_message": 29,
+            "tool_call": 54,
             "tool_result": 19,
             "session_meta": 57,
             "other": 6,
@@ -3364,12 +3364,24 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let second_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("second state"))
             .expect("second state json");
+    // A cursor's observation time is refreshed by every successful read;
+    // its position is the dedup state.
+    let positions = |state: &Value| {
+        let mut cursors = state["sqlite_ingestion_cursors"].clone();
+        for cursor in cursors.as_object_mut().unwrap().values_mut() {
+            cursor
+                .as_object_mut()
+                .unwrap()
+                .remove("observed_at_unix_ms");
+        }
+        cursors
+    };
+    assert_eq!(positions(&second_state), positions(&first_state));
     for field in [
         "seen_source_fingerprints",
         "seen_detection_fingerprints",
         "baseline_source_contributions",
         "baseline_snapshots",
-        "sqlite_ingestion_cursors",
         "install_inventory",
     ] {
         assert_eq!(
@@ -3829,48 +3841,29 @@ telltale:
     let db_path = opencode_dir.join("opencode.db");
     let conn = Connection::open(&db_path).expect("open db");
     conn.execute_batch(
-        "create table message (
+        "create table session_v2 (id text primary key, agent text, model text);
+        create table session_message (
             id text primary key,
             session_id text not null,
+            type text not null,
+            seq integer not null,
             time_created integer not null,
             time_updated integer not null,
             data text not null
         );
-        create table part (
-            id text primary key,
-            message_id text not null,
-            session_id text not null,
-            time_created integer not null,
-            time_updated integer not null,
-            data text not null
-        );",
+        insert into session_v2 values ('session-a', null, null);",
     )
     .expect("schema");
     conn.execute(
-        "insert into message (id, session_id, time_created, time_updated, data)
-         values (?1, ?2, ?3, ?4, ?5)",
+        "insert into session_message values (?1, 'session-a', 'assistant', 1, ?2, ?2, ?3)",
         (
             "message-a",
-            "session-a",
-            1_775_000_000_000_i64,
-            1_775_000_000_000_i64,
-            serde_json::json!({"role": "assistant"}).to_string(),
+            1_775_000_001_000_i64,
+            serde_json::json!({"content": [{"type": "text", "text": format!("benign assistant response api_key={secret}")}]})
+                .to_string(),
         ),
     )
     .expect("insert message");
-    conn.execute(
-        "insert into part (id, message_id, session_id, time_created, time_updated, data)
-         values (?1, ?2, ?3, ?4, ?5, ?6)",
-        (
-            "part-a",
-            "message-a",
-            "session-a",
-            1_775_000_001_000_i64,
-            1_775_000_001_000_i64,
-            serde_json::json!({"type": "text", "text": format!("benign assistant response api_key={secret}")}).to_string(),
-        ),
-    )
-    .expect("insert part");
     drop(conn);
 
     let log_path = temp.path().join("telltale-events.jsonl");
@@ -3933,7 +3926,7 @@ telltale:
         .expect("sqlite cursors");
     assert_eq!(cursors.len(), 1);
     let cursor = cursors.values().next().expect("cursor");
-    assert_eq!(cursor["table"], "part");
+    assert_eq!(cursor["table"], "session_message");
     assert_eq!(cursor["last_time_updated"], 1_775_000_001_000_i64);
     // SQLite acquisition is explicitly partial-source coverage, so it must not
     // install complete-source baseline contributions, even on successful scans.
@@ -3953,9 +3946,12 @@ telltale:
     fs::copy(&log_path, &backup_log).unwrap();
     let baseline_log = fs::read(&backup_log).unwrap();
 
-    // A projected unknown column is admission scope even though mapping ignores it.
+    // Joined session context is admission scope even though mapping only
+    // reads its size-bounded fields.
     let admission_writer = Connection::open(&db_path).unwrap();
-    admission_writer.execute_batch("alter table part add column admission_unknown blob; update part set admission_unknown=zeroblob(8388609);").unwrap();
+    admission_writer
+        .execute_batch("update session_v2 set agent=cast(zeroblob(8388609) as text);")
+        .unwrap();
     let oversized = scan();
     assert!(
         oversized.status.success(),
@@ -3993,7 +3989,7 @@ telltale:
     );
     // Repair and restart through a new process; keep the existing test's schema.
     admission_writer
-        .execute_batch("alter table part drop column admission_unknown")
+        .execute_batch("update session_v2 set agent=null")
         .unwrap();
     drop(admission_writer);
     assert!(scan().status.success());
@@ -4002,27 +3998,27 @@ telltale:
     let mut writer = Connection::open(&db_path).unwrap();
     let tx = writer.transaction().unwrap();
     for i in 0..5000 {
-        tx.execute("insert into part values (?1,'message-a','session-a',1775000002000,1775000002000,'{\"type\":\"text\",\"text\":\"synthetic recovery\"}')", [format!("extra-{i}")]).unwrap();
+        tx.execute("insert into session_message values (?1,'session-a','assistant',?2,1775000002000,1775000002000,'{\"content\":[{\"type\":\"text\",\"text\":\"synthetic recovery\"}]}')", rusqlite::params![format!("extra-{i}"), i + 2]).unwrap();
     }
     tx.commit().unwrap();
     writer
         .execute(
-            "update part set data=?1 where id='extra-0'",
-            [serde_json::json!({"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}).to_string()],
+            "update session_message set data=?1 where id='extra-0'",
+            [serde_json::json!({"content": [{"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}]}).to_string()],
         )
         .unwrap();
     writer
         .execute(
-            "update part set data=?1 where id='extra-4999'",
+            "update session_message set data=?1 where id='extra-4999'",
             [
-                serde_json::json!({"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")})
+                serde_json::json!({"content": [{"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}]})
                     .to_string(),
             ],
         )
         .unwrap();
     writer
         .execute(
-            "update part set time_updated='invalid' where id='extra-4999'",
+            "update session_message set time_updated='invalid' where id='extra-4999'",
             [],
         )
         .unwrap();
@@ -4064,7 +4060,7 @@ telltale:
     );
     writer
         .execute(
-            "update part set time_updated=1775000002000 where id='extra-4999'",
+            "update session_message set time_updated=1775000002000 where id='extra-4999'",
             [],
         )
         .unwrap();
@@ -4099,7 +4095,7 @@ telltale:
         String::from_utf8_lossy(&restarted.stderr)
     );
     let summary: Value = serde_json::from_slice(&restarted.stdout).unwrap();
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 5002);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 5001);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     let events: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
@@ -4125,7 +4121,7 @@ telltale:
     assert_eq!(
         detections[0]["timeline_anchors"].as_array().unwrap().len(),
         2,
-        "both early and late matching parts must survive recovery"
+        "both early and late matching messages must survive recovery"
     );
     let recovered_activities = events
         .iter()
@@ -4174,7 +4170,7 @@ telltale:
     let restored = scan();
     assert!(restored.status.success());
     let summary: Value = serde_json::from_slice(&restored.stdout).unwrap();
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 5002);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 5001);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     let restored_state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     let restored_cursors = restored_state["sqlite_ingestion_cursors"]
@@ -6133,6 +6129,103 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
         eprintln!("synthetic existing-WAL child status: {status:?}; stderr: {stderr}");
         std::panic::resume_unwind(panic);
     }
+}
+
+/// An older OpenCode store and a partial v2 schema fail the same way under
+/// watch: one write leads to a bounded number of scans, each reporting the
+/// store as `unsupported_source_schema`, and then watch settles.
+#[test]
+fn opencode_watch_settles_on_unsupported_stores_like_a_partial_schema() {
+    let _guard = watch_process_guard();
+    let older = "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);";
+    let partial = "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+        seq INTEGER, time_updated INTEGER, data TEXT);";
+    let mut scans = Vec::new();
+    for (schema, write) in [
+        (older, "INSERT INTO message VALUES ('m', 's', '{}')"),
+        (
+            partial,
+            "INSERT INTO session_message VALUES ('m', 's', 'user', 1, 1, '{}')",
+        ),
+    ] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (home, work, store) = (root.join("home"), root.join("work"), root.join("store"));
+        for directory in [&home, &work, &store] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let database = store.join("opencode.db");
+        let writer = rusqlite::Connection::open(&database).unwrap();
+        writer
+            .execute_batch(&format!("PRAGMA journal_mode=WAL; {schema}"))
+            .unwrap();
+        let mut command = relocated_opencode_command(&home, &work, "watch");
+        command
+            .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+            .env("OPENCODE_DB", &database)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                    let _ = send.send(summary);
+                }
+            }
+        });
+        let (ready, stderr_lines) = watch_ready_line(&mut child);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ready
+                .recv_timeout(Duration::from_secs(60))
+                .expect("watch must report readiness");
+            #[cfg(target_os = "linux")]
+            wait_for_watch_ready(&mut child, &store);
+            writer.execute_batch(write).unwrap();
+            let mut summaries = vec![
+                receive
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("a write must trigger a scan"),
+            ];
+            // Outlast every SQLite re-check window (the last is 10 s).
+            while let Ok(summary) = receive.recv_timeout(Duration::from_secs(12)) {
+                summaries.push(summary);
+                assert!(summaries.len() <= 3, "watch kept rescanning: {summaries:?}");
+            }
+            for summary in &summaries {
+                let processing = &summary["source_processing"];
+                assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+                assert_eq!(
+                    processing["failures"][0]["acquisition_code"], "unsupported_source_schema",
+                    "{summary}"
+                );
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            let errors = log_events(&work.join("events.jsonl"))
+                .iter()
+                .filter(|event| event["event_type"] == "scanner_error")
+                .count();
+            assert_eq!(errors, summaries.len());
+            summaries.len()
+        }));
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        let stderr = stderr_lines.join().unwrap().join("\n");
+        match result {
+            Ok(count) => scans.push(count),
+            Err(panic) => {
+                eprintln!("watch status: {status:?}; stderr: {stderr}");
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+    assert_eq!(scans[0], scans[1]);
 }
 
 /// SQLite writes a commit's WAL frames, which notify the watcher, before it

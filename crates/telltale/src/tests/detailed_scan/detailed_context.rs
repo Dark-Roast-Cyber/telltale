@@ -183,7 +183,9 @@ fn codex_external_import_turn_is_inert_for_detailed_semantics() {
         scans[0]
             .events
             .iter()
-            .all(|e| e.event_type != "scanner_error")
+            .all(|e| e.event_type != "scanner_error"),
+        "{:?}",
+        scans[0].failure().and_then(|f| f.acquisition_error())
     );
     assert_eq!(scans[0].action_findings.len(), 1);
     assert_eq!(scans[0].action_findings[0].rule_ids(), ["secret.env.read"]);
@@ -293,14 +295,13 @@ fn sqlite_detailed_context_comes_from_the_acquired_batch_and_is_session_scoped()
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("synthetic.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('u','s','{"role":"user","time":{"created":1789603199000}}');
-        INSERT INTO message VALUES ('a','s','{"role":"assistant","time":{"created":1789603200000}}');
-        INSERT INTO message VALUES ('other','another','{"role":"user","time":{"created":1789603199000}}');
-        INSERT INTO part VALUES ('up','u','s',1,'{"type":"text","time":{"start":1789603199000},"text":"please inspect the requested file"}');
-        INSERT INTO part VALUES ('op','other','another',2,'{"type":"text","time":{"start":1789603199000},"text":"another session must not appear"}');
-        INSERT INTO part VALUES ('tp','a','s',3,'{"type":"tool","tool":"shell","callID":"synthetic-call","state":{"status":"running","input":{"command":"cat .env"},"time":{"start":1789603200000}}}');"#).unwrap();
+    conn.execute_batch(r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session_v2 VALUES ('s', 'build', NULL), ('another', 'build', NULL);
+        INSERT INTO session_message VALUES ('u','s','user',1,1,1,'{"time":{"created":1789603199000},"text":"please inspect the requested file"}');
+        INSERT INTO session_message VALUES ('other','another','user',1,2,2,'{"time":{"created":1789603199000},"text":"another session must not appear"}');
+        INSERT INTO session_message VALUES ('a','s','assistant',2,3,3,'{"time":{"created":1789603200000},"content":[{"type":"tool","id":"synthetic-call","name":"bash","state":{"status":"running","input":{"command":"cat ~/.aws/credentials"}},"time":{"created":1789603200000}}]}');"#).unwrap();
     drop(conn);
     let source = Source {
         client: ClientId::OpenCode,
@@ -320,7 +321,9 @@ fn sqlite_detailed_context_comes_from_the_acquired_batch_and_is_session_scoped()
         scans[0]
             .events
             .iter()
-            .all(|e| e.event_type != "scanner_error")
+            .all(|e| e.event_type != "scanner_error"),
+        "{:?}",
+        scans[0].failure().and_then(|f| f.acquisition_error())
     );
     assert_eq!(scans[0].action_findings.len(), 1);
     let context = scans[0].action_findings[0].context();

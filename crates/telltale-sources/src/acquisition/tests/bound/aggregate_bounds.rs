@@ -83,42 +83,6 @@ fn a_hook_journal_keeps_quarantining_values_over_the_aggregate() {
     assert!(quarantined > 0);
 }
 
-/// Arguments and result of one OpenCode part together over the aggregate:
-/// the larger value is replaced, and no facet is built from a replaced
-/// command.
-#[cfg(feature = "opencode-sqlite")]
-#[test]
-fn opencode_values_over_the_observation_aggregate_are_replaced_and_reported() {
-    let directory = tempfile::tempdir().unwrap();
-    let source = Source {
-        client: ClientId::OpenCode,
-        source_id: "opencode.sqlite".into(),
-        kind: SourceKind::Sqlite,
-        path: directory.path().join("opencode.db"),
-    };
-    let writer = rusqlite::Connection::open(&source.path).unwrap();
-    writer
-        .execute_batch(
-            "create table part (id text primary key, session_id text, time_updated integer, data text);",
-        )
-        .unwrap();
-    assert_fitted_band(
-        (29_000..=33_000).step_by(50),
-        "bash",
-        ("output", None, BoundedTarget::Arguments),
-        |size| {
-            let data = json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"x".repeat(34_000)},"output":"y".repeat(size)}});
-            writer
-                .execute(
-                    "insert or replace into part values ('output','synthetic',20,?1)",
-                    [data.to_string()],
-                )
-                .unwrap();
-            acquire_source(&source, options()).expect("held, not refused")
-        },
-    );
-}
-
 /// A string within its bound whose normalized form is over it is replaced,
 /// in sources that read a record at a time and in those that read a source
 /// as one unit.

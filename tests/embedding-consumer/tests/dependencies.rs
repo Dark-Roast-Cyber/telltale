@@ -59,14 +59,13 @@ async fn sqlx_database_is_read_by_the_feature_selected_core() {
         .await
         .unwrap();
     connection.execute(r#"
-        CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('u','s','{"role":"user","time":{"created":1789603199000}}');
-        INSERT INTO message VALUES ('m','s','{"role":"assistant","time":{"created":1789603200000}}');
-        INSERT INTO message VALUES ('other','other-session','{"role":"user","time":{"created":1789603199000}}');
-        INSERT INTO part VALUES ('up','u','s',1,'{"type":"text","time":{"start":1789603199000},"text":"please inspect requested file"}');
-        INSERT INTO part VALUES ('op','other','other-session',2,'{"type":"text","time":{"start":1789603199000},"text":"TT_OTHER_SESSION_EXCLUDED"}');
-        INSERT INTO part VALUES ('p','m','s',3,'{"type":"tool","tool":"shell","callID":"call-a","state":{"status":"running","input":{"command":"cat .env"},"time":{"start":1789603200000}}}');
+        CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);
+        INSERT INTO session_v2 VALUES ('s', NULL, NULL), ('other-session', NULL, NULL);
+        INSERT INTO session_message VALUES ('u','s','user',1,1,1,'{"time":{"created":1789603199000},"text":"please inspect requested file"}');
+        INSERT INTO session_message VALUES ('other','other-session','user',1,2,2,'{"time":{"created":1789603199000},"text":"TT_OTHER_SESSION_EXCLUDED"}');
+        INSERT INTO session_message VALUES ('m','s','assistant',2,3,3,'{"time":{"created":1789603200000},"content":[{"type":"tool","id":"call-a","name":"shell","state":{"status":"running","input":{"command":"cat ~/.aws/credentials"}},"time":{"created":1789603200000}}]}');
     "#).await.unwrap();
     connection.close().await.unwrap();
 

@@ -84,29 +84,18 @@ fn stream_keyed_rows<P: rusqlite::Params>(
 // The literal in `SELECT` is the admission cell limit.
 const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NativeSchema {
-    Legacy,
-    SessionMessages,
-}
-
-/// Deterministic selection inside the caller's read snapshot. Complete v2
-/// tables win, even beside legacy tables, so a migrated store never reads stale
-/// legacy rows or both representations. Partial or column-incomplete v2 tables
-/// fail without falling back to legacy history.
-pub(super) fn select_native_schema(conn: &Connection) -> Result<NativeSchema, SourceReadError> {
-    match (
-        sqlite_table_exists(conn, "session_message")?,
-        sqlite_table_exists(conn, "session_v2")?,
-    ) {
-        (false, false) => Ok(NativeSchema::Legacy),
-        (true, true) => {
-            require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
-            require_columns(conn, "session_v2", SESSION_COLUMNS)?;
-            Ok(NativeSchema::SessionMessages)
-        }
-        _ => Err(SourceReadError::UnsupportedSchema),
+/// Checked inside the caller's read snapshot. Only complete v2 tables are
+/// read; legacy `message`/`part` tables beside them are ignored. A store
+/// without both v2 tables (an older OpenCode store, or a partial v2 schema)
+/// and one missing a required column fail as unsupported: nothing else is
+/// read in their place, and an older store never reads as empty.
+pub(super) fn require_session_message_schema(conn: &Connection) -> Result<(), SourceReadError> {
+    if !(sqlite_table_exists(conn, "session_message")? && sqlite_table_exists(conn, "session_v2")?)
+    {
+        return Err(SourceReadError::UnsupportedSchema);
     }
+    require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
+    require_columns(conn, "session_v2", SESSION_COLUMNS)
 }
 
 fn require_columns(
@@ -356,7 +345,7 @@ pub(super) fn extract_session_messages(
     admission: &mut SqliteAdmission,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
     if let Some(high_water) = options.message_resume_high_water {
-        // Same snapshot, before selection. Like the part probe, newest rowids are
+        // Same snapshot, before selection. Newest rowids are
         // scanned first and non-integer coordinates never count.
         let reaches_high_water = conn
             .query_row(
@@ -926,8 +915,6 @@ pub(crate) struct SessionTranscriptRows {
 #[derive(Debug)]
 pub(crate) enum SessionTranscript {
     Rows(SessionTranscriptRows),
-    /// The legacy schema keeps no per-session order.
-    Legacy,
     /// A row of the session has no non-negative integer `seq`, or two share one.
     Unordered,
 }
@@ -1055,17 +1042,15 @@ pub(crate) fn read_session_transcript(
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = conn.transaction()?;
-    let transcript = match select_native_schema(&snapshot)? {
-        NativeSchema::Legacy => SessionTranscript::Legacy,
-        NativeSchema::SessionMessages => session_transcript_rows(
-            &snapshot,
-            session,
-            from_seq,
-            limit,
-            read_bytes,
-            window_bytes,
-        )?,
-    };
+    require_session_message_schema(&snapshot)?;
+    let transcript = session_transcript_rows(
+        &snapshot,
+        session,
+        from_seq,
+        limit,
+        read_bytes,
+        window_bytes,
+    )?;
     snapshot.commit()?;
     Ok(transcript)
 }

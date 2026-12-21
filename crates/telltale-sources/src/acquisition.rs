@@ -33,9 +33,7 @@ use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use crate::sources::envelope::native::extract_envelope_records_with_limits;
 #[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::canonical::project_opencode_native_records;
-#[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::native::{OpenCodeNativeExtraction, extract_opencode_native_source};
+use crate::sources::opencode::native::extract_opencode_native_source;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{RowProjection, SessionMessageProjector};
 use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
@@ -294,13 +292,14 @@ impl RecordProjector {
     }
 }
 
-/// Progress names its coordinate space. A legacy `part` high-water and an
-/// OpenCode v2 `session_message` high-water are different cursors: neither may
-/// resume, regress-check or skip the other schema's history.
+/// Progress names its coordinate space: an OpenCode v2 `session_message`
+/// high-water never resumes, regress-checks or skips another store's history.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum AcquisitionProgress {
     None,
-    /// Legacy `message`/`part` store: selected part `time_updated` high-water.
+    /// The retired legacy `message`/`part` store's part high-water. No
+    /// acquisition returns it: that store is no longer read and fails as
+    /// [`AcquisitionError::UnsupportedSourceSchema`]. Kept for API stability.
     OpenCodeSqlite {
         part_max_time_updated: Option<i64>,
     },
@@ -315,28 +314,32 @@ pub enum AcquisitionProgress {
 }
 
 pub(crate) const SQLITE_PART_LIMIT: i64 = 5_000;
-/// A resumed OpenCode read re-reads parts updated within this window before the
-/// prior high-water, so late or same-millisecond updates are not missed.
+/// A resumed OpenCode read re-reads messages updated within this window before
+/// the prior high-water, so late or same-millisecond updates are not missed.
 pub const OPENCODE_SQLITE_RESUME_OVERLAP_MS: i64 = 10 * 60 * 1_000;
-/// Parts a resumed OpenCode read may select before failing as `LimitExceeded`.
+/// Rows an incremental OpenCode read may select in one window.
 pub const OPENCODE_SQLITE_RESUME_PART_LIMIT: i64 = 25_000;
 
-/// Read controls for both OpenCode schemas. The store's schema is selected in
-/// the read snapshot, and only the controls for that schema apply: `part_*` and
-/// `resume_high_water` to legacy stores, `message_*` to OpenCode v2 stores.
+/// Read controls for an OpenCode v2 store. Only the `message_*` controls
+/// apply. `part_*` and `resume_high_water` were the controls of the retired
+/// legacy `message`/`part` store; they are kept for API stability and have no
+/// effect, because that store is no longer read.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct OpenCodeSqliteReadOptions {
+    /// No effect (retired legacy part control).
     pub part_min_time_updated: Option<i64>,
+    /// No effect (retired legacy part control).
     pub part_limit: i64,
-    /// When set, the store's newest part must still be updated at or after this
-    /// high-water; otherwise the read fails as [`AcquisitionError::ResumeRegressed`]
-    /// before selecting parts. Set by callers that hold a resume position.
+    /// No effect (retired legacy part control).
     pub resume_high_water: Option<i64>,
     /// Inclusive `session_message.time_updated` lower bound for an incremental
     /// OpenCode v2 read; `None` selects the newest `message_limit` rows.
     pub message_min_time_updated: Option<i64>,
     pub message_limit: i64,
-    /// The `session_message` counterpart of [`Self::resume_high_water`].
+    /// When set, the store's newest message must still be updated at or
+    /// after this high-water; otherwise the read fails as
+    /// [`AcquisitionError::ResumeRegressed`] before selecting messages. Set by
+    /// callers that hold a resume position.
     pub message_resume_high_water: Option<i64>,
     /// Retained-semantics budget for one OpenCode v2 window, at most the
     /// source-wide budget; `None` uses the source-wide budget. Callers lower
@@ -347,10 +350,9 @@ pub struct OpenCodeSqliteReadOptions {
 }
 
 impl OpenCodeSqliteReadOptions {
-    /// Resume after a recorded part `time_updated` high-water, applying the one
-    /// shared overlap and incremental part limit. It also sets
-    /// [`Self::resume_high_water`], so a store regressed below the high-water
-    /// fails as [`AcquisitionError::ResumeRegressed`] instead of reading nothing.
+    /// Sets only the retired legacy part controls, which have no effect: an
+    /// OpenCode v2 store reads its bootstrap selection. Kept for API
+    /// stability; use [`Self::resume_session_messages_after`].
     pub fn resume_after(high_water: i64) -> Self {
         Self {
             part_min_time_updated: Some(
@@ -392,7 +394,7 @@ impl OpenCodeSqliteReadOptions {
     }
 
     /// Resume an OpenCode v2 checkpoint with the shared ten-minute overlap,
-    /// incremental row limit and regression check. Legacy controls are unchanged.
+    /// incremental row limit and regression check.
     pub fn resume_session_messages_after(self, high_water: i64) -> Self {
         Self {
             message_min_time_updated: Some(
@@ -605,12 +607,13 @@ pub enum AcquisitionError {
     /// `hook-journal`). No source I/O is attempted.
     CapabilityNotCompiled,
     /// A resumed OpenCode read found the store older than the resume high-water
-    /// (restored or replaced, or newest parts deleted, including by session
-    /// deletion). Recover with
-    /// a read that carries no resume position.
+    /// (restored or replaced, or newest messages deleted, including by session
+    /// deletion). Recover with a read that carries no resume position.
     ResumeRegressed,
-    /// The store holds only part of a supported native schema, or lacks its
-    /// required columns. No other schema is read in its place.
+    /// The store does not hold a complete supported native schema (for
+    /// OpenCode, both v2 tables with their required columns; an older
+    /// `message`/`part` store is no longer read). No other schema is read in
+    /// its place.
     UnsupportedSourceSchema,
     /// A bounded or transcript read failed for this reason.
     BoundedSourceRead(BoundedReadError),
@@ -636,8 +639,7 @@ pub enum AcquisitionError {
     /// session was named.
     TranscriptSessionRequired,
     /// This store shape gives transcript records no order that stays stable
-    /// while the store grows (the legacy OpenCode schema, or a session whose
-    /// `seq` is missing or repeated).
+    /// while the store grows (a session whose `seq` is missing or repeated).
     TranscriptOrderUnavailable,
 }
 
@@ -1285,277 +1287,232 @@ pub fn acquire_opencode_sqlite(
         let mut quarantined = Vec::new();
         let mut bounded = Vec::new();
         let mut message_overlap_from = None;
-        // Stays empty for the legacy schema, which orders nothing per session.
         let mut positions = Vec::new();
-        let mut unfound = std::collections::BTreeSet::new();
-        let (observations, progress) = match extraction {
-            OpenCodeNativeExtraction::Legacy(extraction) => {
-                for record in &extraction.records {
-                    let facts = record.accounting();
-                    accounting.record(
-                        facts.session_id,
-                        facts.attestation,
-                        &[facts.kind],
-                        kind_tool_calls(&[facts.kind]),
-                    )?;
-                }
-                let observations =
-                    project_opencode_native_records(&extraction.records, &options.observed_at)
-                        .map_err(map_canonical_error)?;
-                bounded = bounded_units(&observations);
-                for record in &extraction.records {
-                    let (sequence, native_id) = record.coordinates();
-                    let replaced = bounded.iter().any(|unit| {
-                        unit.source_sequence == sequence
-                            && unit.native_id == native_id.unwrap_or_default()
-                    });
-                    let facts = record.accounting();
-                    account_activity(
-                        &mut accounting,
-                        replaced,
-                        facts.session_id,
-                        facts.kind,
-                        &[facts.tool_name],
-                        facts.timestamp,
-                        &facts.contribution_strings,
-                    )?;
-                }
-                (
-                    observations,
-                    AcquisitionProgress::OpenCodeSqlite {
-                        part_max_time_updated: extraction.sqlite_part_max_time_updated,
-                    },
-                )
-            }
-            OpenCodeNativeExtraction::SessionMessages(extraction) => {
-                unfound = extraction.unfound_sessions;
-                // Map rows in update order and end the window on the row
-                // boundary where retained semantics would exceed the
-                // source-wide budget. Later rows roll to the next window.
-                let window_bytes = read
-                    .message_window_bytes
-                    .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
-                        bytes.min(MAX_CANONICAL_RETAINED_BYTES)
-                    });
-                let mut projector = SessionMessageProjector::new(&options.observed_at);
-                let mut window = Vec::new();
-                let mut retained = 0usize;
-                let mut cut = false;
-                for record in &extraction.records {
-                    let tools = record.tool_accounting();
-                    let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
-                        RowProjection::Mapped(observations) => {
-                            // A row with replaced values takes no part in
-                            // contribution accounting.
-                            let replaced = bounded_records(record.seq, &observations);
-                            // Check this row's request input alone before any
-                            // shared accounting changes, so a rejected token
-                            // quarantines the row instead of half-counting it.
-                            let mut keys = 0;
-                            // A row with replaced values keeps its label
-                            // checks but contributes no text.
-                            match tools.iter().try_for_each(|tool| {
-                                ActivityContributions::default().observe(
-                                    tool.name,
-                                    None,
-                                    tool.contribution_strings
-                                        .iter()
-                                        .map(String::as_str)
-                                        .filter(|_| replaced.is_empty()),
-                                    &mut keys,
-                                )
-                            }) {
-                                Ok(()) => Ok((observations, replaced)),
-                                Err(AcquisitionError::InvalidContribution) => {
-                                    Err(("invalid_native_contribution", None))
-                                }
-                                Err(error) => return Err(error),
+        let unfound = extraction.unfound_sessions;
+        let (observations, progress) = {
+            // Map rows in update order and end the window on the row
+            // boundary where retained semantics would exceed the
+            // source-wide budget. Later rows roll to the next window.
+            let window_bytes = read
+                .message_window_bytes
+                .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
+                    bytes.min(MAX_CANONICAL_RETAINED_BYTES)
+                });
+            let mut projector = SessionMessageProjector::new(&options.observed_at);
+            let mut window = Vec::new();
+            let mut retained = 0usize;
+            let mut cut = false;
+            for record in &extraction.records {
+                let tools = record.tool_accounting();
+                let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
+                    RowProjection::Mapped(observations) => {
+                        // A row with replaced values takes no part in
+                        // contribution accounting.
+                        let replaced = bounded_records(record.seq, &observations);
+                        // Check this row's request input alone before any
+                        // shared accounting changes, so a rejected token
+                        // quarantines the row instead of half-counting it.
+                        let mut keys = 0;
+                        // A row with replaced values keeps its label
+                        // checks but contributes no text.
+                        match tools.iter().try_for_each(|tool| {
+                            ActivityContributions::default().observe(
+                                tool.name,
+                                None,
+                                tool.contribution_strings
+                                    .iter()
+                                    .map(String::as_str)
+                                    .filter(|_| replaced.is_empty()),
+                                &mut keys,
+                            )
+                        }) {
+                            Ok(()) => Ok((observations, replaced)),
+                            Err(AcquisitionError::InvalidContribution) => {
+                                Err(("invalid_native_contribution", None))
                             }
+                            Err(error) => return Err(error),
                         }
-                        RowProjection::Quarantined(error) => {
-                            Err((error.code(), error.bound_context()))
+                    }
+                    RowProjection::Quarantined(error) => Err((error.code(), error.bound_context())),
+                    RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
+                };
+                if let Ok((observations, _)) = &outcome {
+                    let bytes = observations
+                        .iter()
+                        .map(CanonicalObservationV2::retained_byte_len)
+                        .fold(0usize, usize::saturating_add);
+                    if retained.saturating_add(bytes) > window_bytes {
+                        let first_group = extraction
+                            .records
+                            .first()
+                            .is_some_and(|first| first.time_updated == record.time_updated);
+                        if !window.is_empty()
+                            && (!first_group
+                                || retained.saturating_add(bytes) > MAX_CANONICAL_RETAINED_BYTES)
+                        {
+                            cut = true;
+                            break;
                         }
-                        RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
-                    };
-                    if let Ok((observations, _)) = &outcome {
-                        let bytes = observations
-                            .iter()
-                            .map(CanonicalObservationV2::retained_byte_len)
-                            .fold(0usize, usize::saturating_add);
-                        if retained.saturating_add(bytes) > window_bytes {
-                            let first_group = extraction
-                                .records
-                                .first()
-                                .is_some_and(|first| first.time_updated == record.time_updated);
-                            if !window.is_empty()
-                                && (!first_group
-                                    || retained.saturating_add(bytes)
-                                        > MAX_CANONICAL_RETAINED_BYTES)
-                            {
-                                cut = true;
-                                break;
-                            }
-                            if bytes > MAX_CANONICAL_RETAINED_BYTES {
-                                // A single row larger than any window.
-                                outcome = Err(("unbounded_value", None));
-                            } else {
-                                // The first cursor-safe timestamp group fits a
-                                // reduced target, subject to the hard budget.
-                                retained += bytes;
-                            }
+                        if bytes > MAX_CANONICAL_RETAINED_BYTES {
+                            // A single row larger than any window.
+                            outcome = Err(("unbounded_value", None));
                         } else {
+                            // The first cursor-safe timestamp group fits a
+                            // reduced target, subject to the hard budget.
                             retained += bytes;
                         }
-                    }
-                    window.push((record, tools, outcome));
-                }
-                let window_complete = !cut && !extraction.truncated;
-                // The first row this window left out.
-                let next = if cut {
-                    extraction
-                        .records
-                        .get(window.len())
-                        .map(|record| record.time_updated)
-                } else {
-                    extraction.next_time_updated
-                };
-                let last = window.last().map(|(record, ..)| record.time_updated);
-                if !window_complete && next.is_none_or(|next| Some(next) == last) {
-                    // A cut window ends on a whole `time_updated` group, so
-                    // continuing strictly after its high-water skips nothing.
-                    while window.len() > 1
-                        && window.last().map(|(record, ..)| record.time_updated) == last
-                    {
-                        window.pop();
-                    }
-                    if window.last().map(|(record, ..)| record.time_updated) == last {
-                        // One timestamp holds more rows than a whole window.
-                        return Err(AcquisitionError::BoundedSourceRead(
-                            BoundedReadError::LimitExceeded,
-                        ));
+                    } else {
+                        retained += bytes;
                     }
                 }
-                let high_water = window.last().map(|(record, ..)| record.time_updated);
-                if !window_complete {
-                    // Whole `time_updated` groups from the end, while they
-                    // hold at most half of this window's rows and of what it
-                    // retained.
-                    let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _), _>| {
-                        outcome.as_ref().map_or(0, |(observations, _)| {
-                            observations
-                                .iter()
-                                .map(CanonicalObservationV2::retained_byte_len)
-                                .fold(0usize, usize::saturating_add)
-                        })
-                    };
-                    let half = window
-                        .iter()
-                        .map(|(_, _, outcome)| bytes(outcome))
-                        .fold(0usize, usize::saturating_add)
-                        / 2;
-                    let mut tail = 0usize;
-                    let mut group = 0usize;
-                    let mut index = window.len();
-                    while index > 0 {
-                        let (record, _, outcome) = &window[index - 1];
-                        group = group.saturating_add(bytes(outcome));
-                        let starts_group =
-                            index == 1 || window[index - 2].0.time_updated != record.time_updated;
-                        if starts_group {
-                            if tail.saturating_add(group) > half
-                                || window.len() - (index - 1) > window.len() / 2
-                            {
-                                break;
-                            }
-                            tail += group;
-                            group = 0;
-                            message_overlap_from = Some(record.time_updated);
-                        }
-                        index -= 1;
-                    }
-                }
-                // Evaluation and accounting follow source order.
-                window.sort_by(|(left, ..), (right, ..)| {
-                    (left.session_id.as_deref(), left.seq)
-                        .cmp(&(right.session_id.as_deref(), right.seq))
-                });
-                let mut collector = CanonicalCollector::default();
-                for (record, tools, outcome) in window {
-                    let session = record.session_id.as_deref();
-                    let kinds = record.accounting_kinds();
-                    accounting.record(
-                        session,
-                        &record.attestation,
-                        &kinds,
-                        kind_tool_calls(&kinds),
-                    )?;
-                    match outcome {
-                        Ok((observations, replaced)) => {
-                            let activity = if replaced.is_empty() { &tools[..] } else { &[] };
-                            for tool in tools.iter().filter(|_| !replaced.is_empty()) {
-                                accounting.check_tool_usage(
-                                    session,
-                                    RecordKind::ToolCall,
-                                    tool.name,
-                                    tool.timestamp,
-                                )?;
-                            }
-                            bounded.extend(replaced.into_iter().map(|replaced| {
-                                BoundedUnit::new(
-                                    record.session_id.clone(),
-                                    record.source_id.clone().unwrap_or_default(),
-                                    replaced,
-                                )
-                            }));
-                            for tool in activity {
-                                accounting.tool_usage(
-                                    session,
-                                    RecordKind::ToolCall,
-                                    tool.name,
-                                    tool.timestamp,
-                                )?;
-                                accounting.contribute(
-                                    session,
-                                    RecordKind::ToolCall,
-                                    tool.name,
-                                    None,
-                                    tool.contribution_strings.iter().map(String::as_str),
-                                )?;
-                            }
-                            let row = session
-                                .filter(|id| extraction.ordered_sessions.contains(*id))
-                                .and_then(|_| {
-                                    transcript::opencode_row_positions(record.seq, &observations)
-                                });
-                            match row {
-                                Some(row) => positions.extend(row.into_iter().map(Some)),
-                                None => {
-                                    positions.resize(positions.len() + observations.len(), None);
-                                }
-                            }
-                            for observation in observations {
-                                collector
-                                    .push(observation)
-                                    .map_err(|error| map_canonical_error(error.into()))?;
-                            }
-                        }
-                        Err((code, bound)) => quarantined.push(QuarantinedUnit {
-                            session_id: record.session_id.clone(),
-                            native_id: record.source_id.clone().unwrap_or_default(),
-                            source_sequence: record.seq,
-                            code,
-                            bound,
-                        }),
-                    }
-                }
-                (
-                    collector.finish(),
-                    AcquisitionProgress::OpenCodeSessionMessages {
-                        message_max_time_updated: high_water,
-                        window_complete,
-                    },
-                )
+                window.push((record, tools, outcome));
             }
+            let window_complete = !cut && !extraction.truncated;
+            // The first row this window left out.
+            let next = if cut {
+                extraction
+                    .records
+                    .get(window.len())
+                    .map(|record| record.time_updated)
+            } else {
+                extraction.next_time_updated
+            };
+            let last = window.last().map(|(record, ..)| record.time_updated);
+            if !window_complete && next.is_none_or(|next| Some(next) == last) {
+                // A cut window ends on a whole `time_updated` group, so
+                // continuing strictly after its high-water skips nothing.
+                while window.len() > 1
+                    && window.last().map(|(record, ..)| record.time_updated) == last
+                {
+                    window.pop();
+                }
+                if window.last().map(|(record, ..)| record.time_updated) == last {
+                    // One timestamp holds more rows than a whole window.
+                    return Err(AcquisitionError::BoundedSourceRead(
+                        BoundedReadError::LimitExceeded,
+                    ));
+                }
+            }
+            let high_water = window.last().map(|(record, ..)| record.time_updated);
+            if !window_complete {
+                // Whole `time_updated` groups from the end, while they
+                // hold at most half of this window's rows and of what it
+                // retained.
+                let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _), _>| {
+                    outcome.as_ref().map_or(0, |(observations, _)| {
+                        observations
+                            .iter()
+                            .map(CanonicalObservationV2::retained_byte_len)
+                            .fold(0usize, usize::saturating_add)
+                    })
+                };
+                let half = window
+                    .iter()
+                    .map(|(_, _, outcome)| bytes(outcome))
+                    .fold(0usize, usize::saturating_add)
+                    / 2;
+                let mut tail = 0usize;
+                let mut group = 0usize;
+                let mut index = window.len();
+                while index > 0 {
+                    let (record, _, outcome) = &window[index - 1];
+                    group = group.saturating_add(bytes(outcome));
+                    let starts_group =
+                        index == 1 || window[index - 2].0.time_updated != record.time_updated;
+                    if starts_group {
+                        if tail.saturating_add(group) > half
+                            || window.len() - (index - 1) > window.len() / 2
+                        {
+                            break;
+                        }
+                        tail += group;
+                        group = 0;
+                        message_overlap_from = Some(record.time_updated);
+                    }
+                    index -= 1;
+                }
+            }
+            // Evaluation and accounting follow source order.
+            window.sort_by(|(left, ..), (right, ..)| {
+                (left.session_id.as_deref(), left.seq)
+                    .cmp(&(right.session_id.as_deref(), right.seq))
+            });
+            let mut collector = CanonicalCollector::default();
+            for (record, tools, outcome) in window {
+                let session = record.session_id.as_deref();
+                let kinds = record.accounting_kinds();
+                accounting.record(
+                    session,
+                    &record.attestation,
+                    &kinds,
+                    kind_tool_calls(&kinds),
+                )?;
+                match outcome {
+                    Ok((observations, replaced)) => {
+                        let activity = if replaced.is_empty() { &tools[..] } else { &[] };
+                        for tool in tools.iter().filter(|_| !replaced.is_empty()) {
+                            accounting.check_tool_usage(
+                                session,
+                                RecordKind::ToolCall,
+                                tool.name,
+                                tool.timestamp,
+                            )?;
+                        }
+                        bounded.extend(replaced.into_iter().map(|replaced| {
+                            BoundedUnit::new(
+                                record.session_id.clone(),
+                                record.source_id.clone().unwrap_or_default(),
+                                replaced,
+                            )
+                        }));
+                        for tool in activity {
+                            accounting.tool_usage(
+                                session,
+                                RecordKind::ToolCall,
+                                tool.name,
+                                tool.timestamp,
+                            )?;
+                            accounting.contribute(
+                                session,
+                                RecordKind::ToolCall,
+                                tool.name,
+                                None,
+                                tool.contribution_strings.iter().map(String::as_str),
+                            )?;
+                        }
+                        let row = session
+                            .filter(|id| extraction.ordered_sessions.contains(*id))
+                            .and_then(|_| {
+                                transcript::opencode_row_positions(record.seq, &observations)
+                            });
+                        match row {
+                            Some(row) => positions.extend(row.into_iter().map(Some)),
+                            None => {
+                                positions.resize(positions.len() + observations.len(), None);
+                            }
+                        }
+                        for observation in observations {
+                            collector
+                                .push(observation)
+                                .map_err(|error| map_canonical_error(error.into()))?;
+                        }
+                    }
+                    Err((code, bound)) => quarantined.push(QuarantinedUnit {
+                        session_id: record.session_id.clone(),
+                        native_id: record.source_id.clone().unwrap_or_default(),
+                        source_sequence: record.seq,
+                        code,
+                        bound,
+                    }),
+                }
+            }
+            (
+                collector.finish(),
+                AcquisitionProgress::OpenCodeSessionMessages {
+                    message_max_time_updated: high_water,
+                    window_complete,
+                },
+            )
         };
 
         // A coherent selected snapshot is still not whole-database
