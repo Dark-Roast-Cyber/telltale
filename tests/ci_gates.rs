@@ -15,6 +15,41 @@ const SCRIPTS: [&str; 3] = [
 
 const PROVENANCE: &str = r#"{"schema":"producer_provenance_manifest","version":1,"producer_manifest_id":"sha256:0000000000000000000000000000000000000000000000000000000000000000","telltale_version":"synthetic","event3":{"schema_version":"3.0","schema_sha256":"9014a15c010bc613b4deb7e0195ec56f702e9e950fb13a12c6937a733e38d754"},"rules":{},"risk_thresholds":{},"operational_alert_thresholds":{},"suppression":{"canonicalization":"suppression-v1-effective-v1","state":"none","fingerprint":null,"count":0},"features":{"emit_activity":false,"emit_session_risk_summary":false,"baseline_deviation_scoring":false,"process_chain_detections":false,"install_inventory":false,"install_inventory_interval_seconds":0}}"#;
 
+/// `cargo tree` output for each embedding feature combination, shared by the
+/// fake cargo the embedding gates run.
+const FAKE_CARGO_TREE: &str = r#"if test "$1" = tree; then
+    case "$*" in
+        *"--features hooks "* | *"--features hooks,"*)
+            printf 'telltale-core v0.0.0 features=default,hooks\n'
+            ;;
+        *"--features local-event-feed "*) printf 'telltale-core v0.0.0 features=local-event-feed\n' ;;
+        *"--features hooks-record-feed,investigation "*)
+            printf 'telltale-core v0.0.0 features=hooks-record-feed,investigation\n'
+            ;;
+        *) printf 'telltale-core v0.0.0 features=\n' ;;
+    esac
+    case "$*" in
+        *opencode-sqlite*) printf 'telltale-sources v0.0.0 features=opencode-sqlite\n' ;;
+        *) printf 'telltale-sources v0.0.0 features=\n' ;;
+    esac
+    case "$*" in
+        *"--features hooks "* | *"--features hooks,"*)
+            printf 'telltale-sources v0.0.0 features=hook-journal\n'
+            printf 'telltale-detect v0.0.0 features=hook-journal\n'
+            ;;
+        *) printf 'telltale-detect v0.0.0 features=\n' ;;
+    esac
+    case "$*" in
+        *opencode-sqlite*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
+        *--prune*) : ;;
+        *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
+    esac
+    case "$*" in
+        *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
+    esac
+fi
+"#;
+
 /// Installs an executable through a child process, so this process never holds
 /// a writable descriptor for it. A child forked by another test thread would
 /// inherit such a descriptor and keep it until its own exec, and running the
@@ -140,42 +175,9 @@ fn embedding_gate_preserves_platform_or_explicit_temporary_storage() {
     let dir = fixture();
     write_executable(
         &dir.path().join("bin/cargo"),
-        r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$RECORD"
-printf '%s\n' "${TMPDIR-platform-default}" >> "$TEMP_RECORD"
-if test "$1" = tree; then
-    case "$*" in
-        *"--features hooks "* | *"--features hooks,"*)
-            printf 'telltale-core v0.0.0 features=default,hooks\n'
-            ;;
-        *"--features local-event-feed "*) printf 'telltale-core v0.0.0 features=local-event-feed\n' ;;
-        *"--features hooks-record-feed,investigation "*)
-            printf 'telltale-core v0.0.0 features=hooks-record-feed,investigation\n'
-            ;;
-        *) printf 'telltale-core v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'telltale-sources v0.0.0 features=opencode-sqlite\n' ;;
-        *) printf 'telltale-sources v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *"--features hooks "* | *"--features hooks,"*)
-            printf 'telltale-sources v0.0.0 features=hook-journal\n'
-            printf 'telltale-detect v0.0.0 features=hook-journal\n'
-            ;;
-        *) printf 'telltale-detect v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
-        *--prune*) : ;;
-        *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
-    esac
-fi
-"#
+        format!(
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$RECORD\"\nprintf '%s\\n' \"${{TMPDIR-platform-default}}\" >> \"$TEMP_RECORD\"\n{FAKE_CARGO_TREE}"
+        )
         .as_bytes(),
     );
     for explicit in [false, true] {
@@ -242,45 +244,14 @@ fn embedding_msrv_gate_runs_every_combination_on_the_declared_toolchain() {
     for (name, script) in [
         (
             "cargo",
-            r#"#!/bin/sh
-set -eu
-printf '%s %s\n' "${RUSTUP_TOOLCHAIN-unset}" "$1" >> "$RECORD"
-if test "$1" = tree; then
-    case "$*" in
-        *"--features hooks "* | *"--features hooks,"*)
-            printf 'telltale-core v0.0.0 features=default,hooks\n'
-            ;;
-        *"--features local-event-feed "*) printf 'telltale-core v0.0.0 features=local-event-feed\n' ;;
-        *"--features hooks-record-feed,investigation "*)
-            printf 'telltale-core v0.0.0 features=hooks-record-feed,investigation\n'
-            ;;
-        *) printf 'telltale-core v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'telltale-sources v0.0.0 features=opencode-sqlite\n' ;;
-        *) printf 'telltale-sources v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *"--features hooks "* | *"--features hooks,"*)
-            printf 'telltale-sources v0.0.0 features=hook-journal\n'
-            printf 'telltale-detect v0.0.0 features=hook-journal\n'
-            ;;
-        *) printf 'telltale-detect v0.0.0 features=\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'rusqlite v0.32.1\nlibsqlite3-sys v0.30.1\n' ;;
-        *--prune*) : ;;
-        *sqlx-sqlite*) printf 'libsqlite3-sys v0.30.1\n' ;;
-    esac
-    case "$*" in
-        *opencode-sqlite*) printf 'ruzstd v0.9.1\n' ;;
-    esac
-fi
-"#,
+            format!(
+                "#!/bin/sh\nset -eu\nprintf '%s %s\\n' \"${{RUSTUP_TOOLCHAIN-unset}}\" \"$1\" >> \"$RECORD\"\n{FAKE_CARGO_TREE}"
+            ),
         ),
         (
             "rustup",
-            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"rustup $*\" >> \"$RECORD\"\ntest \"$FAULT\" != missing\n",
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"rustup $*\" >> \"$RECORD\"\ntest \"$FAULT\" != missing\n"
+                .to_owned(),
         ),
     ] {
         let path = dir.path().join("bin").join(name);
