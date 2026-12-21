@@ -33,6 +33,7 @@ The current exact tool ownership is:
 | Rust toolchain | `1.99.1` | `rust-toolchain.toml`, CI/release workflow `toolchain` input and Makefile version check |
 | `cargo-audit` | `0.22.2` | `Makefile` `CARGO_AUDIT_VERSION` |
 | `cargo-deny` | `0.20.2` | `Makefile` `CARGO_DENY_VERSION` |
+| `cargo-semver-checks` | `0.52.0` | `Makefile` `CARGO_SEMVER_CHECKS_VERSION` (`make semver-tools`, checked by `make semver-check`) |
 | SBOM generator | repository `scripts/generate-sbom.py`, format revision `1` | repository |
 
 The baseline lockfile exposed two live RustSec findings during implementation:

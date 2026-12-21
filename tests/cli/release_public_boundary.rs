@@ -1440,10 +1440,13 @@ fn assert_release_publication_gates(workflow: &serde_yaml::Value) {
         workflow["permissions"],
         serde_yaml::to_value(BTreeMap::<String, String>::new()).unwrap()
     );
-    assert_eq!(workflow["jobs"]["build"]["needs"], "preflight");
+    assert_eq!(
+        workflow["jobs"]["build"]["needs"],
+        serde_yaml::to_value(["preflight", "semver"]).unwrap()
+    );
     assert_eq!(
         workflow["jobs"]["release"]["needs"],
-        serde_yaml::to_value(["preflight", "build"]).unwrap()
+        serde_yaml::to_value(["preflight", "semver", "build"]).unwrap()
     );
     assert_eq!(
         workflow["jobs"]["release"]["permissions"],
@@ -1660,6 +1663,75 @@ fn assert_ci_metadata_gate(workflow: &serde_yaml::Value) {
     );
 }
 
+/// The API check job: full history without persisted credentials, main fetched
+/// for the baseline ancestry check, then install, check and self-test as
+/// unconditional gates in that order.
+fn assert_semver_job(workflow: &serde_yaml::Value, job: &str) {
+    let steps = workflow_steps(workflow, job);
+    let checkout = workflow_step_index(steps, "uses", "actions/checkout");
+    assert_eq!(steps[checkout]["with"]["fetch-depth"], 0, "{job}");
+    assert_eq!(
+        steps[checkout]["with"]["persist-credentials"], false,
+        "{job}"
+    );
+    let gates = [
+        "git fetch --no-tags --force origin main:refs/remotes/origin/main",
+        "make --silent semver-tools",
+        "make --silent semver-check",
+        "make --silent semver-self-test",
+    ]
+    .map(|command| {
+        let index = workflow_step_index(steps, "run", command);
+        assert_eq!(workflow_run(steps, index).trim(), command, "{job}");
+        assert_default_success_gate(&steps[index]);
+        index
+    });
+    assert!(checkout < gates[0], "{job}");
+    assert!(gates.windows(2).all(|pair| pair[0] < pair[1]), "{job}");
+}
+
+fn assert_ci_publication_gates(workflow: &serde_yaml::Value) {
+    assert_eq!(
+        workflow["permissions"],
+        serde_yaml::to_value(BTreeMap::from([("contents", "read")])).unwrap()
+    );
+    for job in ["publish-dry-run", "semver"] {
+        assert_eq!(workflow["jobs"][job]["needs"], "scope", "{job}");
+        assert_eq!(
+            workflow["jobs"][job]["if"], "needs.scope.outputs.full == 'true'",
+            "{job}"
+        );
+        assert!(workflow["jobs"][job]["permissions"].is_null(), "{job}");
+        assert!(
+            workflow["jobs"][job]["continue-on-error"].is_null(),
+            "{job}"
+        );
+    }
+    let steps = workflow_steps(workflow, "publish-dry-run");
+    let dry_run = workflow_step_index(
+        steps,
+        "run",
+        "make --silent CARGO_LOCKED=--locked package-publish-dry-run",
+    );
+    assert_default_success_gate(&steps[dry_run]);
+    assert_semver_job(workflow, "semver");
+
+    // The complete preflight on prospective pushes runs the API check, so the
+    // tool is installed under exactly that condition, before it.
+    let steps = workflow_steps(workflow, "source-preflight");
+    let install = workflow_step_index(steps, "run", "make --silent semver-tools");
+    let preflight = workflow_step_index(steps, "run", "release-preflight");
+    assert!(install < preflight);
+    assert_eq!(
+        steps[install]["if"],
+        "steps.identity.outputs.prospective == 'true' && github.event_name != 'pull_request'"
+    );
+    assert!(
+        steps[install]["continue-on-error"].is_null()
+            || steps[install]["continue-on-error"] == false
+    );
+}
+
 fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
     assert_release_publication_gates(workflow);
     let steps = workflow_steps(workflow, "preflight");
@@ -1677,6 +1749,7 @@ fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
         "make --silent CARGO_LOCKED=--locked release-canonical-identity-check",
         "make --silent CARGO_LOCKED=--locked release-crate-manifest",
         "make --silent CARGO_LOCKED=--locked package-verify",
+        "make --silent CARGO_LOCKED=--locked package-publish-dry-run",
         "make --silent CARGO_LOCKED=--locked release-fixture-smoke",
         "installer_path=scripts/install-telltale",
         "git hash-object \"${installer_path}\"",
@@ -1686,7 +1759,21 @@ fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
         let index = workflow_step_index(steps, "run", required);
         assert_default_success_gate(&steps[index]);
     }
+    assert_semver_job(workflow, "semver");
+    assert_eq!(
+        workflow["jobs"]["semver"]["permissions"],
+        serde_yaml::to_value(BTreeMap::from([("contents", "read")])).unwrap(),
+        "the API tool must not run with attestation or write permissions"
+    );
     for job in ["preflight", "build", "release"] {
+        assert!(
+            !workflow_steps(workflow, job).iter().any(|step| step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("semver-"))),
+            "{job} must not install or run the API tool"
+        );
+    }
+    for job in ["preflight", "semver", "build", "release"] {
         for step in workflow_steps(workflow, job) {
             if let Some(run) = step["run"].as_str() {
                 for forbidden in [
@@ -2989,6 +3076,7 @@ fn release_workflow_selectors_tolerate_presentation_and_pin_changes() {
     assert_release_archive_gates(&workflow);
     assert_windows_ci_gates(&ci);
     assert_ci_metadata_gate(&ci);
+    assert_ci_publication_gates(&ci);
     let steps = workflow_steps(&workflow, "release");
     let mut impostor = steps.to_vec();
     let action = workflow_step_index(steps, "uses", "softprops/action-gh-release");
@@ -3062,6 +3150,174 @@ fn release_workflow_archive_and_preflight_gates_reject_bypass_mutations() {
         .unwrap()
         .push(removed);
     assert!(std::panic::catch_unwind(|| assert_release_preflight_gates(&bad)).is_err());
+}
+
+#[test]
+fn publication_and_semver_gates_are_required_and_reject_bypass_mutations() {
+    let release: serde_yaml::Value = serde_yaml::from_str(&read_release_workflow()).unwrap();
+    let ci: serde_yaml::Value =
+        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    assert_release_preflight_gates(&release);
+    assert_ci_publication_gates(&ci);
+
+    type Change<'a> = &'a dyn Fn(&mut Vec<serde_yaml::Value>, usize);
+    let mutate = |workflow: &serde_yaml::Value, job: &str, command: &str, change: Change| {
+        let mut bad = workflow.clone();
+        let index = workflow_step_index(workflow_steps(workflow, job), "run", command);
+        change(bad["jobs"][job]["steps"].as_sequence_mut().unwrap(), index);
+        bad
+    };
+    let remove = |steps: &mut Vec<serde_yaml::Value>, index: usize| {
+        steps.remove(index);
+    };
+    let ignore = |steps: &mut Vec<serde_yaml::Value>, index: usize| {
+        steps[index]["continue-on-error"] = serde_yaml::to_value(true).unwrap();
+    };
+    let conditional = |steps: &mut Vec<serde_yaml::Value>, index: usize| {
+        steps[index]["if"] = serde_yaml::to_value("github.event_name == 'never'").unwrap();
+    };
+    let late = |steps: &mut Vec<serde_yaml::Value>, index: usize| {
+        let step = steps.remove(index);
+        steps.push(step);
+    };
+    let noop = |steps: &mut Vec<serde_yaml::Value>, index: usize| {
+        steps[index]["run"] = serde_yaml::to_value(format!(
+            "{} || true",
+            steps[index]["run"].as_str().unwrap().trim()
+        ))
+        .unwrap();
+    };
+
+    let mut release_faults = Vec::new();
+    for command in [
+        "make --silent semver-tools",
+        "make --silent semver-check",
+        "make --silent semver-self-test",
+        "git fetch --no-tags --force origin main:refs/remotes/origin/main",
+    ] {
+        for change in [&remove as Change, &ignore, &conditional, &noop] {
+            release_faults.push(mutate(&release, "semver", command, change));
+        }
+    }
+    release_faults.push(mutate(
+        &release,
+        "semver",
+        "make --silent semver-tools",
+        &late,
+    ));
+    release_faults.push(mutate(
+        &release,
+        "preflight",
+        "package-publish-dry-run",
+        &remove,
+    ));
+    release_faults.push(mutate(
+        &release,
+        "preflight",
+        "package-publish-dry-run",
+        &ignore,
+    ));
+    for (job, needs) in [
+        ("build", serde_yaml::to_value("preflight").unwrap()),
+        (
+            "release",
+            serde_yaml::to_value(["preflight", "build"]).unwrap(),
+        ),
+    ] {
+        let mut bad = release.clone();
+        bad["jobs"][job]["needs"] = needs;
+        release_faults.push(bad);
+    }
+    for (key, value) in [
+        ("id-token", "write"),
+        ("attestations", "write"),
+        ("contents", "write"),
+    ] {
+        let mut bad = release.clone();
+        bad["jobs"]["semver"]["permissions"][key] = serde_yaml::to_value(value).unwrap();
+        release_faults.push(bad);
+    }
+    let mut bad = release.clone();
+    let checkout = workflow_step_index(
+        workflow_steps(&release, "semver"),
+        "uses",
+        "actions/checkout",
+    );
+    bad["jobs"]["semver"]["steps"][checkout]["with"]["persist-credentials"] =
+        serde_yaml::to_value(true).unwrap();
+    release_faults.push(bad);
+    // Moving the tool into the attesting preflight job is rejected.
+    let mut bad = release.clone();
+    let check = workflow_steps(&release, "semver")
+        [workflow_step_index(workflow_steps(&release, "semver"), "run", "semver-check")]
+    .clone();
+    bad["jobs"]["preflight"]["steps"]
+        .as_sequence_mut()
+        .unwrap()
+        .push(check);
+    release_faults.push(bad);
+    for (index, bad) in release_faults.iter().enumerate() {
+        assert!(
+            std::panic::catch_unwind(|| assert_release_preflight_gates(bad)).is_err(),
+            "release fault {index} accepted"
+        );
+    }
+
+    let mut ci_faults = Vec::new();
+    for command in [
+        "make --silent semver-tools",
+        "make --silent semver-check",
+        "make --silent semver-self-test",
+        "git fetch --no-tags --force origin main:refs/remotes/origin/main",
+    ] {
+        for change in [&remove as Change, &ignore, &conditional, &noop] {
+            ci_faults.push(mutate(&ci, "semver", command, change));
+        }
+    }
+    for change in [&remove as Change, &ignore, &conditional] {
+        ci_faults.push(mutate(
+            &ci,
+            "publish-dry-run",
+            "package-publish-dry-run",
+            change,
+        ));
+    }
+    for change in [&remove as Change, &late, &ignore] {
+        ci_faults.push(mutate(
+            &ci,
+            "source-preflight",
+            "make --silent semver-tools",
+            change,
+        ));
+    }
+    ci_faults.push(mutate(
+        &ci,
+        "source-preflight",
+        "make --silent semver-tools",
+        &|steps, index| {
+            steps[index]["if"] =
+                serde_yaml::to_value("steps.identity.outputs.prospective == 'true' && github.event_name == 'pull_request'")
+                    .unwrap();
+        },
+    ));
+    for job in ["publish-dry-run", "semver"] {
+        let mut bad = ci.clone();
+        bad["jobs"][job]["continue-on-error"] = serde_yaml::to_value(true).unwrap();
+        ci_faults.push(bad);
+        let mut bad = ci.clone();
+        bad["jobs"][job]["if"] = serde_yaml::to_value("false").unwrap();
+        ci_faults.push(bad);
+    }
+    let mut bad = ci.clone();
+    bad["jobs"]["semver"]["permissions"] =
+        serde_yaml::to_value(BTreeMap::from([("contents", "write")])).unwrap();
+    ci_faults.push(bad);
+    for (index, bad) in ci_faults.iter().enumerate() {
+        assert!(
+            std::panic::catch_unwind(|| assert_ci_publication_gates(bad)).is_err(),
+            "CI fault {index} accepted"
+        );
+    }
 }
 
 #[test]

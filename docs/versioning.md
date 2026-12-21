@@ -93,6 +93,50 @@ allowance for `0.y.z` versions:
 | Breaking change | Next planned minor line | Removed or changed public API, incompatible CLI/config behavior, or incompatible event/rule contract |
 | Stable compatibility commitment | Major (`1.0.0`) | Public interfaces are sufficiently settled for documented compatibility guarantees |
 
+### API compatibility check
+
+`make semver-check` compares the public API with the reviewed baseline in
+`scripts/semver-baseline`, a stable tag or full commit. Every comparison uses
+[`cargo-semver-checks`](https://github.com/obi1kenobi/cargo-semver-checks)
+(the version pinned in the `Makefile`; `make semver-tools` installs it) with
+patch rules, so a version bump does not permit a break. It checks:
+
+- Every root name the baseline documents still resolves: an external crate
+  imports each through `telltale_core`. The names in its
+  [supported item index](embedding.md#supported-item-index) must resolve with
+  default features, with `opencode-sqlite` and with `local-event-feed`; the
+  names in its `local-event-feed` row, with that feature. `cargo-semver-checks`
+  does not follow a re-export into another crate, so this catches a removed
+  root re-export, or one moved behind a feature. A missing or malformed index
+  or row fails the check.
+- The `telltale-core` API with its default features, then with each supported
+  optional feature added: `opencode-sqlite` and `local-event-feed`. Unstable
+  and not-an-API features are not checked.
+- The whole API of the crates the root re-exports from, with their default
+  features: `telltale-schema`, `telltale-discover`, `telltale-rules`,
+  `telltale-sources` and `telltale-detect`. This catches a changed field or
+  method of a re-exported type. It is a conservative review gate: a finding
+  in one of their other public items needs review, but does not make those
+  crates a supported API.
+
+The baseline must be an ancestor of `origin/main`, so a branch cannot name its
+own head; a missing, unavailable or unmerged baseline fails the check. The
+check has no exceptions. Any intentional incompatible change, including one the
+review gate reports, needs a separately reviewed compatibility transition before
+it merges; the pull request that makes the change cannot move the baseline for
+itself. After each stable release, move the baseline to that release's tag in
+its own reviewed change.
+
+`make semver-self-test` removes `Pipeline::scan_sources_detailed` from a copy
+of the committed tree, moves that copy to the next minor version (a release
+candidate such as `0.9.0-rc.1` moves to `0.10.0`) and requires the check to
+fail on it, so a check that cannot detect a removal fails too.
+
+CI and the release workflow run the same check and self-test. In the release
+workflow they run in their own job with read-only repository access, apart from
+the job that can create attestations, and both the build and the GitHub
+Release wait for it.
+
 ## Versioned Surfaces
 
 The Cargo/package version is not the version of every data contract:
@@ -204,6 +248,21 @@ authoritative graph-derived order with
 `telltale-sources` depends on `telltale-discover`, so `telltale-discover` must be
 published before it. `make package-manifest` checks its own package order
 against the same dependency graph. `telltale-inference` is not published.
+
+`make package-publish-dry-run`, which full CI runs and the release workflow
+requires, packages all seven crates in that order with
+`cargo package`. Cargo verifies each one against the others through a
+temporary local staging registry. It then runs `cargo publish --dry-run`,
+which uploads nothing. Neither step checks crates.io name availability or
+ownership, and neither publishes; those remain separate gates.
+
+Each run builds in new temporary target and build directories under `TMPDIR`,
+removed when it ends; it ignores `CARGO_TARGET_DIR` and a configured
+`build.build-dir`. Cargo would otherwise reuse
+an earlier build or extracted source of a staged crate with the same name and
+version after its source changed. Point `TMPDIR` at a disk with room for a full
+build. Each run leaves a small extracted copy of the staged crates in Cargo's
+registry source cache.
 
 A first crates.io version must equal the current workspace version, and a
 published version cannot be republished. Recheck registry ownership and name

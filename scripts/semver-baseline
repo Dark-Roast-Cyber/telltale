@@ -1,0 +1,7 @@
+# Reviewed public-API baseline for `make semver-check` (cargo-semver-checks).
+#
+# rev is a stable release tag (vX.Y.Z) or a full 40-character commit whose
+# telltale-core API was reviewed. The check always applies patch rules, so a
+# version bump cannot permit a break: an intentional breaking change needs an
+# explicit review that moves this baseline.
+rev=9eaf6863823ae93f213fa2ad2e0cf29caef3a461

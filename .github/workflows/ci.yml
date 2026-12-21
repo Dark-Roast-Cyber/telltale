@@ -161,6 +161,61 @@ jobs:
         shell: sh
         run: make --silent CARGO_LOCKED=--locked release-fixture-smoke
 
+  publish-dry-run:
+    name: Crate publication dry run
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-engine-hooks-opencode-sqlite
+          cache-bin: false
+          save-if: false
+      # Packages and verifies the crates together through Cargo's staging
+      # registry, then runs the publish path without uploading. No registry
+      # credential is present; name availability is a separate gate.
+      - name: Package together and dry-run publication
+        run: make --silent CARGO_LOCKED=--locked package-publish-dry-run
+
+  semver:
+    name: API semver (telltale-core)
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The reviewed baseline is a tag or commit in history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-semver-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-semver-
+      # The reviewed baseline must be an ancestor of main, so a pull request
+      # cannot name its own head.
+      - name: Fetch main for the baseline ancestry check
+        run: git fetch --no-tags --force origin main:refs/remotes/origin/main
+      - name: Install pinned cargo-semver-checks
+        run: make --silent semver-tools
+      - name: Check the API against the reviewed baseline
+        run: make --silent semver-check
+      - name: Prove a removed supported method fails the check
+        run: make --silent semver-self-test
+
   windows:
     name: Windows (x86_64-pc-windows-msvc)
     needs: [scope, windows-tests, windows-corpus, windows-release]
@@ -460,6 +515,10 @@ jobs:
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" -m pip install 'jsonschema[format-nongpl]>=4.18,<5'
           "${RUNNER_TEMP}/telltale-schema-venv/bin/python" scripts/validate-event-jsonl --help >/dev/null
           printf '%s\n' "${RUNNER_TEMP}/telltale-schema-venv/bin" >> "${GITHUB_PATH}"
+      # The complete preflight on pushes runs the API check and self-test.
+      - name: Install pinned cargo-semver-checks for the complete preflight
+        if: steps.identity.outputs.prospective == 'true' && github.event_name != 'pull_request'
+        run: make --silent semver-tools
       # Pull requests run only the release-specific gates; the fmt, clippy,
       # test and package-verify jobs already cover the rest. Pushes to main
       # keep the complete preflight on the exact source SHA.

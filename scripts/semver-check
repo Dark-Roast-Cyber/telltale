@@ -1,0 +1,211 @@
+#!/bin/sh
+# Checks the public API under patch rules against the reviewed baseline.
+#
+#   (no argument)  Compare with the reviewed baseline in scripts/semver-baseline:
+#                  every supported root name the baseline documents must still
+#                  resolve through telltale_core, telltale-core's API is checked
+#                  with its supported feature sets, and the crates its root
+#                  re-exports from are checked with their default features.
+#   --self-test    Prove the check fails when a supported method is removed from
+#                  a copy of the committed HEAD moved to the next minor version.
+#
+# Run it through make, which pins the tool version.
+set -eu
+# Byte-wise character ranges in awk and one collation for sort and comm.
+LC_ALL=C
+export LC_ALL
+
+case $# in
+    0) mode=check ;;
+    1) test "$1" = --self-test || { echo "usage: scripts/semver-check [--self-test]" >&2; exit 2; }
+       mode=self-test ;;
+    *) echo "usage: scripts/semver-check [--self-test]" >&2; exit 2 ;;
+esac
+
+fail() {
+    echo "semver-check: $*" >&2
+    exit 1
+}
+
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+EXPECTED=${CARGO_SEMVER_CHECKS_VERSION:-}
+test -n "$EXPECTED" || fail "CARGO_SEMVER_CHECKS_VERSION is unset; run make semver-check"
+installed=$(cargo semver-checks --version 2>/dev/null) || installed=
+test "$installed" = "cargo-semver-checks $EXPECTED" ||
+    fail "expected cargo-semver-checks $EXPECTED; run make semver-tools"
+
+# Patch rules regardless of the version numbers, so a version bump alone can
+# never permit a break.
+semver_checks() {
+    cargo semver-checks --release-type patch "$@"
+}
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/telltale-semver-check.XXXXXX")
+work=$(CDPATH= cd -- "$work" && pwd -P)
+trap 'rm -rf "$work"' 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if test "$mode" = self-test; then
+    mkdir "$work/baseline" "$work/current"
+    for tree in baseline current; do
+        git -C "$REPO_ROOT" archive --format=tar HEAD | tar -xf - -C "$work/$tree"
+    done
+    source_file="$work/current/crates/telltale/src/lib.rs"
+    test "$(grep -c -x -F '    pub fn scan_sources_detailed(' "$source_file" || true)" = 1 ||
+        fail "self-test needs exactly one 'pub fn scan_sources_detailed(' in crates/telltale/src/lib.rs"
+    sed 's/^    pub fn scan_sources_detailed(/    pub(crate) fn scan_sources_detailed(/' \
+        "$source_file" > "$work/lib.rs"
+    mv "$work/lib.rs" "$source_file"
+    # Also start the next minor line, which version-derived rules would let break.
+    # Only [workspace.package] version and the exact "=version" requirements of
+    # the workspace's own path dependencies change; strings are compared, not
+    # matched as patterns.
+    manifest="$work/current/Cargo.toml"
+    version=$(awk '
+        /^\[/ { section = $0 }
+        section == "[workspace.package]" && /^version = "/ { sub(/^version = "/, ""); sub(/"$/, ""); print; exit }
+    ' "$manifest")
+    printf '%s\n' "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$' ||
+        fail "self-test cannot read the workspace version"
+    next=$(printf '%s\n' "$version" | awk -F. '{ print $1 "." $2 + 1 ".0" }')
+    awk -v old="$version" -v new="$next" '
+        /^\[/ { section = $0 }
+        section == "[workspace.package]" && $0 == "version = \"" old "\"" {
+            $0 = "version = \"" new "\""
+            versions++
+        }
+        section == "[workspace.dependencies]" && /^telltale-[a-z-]+ = \{ path = "crates\// {
+            internal++
+            from = "version = \"=" old "\""
+            at = index($0, from)
+            if (at) {
+                $0 = substr($0, 1, at - 1) "version = \"=" new "\"" substr($0, at + length(from))
+                requirements++
+            }
+        }
+        { print }
+        END { if (versions != 1 || internal == 0 || requirements != internal) exit 1 }
+    ' "$manifest" > "$work/Cargo.toml" ||
+        fail "self-test could not move the workspace manifest from $version to $next"
+    mv "$work/Cargo.toml" "$manifest"
+    echo "== self-test: $version -> $next with Pipeline::scan_sources_detailed removed =="
+    status=0
+    semver_checks --package telltale-core --manifest-path "$work/current/Cargo.toml" \
+        --baseline-root "$work/baseline" --default-features > "$work/output" 2>&1 || status=$?
+    cat "$work/output"
+    test "$status" -ne 0 || fail "self-test: the check accepted a removed public method"
+    if ! grep -q 'inherent_method_missing' "$work/output" ||
+        ! grep -q 'Pipeline::scan_sources_detailed' "$work/output"; then
+        fail "self-test: the check failed without reporting the removed method"
+    fi
+    echo "Self-test passed: removing Pipeline::scan_sources_detailed fails the check."
+    exit 0
+fi
+
+baseline_file="$REPO_ROOT/scripts/semver-baseline"
+test "$(grep -c '^rev=' "$baseline_file" 2>/dev/null || true)" = 1 ||
+    fail "scripts/semver-baseline must contain exactly one rev= line"
+rev=$(sed -n 's/^rev=//p' "$baseline_file")
+printf '%s\n' "$rev" | grep -Eq '^(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)|[0-9a-f]{40})$' ||
+    fail "baseline rev must be a stable release tag (vX.Y.Z) or a full commit id"
+git -C "$REPO_ROOT" rev-parse --verify --quiet "$rev^{commit}" > /dev/null ||
+    fail "baseline $rev is not available; fetch full history and tags"
+# A reviewed baseline is already on main, so a branch cannot name its own head.
+git -C "$REPO_ROOT" merge-base --is-ancestor "$rev^{commit}" refs/remotes/origin/main ||
+    fail "baseline $rev is not an ancestor of refs/remotes/origin/main; fetch main or pin a reviewed main commit"
+cd "$REPO_ROOT"
+
+# cargo-semver-checks does not follow a re-export into another crate, so an
+# external crate must still name every supported root item the baseline's
+# docs/embedding.md lists. Its supported item index names the default build:
+# they must resolve with default features, with opencode-sqlite and with
+# local-event-feed. The local-event-feed row's names must resolve with that
+# feature. Every table row must yield one name, or the check fails.
+git -C "$REPO_ROOT" show "$rev:docs/embedding.md" > "$work/embedding.md" ||
+    fail "cannot read docs/embedding.md at $rev"
+awk '
+    /^## Supported item index$/ { index_seen = 1; in_index = 1; next }
+    in_index && /^## / { in_index = 0 }
+    in_index && /^\|/ {
+        if ($0 == "| Item | Use |" || $0 == "| --- | --- |") next
+        if (!match($0, /^\| `[A-Za-z_][A-Za-z0-9_]*` \|/)) { bad = 1; exit }
+        print "index " substr($0, 4, RLENGTH - 6)
+        rows++
+    }
+    /^\| Supported \| `local-event-feed` feature \(opt-in\): / {
+        line = $0
+        sub(/^\| Supported \| `local-event-feed` feature \(opt-in\): /, "", line)
+        sub(/ \|.*$/, "", line)
+        count = split(line, parts, /, /)
+        for (i = 1; i <= count; i++) {
+            if (parts[i] !~ /^`[A-Za-z_][A-Za-z0-9_]*`$/) { bad = 1; exit }
+            print "feed " substr(parts[i], 2, length(parts[i]) - 2)
+            feed++
+        }
+    }
+    END { if (bad || !index_seen || rows == 0 || feed == 0) exit 1 }
+' "$work/embedding.md" > "$work/extracted" ||
+    fail "docs/embedding.md at $rev has no complete supported item index or local-event-feed row"
+sed -n 's/^index //p' "$work/extracted" | sort -u > "$work/index-names"
+sed -n 's/^feed //p' "$work/extracted" | sort -u > "$work/feed-names"
+grep -q -x -F Pipeline "$work/index-names" ||
+    fail "the supported item index read from $rev lacks Pipeline"
+grep -q -x -F LocalEventFeed "$work/feed-names" ||
+    fail "the local-event-feed names read from $rev lack LocalEventFeed"
+# A feed name the index also lists is already imported unconditionally.
+comm -13 "$work/index-names" "$work/feed-names" > "$work/feed-only-names"
+case $REPO_ROOT in
+    *"'"*) fail "the repository path cannot be written into a TOML literal string" ;;
+esac
+crate="$work/root-names"
+mkdir -p "$crate/src"
+cat > "$crate/Cargo.toml" <<EOF
+[package]
+name = "telltale-root-names"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+telltale-core = { path = '$REPO_ROOT/crates/telltale' }
+
+[features]
+opencode-sqlite = ["telltale-core/opencode-sqlite"]
+local-event-feed = ["telltale-core/local-event-feed"]
+
+[workspace]
+EOF
+{
+    echo '#![allow(unused_imports)]'
+    sed 's/.*/use telltale_core::&;/' "$work/index-names"
+    awk '{ print "#[cfg(feature = \"local-event-feed\")]"; print "use telltale_core::" $0 ";" }' \
+        "$work/feed-only-names"
+} > "$crate/src/lib.rs"
+# The workspace lock pins the same dependency versions; Cargo drops the rest.
+cp "$REPO_ROOT/Cargo.lock" "$crate/Cargo.lock"
+echo "== $(wc -l < "$work/index-names" | tr -d ' ') indexed and $(wc -l < "$work/feed-only-names" | tr -d ' ') more local-event-feed root names from $rev =="
+for features in '' opencode-sqlite local-event-feed; do
+    echo "== supported root names resolve through telltale_core (${features:-default features}) =="
+    # One target for the three builds.
+    CARGO_TARGET_DIR="$REPO_ROOT/target/semver-root-names" \
+        cargo check --quiet --manifest-path "$crate/Cargo.toml" ${features:+--features "$features"}
+done
+
+echo "== cargo semver-checks telltale-core (default features) =="
+semver_checks --package telltale-core --baseline-rev "$rev" --default-features
+# Default features, then each supported optional feature on top of them.
+echo "== cargo semver-checks telltale-core (default features + opencode-sqlite) =="
+semver_checks --package telltale-core --baseline-rev "$rev" --default-features --features opencode-sqlite
+echo "== cargo semver-checks telltale-core (default features + local-event-feed) =="
+semver_checks --package telltale-core --baseline-rev "$rev" --default-features --features local-event-feed
+
+# The crates that define re-exported root items. Their whole public API is
+# compared so a changed field or method of a re-exported type is caught; a
+# finding there is a review gate, not a promise that the crate is supported.
+for package in telltale-schema telltale-discover telltale-rules telltale-sources telltale-detect; do
+    echo "== cargo semver-checks $package (default features; review gate) =="
+    semver_checks --package "$package" --baseline-rev "$rev" --default-features
+done
+echo "The supported API keeps the API of $rev."
