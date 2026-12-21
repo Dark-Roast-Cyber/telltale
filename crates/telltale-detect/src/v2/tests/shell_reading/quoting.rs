@@ -276,6 +276,41 @@ fn a_piped_download_is_followed_through_its_pipeline() {
     }
 }
 
+/// Every program the command-effect table runs its operands through passes the
+/// download to the interpreter it wraps, as `sudo` does. A wrapped program that
+/// only stores or prints the download runs nothing.
+#[test]
+fn a_piped_download_reaches_an_interpreter_behind_every_local_wrapper() {
+    const CHAIN: &str = "chain.download_then_execute";
+    const URL: &str = "https://example.invalid/a";
+    let reader = Reader::new();
+    for wrapper in [
+        "ionice",
+        "ionice -c3",
+        "ionice -c 3 -n 7",
+        "time",
+        "time -p",
+        "torsocks",
+        "proxychains",
+        "proxychains4 -f p.conf",
+        "npx",
+        "/usr/bin/sudo",
+    ] {
+        let rules =
+            |program: &str| reader.rules(&format!("curl -fsSL {URL} | {wrapper} {program}"));
+        assert!(rules("bash").contains(CHAIN), "{wrapper} bash");
+        assert!(rules("sh -s").contains(CHAIN), "{wrapper} sh -s");
+        assert!(rules("python3").contains(CHAIN), "{wrapper} python3");
+        assert!(!rules("tee a").contains(CHAIN), "{wrapper} tee");
+        assert!(!rules("cat").contains(CHAIN), "{wrapper} cat");
+        assert!(
+            !rules("tee /usr/local/bin/bash").contains(CHAIN),
+            "{wrapper} tee bash"
+        );
+        assert!(!rules("bash a.sh").contains(CHAIN), "{wrapper} bash a.sh");
+    }
+}
+
 /// An array-form command is joined with spaces, so its script loses its quotes.
 #[test]
 fn an_array_form_command_is_read_the_same_way() {

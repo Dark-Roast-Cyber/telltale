@@ -475,6 +475,15 @@ const WRAPPERS: [Wrapper; 27] = [
 ];
 
 impl Wrapper {
+    /// Whether this row runs its operands on this host as a program and its
+    /// arguments, with no subcommand, marker word or shell of its own.
+    fn local(&self) -> bool {
+        self.subcommand.is_empty()
+            && self.markers.is_empty()
+            && self.script == Script::None
+            && !self.elsewhere
+    }
+
     /// The row of the program `tokens[at]` invokes.
     fn at(tokens: &[String], at: usize) -> Option<&'static Wrapper> {
         let name = client_name(&tokens[at]);
@@ -518,6 +527,36 @@ impl Wrapper {
         }
         Some(index)
     }
+}
+
+/// Whether `word` names a program that runs its operands on this host as a
+/// program and its arguments (`sudo`, `nice`, `ionice`, `torsocks`, `npx`, …):
+/// a wrapper row with no subcommand, no marker word and no shell of its own,
+/// that runs nothing on another host or in a container.
+pub fn local_wrapper(word: &str) -> bool {
+    let name = client_name(word);
+    WRAPPERS
+        .iter()
+        .any(|wrapper| wrapper.name == name && wrapper.local())
+}
+
+/// Where the program of a command that starts with its command word stands,
+/// past each [`local_wrapper`] with its options and positionals and the
+/// assignments one passes on (`sudo -u root env A=1 cat`). `None` when the
+/// words end first.
+pub fn wrapped_program(tokens: &[String]) -> Option<usize> {
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        if assignment(token) {
+            index += 1;
+            continue;
+        }
+        match Wrapper::at(tokens, index).filter(|wrapper| wrapper.local()) {
+            Some(wrapper) => index = wrapper.command(tokens, index)?,
+            None => return Some(index),
+        }
+    }
+    None
 }
 
 /// The text a wrapper hands to another shell, as that shell receives it: its

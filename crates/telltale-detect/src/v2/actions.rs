@@ -1782,7 +1782,7 @@ fn reads_named_paths(tokens: &[String]) -> bool {
         return false;
     };
     // A wrapper's options can take values, so any later word may be the program.
-    if wrapper(first) {
+    if command_effect::local_wrapper(first) {
         words.any(reader)
     } else {
         reader(first)
@@ -1790,30 +1790,28 @@ fn reads_named_paths(tokens: &[String]) -> bool {
 }
 
 /// A stage's words from its program on: a reserved word or an assignment only
-/// prefixes the program.
+/// prefixes the program. `time` is a wrapper, whose options come before it.
 fn program_words(tokens: &[String]) -> impl Iterator<Item = &String> {
     tokens.iter().skip_while(|token| {
         matches!(
             token.as_str(),
-            "if" | "elif" | "then" | "else" | "while" | "until" | "do" | "!" | "{" | "time"
+            "if" | "elif" | "then" | "else" | "while" | "until" | "do" | "!" | "{"
         ) || (super::http::assignment(token) && !token.contains("=$("))
     })
 }
 
-fn wrapper(word: &str) -> bool {
-    matches!(
-        word,
-        "sudo"
-            | "doas"
-            | "env"
-            | "nohup"
-            | "nice"
-            | "timeout"
-            | "command"
-            | "exec"
-            | "stdbuf"
-            | "xargs"
-    )
+/// The program a stage runs: its first program word, or past a wrapper the
+/// command-effect table lists, the word that table's options and positionals
+/// leave.
+fn program(tokens: &[String]) -> Option<&String> {
+    let words = &tokens[tokens.len() - program_words(tokens).count()..];
+    if !words
+        .first()
+        .is_some_and(|word| command_effect::local_wrapper(word))
+    {
+        return words.first();
+    }
+    command_effect::wrapped_program(words).map(|at| &words[at])
 }
 
 /// A stage's parameters whose files it may read, wherever it names them: any
@@ -1827,12 +1825,7 @@ fn read_operands(stage: &str, pipe_follows: bool, stage_follows: bool) -> Vec<St
     let kept = without_written(stage);
     let tokens = tokenize(&kept);
     let writes = kept.len() != stage.len();
-    let mut words = program_words(&tokens);
-    let mut program = words.next();
-    // Past a wrapper, only a word that is surely its program says it reads nothing.
-    if program.is_some_and(|word| wrapper(word)) {
-        program = words.find(|word| !word.starts_with('-'));
-    }
+    let program = program(&tokens);
     let parameters = tokens.get(1..).unwrap_or_default();
     // Past the program, for what names its own parameters by position.
     let own = program
@@ -1881,8 +1874,7 @@ fn without_pattern(parameters: &[String]) -> Vec<String> {
 /// Found in the text, because tokens have lost the quotes that make `'<'` an
 /// argument. `<<`, `<(` and `<&` open no file by name, and `<` compares in a test.
 fn input_files(stage: &str, tokens: &[String]) -> Vec<String> {
-    let program = program_words(tokens).next();
-    if program.is_some_and(|word| matches!(word.as_str(), "test" | "[" | "[[")) {
+    if program(tokens).is_some_and(|word| matches!(word.as_str(), "test" | "[" | "[[")) {
         return Vec::new();
     }
     let bytes = stage.as_bytes();
@@ -3951,7 +3943,7 @@ pub(super) fn consumes_stdin_code(tokens: &[String]) -> bool {
     // A wrapper's options can take values, so any later word may be the program,
     // until one that reads data: `sudo tee /usr/local/bin/node` writes that file.
     // `xargs` hands its input over as arguments, which no program reads as code.
-    let at = if wrapper(first) && first != "xargs" {
+    let at = if command_effect::local_wrapper(first) && super::http::client_name(first) != "xargs" {
         let runs_code = |token: &&String| {
             matches!(
                 name(token).as_str(),
