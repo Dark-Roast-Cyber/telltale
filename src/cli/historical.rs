@@ -22,12 +22,12 @@ static EVENT_3_VALIDATOR: LazyLock<Result<Validator, HistoricalEventValidationEr
     LazyLock::new(|| compile_validator(EVENT_3_SCHEMA));
 
 #[derive(Debug, Clone)]
-pub struct JsonlEventRecord {
+pub(crate) struct JsonlEventRecord {
     pub value: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoricalEventValidationError {
+pub(crate) enum HistoricalEventValidationError {
     MissingSchemaVersion,
     InvalidSchemaVersionType,
     UnknownRequestedSchemaVersion,
@@ -77,7 +77,7 @@ fn validate_journal_record(value: Value) -> Result<Value, HistoricalEventValidat
 
 /// Read strict Event 3.0 records. Repeated IDs require identical object bytes,
 /// excluding line terminators.
-pub fn read_jsonl_records(
+pub(crate) fn read_jsonl_records(
     path: &std::path::Path,
 ) -> Result<Vec<JsonlEventRecord>, Box<dyn std::error::Error>> {
     let mut records = Vec::new();

@@ -28,7 +28,7 @@ const MAX_PATH_BYTES: usize = 256;
 const MAX_EVIDENCE_TOKENS: usize = 80;
 /// Upper bound for the reusable serialized-event marker checker. Event payloads
 /// are already bounded before persistence, so larger input is not safe to scan.
-pub const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
+pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
 const REDACTED_SECRET: &str = "[redacted-secret]";

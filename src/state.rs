@@ -29,7 +29,7 @@ const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct ScanState {
+pub(crate) struct ScanState {
     pub seen_source_fingerprints: BTreeSet<String>,
     pub seen_detection_fingerprints: BTreeSet<String>,
     #[serde(default)]
@@ -45,7 +45,7 @@ pub struct ScanState {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceObservation {
+pub(crate) struct SourceObservation {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct SourceObservation {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SqliteIngestionCursor {
+pub(crate) struct SqliteIngestionCursor {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -72,10 +72,10 @@ pub struct SqliteIngestionCursor {
     pub continue_after_time_updated: Option<i64>,
 }
 
-pub use telltale_schema::source::SourceInventoryChangeSummary;
+pub(crate) use telltale_schema::source::SourceInventoryChangeSummary;
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BaselineSourceContribution {
+pub(crate) struct BaselineSourceContribution {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -144,7 +144,7 @@ impl ScanState {
 
     /// `source_fingerprint` is the event source's fingerprint for this scan
     /// (see [`ScanSourceFingerprints`]).
-    pub fn should_emit(
+    pub(crate) fn should_emit(
         &mut self,
         source_fingerprint: String,
         event: &Event,
@@ -190,7 +190,7 @@ impl ScanState {
     /// Records a `session_risk_summary` fingerprint that ignores evidence and
     /// event time. Backfill callers must skip this, as they do for
     /// [`Self::should_emit`].
-    pub fn should_emit_session_risk_summary(
+    pub(crate) fn should_emit_session_risk_summary(
         &mut self,
         source_fingerprint: String,
         event: &Event,
@@ -236,12 +236,12 @@ impl ScanState {
     /// outage is new: it stays recorded, and quiet, until a full scan sees the
     /// client process a source successfully, so a recurrence after recovery
     /// alerts again.
-    pub fn enter_source_outage(&mut self, client: &str) -> bool {
+    pub(crate) fn enter_source_outage(&mut self, client: &str) -> bool {
         self.seen_detection_fingerprints
             .insert(source_outage_fingerprint(client))
     }
 
-    pub fn clear_source_outage(&mut self, client: &str) {
+    pub(crate) fn clear_source_outage(&mut self, client: &str) {
         self.seen_detection_fingerprints
             .remove(&source_outage_fingerprint(client));
     }
@@ -250,12 +250,12 @@ impl ScanState {
     /// above the threshold. True when that crossing is new: it stays recorded,
     /// and quiet, until a durable full scan is at or below the threshold, so a
     /// later rise while still above does not alert again.
-    pub fn enter_scanner_error_threshold(&mut self) -> bool {
+    pub(crate) fn enter_scanner_error_threshold(&mut self) -> bool {
         self.seen_detection_fingerprints
             .insert(scanner_error_threshold_fingerprint())
     }
 
-    pub fn clear_scanner_error_threshold(&mut self) {
+    pub(crate) fn clear_scanner_error_threshold(&mut self) {
         self.seen_detection_fingerprints
             .remove(&scanner_error_threshold_fingerprint());
     }
@@ -301,7 +301,7 @@ impl ScanState {
         };
     }
 
-    pub fn record_baseline_source_contribution(
+    pub(crate) fn record_baseline_source_contribution(
         &mut self,
         source: &Source,
         source_fingerprint: String,
@@ -327,7 +327,7 @@ impl ScanState {
         Ok(())
     }
 
-    pub fn rebuild_baseline_snapshots_from_source_contributions(
+    pub(crate) fn rebuild_baseline_snapshots_from_source_contributions(
         &mut self,
     ) -> Result<(), crate::scoring::RiskAccountingError> {
         let mut staged = BaselineSnapshotStore::default();
@@ -357,7 +357,7 @@ impl ScanState {
 
     /// `first_run` means no scan has saved state yet. Empty observations do
     /// not show that: an earlier scan may have found no sources.
-    pub fn source_inventory_change_summary(
+    pub(crate) fn source_inventory_change_summary(
         &self,
         current_sources: &[Source],
         first_run: bool,
@@ -401,7 +401,7 @@ impl ScanState {
         }
     }
 
-    pub fn observe_sources(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
+    pub(crate) fn observe_sources(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
         for source in sources {
             self.source_observations.insert(
                 source_observation_key(source),
@@ -415,12 +415,16 @@ impl ScanState {
         }
     }
 
-    pub fn replace_source_observations(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
+    pub(crate) fn replace_source_observations(
+        &mut self,
+        sources: &[Source],
+        observed_at_unix_ms: u64,
+    ) {
         self.source_observations.clear();
         self.observe_sources(sources, observed_at_unix_ms);
     }
 
-    pub fn sqlite_ingestion_cursor_time_updated(
+    pub(crate) fn sqlite_ingestion_cursor_time_updated(
         &self,
         source: &Source,
         table: &str,
@@ -430,13 +434,17 @@ impl ScanState {
             .map(|cursor| cursor.last_time_updated)
     }
 
-    pub fn sqlite_ingestion_continue_after(&self, source: &Source, table: &str) -> Option<i64> {
+    pub(crate) fn sqlite_ingestion_continue_after(
+        &self,
+        source: &Source,
+        table: &str,
+    ) -> Option<i64> {
         self.sqlite_ingestion_cursors
             .get(&sqlite_ingestion_cursor_key(source, table))
             .and_then(|cursor| cursor.continue_after_time_updated)
     }
 
-    pub fn observe_sqlite_ingestion_cursor(
+    pub(crate) fn observe_sqlite_ingestion_cursor(
         &mut self,
         source: &Source,
         table: &str,
@@ -460,7 +468,7 @@ impl ScanState {
     }
 
     /// Record both the raw cut for strict continuation and a monotone checkpoint.
-    pub fn observe_sqlite_ingestion_drain(
+    pub(crate) fn observe_sqlite_ingestion_drain(
         &mut self,
         source: &Source,
         table: &str,
@@ -1146,7 +1154,7 @@ fn scanner_error_threshold_fingerprint() -> String {
     hex::encode(Sha256::digest(b"telltale:scanner_error_threshold_exceeded"))
 }
 
-pub fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
+pub(crate) fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
     for evidence in &event.evidence {

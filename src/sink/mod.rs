@@ -3,9 +3,9 @@
 //! privacy-safe canonical Event 3.0 bytes; they never repair or reshape event
 //! content. Vendor envelopes wrap the canonical payload.
 
-pub mod config;
+pub(crate) mod config;
 mod elastic;
-pub mod http;
+pub(crate) mod http;
 mod jsonl;
 pub(crate) mod outbox;
 mod splunk_hec;

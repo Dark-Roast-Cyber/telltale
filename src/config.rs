@@ -29,7 +29,7 @@ pub(crate) const RULE_FOLDERS: [&str; 6] = [
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LocalConfigFiles {
+pub(crate) struct LocalConfigFiles {
     pub organization_rule_paths: Vec<PathBuf>,
     pub deployment_rule_paths: Vec<PathBuf>,
     pub local_rule_paths: Vec<PathBuf>,
@@ -42,12 +42,12 @@ pub struct LocalConfigFiles {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocalConfigDiscoveryKind {
+pub(crate) enum LocalConfigDiscoveryKind {
     Rules,
     Scan,
 }
 
-pub fn discover_local_config_files(
+pub(crate) fn discover_local_config_files(
     explicit_roots: &[PathBuf],
     no_local_config: bool,
     kind: LocalConfigDiscoveryKind,
@@ -120,7 +120,7 @@ impl LocalConfigFiles {
 }
 
 /// `settings.d/*.yaml` files in root order, sorted within each root.
-pub fn discover_settings_files(
+pub(crate) fn discover_settings_files(
     explicit_roots: &[PathBuf],
     no_local_config: bool,
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
@@ -130,18 +130,18 @@ pub fn discover_settings_files(
     discover_yaml_files(&active_config_roots(explicit_roots)?, SETTINGS_FOLDER)
 }
 
-pub fn effective_rule_paths(discovered: &[PathBuf], explicit: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn effective_rule_paths(discovered: &[PathBuf], explicit: &[PathBuf]) -> Vec<PathBuf> {
     discovered.iter().chain(explicit.iter()).cloned().collect()
 }
 
-pub fn resolve_policy_path(
+pub(crate) fn resolve_policy_path(
     explicit: Option<&Path>,
     discovered: &[PathBuf],
 ) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
     resolve_single_discovered_path(explicit, discovered, "policy", "--policy")
 }
 
-pub fn resolve_allowlist_path(
+pub(crate) fn resolve_allowlist_path(
     explicit: Option<&Path>,
     discovered: &[PathBuf],
 ) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {

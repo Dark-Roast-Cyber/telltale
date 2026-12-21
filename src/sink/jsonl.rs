@@ -80,9 +80,9 @@ pub(crate) fn append_jsonl_events(
     Ok(())
 }
 
-pub use journal::RotationConfig;
+pub(crate) use journal::RotationConfig;
 
-pub struct LocalJsonlSink {
+pub(crate) struct LocalJsonlSink {
     name: String,
     path: PathBuf,
     rotation: RotationConfig,
@@ -100,7 +100,7 @@ impl LocalJsonlSink {
         }
     }
 
-    pub fn with_rotation(path: impl Into<PathBuf>, rotation: RotationConfig) -> Self {
+    pub(crate) fn with_rotation(path: impl Into<PathBuf>, rotation: RotationConfig) -> Self {
         Self {
             name: "local".to_string(),
             path: path.into(),
@@ -109,7 +109,7 @@ impl LocalJsonlSink {
         }
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+    pub(crate) fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }

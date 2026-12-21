@@ -26,7 +26,7 @@ mod coverage;
 mod cursor;
 mod discover;
 mod export;
-pub mod historical;
+pub(crate) mod historical;
 #[cfg(feature = "hooks")]
 mod hooks;
 mod investigate;
@@ -1743,7 +1743,7 @@ fn command_runtime(
     matches!(command, Command::Scan(_) | Command::Watch(_)).then(observe)
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Diagnostics measure startup from here.
     let command_started = std::time::Instant::now();
     // A hook answers a tool call that is waiting: skip the scanner's startup

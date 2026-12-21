@@ -22,11 +22,11 @@ const SUPPORTED_OUTPUTS_VERSION: u64 = 1;
 
 /// Sink name reserved for the sink built from `--splunk-hec-*` CLI flags. A
 /// config sink with this name is replaced when the flags are set.
-pub const CLI_SPLUNK_HEC_SINK_NAME: &str = "cli-splunk-hec";
+pub(crate) const CLI_SPLUNK_HEC_SINK_NAME: &str = "cli-splunk-hec";
 
 /// One named sink entry from a merged `outputs.d` config.
 #[derive(Debug, Clone)]
-pub struct SinkSpec {
+pub(crate) struct SinkSpec {
     pub name: String,
     pub enabled: bool,
     pub kind: SinkKind,
@@ -34,14 +34,14 @@ pub struct SinkSpec {
 }
 
 #[derive(Debug, Clone)]
-pub enum SinkKind {
+pub(crate) enum SinkKind {
     Jsonl(JsonlSpec),
     SplunkHec(SplunkHecSpec),
     ElasticBulk(ElasticBulkSpec),
 }
 
 impl SinkKind {
-    pub fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             SinkKind::Jsonl(_) => "jsonl",
             SinkKind::SplunkHec(_) => "splunk_hec",
@@ -53,7 +53,7 @@ impl SinkKind {
 impl SinkSpec {
     /// True when the sink carries a secret written inline in the YAML.
     /// `telltale config validate` flags these; env/file references are preferred.
-    pub fn has_inline_secret(&self) -> bool {
+    pub(crate) fn has_inline_secret(&self) -> bool {
         match &self.kind {
             SinkKind::Jsonl(_) => false,
             SinkKind::SplunkHec(spec) => matches!(spec.token, SecretValue::Inline(_)),
@@ -65,7 +65,7 @@ impl SinkSpec {
     }
 
     /// True when the sink disables TLS certificate verification.
-    pub fn has_insecure_tls(&self) -> bool {
+    pub(crate) fn has_insecure_tls(&self) -> bool {
         let tls = match &self.kind {
             SinkKind::Jsonl(_) => &None,
             SinkKind::SplunkHec(spec) => &spec.tls,
@@ -74,7 +74,7 @@ impl SinkSpec {
         tls.as_ref().is_some_and(|tls| tls.insecure_skip_verify)
     }
 
-    pub fn allows_insecure_http(&self) -> bool {
+    pub(crate) fn allows_insecure_http(&self) -> bool {
         let tls = match &self.kind {
             SinkKind::Jsonl(_) => &None,
             SinkKind::SplunkHec(spec) => &spec.tls,
@@ -86,7 +86,7 @@ impl SinkSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct JsonlSpec {
+pub(crate) struct JsonlSpec {
     /// Log file path. Defaults to the resolved CLI/env/profile log path.
     pub path: Option<PathBuf>,
     /// Rotation settings. Defaults to the resolved CLI/env rotation.
@@ -95,14 +95,14 @@ pub struct JsonlSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RotationSpec {
+pub(crate) struct RotationSpec {
     pub max_size_bytes: Option<u64>,
     pub keep: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SplunkHecSpec {
+pub(crate) struct SplunkHecSpec {
     pub endpoint: String,
     pub token: SecretValue,
     pub index: Option<String>,
@@ -117,7 +117,7 @@ pub struct SplunkHecSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ElasticBulkSpec {
+pub(crate) struct ElasticBulkSpec {
     pub endpoint: String,
     pub index: Option<String>,
     pub api_key: Option<SecretValue>,
@@ -131,14 +131,14 @@ pub struct ElasticBulkSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RetrySpec {
+pub(crate) struct RetrySpec {
     pub max_attempts: Option<u32>,
     pub base_delay_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TlsSpec {
+pub(crate) struct TlsSpec {
     pub ca_file: Option<PathBuf>,
     #[serde(default)]
     pub insecure_skip_verify: bool,
@@ -197,7 +197,7 @@ fn endpoints_reject_remote_plaintext_and_embedded_credentials() {
 /// practice and what `config validate` recommends.
 #[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum SecretValue {
+pub(crate) enum SecretValue {
     Env { env: String },
     File { file: PathBuf },
     Inline(String),
@@ -216,7 +216,7 @@ impl fmt::Debug for SecretValue {
 impl SecretValue {
     /// Resolve the secret to its value. Called once at sink-build time so a
     /// missing env var or unreadable file fails the run at startup.
-    pub fn resolve(&self, what: &str) -> Result<String, Box<dyn std::error::Error>> {
+    pub(crate) fn resolve(&self, what: &str) -> Result<String, Box<dyn std::error::Error>> {
         match self {
             SecretValue::Inline(value) => Ok(value.clone()),
             SecretValue::Env { env } => match std::env::var(env) {
@@ -467,7 +467,7 @@ fn add_jsonl_sink(
 
 /// Sink-relevant values resolved from CLI flags and env, overlaid on the
 /// outputs config.
-pub struct CliSinkOverrides<'a> {
+pub(crate) struct CliSinkOverrides<'a> {
     pub log_path: &'a Path,
     pub rotation: RotationConfig,
     pub splunk_hec_endpoint: Option<&'a str>,

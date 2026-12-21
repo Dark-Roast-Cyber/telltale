@@ -16,9 +16,9 @@ const DEFAULT_HEC_TIMEOUT: Duration = Duration::from_secs(10);
 /// The subject of every HEC request failure diagnostic.
 const HEC_REQUEST: &str = "Splunk HEC request";
 /// Splunk's conservative default `max_content_length` is 1 MiB.
-pub const DEFAULT_HEC_MAX_BATCH_BYTES: usize = 1024 * 1024;
+pub(crate) const DEFAULT_HEC_MAX_BATCH_BYTES: usize = 1024 * 1024;
 
-pub struct SplunkHecHttpSink {
+pub(crate) struct SplunkHecHttpSink {
     name: String,
     url: String,
     token: String,
@@ -30,7 +30,7 @@ pub struct SplunkHecHttpSink {
 }
 
 impl SplunkHecHttpSink {
-    pub fn new(endpoint: String, token: String, config: SplunkHecConfig) -> Self {
+    pub(crate) fn new(endpoint: String, token: String, config: SplunkHecConfig) -> Self {
         let client = HttpClient::new(
             DEFAULT_HEC_TIMEOUT,
             RetryConfig::default(),
@@ -55,7 +55,7 @@ impl SplunkHecHttpSink {
         self
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+    pub(crate) fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
@@ -235,7 +235,7 @@ fn hec_url(endpoint: &str) -> String {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct SplunkHecConfig {
+pub(crate) struct SplunkHecConfig {
     pub index: Option<String>,
     pub sourcetype: String,
     pub source: Option<String>,
@@ -254,7 +254,7 @@ impl Default for SplunkHecConfig {
 }
 
 #[derive(Debug, Serialize)]
-pub struct SplunkHecEnvelope<'a> {
+pub(crate) struct SplunkHecEnvelope<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -280,7 +280,7 @@ impl<'a> SplunkHecEnvelope<'a> {
     }
 }
 
-pub fn splunk_hec_envelopes<'a>(
+pub(crate) fn splunk_hec_envelopes<'a>(
     events: &'a [Event],
     config: &'a SplunkHecConfig,
 ) -> Vec<SplunkHecEnvelope<'a>> {

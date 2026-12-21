@@ -16,7 +16,7 @@ use telltale_schema::source::Source;
 /// privacy-safe: they do not include the source path or payload.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum SourceReadError {
+pub(crate) enum SourceReadError {
     Bounded(BoundedReadError),
     Io(std::io::Error),
     Json(serde_json::Error),

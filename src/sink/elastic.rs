@@ -10,18 +10,18 @@ use crate::event::Event;
 use crate::sink::http::{HttpClient, RetryConfig, TlsOptions, chunk_segment_ranges, join_segments};
 use crate::sink::{DeliveryError, DeliveryErrorClass, EventSink};
 
-pub const DEFAULT_ELASTIC_INDEX: &str = "telltale-events";
+pub(crate) const DEFAULT_ELASTIC_INDEX: &str = "telltale-events";
 /// The subject of every bulk request failure diagnostic.
 const ELASTIC_REQUEST: &str = "Elasticsearch bulk request";
 /// Elasticsearch's default `http.max_content_length` is 100 MB; 5 MiB per
 /// request keeps bulk bodies well under typical proxy limits.
-pub const DEFAULT_ELASTIC_MAX_BATCH_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const DEFAULT_ELASTIC_MAX_BATCH_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_ELASTIC_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Live shipper for the Elasticsearch Bulk API. Uses `index` actions with the
 /// event's `event_id` as `_id`, so redelivery after a retry overwrites the
 /// same document instead of duplicating it.
-pub struct ElasticBulkSink {
+pub(crate) struct ElasticBulkSink {
     name: String,
     bulk_url: String,
     index: String,
@@ -31,7 +31,7 @@ pub struct ElasticBulkSink {
 }
 
 impl ElasticBulkSink {
-    pub fn new(endpoint: &str, index: impl Into<String>) -> Self {
+    pub(crate) fn new(endpoint: &str, index: impl Into<String>) -> Self {
         let client = HttpClient::new(
             DEFAULT_ELASTIC_TIMEOUT,
             RetryConfig::default(),
@@ -48,19 +48,19 @@ impl ElasticBulkSink {
         }
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+    pub(crate) fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
 
     /// Authenticate with an Elasticsearch API key (the pre-encoded
     /// `base64(id:key)` value Kibana provides).
-    pub fn with_api_key(mut self, api_key: &str) -> Self {
+    pub(crate) fn with_api_key(mut self, api_key: &str) -> Self {
         self.auth_header = Some(format!("ApiKey {api_key}"));
         self
     }
 
-    pub fn with_basic_auth(mut self, username: &str, password: &str) -> Self {
+    pub(crate) fn with_basic_auth(mut self, username: &str, password: &str) -> Self {
         let credentials =
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
         self.auth_header = Some(format!("Basic {credentials}"));
@@ -305,7 +305,7 @@ fn elastic_bulk_segment(
 
 /// The Bulk API action line for one event. Shared with `telltale export
 /// --format elastic-bulk` so the offline and live formats cannot drift.
-pub fn elastic_bulk_action_json(index: &str, event_id: Option<&str>) -> serde_json::Value {
+pub(crate) fn elastic_bulk_action_json(index: &str, event_id: Option<&str>) -> serde_json::Value {
     let mut metadata = serde_json::Map::new();
     metadata.insert(
         "_index".to_string(),
