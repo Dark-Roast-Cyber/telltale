@@ -63,8 +63,9 @@
   bundled defaults are off and the bundle fails a supplied package's
   validation (`telltale_rules::BundledRulesError`);
   `resolve_rule_packages` returns the typed `RulePackageResolutionError`.
-  CLI messages are unchanged, except that a bundle failure no longer names a
-  supplied package.
+  CLI messages are unchanged, except for a bundled core rule failure: it no
+  longer names a supplied package, and its text gains the prefix
+  `bundled core rules: `, also with bundled defaults on.
 - Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
   typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
   boxed errors. `Error::source()` still returns the same

@@ -269,8 +269,9 @@ What an embedder inherits:
   against the process's current directory, so a host that needs isolation
   passes absolute paths. The opt-in `hooks` feature, which is not an API,
   keeps process-wide state of its own: a host build identity set once per
-  process, a process-local record-ID counter, and its executable's path,
-  which it reads to identify and start its evaluator. A `Pipeline` neither
+  process and a process-local record-ID counter. It also reads its
+  executable's path, to identify and start its evaluator, and the current
+  directory, to make a relative configured path absolute. A `Pipeline` neither
   shares nor depends on any of it. Event 3 severity bands are per pipeline:
   `RiskThresholds::default()` (20/50/70/90) unless the host sets
   `PipelineBuilder::risk_thresholds`, validated at build time

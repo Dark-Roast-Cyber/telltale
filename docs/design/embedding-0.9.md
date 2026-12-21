@@ -167,7 +167,8 @@ usage does not support.
 - 0.9.0 ships `discover_sources` (checked: a typed `DiscoveryError`),
   `discover_sources_best_effort` (explicit; a plain list) and
   `discover_watch_roots_for_clients`. `DiscoveryRoot` and `ProfileRoots`
-  carry the explicit profile, relocations and store overrides. There is no
+  carry the explicit profile, relocations and store overrides;
+  `profile_setting_names` lists the settings a `ProfileRoots` can take. There is no
   `DiscoveryOptions`, and project-root selection is not at the supported
   root.
 - Client selection: the caller filters the `Source` values it gets; watch
