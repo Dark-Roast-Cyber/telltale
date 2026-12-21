@@ -25,10 +25,10 @@ refresh. Returning a finding is not durable delivery.
 
 ### Surface classification
 
-This section classifies the surface on Git `main`, the 0.9 line. 0.9 makes
+This section classifies the surface on Git `main`, prepared as 0.8.6. 0.8.6 makes
 the `telltale_core` crate root the supported API; the
-[0.9.0 migration guide](migrations/0.9.0.md) lists each removed or moved path.
-For the published 0.8 surface, see the [0.8.0 migration guide](migrations/0.8.0.md)
+[0.8.6 migration guide](migrations/0.8.6.md) lists each removed or moved path.
+For the surface published through v0.8.5, see the [0.8.0 migration guide](migrations/0.8.0.md)
 and the [changelog](../CHANGELOG.md). The last 0.7 stable, v0.7.5, has a smaller
 surface; see [What published 0.7.5 has](#what-published-075-has).
 
@@ -89,7 +89,7 @@ scans and resume tokens, `SourceScan` without `bounded_units()` or
 `action_records_v2()`, `ActionFinding` without `destination_facts()`,
 `ActionRecordV1`, `rule_catalog_document` with `RuleCatalogV1`, the
 compatibility scans `scan_sources`, `scan_root` and `scan_*_with_occurrences`
-(removed in 0.9), `LocalEventFeed` without a feature, and public
+(removed in 0.8.6), `LocalEventFeed` without a feature, and public
 `investigation` and `inventory` modules. Its Rust API names a rule compile
 error `RuleV1CompileError`.
 
@@ -112,8 +112,8 @@ New in 0.8 (published v0.8.0, v0.8.1, v0.8.3, v0.8.4 and v0.8.5), and not in v0.
 
 The [0.8.0 migration guide](migrations/0.8.0.md) lists the breaking changes of
 0.8.0. 0.8.4 adds more; see the [changelog](../CHANGELOG.md). The
-[0.9.0 migration guide](migrations/0.9.0.md) lists the unreleased breaking
-changes.
+[0.8.6 migration guide](migrations/0.8.6.md) lists the breaking changes of
+0.8.6, which is not yet published.
 Neither published 0.7.x artifacts nor earlier candidates qualify this tree;
 their records are historical (see the [changelog](../CHANGELOG.md) and the
 [v0.7.3 native verification record](release-verification-v0.7.3.md)). This
@@ -316,7 +316,7 @@ second detector or an Event 3 conversion loop.
   vanished.
 - Each `SourceScan` also carries the session-scoped Event 3 projection in
   `events`. With default options it is what the event-only `scan_sources` and
-  `scan_root` returned before 0.9 removed them.
+  `scan_root` returned before 0.8.6 removed them.
 - `scan_sessions(&sources)` returns that session projection without action
   evaluation; see [session-only scans](#session-only-scans).
 - Each returns one `SourceScan` per source. Scans are stateless: they do not
@@ -1686,7 +1686,7 @@ variants breaks exhaustive matches, so keep a wildcard arm.
 ## Inventory
 
 The root inventory functions collect only what the host selects; nothing is
-emitted by scans or CLI watch. 0.9 moved them from `telltale_core::inventory` to
+emitted by scans or CLI watch. 0.8.6 moved them from `telltale_core::inventory` to
 the root.
 
 - API: install snapshots and signal types,
@@ -1710,7 +1710,7 @@ the root.
   does not mean no configuration. Prefer `collect_mcp_inventory`.
 - Build the `InstallInventoryContext` from host values, for example
   `InstallInventoryContext::for_profile(home, path_list, extra_extension_root)`;
-  nothing is read from the process environment. 0.9 removed
+  nothing is read from the process environment. 0.8.6 removed
   `InstallInventoryContext::current()` and the facade's
   `collect_install_inventory`, which read it.
 - `InstallInventorySnapshot` is exhaustive and directly constructible, unlike the
@@ -1778,12 +1778,12 @@ separate from same-pass context; `investigate` stays content-free, and neither
 
 ## Removed surfaces
 
-- 0.9 removed the event-only `scan_sources` and `scan_root` (session Event 3
+- 0.8.6 removed the event-only `scan_sources` and `scan_root` (session Event 3
   without actions is `scan_sessions`), the
   `scan_*_with_occurrences` scans with `DetectionOccurrence` and
   `SourceScan::occurrences`, and the public `inventory`, `provenance`,
   `rule_resolution`, `canonical_runtime` and `session_records` modules. The
-  [0.9.0 migration guide](migrations/0.9.0.md) gives each replacement.
+  [0.8.6 migration guide](migrations/0.8.6.md) gives each replacement.
 - `detect_records` and `evaluate_session` (Rule v1 over caller-built
   `NormalizedRecord`s) and the core re-exports used only by them are removed.
   Evaluate native session sources with detailed scans instead; synthetic tests

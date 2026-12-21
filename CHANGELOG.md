@@ -34,7 +34,7 @@
   `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
   ones to retry with `scan_sessions`, whose empty `action_findings` mean
   actions were not requested, not a clean result. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md).
+  [0.8.6 migration guide](docs/migrations/0.8.6.md).
 - Breaking, embedding: pipelines are isolated. Risk thresholds are set per
   pipeline with `PipelineBuilder::risk_thresholds`
   (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
@@ -49,14 +49,14 @@
   `telltale-core`: like every feature it is off by default, and it serves the
   CLI. CLI behavior is unchanged, except that `--root .` in a directory
   holding the synthetic fixture layout anchors trust at that directory
-  instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
+  instead of `HOME`. See the [0.8.6 migration guide](docs/migrations/0.8.6.md).
 - Breaking, embedding: library scan, projection and provenance paths return
   typed errors instead of panicking. MCP event projection
   (`telltale_detect::mcp`) returns `Result`; the bundled rules that decide native action profiles load with
   each plan (only when a plan name is bundled) and fail as
   `bundled_rules_invalid`; a session record that does not encode fails as
   `session_record_encoding_failed` instead of reading as empty text. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#library-paths-return-typed-errors-instead-of-panicking).
 - Breaking, embedding: a bundled core rule or embedded community package
   load failure is `BundledContentError::DefaultRules` or `CommunityPackage`
   instead of a supplied-content `InvalidDocument` or `DuplicateId`, also when
@@ -77,7 +77,7 @@
   instead of a message naming the packages. `RuleCompileError`, which is not
   `#[non_exhaustive]`, gains `NativePredicate` and `BundledRules`, so an
   exhaustive `match` needs both arms. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#pipeline-errors-carry-typed-causes).
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#pipeline-errors-carry-typed-causes).
 - Breaking, embedding: values the libraries read from the process are
   parameters. `LocalEventFeedConfig::for_profile` and
   `telltale_sources::paths::resolve_log_path`/`resolve_state_path` take
@@ -95,7 +95,7 @@
   `evaluate_to_signal`, `Allowlist::suppression_provenance` and
   `native_profile_notices` return `Result`. The `hooks` module, not an API,
   changed signatures too. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#embedded-pipelines-are-isolated).
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#embedded-pipelines-are-isolated).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from

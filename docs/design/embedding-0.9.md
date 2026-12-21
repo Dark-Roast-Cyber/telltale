@@ -1,5 +1,10 @@
 # Embedding Telltale 0.9
 
+Note, 2026-12-20: by maintainer decision this design ships in 0.8.6, a patch
+release, instead of a 0.9 line; 0.8.6 is prepared but not yet tagged or
+published. Elsewhere in this record "0.9" is the planning name for that
+release. See the [0.8.6 migration guide](../migrations/0.8.6.md).
+
 Approved direction for [#500](https://github.com/Dark-Roast-Cyber/telltale/issues/500).
 Baseline: Telltale 0.8.5 (`aa0886c`). The [embedding guide](../embedding.md)
 describes the shipped API.
@@ -86,7 +91,7 @@ The root exports these operations and the types needed to use their results:
 | Operation | Supported entry points |
 | --- | --- |
 | Configure | `Pipeline::builder`, `PipelineBuilder` with thresholds, rule packages, organization, rules, override and policy documents; `skipped_overrides`, `effective_configuration`, `rule_catalog_document`, `semantic_provenance` |
-| Locate | `discover_sources`, `discover_sources_best_effort`, `discover_watch_roots_for_clients` with explicit roots; `ClientId`, `SourceKind`, `Source` (see [discovery as shipped](#discovery-as-shipped-in-090)) |
+| Locate | `discover_sources`, `discover_sources_best_effort`, `discover_watch_roots_for_clients` with explicit roots; `ClientId`, `SourceKind`, `Source` (see [discovery as shipped](#discovery-as-shipped-in-086)) |
 | Inspect | `collect_install_inventory_with_context`, `collect_mcp_inventory` with explicit inputs and bounded observations |
 | Scan | `scan_root_detailed`, `scan_sources_detailed`, `scan_source_detailed_resuming`, `scan_sessions`, `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` with failure, coverage, limits, quarantine and bounded units |
 | Consume | `ActionFinding`, `ActionRecordV2`, delivery keys and aliases, session Event 3, `read_session_records`, `SessionRecordOptions`, `SessionRecordPage` and typed errors |
@@ -134,7 +139,7 @@ cursor and partial-write tests. Do not promise gap-free lockless rotation.
   and directory, and keeps a set-once build identity and a record-ID
   counter. The embedding guide documents this as the isolation exception
   (owner decision, 2026-12-20). `DiscoveryOptions` did not ship; see
-  [discovery as shipped](#discovery-as-shipped-in-090).
+  [discovery as shipped](#discovery-as-shipped-in-086).
 - Set `default = []`. The CLI enables `hooks`; its engine is not a supported
   embedding API. Move process exit, printing and environment access to the
   executable even with features enabled. Return diagnostics to the caller.
@@ -154,17 +159,17 @@ Return only finalized work. Never advance a resume token past unfinished
 work; replay from the previous safe boundary if necessary. Preserve genuine
 source failures. Discovery warnings belong on the discovery result, even
 when there are no sources (narrowed; see
-[discovery as shipped](#discovery-as-shipped-in-090)). Test pre-cancellation, mid-source cancellation,
+[discovery as shipped](#discovery-as-shipped-in-086)). Test pre-cancellation, mid-source cancellation,
 expiry, safe replay and silent success and failure on every public scan path.
 
-### Discovery as shipped in 0.9.0
+### Discovery as shipped in 0.8.6
 
 Narrowed 2026-12-20 (owner-approved). The text above promised more
-discovery than 0.9.0 ships. The usage inventory shows the host calling only
+discovery than 0.8.6 ships. The usage inventory shows the host calling only
 the three discovery functions below, and #500 drops proposals that real
 usage does not support.
 
-- 0.9.0 ships `discover_sources` (checked: a typed `DiscoveryError`),
+- 0.8.6 ships `discover_sources` (checked: a typed `DiscoveryError`),
   `discover_sources_best_effort` (explicit; a plain list) and
   `discover_watch_roots_for_clients`. `DiscoveryRoot` and `ProfileRoots`
   carry the explicit profile, relocations and store overrides;
@@ -220,7 +225,7 @@ contract and pending verdict semantics.
   in the child and audit production library calls for environment access:
   empty output or an empty environment alone proves no such thing.
 - **Every breaking PR:** Record each removed or renamed path, changed default
-  and replacement in `CHANGELOG.md` and `docs/migrations/0.9.0.md`. Document
+  and replacement in `CHANGELOG.md` and `docs/migrations/0.8.6.md`. Document
   each public item in rustdoc and index supported items in `docs/embedding.md`.
   Cover each new operation, including invalid inputs. Preserve Event 3.0,
   Rule v2 and action record schemas.
