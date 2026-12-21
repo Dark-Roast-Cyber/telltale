@@ -67,10 +67,34 @@
   supplied package.
 - Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
   typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
-  boxed errors; `Error::source()` still returns the same inner error and
-  codes. Conflicting rule packages now fail with `rule_content_duplicate_id`
-  instead of a message naming the packages. See the
+  boxed errors. `Error::source()` still returns the same
+  `RuleContentError`, `RuleCompileError` or `EffectiveConfigurationError`
+  with the same codes; a clock failure's source is now `ClockError`, and a
+  catalog over its bound or a bundled process-chain or core rule load
+  failure is now a `BundledContentError` with no further source.
+  Conflicting rule packages now fail with `rule_content_duplicate_id`
+  instead of a message naming the packages. `RuleCompileError`, which is not
+  `#[non_exhaustive]`, gains `NativePredicate` and `BundledRules`, so an
+  exhaustive `match` needs both arms. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#pipeline-errors-carry-typed-causes).
+- Breaking, embedding: values the libraries read from the process are
+  parameters. `LocalEventFeedConfig::for_profile` and
+  `telltale_sources::paths::resolve_log_path`/`resolve_state_path` take
+  `&PathDefaults`; `load_project_config`, `load_default_projects` and
+  `load_project_configs` take the home directory (the last returns
+  `ProjectConfigs`); `project_config_paths_from_env`,
+  `InstallInventoryContext::current` and
+  `telltale_sources::install_inventory::collect_install_inventory` are
+  removed; `opencode_database_override` lost its registry argument. Risk
+  bands are fields of the five Event 3 inputs, `CorrelationConfig` and
+  `Event3CompatibilityContext`, and an argument of `evaluate_activity` and
+  the MCP projections (`ThresholdsAlreadyConfigured` is removed).
+  `compile_content_matcher` and `compile_typed_content_matcher` take a
+  `RegexCache`. `CompiledObservationMatchDetector::evaluate`,
+  `evaluate_to_signal`, `Allowlist::suppression_provenance` and
+  `native_profile_notices` return `Result`. The `hooks` module, not an API,
+  changed signatures too. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#embedded-pipelines-are-isolated).
 
 - Documentation: the [full transcript](docs/embedding.md#full-transcripts)
   loop stopped before taking the final page's cursor, so polling again from
