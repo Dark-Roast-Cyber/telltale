@@ -86,7 +86,7 @@ The root exports these operations and the types needed to use their results:
 | Operation | Supported entry points |
 | --- | --- |
 | Configure | `Pipeline::builder`, `PipelineBuilder` with thresholds, rule packages, organization, rules, override and policy documents; `skipped_overrides`, `effective_configuration`, `rule_catalog_document`, `semantic_provenance` |
-| Locate | `discover_sources`, `discover_watch_roots_for_clients` with explicit roots, projects and client selection; `ClientId`, `SourceKind`, `Source` |
+| Locate | `discover_sources`, `discover_sources_best_effort`, `discover_watch_roots_for_clients` with explicit roots; `ClientId`, `SourceKind`, `Source` (see [discovery as shipped](#discovery-as-shipped-in-090)) |
 | Inspect | `collect_install_inventory_with_context`, `collect_mcp_inventory` with explicit inputs and bounded observations |
 | Scan | `scan_root_detailed`, `scan_sources_detailed`, `scan_source_detailed_resuming`, `scan_sessions`, `ResumeToken`, `DetailedEvaluationOptions`, `SourceScan` with failure, coverage, limits, quarantine and bounded units |
 | Consume | `ActionFinding`, `ActionRecordV2`, delivery keys and aliases, session Event 3, `read_session_records`, `SessionRecordOptions`, `SessionRecordPage` and typed errors |
@@ -128,6 +128,13 @@ cursor and partial-write tests. Do not promise gap-free lockless rotation.
   overrides, including project paths, then passes values explicitly. Move
   `InstallInventoryContext::current()` and Hooks runtime path lookup there.
   No settings file or environment variable is required to build a pipeline.
+  As shipped, the CLI reads the variables and passes them to Hooks
+  (`HooksEnvironment::from_lookup`, `with_temp_dir`); the opt-in Hooks code
+  still derives its paths from those values, reads the current executable
+  and directory, and keeps a set-once build identity and a record-ID
+  counter. The embedding guide documents this as the isolation exception
+  (owner decision, 2026-12-20). `DiscoveryOptions` did not ship; see
+  [discovery as shipped](#discovery-as-shipped-in-090).
 - Set `default = []`. The CLI enables `hooks`; its engine is not a supported
   embedding API. Move process exit, printing and environment access to the
   executable even with features enabled. Return diagnostics to the caller.
@@ -146,8 +153,31 @@ partial completion with a cancellation or deadline `VisibilityLimit`.
 Return only finalized work. Never advance a resume token past unfinished
 work; replay from the previous safe boundary if necessary. Preserve genuine
 source failures. Discovery warnings belong on the discovery result, even
-when there are no sources. Test pre-cancellation, mid-source cancellation,
+when there are no sources (narrowed; see
+[discovery as shipped](#discovery-as-shipped-in-090)). Test pre-cancellation, mid-source cancellation,
 expiry, safe replay and silent success and failure on every public scan path.
+
+### Discovery as shipped in 0.9.0
+
+Narrowed 2026-12-20 (owner-approved). The text above promised more
+discovery than 0.9.0 ships. The usage inventory shows the host calling only
+the three discovery functions below, and #500 drops proposals that real
+usage does not support.
+
+- 0.9.0 ships `discover_sources` (checked: a typed `DiscoveryError`),
+  `discover_sources_best_effort` (explicit; a plain list) and
+  `discover_watch_roots_for_clients`. `DiscoveryRoot` and `ProfileRoots`
+  carry the explicit profile, relocations and store overrides. There is no
+  `DiscoveryOptions`, and project-root selection is not at the supported
+  root.
+- Client selection: the caller filters the `Source` values it gets; watch
+  roots take the client list.
+- A best-effort listing is incomplete by definition and does not report
+  which stores it skipped. A host that needs to know whether a listing is
+  complete calls checked discovery first and treats a failure as
+  "incomplete, nothing vanished".
+- A discovery result that names skipped stores is additive and deferred
+  until a host needs it.
 
 ### Deferred: host-fed calls (#502)
 

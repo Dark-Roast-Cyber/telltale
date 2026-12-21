@@ -308,7 +308,11 @@ second detector or an Event 3 conversion loop.
   scans every discovered source. Discovery helpers (`discover_sources`,
   `discover_sources_best_effort`, `discover_watch_roots_for_clients`,
   `DiscoveryError`) are re-exported at the root. Watch roots are discovery
-  inputs, not a watcher.
+  inputs, not a watcher. A best-effort listing skips what it cannot read and
+  does not say what it skipped, so it is incomplete by definition: a host
+  that needs to know whether a listing is complete calls `discover_sources`
+  first and treats its failure as "incomplete", never as a source having
+  vanished.
 - Each `SourceScan` also carries the session-scoped Event 3 projection in
   `events`. With default options it is what the event-only `scan_sources` and
   `scan_root` returned before 0.9 removed them.
