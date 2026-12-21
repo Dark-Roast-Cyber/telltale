@@ -5589,3 +5589,183 @@ fn systemd_examples_run_periodic_scan_with_env_defaults() {
     assert!(task.contains(r#"<Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>"#));
     assert!(task.contains(r#"<Arguments>scan --once --emit-activity --summary counts "#));
 }
+
+/// Names the default `telltale_core` build exports at its root, read from
+/// `crates/telltale/src/lib.rs`: unconditional `pub use` names (after any
+/// `as`) and top-level `pub` definitions. An item gated on positive features
+/// is left out, since no feature is on by default. Anything the reader cannot
+/// classify is an error: a glob, a `cfg` that is not a positive feature gate,
+/// `#[macro_export]`, or an unknown top-level `pub` form.
+fn default_root_exports(lib: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    if lib.contains("#[macro_export]") {
+        return Err("#[macro_export] adds root items this check does not read".into());
+    }
+    let lines = lib.lines().collect::<Vec<_>>();
+    let mut names = std::collections::BTreeSet::new();
+    let mut cfgs = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        index += 1;
+        if line.starts_with("#[") {
+            if line.starts_with("#[cfg") {
+                cfgs.push(line);
+            }
+            continue;
+        }
+        if line.starts_with("///") {
+            continue;
+        }
+        let attributes = std::mem::take(&mut cfgs);
+        if !line.starts_with("pub ") {
+            continue;
+        }
+        let gated = match attributes.as_slice() {
+            [] => false,
+            [cfg] if cfg.contains("feature = \"") && !cfg.contains("not(") => true,
+            _ => return Err(format!("cannot classify the cfg of `{line}`")),
+        };
+        if let Some(rest) = line.strip_prefix("pub use ") {
+            let mut statement = rest.to_owned();
+            while !statement.trim_end().ends_with(';') {
+                let next = lines
+                    .get(index)
+                    .ok_or_else(|| format!("unterminated `pub use {rest}`"))?;
+                statement.push(' ');
+                statement.push_str(next.trim());
+                index += 1;
+            }
+            if gated {
+                continue;
+            }
+            let body = statement.trim_end().trim_end_matches(';').trim();
+            let items = match (body.find('{'), body.rfind('}')) {
+                (Some(open), Some(close)) if open < close => {
+                    if body[..open].contains('{') || body[open + 1..close].contains('{') {
+                        return Err(format!("nested `pub use {body}`"));
+                    }
+                    body[open + 1..close].split(',').collect::<Vec<_>>()
+                }
+                (None, None) => vec![body],
+                _ => return Err(format!("cannot read `pub use {body}`")),
+            };
+            for item in items
+                .into_iter()
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+            {
+                if item.contains('*') {
+                    return Err(format!("glob re-export `{item}`"));
+                }
+                let name = match item.rsplit_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.rsplit("::").next().unwrap_or(item),
+                };
+                if !is_identifier(name) {
+                    return Err(format!("cannot read re-export `{item}`"));
+                }
+                names.insert(name.to_owned());
+            }
+            continue;
+        }
+        let rest = line.trim_start_matches("pub ");
+        let (kind, rest) = rest
+            .split_once(' ')
+            .ok_or_else(|| format!("cannot read `{line}`"))?;
+        if ![
+            "struct", "enum", "fn", "type", "const", "static", "trait", "mod", "union",
+        ]
+        .contains(&kind)
+        {
+            return Err(format!("unknown root item form `{line}`"));
+        }
+        let name = rest
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .next()
+            .unwrap_or("");
+        if !is_identifier(name) {
+            return Err(format!("cannot read `{line}`"));
+        }
+        if !gated {
+            names.insert(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|character: char| character.is_ascii_alphabetic() || character == '_')
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// The names in the supported item index of `docs/embedding.md`, in the
+/// `| `Name` | text |` row form `scripts/semver-check` reads.
+fn supported_item_index(embedding: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    let section = embedding
+        .split_once("\n## Supported item index\n")
+        .ok_or("no supported item index")?
+        .1;
+    let section = section.split("\n## ").next().unwrap_or(section);
+    let mut names = std::collections::BTreeSet::new();
+    for row in section.lines().filter(|line| line.starts_with('|')) {
+        if row == "| Item | Use |" || row == "| --- | --- |" {
+            continue;
+        }
+        let name = row
+            .strip_prefix("| `")
+            .and_then(|rest| rest.split_once("` |"))
+            .map(|(name, _)| name)
+            .filter(|name| is_identifier(name))
+            .ok_or_else(|| format!("cannot read index row `{row}`"))?;
+        if !names.insert(name.to_owned()) {
+            return Err(format!("`{name}` is indexed twice"));
+        }
+    }
+    Ok(names)
+}
+
+/// `scripts/semver-check` protects only the root names the baseline's index
+/// lists, so every default-build root item needs an index row, and every row
+/// must name a root item.
+#[test]
+fn every_default_root_item_is_in_the_supported_item_index() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exports = default_root_exports(
+        &std::fs::read_to_string(root.join("crates/telltale/src/lib.rs")).unwrap(),
+    )
+    .unwrap();
+    let index =
+        supported_item_index(&std::fs::read_to_string(root.join("docs/embedding.md")).unwrap())
+            .unwrap();
+    assert!(exports.len() > 100, "too few root items: {}", exports.len());
+    let unindexed = exports.difference(&index).collect::<Vec<_>>();
+    let not_exported = index.difference(&exports).collect::<Vec<_>>();
+    assert!(
+        unindexed.is_empty() && not_exported.is_empty(),
+        "root items missing from the index: {unindexed:?}; index rows naming no root item: \
+         {not_exported:?}"
+    );
+}
+
+#[test]
+fn root_export_reader_reads_renames_and_fails_closed() {
+    let lib = "#![warn(missing_docs)]\nuse private::Hidden;\npub use a::{B, c::D as E,\n    f};\n\
+               #[cfg(feature = \"x\")]\npub use g::H;\n/// Docs.\n#[non_exhaustive]\n\
+               pub enum I {}\nimpl I {\n    pub fn j() {}\n}\npub(crate) fn k() {}\n";
+    assert_eq!(
+        default_root_exports(lib).unwrap(),
+        ["B", "E", "I", "f"].map(String::from).into()
+    );
+    for unreadable in [
+        "pub use a::*;\n",
+        "#[cfg(not(feature = \"x\"))]\npub use a::B;\n",
+        "#[cfg(unix)]\npub fn f() {}\n",
+        "#[macro_export]\nmacro_rules! m { () => {} }\n",
+        "pub use a::{b::{C, D}};\n",
+        "pub impl X {}\n",
+    ] {
+        assert!(default_root_exports(unreadable).is_err(), "{unreadable}");
+    }
+}
