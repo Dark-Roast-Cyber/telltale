@@ -10,7 +10,7 @@ outcomes, typed errors, OpenCode, inventory, and host wire guidance) lives in
 [docs/embedding.md](../../docs/embedding.md); upgrades are in the
 [0.7.0](../../docs/migrations/0.7.0.md),
 [0.8.0](../../docs/migrations/0.8.0.md) and unreleased
-[0.9.0](../../docs/migrations/0.9.0.md) migration guides. The crate root is
+[0.8.6](../../docs/migrations/0.8.6.md) migration guides. The crate root is
 the supported API; optional surfaces sit behind the `local-event-feed`,
 `hooks-record-feed` and `investigation` features.
 

@@ -1,142 +1,32 @@
 # Changelog
 
-> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. [`v0.8.5`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.5) is the current stable release, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.4` is the previous stable, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
+> **Release status:** [GitHub Releases](https://github.com/Dark-Roast-Cyber/telltale/releases) is authoritative for published artifacts. `v0.8.6` is prepared stable source only (not tagged or published). [`v0.8.5`](https://github.com/Dark-Roast-Cyber/telltale/releases/tag/v0.8.5) is the current stable release, published as release ID `480122251` from `02301b426cf732c074c56ccb2801e97cc5722c15`. See the [0.8 release qualification issue](https://github.com/Dark-Roast-Cyber/telltale/issues/357) for verification results and open gates. `v0.8.4` is the previous stable, published as release ID `477412799` from `4d89853e24a273c91cce84c3ac47497506c96f51`; five-platform native verification passed in run `48669036486`. `v0.8.3` is published as release ID `474601464` from `6988b3d25d21d7b829743cff0138534a238559da`; five-platform native verification passed in run `48220289421`. `v0.8.2` was tagged at `b47c651efa563f2e4cc9398885221c8bffc73630` but has no Release: its release workflow stopped at the dependency audit, before any build, because crates.io had yanked serde 1.0.229. The tag is not reused. `v0.8.1` is published as release ID `467721128` from `6c144ffb4dbfa3e416cebe78100712cea1797aaf`; five-platform native verification passed in run `47114728410`. `v0.8.0` is published as release ID `465255937` from `f458159429293cb39b9d8ac5a3c36ac3f0a7ba7d`; five-platform native verification passed in run `46729168293`. `v0.8.0-rc.2` is published as prerelease ID `463878239` from `6a267e8b5a2c6044b1480267e42604a7f4e4a9f8`; five-platform native verification passed in run `46515045918`. `v0.8.0-rc.1` is published as prerelease ID `463000371` from `babf70769e64fe752802a5767d17e51e4ad617ab`; five-platform native verification passed in run `46373305768`. See the [0.8.0 migration guide](docs/migrations/0.8.0.md) before upgrading to 0.8. Exact source, artifact and qualification evidence is recorded on each Release and the release qualification issue; prerelease evidence does not qualify stable artifacts. See the [0.7 migration guide](docs/migrations/0.7.0.md) before upgrading from 0.6.x. Retained candidate and weekly development notes are historical snapshots, not current release status.
 
 ---
 
-## Unreleased
+## 0.8.6 — prepared stable (not tagged or published)
 
-- Breaking, embedding: the `telltale_core` crate root is the supported API,
-  and every root item is documented and indexed in
-  [embedding](docs/embedding.md#supported-item-index). Removed:
-  `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
-  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
-  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
-  with failure, coverage, quarantine and bounded units),
-  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
-  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
-  `Pipeline::producer_provenance_manifest`), the facade's
-  `collect_install_inventory` (use `collect_install_inventory_with_context`),
-  `collect_install_inventory_for_platform`, `InstallPlatform`,
-  `install_inventory_due` and `discover_mcp_inventory` (use
-  `collect_mcp_inventory`).
-  `OccurrenceId` moved to `investigation`. The `inventory`,
-  `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
-  `windows_security` modules are no longer public; their supported items are
-  at the root. New default-off features gate `LocalEventFeed` and
-  `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
-  (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
-  for the `telltale` executable only. The root also re-exports
-  `Event3ConsumerError`, `path_hash` and other types its results name; the
-  strict reader's family and field types stay in `telltale_schema::event`. Wire formats
-  are unchanged. A detailed scan can fail a source whose actions exceed
-  per-source capacity while its session events fit;
-  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
-  ones to retry with `scan_sessions`, whose empty `action_findings` mean
-  actions were not requested, not a clean result. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md).
-- Breaking, embedding: pipelines are isolated. Risk thresholds are set per
-  pipeline with `PipelineBuilder::risk_thresholds`
-  (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
-  are removed). Regex caches belong to one rule build or to the caller that
-  passes one to the `_with` loaders; the CLI keeps the latest resolution's
-  patterns, so `watch` does not recompile them every cycle. The library crates
-  read no environment variable or temporary directory, print nothing, install
-  no signal handler, change no working directory and never exit or abort the
-  process: discovery takes a directory or a caller-resolved `ProfileRoots`
-  (only an absolute profile home anchors trust), and `.` is just the current
-  directory. `hooks` is no longer a default feature of
-  `telltale-core`: like every feature it is off by default, and it serves the
-  CLI. CLI behavior is unchanged, except that `--root .` in a directory
-  holding the synthetic fixture layout anchors trust at that directory
-  instead of `HOME`. See the [0.9.0 migration guide](docs/migrations/0.9.0.md).
-- Breaking, embedding: library scan, projection and provenance paths return
-  typed errors instead of panicking. MCP event projection
-  (`telltale_detect::mcp`) returns `Result`; the bundled rules that decide native action profiles load with
-  each plan (only when a plan name is bundled) and fail as
-  `bundled_rules_invalid`; a session record that does not encode fails as
-  `session_record_encoding_failed` instead of reading as empty text. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#library-paths-return-typed-errors-instead-of-panicking).
-- Breaking, embedding: a bundled core rule or embedded community package
-  load failure is `BundledContentError::DefaultRules` or `CommunityPackage`
-  instead of a supplied-content `InvalidDocument` or `DuplicateId`, also when
-  bundled defaults are off and the bundle fails a supplied package's
-  validation (`telltale_rules::BundledRulesError`);
-  `resolve_rule_packages` returns the typed `RulePackageResolutionError`.
-  CLI messages are unchanged, except for a bundled core rule failure: it no
-  longer names a supplied package, and its text gains the prefix
-  `bundled core rules: `, also with bundled defaults on.
-- Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
-  typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
-  boxed errors. `Error::source()` still returns the same
-  `RuleContentError`, `RuleCompileError` or `EffectiveConfigurationError`
-  with the same codes; a clock failure's source is now `ClockError`, and a
-  catalog over its bound or a bundled process-chain or core rule load
-  failure is now a `BundledContentError` with no further source.
-  Conflicting rule packages now fail with `rule_content_duplicate_id`
-  instead of a message naming the packages. `RuleCompileError`, which is not
-  `#[non_exhaustive]`, gains `NativePredicate` and `BundledRules`, so an
-  exhaustive `match` needs both arms. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#pipeline-errors-carry-typed-causes).
-- Breaking, embedding: values the libraries read from the process are
-  parameters. `LocalEventFeedConfig::for_profile` and
-  `telltale_sources::paths::resolve_log_path`/`resolve_state_path` take
-  `&PathDefaults`; `load_project_config`, `load_default_projects` and
-  `load_project_configs` take the home directory (the last returns
-  `ProjectConfigs`); `project_config_paths_from_env`,
-  `InstallInventoryContext::current` and
-  `telltale_sources::install_inventory::collect_install_inventory` are
-  removed; `opencode_database_override` lost its registry argument. Risk
-  bands are fields of the five Event 3 inputs, `CorrelationConfig` and
-  `Event3CompatibilityContext`, and an argument of `evaluate_activity` and
-  the MCP projections (`ThresholdsAlreadyConfigured` is removed).
-  `compile_content_matcher` and `compile_typed_content_matcher` take a
-  `RegexCache`. `CompiledObservationMatchDetector::evaluate`,
-  `evaluate_to_signal`, `Allowlist::suppression_provenance` and
-  `native_profile_notices` return `Result`. The `hooks` module, not an API,
-  changed signatures too. See the
-  [0.9.0 migration guide](docs/migrations/0.9.0.md#embedded-pipelines-are-isolated).
+**0.8.6 has breaking changes for embedding hosts.** By maintainer decision,
+this patch release changes the `telltale_core` API and the APIs of the crates
+below it (such as `telltale_schema`, `telltale_rules`, `telltale_detect` and
+`telltale_sources`), changes that the [SemVer policy](docs/versioning.md#semver-policy)
+assigns to a minor release. The `telltale_core` crate root is now the
+supported embedding API, embedded pipelines are isolated, and library paths
+return typed errors instead of panicking; see the
+[0.8.6 migration guide](docs/migrations/0.8.6.md).
 
-- Documentation: the [full transcript](docs/embedding.md#full-transcripts)
-  loop stopped before taking the final page's cursor, so polling again from
-  the saved cursor returned that page a second time. The example now takes
-  every page's cursor after its handoff, keeps the cursor on an empty final
-  page, and explains restarting after `session_record_cursor_changed` and
-  keeping one cursor per source and SQLite session. The library is unchanged.
-- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
-  an optional monotonic deadline and an optional cancellation flag the host
-  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
-  `scan_source_resuming_controlled` check it before each source, between
-  evaluated sessions and during evaluation work, so one large store can be
-  stopped. A stop is a result, not an error: `ControlledScan` returns the
-  finished scans, at most one interrupted scan, the `ScanStop` reason and the
-  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
-  only sessions finished before the stop, has `Partial` coverage, the new
-  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
-  and the resume token it started from; when its finished sessions cannot be
-  finalized within capacity it reports the stop with no findings, not a
-  failure. The next scan replays interrupted work, so deduplicate by
-  coordinates, and increase a deadline that keeps stopping the same source.
-  Control is cooperative: a bounded read and a blocked OS read finish first.
-  The detailed scan methods are unchanged. A test checks that every public
-  scan path writes nothing to stderr. See
-  [bounded work](docs/embedding.md#bounded-work).
+0.8.6 also redacts the value of a secret in more forms that stayed readable,
+and Hooks now escalate on rolling risk by default, also a breaking change in a
+patch release. The Event 3.0 and action record schemas and scanner state `1.0`
+are unchanged, though some Event 3.0 output changes (see the Codex entries).
+The Hooks record schema gains the optional `decision.risk_window`, which a
+strict reader of an earlier release rejects.
+The bundled rule set changes, so every `semantic_identity` changes once.
+Records already written are not rewritten. Read
+[Upgrading from 0.8.5](#upgrading-from-085) first.
 
-- Experimental, off by default: a `tokenization:` settings section lets `scan`
-  and `watch` replace recognized sensitive values with a placeholder before
-  detection runs, so rules and evidence do not hold the values it recognizes.
-  It recognizes the credential shapes of `credential.api_key.pattern` and
-  operator-defined patterns, which can be bound to rules; a pattern is
-  applied to each text separately, so one that depends on surrounding text
-  can leave a copy of a value readable, and patterns with a text or line
-  anchor are rejected. Names and behavior may change. With
-  it on, evidence hashes and action identities differ for fields that held a
-  replaced value, a rule that needed the replaced bytes no longer matches
-  them, and output is not guaranteed to be redacted as strictly as the
-  default in every case. Hooks, session records and the embedding API do not
-  use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
-  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
-  API) gains a `tokenization` field; `None` keeps today's behavior.
+### Security
+
 - Security: a secret's quoted value that spans lines
   (`password="…` with its closing `"` on a later line) could leave its later
   lines readable in Event 3.0 evidence, action records, hooks records,
@@ -228,6 +118,103 @@
   new `record_key`, so a read that resumes from its old key fails as
   `session_record_cursor_changed`. See the
   [privacy model](docs/privacy-model.md).
+
+### Breaking changes for embedding hosts
+
+- Breaking, embedding: the `telltale_core` crate root is the supported API,
+  and every root item is documented and indexed in
+  [embedding](docs/embedding.md#supported-item-index). Removed:
+  `Pipeline::scan_root`, `scan_sources`, `scan_root_with_occurrences` and
+  `scan_sources_with_occurrences` (use the detailed scans and their `events`,
+  or the new `Pipeline::scan_sessions` for session Event 3 without actions,
+  with failure, coverage, quarantine and bounded units),
+  `DetectionOccurrence` and `SourceScan::occurrences` (use the session
+  detection's `timeline_anchors`), root `assemble_producer_provenance_manifest` (use
+  `Pipeline::producer_provenance_manifest`), the facade's
+  `collect_install_inventory` (use `collect_install_inventory_with_context`),
+  `collect_install_inventory_for_platform`, `InstallPlatform`,
+  `install_inventory_due` and `discover_mcp_inventory` (use
+  `collect_mcp_inventory`).
+  `OccurrenceId` moved to `investigation`. The `inventory`,
+  `session_records`, `provenance`, `rule_resolution`, `canonical_runtime` and
+  `windows_security` modules are no longer public; their supported items are
+  at the root. New default-off features gate `LocalEventFeed` and
+  `PathProfile` (`local-event-feed`), the unstable `HooksRecordFeed`
+  (`hooks-record-feed`) and `investigation` (`investigation`); `cli-seams` is
+  for the `telltale` executable only. The root also re-exports
+  `Event3ConsumerError`, `path_hash` and other types its results name; the
+  strict reader's family and field types stay in `telltale_schema::event`. These
+  changes leave the wire formats unchanged; the Hooks record gains
+  `decision.risk_window` separately (see Hooks). A detailed scan can fail a
+  source whose actions exceed per-source capacity while its session events fit;
+  `SourceScanFailure::capacity_exceeded()` identifies those sources, the only
+  ones to retry with `scan_sessions`, whose empty `action_findings` mean
+  actions were not requested, not a clean result. See the
+  [0.8.6 migration guide](docs/migrations/0.8.6.md).
+- Breaking, embedding: pipelines are isolated. Risk thresholds are set per
+  pipeline with `PipelineBuilder::risk_thresholds`
+  (`telltale_schema::scoring::configure_thresholds` and `load_thresholds`
+  are removed). Regex caches belong to one rule build or to the caller that
+  passes one to the `_with` loaders; the CLI keeps the latest resolution's
+  patterns, so `watch` does not recompile them every cycle. The library crates
+  read no environment variable or temporary directory, print nothing, install
+  no signal handler, change no working directory and never exit or abort the
+  process: discovery takes a directory or a caller-resolved `ProfileRoots`
+  (only an absolute profile home anchors trust), and `.` is just the current
+  directory. `hooks` is no longer a default feature of
+  `telltale-core`: like every feature it is off by default, and it serves the
+  CLI. CLI behavior is unchanged, except that `--root .` in a directory
+  holding the synthetic fixture layout anchors trust at that directory
+  instead of `HOME`. See the [0.8.6 migration guide](docs/migrations/0.8.6.md).
+- Breaking, embedding: library scan, projection and provenance paths return
+  typed errors instead of panicking. MCP event projection
+  (`telltale_detect::mcp`) returns `Result`; the bundled rules that decide native action profiles load with
+  each plan (only when a plan name is bundled) and fail as
+  `bundled_rules_invalid`; a session record that does not encode fails as
+  `session_record_encoding_failed` instead of reading as empty text. See the
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#library-paths-return-typed-errors-instead-of-panicking).
+- Breaking, embedding: a bundled core rule or embedded community package
+  load failure is `BundledContentError::DefaultRules` or `CommunityPackage`
+  instead of a supplied-content `InvalidDocument` or `DuplicateId`, also when
+  bundled defaults are off and the bundle fails a supplied package's
+  validation (`telltale_rules::BundledRulesError`);
+  `resolve_rule_packages` returns the typed `RulePackageResolutionError`.
+  CLI messages are unchanged, except for a bundled core rule failure: it no
+  longer names a supplied package, and its text gains the prefix
+  `bundled core rules: `, also with bundled defaults on.
+- Breaking, embedding: `PipelineError` is `Send + Sync` and its causes are
+  typed: `Clock(ClockError)` and `Compilation(CompilationError)` replace
+  boxed errors. `Error::source()` still returns the same
+  `RuleContentError`, `RuleCompileError` or `EffectiveConfigurationError`
+  with the same codes; a clock failure's source is now `ClockError`, and a
+  catalog over its bound or a bundled process-chain or core rule load
+  failure is now a `BundledContentError` with no further source.
+  Conflicting rule packages now fail with `rule_content_duplicate_id`
+  instead of a message naming the packages. `RuleCompileError`, which is not
+  `#[non_exhaustive]`, gains `NativePredicate` and `BundledRules`, so an
+  exhaustive `match` needs both arms. See the
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#pipeline-errors-carry-typed-causes).
+- Breaking, embedding: values the libraries read from the process are
+  parameters. `LocalEventFeedConfig::for_profile` and
+  `telltale_sources::paths::resolve_log_path`/`resolve_state_path` take
+  `&PathDefaults`; `load_project_config`, `load_default_projects` and
+  `load_project_configs` take the home directory (the last returns
+  `ProjectConfigs`); `project_config_paths_from_env`,
+  `InstallInventoryContext::current` and
+  `telltale_sources::install_inventory::collect_install_inventory` are
+  removed; `opencode_database_override` lost its registry argument. Risk
+  bands are fields of the five Event 3 inputs, `CorrelationConfig` and
+  `Event3CompatibilityContext`, and an argument of `evaluate_activity` and
+  the MCP projections (`ThresholdsAlreadyConfigured` is removed).
+  `compile_content_matcher` and `compile_typed_content_matcher` take a
+  `RegexCache`. `CompiledObservationMatchDetector::evaluate`,
+  `evaluate_to_signal`, `Allowlist::suppression_provenance` and
+  `native_profile_notices` return `Result`. The `hooks` module, not an API,
+  changed signatures too. See the
+  [0.8.6 migration guide](docs/migrations/0.8.6.md#embedded-pipelines-are-isolated).
+
+### Hooks
+
 - **NOTE: breaking change in a patch release.** Hooks now escalate on
   rolling risk instead of the session's lifetime score
   ([#479](https://github.com/Dark-Roast-Cyber/telltale/issues/479)). A scored
@@ -272,6 +259,48 @@
   and still evaluate the call. They try to keep the old file as
   `state.json.corrupt`. An update that would exceed 16 MiB instead reports
   `state_write_failed` and leaves the previous ledger in place.
+
+### Other changes and fixes
+
+- Documentation: the [full transcript](docs/embedding.md#full-transcripts)
+  loop stopped before taking the final page's cursor, so polling again from
+  the saved cursor returned that page a second time. The example now takes
+  every page's cursor after its handoff, keeps the cursor on an empty final
+  page, and explains restarting after `session_record_cursor_changed` and
+  keeping one cursor per source and SQLite session. The library is unchanged.
+- Embedding: scans can be bounded in time or cancelled. `ScanControl` carries
+  an optional monotonic deadline and an optional cancellation flag the host
+  keeps; `Pipeline::scan_sources_controlled`, `scan_root_controlled` and
+  `scan_source_resuming_controlled` check it before each source, between
+  evaluated sessions and during evaluation work, so one large store can be
+  stopped. A stop is a result, not an error: `ControlledScan` returns the
+  finished scans, at most one interrupted scan, the `ScanStop` reason and the
+  sources not started. An interrupted `SourceScan` (`interruption()`) keeps
+  only sessions finished before the stop, has `Partial` coverage, the new
+  `VisibilityLimit::Cancelled` or `DeadlineExceeded`, no replay identities,
+  and the resume token it started from; when its finished sessions cannot be
+  finalized within capacity it reports the stop with no findings, not a
+  failure. The next scan replays interrupted work, so deduplicate by
+  coordinates, and increase a deadline that keeps stopping the same source.
+  Control is cooperative: a bounded read and a blocked OS read finish first.
+  The detailed scan methods are unchanged. A test checks that every public
+  scan path writes nothing to stderr. See
+  [bounded work](docs/embedding.md#bounded-work).
+- Experimental, off by default: a `tokenization:` settings section lets `scan`
+  and `watch` replace recognized sensitive values with a placeholder before
+  detection runs, so rules and evidence do not hold the values it recognizes.
+  It recognizes the credential shapes of `credential.api_key.pattern` and
+  operator-defined patterns, which can be bound to rules; a pattern is
+  applied to each text separately, so one that depends on surrounding text
+  can leave a copy of a value readable, and patterns with a text or line
+  anchor are rejected. Names and behavior may change. With
+  it on, evidence hashes and action identities differ for fields that held a
+  replaced value, a rule that needed the replaced bytes no longer matches
+  them, and output is not guaranteed to be redacted as strictly as the
+  default in every case. Hooks, session records and the embedding API do not
+  use it. See [install](docs/install.md#pre-detection-tokenization-experimental).
+  The `canonical_runtime::SourceContext` seam (`cli-seams`, not an embedding
+  API) gains a `tokenization` field; `None` keeps today's behavior.
 - A custom rule whose explanation grew past 256 bytes once it was redacted for
   an action record, as markers went back around its secrets and paths, made
   action records v1 and v2 and the hooks record fail their schema
@@ -437,6 +466,82 @@
   Redacted text, excerpts and their highlights are unchanged. A text or URL
   part under 32 bytes with an escape is charged a little more than before, a few
   KB at most.
+- `scan` and `watch` with `--client` now discover only the selected clients'
+  sources, where they used to discover every client's and filter afterwards
+  (#448). `source_discovery.returned_source_count` counts only the selected
+  clients' sources before `max_sources`. A store of an unselected client that
+  discovery cannot read no longer fails or degrades the scan: it no longer
+  sets `best_effort_fallback_used` or `first_error_category`, or makes
+  `--fail-on-source-errors` exit with status 3. Configured project roots are
+  checked and searched only when a selected client reads project-local stores. Scans
+  without `--client` are unchanged.
+
+### Upgrading from 0.8.5
+
+- **Embedding hosts.** Follow the [0.8.6 migration guide](docs/migrations/0.8.6.md)
+  before building against 0.8.6. The 0.8.6 GitHub Release does not publish
+  crates: depend on its Git tag or a revision until the crates are published
+  separately. Where a Cargo requirement applies, Cargo treats 0.8.6 as
+  compatible with 0.8.5: a requirement such as `0.8` or `^0.8.5` accepts it. A
+  host that has not migrated keeps an exact `=0.8.5` requirement or its Git
+  revision pin. No feature is on by default. `opencode-sqlite` and
+  `local-event-feed` are supported and opt-in; `hooks-record-feed` and
+  `investigation` are unstable. `hooks` is not an embedding API: the
+  `telltale` executable enables it. The Rust 1.89 minimum for embedders is
+  unchanged.
+- **Hooks.** An enforcing hook now escalates on the time and command windows
+  and no longer on a session's lifetime total, unless `session_ask` and
+  `session_deny` are set, so it can deny a burst of calls it would have asked
+  about. To keep the previous behaviour, set `session_ask: 150`,
+  `session_deny: 300` and both window lists to `[]`. A settings file copied
+  from the documentation of earlier releases sets both keys and keeps lifetime
+  escalation on beside the windows until they are removed from it. A strict
+  Hooks record reader of an earlier release rejects a record that carries
+  `decision.risk_window`, so update readers of Hooks records before they read
+  records written by 0.8.6. Before downgrading, remove `time_windows` and
+  `command_windows`: an earlier build rejects them as unknown keys, and a hook
+  whose settings say `enforce` then denies every tool call.
+- **Detections.** `credential.api_key.pattern` matches more token forms, so
+  sessions holding them can produce new detections. Codex messages of more
+  than 64 text parts, Codex `FileChange` results and `McpToolCall` structured
+  content that rules did not read before, and sources or rows that failed only
+  for the percent-escape charge, can also produce detections they did not
+  before. The native action profile is 20 and the bundled rule set's
+  fingerprint changes, so every `semantic_identity` changes once (replay
+  identities do not); rebaseline as after a rule change. A rule tier that
+  replaces `credential.api_key.pattern` with a copy of the previous pattern
+  loses the native refinements, and `rules validate` reports
+  `native_profile_not_applied`; copy the new pattern from
+  `telltale rules export-default`. Allowlist entries that hold a
+  `[session:<sha256>]` marker now suppress. The first scan after the upgrade
+  can emit a detection once more, with the value masked, where the new
+  redaction changes its evidence.
+- **Stored output.** Events, action and hooks records and session-record text
+  already written keep any value they show. Search stored output for the forms
+  listed under Security, rotate any credential found there, and restrict or
+  delete the stored copy.
+- **Session-record cursors.** A session record whose text is now masked
+  differently, and some Codex records (see the Codex entries), get a new
+  `record_key`. Drop a saved cursor that fails as
+  `session_record_cursor_changed` and read that session again from the
+  beginning.
+- **CLI.** `scan` and `watch` exit 1 at startup with
+  `process_chain_pack_invalid` when the bundled process-chain pack fails to
+  compile, and the pack's compile time moves from each scan's
+  `preparation_us` and `scan_duration_ms` to the first diagnostics record's
+  `startup_us`. Over-limit sources report `source_limit_exceeded` instead of
+  `source_read` in the scan summary's `failures[].acquisition_code`, and an
+  activity-stage failure's `failures[].processing_code` is no longer null.
+  With `--client`, `source_discovery.returned_source_count` counts only the
+  selected clients' sources, and a store of an unselected client that
+  discovery cannot read no longer fails or degrades the scan. Check
+  monitoring that matches on these fields. A bundled core rule failure's
+  message gains the prefix `bundled core rules: `. `telltale hooks check`
+  prints the thresholds on four lines. `telltale export --session-id` also
+  accepts the raw session id, and for a journal holding raw session ids,
+  `--timeline` and `--correlate` results can change. `--root .` in a
+  directory holding the synthetic fixture layout anchors trust at that
+  directory instead of `HOME`.
 
 ## 0.8.5 — published stable (2026-12-13)
 
