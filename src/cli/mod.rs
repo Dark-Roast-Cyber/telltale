@@ -80,8 +80,8 @@ enum Command {
         command: cursor::CursorCommand,
     },
 
-    /// Pre-execution hooks for agent harnesses (Claude Code, Codex CLI,
-    /// Copilot CLI): `telltale hooks help` lists them.
+    /// Pre-execution hooks for agent harnesses: `telltale hooks help` lists
+    /// them.
     #[cfg(feature = "hooks")]
     #[command(disable_help_flag = true)]
     Hooks {
