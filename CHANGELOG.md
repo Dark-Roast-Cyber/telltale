@@ -38,6 +38,14 @@
   is kept, unrefreshed, in the baseline snapshots until `scan
   --rebuild-baselines` drops it. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- The `procchain.persistence.cmd_schtasks` and
+  `procchain.persistence.powershell_schtasks` process-chain rules now score 23
+  with high rule confidence instead of 20 with low, like other rules that
+  carry a command-line condition (their `schtasks /query` exclusion). Both
+  stay low severity, and an inferred parent still lowers a detection's
+  confidence one step. The
+  generated process-chain pack is now checked against its generator,
+  `scripts/dev/generate-process-chain-rules.py`.
 
 ## 0.8.6 — published stable (2026-12-21)
 

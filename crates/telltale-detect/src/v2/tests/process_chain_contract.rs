@@ -190,6 +190,27 @@ fn schtasks_query_is_not_scored_as_task_creation() {
         ),
         Some("cmd")
     );
+    // The /query exclusion is a command-line condition, scored like any other:
+    // 23 with high confidence. A bare command's cmd parent is inferred, which
+    // weakens the confidence one step; the powershell wrapper names its parent.
+    for (parent, confidence, command) in [
+        (
+            "cmd",
+            "medium",
+            "schtasks.exe /Create /TN SyntheticUpdater /TR synthetic-updater.exe /SC DAILY",
+        ),
+        (
+            "powershell",
+            "high",
+            r#"powershell -c "schtasks /create /tn SyntheticUpdater /tr synthetic-updater.exe""#,
+        ),
+    ] {
+        let events = events_for(&[(command, "2026-05-10T10:00:00Z")]);
+        let event = event_with_rule(&events, &format!("procchain.persistence.{parent}_schtasks"))
+            .expect("task creation scored");
+        assert_eq!((event.risk_score, event.severity.as_str()), (23, "low"));
+        assert_eq!(event.confidence.as_deref(), Some(confidence));
+    }
 }
 
 #[test]
