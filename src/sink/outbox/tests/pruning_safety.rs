@@ -29,6 +29,51 @@ fn prune_pending_generation_is_recovered_after_restart() {
 }
 
 #[test]
+fn prune_pending_generation_inside_the_keep_window_is_restored_not_deleted() {
+    let (_temp, log_path, outbox_path, _first, _second, rotated) = prepare_rotated_journal();
+    let mut outbox = Outbox::open(&outbox_path).expect("reopen outbox");
+    outbox
+        .reconcile_jsonl(&log_path, &["sink-a"])
+        .expect("ingest rotated generation");
+    let identity = discover_jsonl_generations(&log_path)
+        .expect("discover generations")
+        .into_iter()
+        .find(|generation| generation.path == rotated)
+        .expect("rotated generation")
+        .identity;
+    let before = std::fs::read(&rotated).expect("rotated bytes");
+    assert!(
+        mark_generation_prune_pending(&mut outbox.connection, &identity)
+            .expect("mark prune pending")
+    );
+    drop(outbox);
+
+    let mut restarted = Outbox::open(&outbox_path).expect("restart outbox");
+    let report = restarted.prune_eligible_rotations(&log_path, 1);
+    assert_eq!(
+        (report.pruned, report.finalized_pending, report.protected),
+        (0, 1, 1),
+        "the pending state is resolved by restoring, not by deleting"
+    );
+    assert!(report.warnings.is_empty());
+    assert_eq!(std::fs::read(&rotated).expect("kept bytes"), before);
+    let lifecycle: String = restarted
+        .connection
+        .query_row(
+            "SELECT lifecycle FROM journal_generations WHERE generation_id = ?1",
+            [&identity],
+            |row| row.get(0),
+        )
+        .expect("restored lifecycle");
+    assert_eq!(lifecycle, "present");
+    assert_eq!(
+        restarted.prune_eligible_rotations(&log_path, 1).pruned,
+        0,
+        "a restored generation stays protected by the keep window"
+    );
+}
+
+#[test]
 fn missing_prune_pending_file_is_finalized_and_cleanup_is_idempotent() {
     let (_temp, log_path, outbox_path, _first, _second, rotated) = prepare_rotated_journal();
     let mut outbox = Outbox::open(&outbox_path).expect("reopen outbox");
