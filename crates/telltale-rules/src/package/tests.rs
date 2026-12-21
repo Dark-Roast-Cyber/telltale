@@ -644,7 +644,7 @@ const DEFECTIVE_BUNDLE: &str = "title: [unterminated\n";
 fn a_defective_bundle_fails_a_valid_package_parse_as_a_bundled_error() {
     let raw = package("acme.rules", "acme", "acme.synthetic.marker");
     RulePackage::parse(&raw).expect("valid with the real bundle");
-    let error = crate::test_bundle::with_defective_bundle(DEFECTIVE_BUNDLE, || {
+    let error = crate::tests::with_defective_bundle(DEFECTIVE_BUNDLE, || {
         RulePackage::parse(&raw).unwrap_err()
     });
     assert!(error.is::<crate::BundledRulesError>(), "{error}");

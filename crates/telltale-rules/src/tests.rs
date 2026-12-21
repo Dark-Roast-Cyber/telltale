@@ -197,3 +197,36 @@ fn bundled_definition_names_match_the_loaded_bundled_rules() {
     assert!(!loaded.is_empty());
     assert_eq!(super::bundled_default_definition_names().unwrap(), loaded);
 }
+
+std::thread_local! {
+    /// The bundled core rule YAML a test stands in on its own thread.
+    static DEFECTIVE_BUNDLE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The stand-in for the bundled core rules on this thread, if any.
+pub(crate) fn defective_bundle() -> Option<&'static str> {
+    DEFECTIVE_BUNDLE.get()
+}
+
+/// Run `act` with the bundled core rules read as `yaml` on this thread,
+/// restoring the previous stand-in afterwards, also when `act` panics.
+pub(crate) fn with_defective_bundle<T>(yaml: &'static str, act: impl FnOnce() -> T) -> T {
+    let previous = DEFECTIVE_BUNDLE.replace(Some(yaml));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
+    DEFECTIVE_BUNDLE.set(previous);
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// A stand-in nests: the inner one applies inside, the outer one again after.
+#[test]
+fn a_defective_bundle_stand_in_nests_and_restores() {
+    assert_eq!(defective_bundle(), None);
+    with_defective_bundle("outer", || {
+        with_defective_bundle("inner", || {
+            assert_eq!(super::bundled_default_rule_yaml(), "inner");
+        });
+        assert_eq!(super::bundled_default_rule_yaml(), "outer");
+    });
+    assert_eq!(defective_bundle(), None);
+}

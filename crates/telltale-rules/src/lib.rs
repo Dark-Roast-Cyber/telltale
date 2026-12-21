@@ -755,29 +755,10 @@ pub enum RuleLoadMode {
 
 pub fn bundled_default_rule_yaml() -> &'static str {
     #[cfg(test)]
-    if let Some(defective) = test_bundle::DEFECTIVE.get() {
+    if let Some(defective) = tests::defective_bundle() {
         return defective;
     }
     DEFAULT_RULE_YAML
-}
-
-/// Lets a unit test stand in a defective bundle for the bundled core rules on
-/// its own thread.
-#[cfg(test)]
-pub(crate) mod test_bundle {
-    use std::cell::Cell;
-
-    thread_local! {
-        pub(crate) static DEFECTIVE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    }
-
-    /// Run `act` with the bundled core rules read as `yaml`.
-    pub(crate) fn with_defective_bundle<T>(yaml: &'static str, act: impl FnOnce() -> T) -> T {
-        DEFECTIVE.set(Some(yaml));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
-        DEFECTIVE.set(None);
-        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    }
 }
 
 pub fn load_default_rule_set() -> Result<CompiledRuleSet, Box<dyn std::error::Error>> {
