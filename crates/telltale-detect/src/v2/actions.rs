@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
 use telltale_rules::{
-    ModifierLinkOrder, RuleV1CompatibilityExport, RuleV1CompatibilityModifier,
+    ModifierLink, ModifierLinkOrder, RuleV1CompatibilityExport, RuleV1CompatibilityModifier,
     RuleV1CompatibilityRule, RuleV1ContentMatcher,
 };
 use telltale_schema::destination_facts::DestinationFacts;
@@ -45,12 +45,19 @@ pub(crate) fn modifier_semantics(
     bundled: &BundledProfiles,
     options: &DetailedEvaluationOptions,
 ) -> ActionModifierSemantics {
-    let linked = linked_modifier(modifier);
-    let declared = modifier.link.filter(|_| !linked);
-    let ordered = linked
-        || declared.map_or(!modifier.when_all_categories.is_empty(), |link| {
-            link.order == ModifierLinkOrder::Declared
-        });
+    let kind = ModifierKind::of(modifier);
+    let (ordered, within_seconds, within_calls) = match kind {
+        ModifierKind::ArtifactLinked | ModifierKind::Sequence => {
+            (true, Some(ACTION_CHAIN_WINDOW_SECONDS), None)
+        }
+        ModifierKind::Declared(link) => (
+            link.order == ModifierLinkOrder::Declared,
+            link.minutes.map(|minutes| u64::from(minutes) * 60),
+            Some(link.calls),
+        ),
+        ModifierKind::SameAction => (false, None, None),
+    };
+    let linked = matches!(kind, ModifierKind::ArtifactLinked);
     ActionModifierSemantics {
         score: if linked {
             linked_score(modifier, bundled, options)
@@ -58,13 +65,85 @@ pub(crate) fn modifier_semantics(
             modifier.score
         },
         ordered,
-        within_seconds: match declared {
-            Some(link) => link.minutes.map(|minutes| u64::from(minutes) * 60),
-            None => ordered.then_some(ACTION_CHAIN_WINDOW_SECONDS),
-        },
-        within_calls: declared.map(|link| link.calls),
+        within_seconds,
+        within_calls,
         link: linked.then_some("downloaded_artifact"),
     }
+}
+
+/// How the action view evaluates a modifier. The download link is recognized
+/// before an explicit link. A modifier with neither keeps the action semantics
+/// it had before links: categories in declared order within the chain window,
+/// or same-action rule IDs.
+#[derive(Clone, Copy)]
+enum ModifierKind<'a> {
+    ArtifactLinked,
+    Declared(&'a ModifierLink),
+    Sequence,
+    SameAction,
+}
+impl<'a> ModifierKind<'a> {
+    fn of(modifier: &'a RuleV1CompatibilityModifier) -> Self {
+        match &modifier.link {
+            _ if linked_modifier(modifier) => Self::ArtifactLinked,
+            Some(link) => Self::Declared(link),
+            None if modifier.when_all_categories.is_empty() => Self::SameAction,
+            None => Self::Sequence,
+        }
+    }
+}
+
+/// An export's session-linked modifiers by kind, each group in declaration
+/// order. Only the first download-linked modifier is evaluated. Same-action
+/// modifiers stay with `triggered_modifiers`, which owns their eligibility.
+struct ModifierGroups<'a> {
+    sequences: Vec<&'a RuleV1CompatibilityModifier>,
+    declared: Vec<(&'a RuleV1CompatibilityModifier, &'a ModifierLink)>,
+    artifact: Option<&'a RuleV1CompatibilityModifier>,
+}
+impl<'a> ModifierGroups<'a> {
+    fn new(export: &'a RuleV1CompatibilityExport) -> Self {
+        let mut groups = Self {
+            sequences: Vec::new(),
+            declared: Vec::new(),
+            artifact: None,
+        };
+        for modifier in export.modifiers() {
+            match ModifierKind::of(modifier) {
+                ModifierKind::ArtifactLinked => {
+                    groups.artifact.get_or_insert(modifier);
+                }
+                ModifierKind::Declared(link) => groups.declared.push((modifier, link)),
+                ModifierKind::Sequence => groups.sequences.push(modifier),
+                ModifierKind::SameAction => {}
+            }
+        }
+        groups
+    }
+}
+
+/// Records a modifier on the action: its ID, and its contribution when
+/// `score` is positive.
+fn record_modifier(
+    modifier: &RuleV1CompatibilityModifier,
+    score: u64,
+    ids: &mut BTreeSet<String>,
+    contributions: &mut Vec<RiskContribution>,
+    budget: &mut RetentionBudget,
+) -> Result<(), ProcessingError> {
+    ids.insert(modifier.id.clone());
+    if score > 0 {
+        contributions.push(
+            RiskContribution::new(
+                &modifier.id,
+                RiskContributionType::ChainModifier,
+                score,
+                redact(&modifier.explanation, budget)?,
+            )
+            .map_err(|_| ProcessingError::Evaluation)?,
+        );
+    }
+    Ok(())
 }
 
 /// Options for a detailed scan: context neighbors, the linked download
@@ -2550,13 +2629,6 @@ fn contains(
     Ok(text.contains(needle))
 }
 
-/// A modifier with neither the download link nor a declared link keeps the
-/// action semantics it had before links: same-action rule IDs, or categories in
-/// declared order within the chain window.
-fn legacy(modifier: &RuleV1CompatibilityModifier) -> bool {
-    !linked_modifier(modifier) && modifier.link.is_none()
-}
-
 pub(super) fn linked_modifier(modifier: &RuleV1CompatibilityModifier) -> bool {
     modifier.id == "chain.download_then_execute"
         && modifier.when_all_categories == ["download", "execution"]
@@ -2745,11 +2817,8 @@ pub(crate) fn evaluate_with_tokens(
     for identity in identities.iter().flatten() {
         *counts.entry(identity.clone()).or_insert(0usize) += 1;
     }
-    let declared_links = export
-        .modifiers()
-        .iter()
-        .any(|m| m.link.is_some() && !linked_modifier(m));
-    let positions = if declared_links {
+    let modifiers = ModifierGroups::new(export);
+    let positions = if !modifiers.declared.is_empty() {
         super::modifier_link::call_positions(observations, budget)?
     } else {
         Vec::new()
@@ -2944,16 +3013,12 @@ pub(crate) fn evaluate_with_tokens(
             .occurred_at()
             .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok());
         let atomic_ids = ids.clone();
-        let sequence_candidate = export
-            .modifiers()
-            .iter()
-            .filter(|m| legacy(m) && !m.when_all_categories.is_empty())
-            .any(|m| {
-                m.when_all_categories
-                    .iter()
-                    .any(|category| categories.contains(category))
-                    || m.when_all_rule_ids.iter().any(|id| ids.contains(id))
-            });
+        let sequence_candidate = modifiers.sequences.iter().any(|m| {
+            m.when_all_categories
+                .iter()
+                .any(|category| categories.contains(category))
+                || m.when_all_rule_ids.iter().any(|id| ids.contains(id))
+        });
         if let Some(time) =
             time.filter(|_| observation.session_id().is_some() && sequence_candidate)
         {
@@ -2971,11 +3036,7 @@ pub(crate) fn evaluate_with_tokens(
                 ids: ids.clone(),
                 categories: categories.clone(),
             });
-            for modifier in export
-                .modifiers()
-                .iter()
-                .filter(|m| legacy(m) && !m.when_all_categories.is_empty())
-            {
+            for &modifier in &modifiers.sequences {
                 let used = consumed.entry(modifier.id.clone()).or_default();
                 if let Some(indexes) = ordered_support(
                     modifier,
@@ -2986,24 +3047,22 @@ pub(crate) fn evaluate_with_tokens(
                 )? {
                     used.insert(indexes[0]);
                     correlation_support.insert(modifier.id.clone(), indexes);
-                    ids.insert(modifier.id.clone());
-                    if modifier.score > 0 {
-                        contributions.push(
-                            RiskContribution::new(
-                                &modifier.id,
-                                RiskContributionType::ChainModifier,
-                                modifier.score,
-                                redact(&modifier.explanation, budget)?,
-                            )
-                            .map_err(|_| ProcessingError::Evaluation)?,
-                        );
-                    }
+                    record_modifier(
+                        modifier,
+                        modifier.score,
+                        &mut ids,
+                        &mut contributions,
+                        budget,
+                    )?;
                 }
             }
         }
         // Declared links: steps within the link's calls, by call position. An
         // unscoped observation cannot link.
-        if declared_links && observation.session_id().is_some() && !atomic_ids.is_empty() {
+        if !modifiers.declared.is_empty()
+            && observation.session_id().is_some()
+            && !atomic_ids.is_empty()
+        {
             let key = (positions[index], index);
             link_steps.insert(
                 key,
@@ -3013,10 +3072,7 @@ pub(crate) fn evaluate_with_tokens(
                     categories: categories.clone(),
                 },
             );
-            for modifier in export.modifiers().iter().filter(|m| !linked_modifier(m)) {
-                let Some(link) = &modifier.link else {
-                    continue;
-                };
+            for &(modifier, link) in &modifiers.declared {
                 let used = consumed.entry(modifier.id.clone()).or_default();
                 let Some(mut support) = super::modifier_link::support(
                     modifier,
@@ -3033,18 +3089,13 @@ pub(crate) fn evaluate_with_tokens(
                 support.sort_unstable();
                 support.dedup();
                 correlation_support.insert(modifier.id.clone(), support);
-                ids.insert(modifier.id.clone());
-                if modifier.score > 0 {
-                    contributions.push(
-                        RiskContribution::new(
-                            &modifier.id,
-                            RiskContributionType::ChainModifier,
-                            modifier.score,
-                            redact(&modifier.explanation, budget)?,
-                        )
-                        .map_err(|_| ProcessingError::Evaluation)?,
-                    );
-                }
+                record_modifier(
+                    modifier,
+                    modifier.score,
+                    &mut ids,
+                    &mut contributions,
+                    budget,
+                )?;
             }
         }
         // This specialized owner is the only artifact-link reader. Unknown syntax,
@@ -3073,7 +3124,7 @@ pub(crate) fn evaluate_with_tokens(
                     }
                 }
             }
-            if let Some(modifier) = export.modifiers().iter().find(|m| linked_modifier(m)) {
+            if let Some(modifier) = modifiers.artifact {
                 let mut linked = None;
                 for (position, (artifact, start, observation_index, command_index)) in
                     pending.iter().enumerate()
@@ -3113,20 +3164,14 @@ pub(crate) fn evaluate_with_tokens(
                     support.sort_unstable();
                     support.dedup();
                     correlation_support.insert(modifier.id.clone(), support);
-                    ids.insert(modifier.id.clone());
                     categories.insert("execution".to_owned());
-                    let score = linked_score(modifier, bundled, options);
-                    if score > 0 {
-                        contributions.push(
-                            RiskContribution::new(
-                                &modifier.id,
-                                RiskContributionType::ChainModifier,
-                                score,
-                                redact(&modifier.explanation, budget)?,
-                            )
-                            .map_err(|_| ProcessingError::Evaluation)?,
-                        );
-                    }
+                    record_modifier(
+                        modifier,
+                        linked_score(modifier, bundled, options),
+                        &mut ids,
+                        &mut contributions,
+                        budget,
+                    )?;
                     evidence.push(ActionEvidence::new(
                         "command",
                         &modifier.id,
@@ -3146,28 +3191,16 @@ pub(crate) fn evaluate_with_tokens(
         for modifier in export
             .triggered_modifiers(&atomic)
             .into_iter()
-            .filter(|m| legacy(m) && m.when_all_categories.is_empty())
+            .filter(|m| matches!(ModifierKind::of(m), ModifierKind::SameAction))
         {
-            if modifier.score > 0 {
-                contributions.push(
-                    RiskContribution::new(
-                        &modifier.id,
-                        RiskContributionType::ChainModifier,
-                        modifier.score,
-                        redact(&modifier.explanation, budget)?,
-                    )
-                    .map_err(|_| ProcessingError::Evaluation)?,
-                );
-            }
-            // Added after borrowed atomic IDs have been released below.
+            record_modifier(
+                modifier,
+                modifier.score,
+                &mut ids,
+                &mut contributions,
+                budget,
+            )?;
         }
-        let modifiers = export
-            .triggered_modifiers(&atomic)
-            .into_iter()
-            .filter(|m| legacy(m) && m.when_all_categories.is_empty())
-            .map(|m| m.id.clone())
-            .collect::<Vec<_>>();
-        ids.extend(modifiers);
         if ids.is_empty() {
             continue;
         }
