@@ -47,6 +47,9 @@ struct Group {
     format: &'static RetiredSourceFormat,
     count: usize,
     newest: Option<String>,
+    /// The search stopped at its bound: `count` and `newest` cover only the
+    /// artifacts examined.
+    truncated: bool,
 }
 
 type GroupKey = (&'static str, &'static str);
@@ -54,6 +57,8 @@ type GroupKey = (&'static str, &'static str);
 #[derive(Default)]
 pub(super) struct UnsupportedFormats {
     artifacts: Vec<Artifact>,
+    /// Formats whose artifact search stopped at its bound.
+    truncated: BTreeSet<&'static str>,
     /// Formats [`Self::alerts`] alerted for in this scan.
     alerted: BTreeSet<GroupKey>,
 }
@@ -73,11 +78,17 @@ impl UnsupportedFormats {
         true
     }
 
+    /// Marks that the search for `code` stopped at its bound.
+    pub(super) fn mark_truncated(&mut self, code: &'static str) {
+        self.truncated.insert(code);
+    }
+
     pub(super) fn count(&self) -> usize {
         self.artifacts.len()
     }
 
-    /// Summary entry: the complete count and up to a fixed number of artifacts,
+    /// Summary entry: the count, whether a search stopped at its bound (the
+    /// count is then a lower bound), and up to a fixed number of artifacts,
     /// each by client, format, path hash and last-modified time. The list
     /// holds at least one artifact of every format found.
     pub(super) fn json(&self) -> serde_json::Value {
@@ -108,6 +119,7 @@ impl UnsupportedFormats {
             .collect();
         serde_json::json!({
             "count": self.artifacts.len(),
+            "truncated": !self.truncated.is_empty(),
             "details": details,
         })
     }
@@ -121,6 +133,7 @@ impl UnsupportedFormats {
                     format: artifact.format,
                     count: 0,
                     newest: None,
+                    truncated: self.truncated.contains(artifact.format.code),
                 });
             group.count += 1;
             // RFC 3339 UTC text with a fixed precision orders as time does.
@@ -139,7 +152,12 @@ impl UnsupportedFormats {
             .map(|group| {
                 let display = display_name(group.format.client);
                 let modified = group.newest.as_deref().unwrap_or("unknown");
-                if group.count == 1 {
+                if group.truncated {
+                    format!(
+                        "{display}: {}; at least {} artifacts; newest examined last modified {modified}.",
+                        group.format.summary, group.count
+                    )
+                } else if group.count == 1 {
                     format!(
                         "{display}: {}; last modified {modified}.",
                         group.format.summary
@@ -219,10 +237,15 @@ fn alert(group: &Group) -> Event {
         alert_type: "unsupported_harness_format".to_string(),
         threshold: "supported_format_required".to_string(),
         actual_value: format!(
-            "client={}; format={}; artifact_count={}; newest_last_modified_at={}",
+            "client={}; format={}; artifact_count={}{}; newest_last_modified_at={}",
             group.format.client.as_str(),
             group.format.code,
             group.count,
+            if group.truncated {
+                "; truncated=true"
+            } else {
+                ""
+            },
             group.newest.as_deref().unwrap_or("unknown"),
         ),
         scan_duration_ms: None,

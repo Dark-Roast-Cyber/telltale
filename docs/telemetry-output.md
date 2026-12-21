@@ -312,11 +312,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   `source_admission_deferred` warning. A full scan with deferred sources
   cannot establish a new client-wide parse outage for their client.
   Without the setting there is no `admission` key.
-- `source_processing.unsupported_formats` reports `{count, details}` for
-  harness storage formats Telltale recognizes but no longer reads (see
+- `source_processing.unsupported_formats` reports `{count, truncated, details}`
+  for harness storage formats Telltale recognizes but no longer reads (see
   [retired formats](session-sources.md#retired-formats)). `count` covers every
-  artifact found; `details` lists up to 100, at least one of each (client,
-  format) found, each
+  artifact found. `truncated` is true when an artifact search stopped at its
+  bound (64 files per format), so `count` is then a lower bound. `details`
+  lists up to 100, at least one of each (client, format) found, each
   `{client, format, source_path_hash, last_modified_at}`: the closed format
   code (such as `opencode_message_part`), the Event 3 path hash of the
   artifact, and its file modification time as RFC 3339 UTC, or null when the
@@ -325,12 +326,14 @@ otherwise ambiguous zero-detection result without exposing session content:
   record. A selected source skipped as a retired format counts in
   `selected_source_count` and in none of the parse counts, `failures` or
   scanner errors, advances no cursor and changes no baseline. It makes
-  `selected_source_coverage` `partial` and adds the
-  `unsupported_harness_format` warning, and stderr gets one plain line per
-  format, such as `warning: OpenCode: unsupported message/part SQLite
-  format; sessions not scanned; last modified 2026-12-20T14:32:00Z.` The
-  entry repeats on every full scan while the artifact exists; targeted watch
-  scans report an OpenCode store only when it changes.
+  `selected_source_coverage` `partial`; an artifact that is no selected
+  source, such as a Copilot process log, leaves coverage unchanged. Either
+  adds the `unsupported_harness_format` warning, and stderr gets one plain
+  line per format, such as `warning: OpenCode: unsupported message/part
+  SQLite format; sessions not scanned; last modified 2026-12-20T14:32:00Z.`
+  The entry repeats on every full scan while the artifact exists; targeted
+  watch scans do not search for Copilot artifacts and report an OpenCode
+  store only when it changes.
 - `detection_flow` reports effective detection candidates before state
   deduplication, matched rule-ID references, allowlist-marked candidates,
   state-deduplicated candidates, and emitted detections. Effective candidates
@@ -573,7 +576,9 @@ Common event types include:
   `threshold=supported_format_required`) marks a harness format Telltale no
   longer reads, once per (client, format) episode however many artifacts or
   projects it spans. `actual_value` carries only
-  `client=<id>; format=<code>; artifact_count=<n>; newest_last_modified_at=<RFC 3339 or unknown>`.
+  `client=<id>; format=<code>; artifact_count=<n>; newest_last_modified_at=<RFC 3339 or unknown>`,
+  with `; truncated=true` after the count when the search stopped at its
+  bound; the count and newest time then cover only the files examined.
   State records the episode, so later scans, restarts and watch stay quiet
   while the format is present, except that every `health` event a scan
   writes is followed by the alert again, so `telltale status` keeps it as an
@@ -581,8 +586,8 @@ Common event types include:
   episode clears when a scan that looked at every source of that client finds
   none: a targeted (watch) scan, a `--client` scan of another client, a
   degraded or `--max-sources`-truncated discovery, a scan that deferred one
-  of the client's sources, or one in which one of its sources failed never
-  clears it. A
+  of the client's sources, or one in which one of its sources failed or its
+  artifact search could not read part of its path never clears it. A
   recurrence after that alerts again; `--backfill` repeats it on every scan.
   A store already read in the current format that now looks retired is a
   source failure instead (see

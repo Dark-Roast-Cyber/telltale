@@ -127,7 +127,8 @@ The canonical adapter reports ToolCall and UserContext **Supported** and
 ToolExecution **Unknown**. System and reasoning content is not mapped.
 
 Telltale no longer reads Copilot process logs, including the historical
-project-local `copilot.process_log`; see
+project-local `copilot.process_log`, which a full scan only reports as a
+[retired format](session-sources.md#retired-formats); see
 [qualification evidence](session-sources.md#copilot-cli-qualification-gap).
 
 ### Pi

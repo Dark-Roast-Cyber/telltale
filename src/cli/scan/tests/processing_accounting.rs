@@ -364,10 +364,12 @@ fn a_retired_format_is_neither_a_failure_nor_a_scanned_source() {
     ));
 }
 
-/// The summary lists at most 100 artifacts while `count` stays complete, and
-/// recording an artifact alone does not make coverage partial.
+/// The summary lists at most 100 artifacts, always at least one of each
+/// (client, format) found, while `count` stays complete; coverage turns
+/// partial only for a selected source skipped as a retired format, never for
+/// an artifact alone.
 #[test]
-fn unsupported_format_details_are_capped() {
+fn unsupported_format_details_are_capped_and_keep_every_format() {
     let path = std::env::temp_dir().join("telltale-synthetic-missing-retired.db");
     let mut counts = source_processing_accounting(&[]).unwrap();
     for _ in 0..150 {
@@ -377,9 +379,46 @@ fn unsupported_format_details_are_capped() {
                 .record("opencode_message_part", &path)
         );
     }
+    assert!(
+        counts
+            .unsupported_formats
+            .record("copilot_process_log", &path)
+    );
     let summary = counts.json();
     let unsupported = &summary["unsupported_formats"];
-    assert_eq!(unsupported["count"], 150);
-    assert_eq!(unsupported["details"].as_array().unwrap().len(), 100);
+    assert_eq!(unsupported["count"], 151);
+    assert_eq!(unsupported["truncated"], false);
+    let details = unsupported["details"].as_array().unwrap();
+    assert_eq!(details.len(), 100);
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail["format"] == "copilot_process_log")
+    );
     assert_eq!(summary["selected_source_coverage"], "no_sources");
+
+    let mut artifact_only = source_processing_accounting(&[canonical::CanonicalProcessingResult {
+        events: vec![],
+        status: SourceProcessingStatus::Succeeded,
+        progress: AcquisitionProgress::None,
+        completion: Some(telltale_detect::v2::EvaluationCompletion::Complete),
+        failure: None,
+        accounting: vec![SourceAccounting {
+            coverage: telltale_sources::acquisition::AccountingCoverage::CompleteSource,
+            ..Default::default()
+        }],
+        baseline_replacement: BaselineReplacement::NoReplacement,
+        policy_accounting: None,
+        quarantined: Vec::new(),
+        bounded: Vec::new(),
+        unsupported_format: None,
+        retired_after_current_read: None,
+    }])
+    .unwrap();
+    assert!(
+        artifact_only
+            .unsupported_formats
+            .record("copilot_process_log", &path)
+    );
+    assert_eq!(artifact_only.json()["selected_source_coverage"], "complete");
 }

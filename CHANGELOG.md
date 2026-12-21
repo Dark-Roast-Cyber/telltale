@@ -25,7 +25,9 @@
   [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
 - Breaking, sources: the Copilot project-local process log
   (`copilot.process_log`, `logs/copilot/*.log` under project roots) is no
-  longer discovered or read. Current Copilot CLI sessions are read from
+  longer read. A full scan reports such a file, matched by name and never
+  opened, as the unsupported harness format `copilot_process_log`, as it does
+  an older OpenCode store. Current Copilot CLI sessions are read from
   `copilot.session_events`, as before. The identity is now unsupported:
   acquisition returns `unsupported_source_identity`, and
   `NativeSource::ALL` and `NativeSource::lookup` no longer include it.

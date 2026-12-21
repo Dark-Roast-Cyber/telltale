@@ -25,9 +25,8 @@ or broad live-host validation. OpenClaw, Qwen and Pi report ToolCall and UserCon
 **Supported**, ToolExecution **Unknown**;
 Copilot session events report ToolCall and UserContext **Supported** and
 ToolExecution **Unknown**. Copilot process logs (`copilot.process_log`) and
-OpenCode's older `message`/`part` store are no longer read; the older OpenCode
-store is reported as a
-[retired format](session-sources.md#retired-formats), not validated.
+OpenCode's older `message`/`part` store are no longer read; both are reported
+as [retired formats](session-sources.md#retired-formats), not validated.
 
 ## Validation Matrix
 

@@ -132,7 +132,8 @@ source's `relocations`:
 
 Project roots scope project-level MCP configuration inventory. No session
 source is project-local: the Copilot project process log (`logs/copilot`) is
-no longer read. By default, Telltale uses `~/github` and `~/projects` if they
+no longer read, and a full scan only reports one found there as a
+[retired format](#retired-formats). By default, Telltale uses `~/github` and `~/projects` if they
 exist. To customize, operators can declare project roots in a YAML config file:
 
 ```yaml
@@ -298,9 +299,12 @@ failure:
 - The scan summary lists each artifact under
   `source_processing.unsupported_formats` and adds the
   `unsupported_harness_format` warning (`coverage_limitation`) on every full
-  scan while the artifact exists. Targeted watch scans report an OpenCode
-  store only when it changes. A selected source skipped this way makes
-  `selected_source_coverage` `partial`. It is not in `failures` and emits no
+  scan while the artifact exists. Targeted watch scans do not search for
+  Copilot artifacts, and report an OpenCode store only when it changes. A
+  selected source skipped this way makes `selected_source_coverage`
+  `partial`; a Copilot artifact, which is no selected source, does not. The
+  Copilot search stops after 64 files per format and reports `truncated`,
+  so its count is then a lower bound. It is not in `failures` and emits no
   `scanner_error`. It never changes the exit status, including under
   `--fail-on-source-errors`. Cursors and baselines do not change, and the
   other sources scan normally.
@@ -317,8 +321,9 @@ failure:
 | Client | Format code | Recognized when |
 | --- | --- | --- |
 | OpenCode | `opencode_message_part` | An `opencode.sqlite` store has `message` and `part` tables, each with `id`, `session_id` and `data` columns, and no object (table, view, index or trigger) named `session_v2` or `session_message` in any case. Only the schema catalog is queried. |
+| GitHub Copilot | `copilot_process_log` | A full scan finds a `*.log` file directly in `logs/copilot` under a [project root](#project-roots), or up to two workspace levels below one, skipping hidden and linked directories. The file is matched by name and never opened. It is an older artifact, not an install: current Copilot CLI sessions are read from `copilot.session_events` whether or not one exists. |
 
-Anything ambiguous stays `unsupported_source_schema`, including one v2 table,
+For OpenCode, anything ambiguous stays `unsupported_source_schema`, including one v2 table,
 a v2 name used as a view or in another case, or missing older columns. A
 store with both generations is read through its v2 tables, and nothing is
 reported. A store altered to look like the older format hides any current
@@ -349,7 +354,9 @@ explicit root ignores relocation variables. Deeper directories and other
 filenames are not candidates. The first `session.start` record supplies the
 session ID and supported event schema version (`1`).
 Telltale no longer reads the historical project-local process log
-(`copilot.process_log`); see the qualification gap below.
+(`copilot.process_log`); see the qualification gap below. A full scan reports
+`logs/copilot/*.log` under project roots as the
+[retired format](#retired-formats) `copilot_process_log` without opening it.
 
 The adapter maps main-agent user and assistant content and assistant
 `toolRequests`. Matching `tool.execution_complete` records correlate by native

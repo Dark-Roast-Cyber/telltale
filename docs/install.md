@@ -1020,7 +1020,9 @@ acquisition and error reporting.
 ## Project Roots
 
 Project roots scope project-level MCP configuration inventory; no session
-store is read from them. By default, Telltale uses `~/github` and
+store is read from them. A full scan reports an older Copilot process log found
+there as a [retired format](session-sources.md#retired-formats) without
+opening it. By default, Telltale uses `~/github` and
 `~/projects` if they exist. To customize, declare project roots in a YAML
 config file:
 

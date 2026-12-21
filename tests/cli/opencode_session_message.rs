@@ -766,7 +766,7 @@ fn an_older_opencode_store_is_reported_unsupported_until_it_migrates() {
     assert_eq!(migrated["source_processing"]["parsed_record_count"], 3);
     assert_eq!(
         migrated["source_processing"]["unsupported_formats"],
-        serde_json::json!({"count": 0, "details": []})
+        serde_json::json!({"count": 0, "details": [], "truncated": false})
     );
     assert_eq!(detections(&harness.events(), "synthetic.v2.command"), 1);
     assert_eq!(

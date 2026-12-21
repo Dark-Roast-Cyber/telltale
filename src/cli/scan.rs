@@ -374,27 +374,43 @@ fn run_scan_with_recorder(
     validate_scan_execution_paths(config.execution)?;
     let scan_started = Instant::now();
     recorder.start(scan_started);
-    let (mut sources, targeted, source_discovery, workspace_roots) = match targets {
-        ScanTargets::Targeted { sources, discovery } => (sources, true, discovery, Vec::new()),
-        ScanTargets::Full => {
-            let (project_configs, project_configuration) = load_project_configuration(
-                config.execution.root,
-                config.execution.project_config_paths,
-            );
-            let (sources, discovery) = discover_operational_sources(
-                config.execution.discovery_root,
-                config.execution.clients,
-                config.max_sources,
-                &project_configs,
-                &project_configuration,
-            );
-            let workspace_roots = project_configs
-                .into_iter()
-                .map(|project| project.path)
-                .collect::<Vec<_>>();
-            (sources, false, discovery, workspace_roots)
-        }
-    };
+    let (mut sources, targeted, source_discovery, workspace_roots, retired_artifacts) =
+        match targets {
+            ScanTargets::Targeted { sources, discovery } => {
+                (sources, true, discovery, Vec::new(), Vec::new())
+            }
+            ScanTargets::Full => {
+                let (project_configs, project_configuration) = load_project_configuration(
+                    config.execution.root,
+                    config.execution.project_config_paths,
+                );
+                let (sources, discovery) = discover_operational_sources(
+                    config.execution.discovery_root,
+                    config.execution.clients,
+                    config.max_sources,
+                    &project_configs,
+                    &project_configuration,
+                );
+                // Retired-format files under the same approved project roots,
+                // matched by name; none of them is a source or is opened.
+                let retired_artifacts =
+                    telltale_sources::retired::discover_retired_project_artifacts(
+                        &project_configs,
+                        config.execution.clients,
+                    );
+                let workspace_roots = project_configs
+                    .into_iter()
+                    .map(|project| project.path)
+                    .collect::<Vec<_>>();
+                (
+                    sources,
+                    false,
+                    discovery,
+                    workspace_roots,
+                    retired_artifacts,
+                )
+            }
+        };
     if targeted && let Some(max_sources) = config.max_sources {
         sources.truncate(max_sources);
     }
@@ -546,13 +562,28 @@ fn run_scan_with_recorder(
                 .record(format, &source.path);
         }
     }
-    // A client with a source that failed was not fully looked at for
-    // retired formats.
+    // A client whose search could not read part of its path, or with a
+    // source that failed, was not fully looked at for retired formats.
     let mut partly_seen_clients = BTreeSet::new();
     let retired_after_current_read: BTreeSet<&'static str> = processed_sources
         .iter()
         .filter_map(|result| result.retired_after_current_read)
         .collect();
+    for search in &retired_artifacts {
+        for path in &search.paths {
+            source_processing
+                .unsupported_formats
+                .record(search.format.code, path);
+        }
+        if search.truncated {
+            source_processing
+                .unsupported_formats
+                .mark_truncated(search.format.code);
+        }
+        if search.incomplete {
+            partly_seen_clients.insert(search.format.client);
+        }
+    }
     for (source, result) in admitted.iter().zip(&processed_sources) {
         if result.failure.is_some() {
             partly_seen_clients.insert(source.client);
