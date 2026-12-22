@@ -280,6 +280,13 @@ fn inference_with_args(
     facts
 }
 
+/// The OpenCode v2 session store tables the native reader requires.
+const OPENCODE_SCHEMA: &str =
+    "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+        time_created INTEGER, time_updated INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('synthetic-session', NULL, NULL);";
+
 fn native(client: ClientId, command: &str, result: &str) -> Vec<CanonicalObservationV2> {
     native_with_args(client, &json!({"command":command}), result)
 }
@@ -291,7 +298,6 @@ fn native_with_args(client: ClientId, args: &Value, result: &str) -> Vec<Canonic
         ClientId::Codex => ("codex.sessions", SourceKind::Jsonl),
         ClientId::OpenClaw => ("openclaw.agents", SourceKind::Jsonl),
         ClientId::Qwen => ("qwen.projects", SourceKind::Jsonl),
-        ClientId::Copilot => ("copilot.process_log", SourceKind::CopilotProcessLog),
         ClientId::OpenCode => ("opencode.sqlite", SourceKind::Sqlite),
         _ => unreachable!(),
     };
@@ -326,63 +332,44 @@ fn native_with_args(client: ClientId, args: &Value, result: &str) -> Vec<Canonic
     };
     if client == ClientId::OpenCode {
         let conn = rusqlite::Connection::open(&source.path).unwrap();
-        conn.execute_batch("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT); CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);").unwrap();
-        for (id, role, text) in [
-            ("synthetic-user", "user", USER),
-            ("synthetic-assistant", "assistant", ASSISTANT),
-        ] {
-            conn.execute(
-                "INSERT INTO message VALUES (?1, 'synthetic-session', ?2)",
-                rusqlite::params![id, json!({"role":role,"content":text}).to_string()],
-            )
-            .unwrap();
-        }
-        for (id, state) in [
+        conn.execute_batch(OPENCODE_SCHEMA).unwrap();
+        // A completed tool entry without source-reported execution is a
+        // request and its returned result.
+        for (id, seq, kind, data) in [
+            ("synthetic-user", 1, "user", json!({"text":USER})),
             (
-                "synthetic-request",
-                json!({"status":"pending","input":args}),
+                "synthetic-assistant",
+                2,
+                "assistant",
+                json!({"content":[{"type":"text","text":ASSISTANT}]}),
             ),
             (
-                "synthetic-result",
-                json!({"output":result,"is_error":false}),
+                "synthetic-tool",
+                3,
+                "assistant",
+                json!({"content":[{"type":"tool","id":CALL,"name":"shell",
+                    "state":{"status":"completed","input":args,"content":[{"type":"text","text":result}]}}]}),
             ),
         ] {
             conn.execute(
-                "INSERT INTO part VALUES (?1, NULL, 'synthetic-session', 1, ?2)",
-                rusqlite::params![
-                    id,
-                    json!({"type":"tool","tool":"shell","callID":CALL,"state":state}).to_string()
-                ],
+                "INSERT INTO session_message VALUES (?1, 'synthetic-session', ?2, ?3, 1, 1, ?4)",
+                rusqlite::params![id, kind, seq, data.to_string()],
             )
             .unwrap();
         }
         return acquire_opencode_sqlite(
             &source,
             AcquisitionOptions::new(at()),
-            OpenCodeSqliteReadOptions {
-                part_min_time_updated: None,
-                part_limit: 100,
-                resume_high_water: None,
-                ..Default::default()
-            },
+            OpenCodeSqliteReadOptions::default(),
         )
         .unwrap()
         .observations;
     }
-    let wire = if client == ClientId::Copilot {
-        let items = json!([
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":ASSISTANT}]},
-            {"type":"function_call","name":"shell","call_id":CALL,"arguments":args.to_string(),"status":"completed","message":result}]);
-        format!(
-            "2026-10-01T00:00:00Z [INFO] Workspace initialized: synthetic-session (checkpoints: 0)\n2026-10-01T00:00:01Z [INFO] Accumulated output items (2): {items}\n"
-        )
-    } else {
-        values
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let wire = values
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     std::fs::write(&source.path, wire).unwrap();
     acquire_source(&source, AcquisitionOptions::new(at()))
         .unwrap()
@@ -446,23 +433,12 @@ fn overlap(
             message_text(inference, role, text),
             expected.clone(),
         );
-        if client == ClientId::Copilot && role == MessageRole::User {
-            difference(
-                case,
-                "message.user",
-                message_text(inference, role, text),
-                message_text(native, role, text),
-                expected,
-                None,
-            );
-        } else {
-            equivalent(
-                case,
-                "message.role_text",
-                message_text(native, role, text),
-                expected,
-            );
-        }
+        equivalent(
+            case,
+            "message.role_text",
+            message_text(native, role, text),
+            expected,
+        );
     }
     let proposal = tool(inference, ObservationStage::ToolProposed);
     let requested = tool(native, ObservationStage::ToolRequested);
@@ -560,7 +536,9 @@ fn overlap(
             None
         },
     );
-    if a_error == Some(false) && client == ClientId::Copilot {
+    // OpenCode does not report a successful result's error flag.
+    let no_native_error_flag = client == ClientId::OpenCode;
+    if a_error == Some(false) && no_native_error_flag {
         difference(
             case,
             "tool.is_error.availability",
@@ -569,7 +547,7 @@ fn overlap(
             Some(false),
             None,
         );
-    } else if a_error == Some(false) || client == ClientId::Copilot {
+    } else if a_error == Some(false) || no_native_error_flag {
         equivalent(case, "tool.is_error", a_error, b_error);
     } else {
         difference(
@@ -594,23 +572,12 @@ fn overlap(
             inference_caps.resolve(CapabilityId::ToolCall),
             caps.resolve(CapabilityId::ToolCall),
         );
-        if client == ClientId::Copilot {
-            difference(
-                case,
-                "capability.user_context",
-                inference_caps.resolve(CapabilityId::UserContext),
-                caps.resolve(CapabilityId::UserContext),
-                CapabilityAvailability::Supported,
-                CapabilityAvailability::Unsupported,
-            );
-        } else {
-            equivalent(
-                case,
-                "capability.user_context",
-                inference_caps.resolve(CapabilityId::UserContext),
-                caps.resolve(CapabilityId::UserContext),
-            );
-        }
+        equivalent(
+            case,
+            "capability.user_context",
+            inference_caps.resolve(CapabilityId::UserContext),
+            caps.resolve(CapabilityId::UserContext),
+        );
         if matches!(client, ClientId::Claude | ClientId::Codex) {
             equivalent(
                 case,
@@ -625,11 +592,8 @@ fn overlap(
                 inference_caps.resolve(CapabilityId::ToolExecution),
                 caps.resolve(CapabilityId::ToolExecution),
                 CapabilityAvailability::Unsupported,
-                if client == ClientId::OpenCode {
-                    CapabilityAvailability::Supported
-                } else {
-                    CapabilityAvailability::Unknown
-                },
+                // Only a settled shell entry reports native execution.
+                CapabilityAvailability::Unknown,
             );
         }
     }
@@ -812,7 +776,6 @@ fn profiles_json_stream_and_native_semantic_matrix() {
                 ClientId::OpenCode,
                 ClientId::OpenClaw,
                 ClientId::Qwen,
-                ClientId::Copilot,
             ] {
                 let case = format!("{case}/{client:?}");
                 overlap(
@@ -940,7 +903,6 @@ fn shared_object_command_rule_v1_equivalence_gate() {
         ClientId::OpenCode,
         ClientId::OpenClaw,
         ClientId::Qwen,
-        ClientId::Copilot,
         ClientId::Claude,
     ]
     .into_iter()
@@ -992,7 +954,6 @@ fn cmd_only_command_equivalence_gate() {
         ClientId::OpenCode,
         ClientId::OpenClaw,
         ClientId::Qwen,
-        ClientId::Copilot,
     ]
     .into_iter()
     .map(|client| {
@@ -1071,13 +1032,14 @@ fn cmd_only_command_equivalence_gate() {
             .into_iter()
             .filter(|o| o.stage() == ObservationStage::ToolResultReturned)
             .collect::<Vec<_>>();
+        // An OpenCode tool entry restates its reported input at every stage.
         equivalent(
             &case,
             "cmd.results.no_command_facet",
             results
                 .iter()
                 .any(|o| o.facets().get("command.text").is_some()),
-            false,
+            case == "synthetic-cmd/OpenCode",
         );
         equivalent(
             &case,
@@ -1273,7 +1235,6 @@ fn real_detectors_match_command_text_across_paths_not_returned_execution() {
                 ClientId::OpenCode,
                 ClientId::OpenClaw,
                 ClientId::Qwen,
-                ClientId::Copilot,
             ]
             .into_iter()
             .map(|c| native(c, COMMAND, RESULT)),
@@ -1293,35 +1254,9 @@ fn real_detectors_match_command_text_across_paths_not_returned_execution() {
             outcomes.len(),
             expected_bundled.len(),
         );
-        let copilot = facts
-            .iter()
-            .any(|o| o.source().adapter_id() == "copilot.process_log");
         for (id, baseline) in &expected_bundled {
             let field = format!("bundled.{id}.outcome");
-            if copilot
-                && matches!(
-                    id.as_str(),
-                    "approval.bypass.context"
-                        | "credential.api_key.pattern"
-                        | "mcp.server_enumeration"
-                        | "mcp.tool_metadata.prompt_injection"
-                        | "network.controlled_test_domain.mention"
-                        | "prompt_injection.instruction_override"
-                        | "secret.env.read"
-                        | "tool.injection.shape"
-                )
-            {
-                difference(
-                    &case,
-                    &field,
-                    *baseline,
-                    outcomes[id],
-                    RuleV1DetectorOutcome::NoMatch,
-                    RuleV1DetectorOutcome::Indeterminate,
-                );
-            } else {
-                equivalent(&case, &field, *baseline, outcomes[id]);
-            }
+            equivalent(&case, &field, *baseline, outcomes[id]);
         }
         equivalent(
             &case,
@@ -1362,7 +1297,6 @@ fn real_detectors_match_command_text_across_paths_not_returned_execution() {
         ClientId::OpenCode,
         ClientId::OpenClaw,
         ClientId::Qwen,
-        ClientId::Copilot,
     ] {
         let facts = native(client, "synthetic benign command", COMMAND);
         equivalent(
@@ -1422,11 +1356,15 @@ fn native_execution_is_an_expected_difference_not_a_returned_result() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("synthetic-execution.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE part (id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);",
+    conn.execute_batch(OPENCODE_SCHEMA).unwrap();
+    // A user-initiated harness shell command is the store's native execution.
+    conn.execute(
+        "INSERT INTO session_message VALUES ('synthetic-execution', 'synthetic-session', 'shell', 1, 1, 1, ?1)",
+        [json!({"shellID":CALL,"command":COMMAND,"status":"exited","exit":0,"output":{"output":RESULT},
+            "time":{"created":1_789_603_200_000_i64,"completed":1_789_603_201_000_i64}})
+        .to_string()],
     )
     .unwrap();
-    conn.execute("INSERT INTO part VALUES ('synthetic-execution', 'synthetic-session', 1, ?1)", [json!({"type":"tool","tool":"shell","callID":CALL,"state":{"status":"completed","input":{"command":COMMAND},"output":RESULT}}).to_string()]).unwrap();
     let source = Source {
         client: ClientId::OpenCode,
         source_id: "opencode.sqlite".into(),
@@ -1436,12 +1374,7 @@ fn native_execution_is_an_expected_difference_not_a_returned_result() {
     let facts = acquire_opencode_sqlite(
         &source,
         AcquisitionOptions::new(at()),
-        OpenCodeSqliteReadOptions {
-            part_min_time_updated: None,
-            part_limit: 100,
-            resume_high_water: None,
-            ..Default::default()
-        },
+        OpenCodeSqliteReadOptions::default(),
     )
     .unwrap()
     .observations;

@@ -321,9 +321,10 @@ fn store_transcript(
 }
 
 /// A store read per session, in windows. Positions are `seq`-based, so a
-/// session's rows must each hold a distinct integer `seq`; otherwise, and for
-/// the legacy OpenCode schema, which orders nothing per session, the read
-/// fails as `transcript_order_unavailable`.
+/// session's rows must each hold a distinct integer `seq`; otherwise the read
+/// fails as `transcript_order_unavailable`. A store without the OpenCode v2
+/// tables fails as `unsupported_source_schema`, or as `retired_source_format`
+/// when it is OpenCode's older `message`/`part` store.
 #[cfg(feature = "opencode-sqlite")]
 fn store_transcript(
     source: &Source,
@@ -441,7 +442,7 @@ fn opencode_rows(
     .map_err(super::map_store_read)?
     {
         SessionTranscript::Rows(rows) => rows,
-        SessionTranscript::Legacy | SessionTranscript::Unordered => {
+        SessionTranscript::Unordered => {
             return Err(AcquisitionError::TranscriptOrderUnavailable);
         }
     };

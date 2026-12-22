@@ -8,12 +8,12 @@ fn telemetry_rotation_settings_merge_by_field() {
         settings.config().telemetry_rotation,
         RotationConfig::default()
     );
-    settings.apply_document(
-        serde_yaml::from_str("telemetry: {max_size_bytes: 1024, keep: 3}").unwrap(),
+    settings.apply_keys(
+        &mut serde_yaml::from_str("telemetry: {max_size_bytes: 1024, keep: 3}").unwrap(),
         Path::new("synthetic-system.yaml"),
     );
-    settings.apply_document(
-        serde_yaml::from_str("telemetry: {max_size_bytes: 0}").unwrap(),
+    settings.apply_keys(
+        &mut serde_yaml::from_str("telemetry: {max_size_bytes: 0}").unwrap(),
         Path::new("synthetic-managed.yaml"),
     );
     assert_eq!(
@@ -32,15 +32,15 @@ fn window_lists_replace_whole_and_an_empty_list_turns_them_off() {
     let defaults = Thresholds::default();
     let mut settings = HooksSettings::default();
     assert_eq!(settings.config().thresholds, defaults);
-    settings.apply_document(
-        serde_yaml::from_str(
+    settings.apply_keys(
+        &mut serde_yaml::from_str(
             "thresholds: {session_ask: 120, time_windows: [{seconds: 10, ask: 5, deny: 7}], command_windows: [{commands: 2, ask: 6, deny: 8}, {commands: 9, ask: 12, deny: 16}]}",
         )
         .unwrap(),
         Path::new("synthetic-system.yaml"),
     );
-    settings.apply_document(
-        serde_yaml::from_str("thresholds: {command_windows: [], session_deny: 240}").unwrap(),
+    settings.apply_keys(
+        &mut serde_yaml::from_str("thresholds: {command_windows: [], session_deny: 240}").unwrap(),
         Path::new("synthetic-managed.yaml"),
     );
     let thresholds = settings.config().thresholds;

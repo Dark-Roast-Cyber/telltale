@@ -83,7 +83,6 @@ than by exact private path or transcript content.
 | OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
 | Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded live validation, CLI 1.0.117: Linux (2026-11-30) and macOS arm64 (2026-12-03), unauthenticated; Windows sessions unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
-| Copilot | `copilot.process_log` | project-local `logs/copilot` | project-local `logs/copilot` | project-local `logs/copilot` | Historical project-local validation only | Discovered below configured project roots or applicable default project roots. UC-001 remains indeterminate. |
 
 ## Relocation Variables
 
@@ -131,7 +130,11 @@ source's `relocations`:
 
 ## Project Roots
 
-Telltale can scan session stores inside project directories in addition to home-relative discovery. By default, Telltale scans `~/github` and `~/projects` if they exist. To customize, operators can declare project roots in a YAML config file:
+Project roots scope project-level MCP configuration inventory. No session
+source is project-local: the Copilot project process log (`logs/copilot`) is
+no longer read, and a full scan only reports one found there as a
+[retired format](#retired-formats). By default, Telltale uses `~/github` and `~/projects` if they
+exist. To customize, operators can declare project roots in a YAML config file:
 
 ```yaml
 projects:
@@ -145,10 +148,7 @@ Pass the config to scans:
 telltale scan --once --root "$HOME" --project-config projects.yaml
 ```
 
-Project-local discovery is additive: home-relative sources are still discovered
-from `--root`. The retained project-local source is Copilot `logs/copilot`. If a
-project uses a non-standard subpath, rename the directory to match the registry
-subpath rather than overriding per-project paths in the YAML.
+Session sources are still discovered from `--root`.
 
 The `TELLTALE_PROJECT_CONFIG` environment variable accepts a platform-native path
 list when no `--project-config` flag is given. When neither is provided,
@@ -289,6 +289,54 @@ cannot be read stops the search with its code. Options, limits, and the privacy
 boundary are those of the
 [embedding API](embedding.md#session-records).
 
+## Retired Formats
+
+A retired format is a harness storage format Telltale recognizes but no
+longer reads. It has no reader and no source identity. Recognition uses
+metadata only, and finding one is a coverage limitation, not a source
+failure:
+
+- The scan summary lists each artifact under
+  `source_processing.unsupported_formats` and adds the
+  `unsupported_harness_format` warning (`coverage_limitation`) on every full
+  scan while the artifact exists. Targeted watch scans do not search for
+  Copilot artifacts, and report an OpenCode store only when it changes. A
+  selected source skipped this way makes `selected_source_coverage`
+  `partial`; a Copilot artifact, which is no selected source, does not. The
+  Copilot search stops after 64 files per format and reports `truncated`,
+  so its count is then a lower bound. It is not in `failures` and emits no
+  `scanner_error`. It never changes the exit status, including under
+  `--fail-on-source-errors`. Cursors and baselines do not change, and the
+  other sources scan normally.
+- One `operational_alert` with `alert_type=unsupported_harness_format` marks
+  each (client, format) episode, and `telltale status` lists it as an
+  attention reason. Every `health` event a scan writes while the format is
+  present, including a heartbeat, is followed by the alert again, so the
+  attention reason stays current. See
+  [scan diagnostics](telemetry-output.md#scan-diagnostics) for the summary keys and
+  when the episode ends.
+- The report gives the file's last modification time, which does not show
+  that the harness was used.
+
+| Client | Format code | Recognized when |
+| --- | --- | --- |
+| OpenCode | `opencode_message_part` | An `opencode.sqlite` store has `message` and `part` tables, each with `id`, `session_id` and `data` columns, and no object (table, view, index or trigger) named `session_v2` or `session_message` in any case. Only the schema catalog is queried. |
+| GitHub Copilot | `copilot_process_log` | A full scan finds a `*.log` file directly in `logs/copilot` under a [project root](#project-roots), or up to two workspace levels below one, skipping hidden and linked directories. The file is matched by name and never opened. It is an older artifact, not an install: current Copilot CLI sessions are read from `copilot.session_events` whether or not one exists. |
+
+For OpenCode, anything ambiguous stays `unsupported_source_schema`, including one v2 table,
+a v2 name used as a view or in another case, or missing older columns. A
+store with both generations is read through its v2 tables, and nothing is
+reported. A store altered to look like the older format hides any current
+sessions in it. The report covers that case: it repeats on every full scan and
+alerts once per episode, so the store's presence is never silent. A store
+that scanner state shows was already read in the current format (it holds a
+`session_message` cursor for that store; an older `part` cursor does not
+count) is not trusted to be retired: it fails as `unsupported_source_schema`
+on every scan, with a `scanner_error`, an entry in `failures` and exit 3 under
+`--fail-on-source-errors`, and stderr says that it now matches the retired
+format. `telltale cursor reset` for that store discards the cursor, after
+which the store is reported as a retired format again.
+
 ## Linux Operational Notes
 
 Linux-specific live validation should use bounded, redacted excerpts and
@@ -305,8 +353,10 @@ discovery also checks `session-state` under an absolute `COPILOT_HOME`; an
 explicit root ignores relocation variables. Deeper directories and other
 filenames are not candidates. The first `session.start` record supplies the
 session ID and supported event schema version (`1`).
-The historical project-local `copilot.process_log` remains separate, and its
-UC-001 status remains indeterminate.
+Telltale no longer reads the historical project-local process log
+(`copilot.process_log`); see the qualification gap below. A full scan reports
+`logs/copilot/*.log` under project roots as the
+[retired format](#retired-formats) `copilot_process_log` without opening it.
 
 The adapter maps main-agent user and assistant content and assistant
 `toolRequests`. Matching `tool.execution_complete` records correlate by native
@@ -355,13 +405,13 @@ but does not establish the adapter's `Accumulated output items` format when the
 CLI is invoked without logging flags.
 That was a static assessment of the historical v1.0.96 runtime.
 
-Home and relocated process-log discovery therefore remain disabled, and both synthetic
-[upstream cases](../tests/upstream_formats/cases/copilot/) remain `known_gap`.
-They copy a Telltale fixture to the documented paths, not an upstream-generated
-transcript from either version. Promotion requires authoritative format/default-level
-evidence followed by successful discovery **and** acquisition, not merely
-finding that copied fixture. Discovery for the historical project-local
-format is unchanged.
+Telltale therefore reads no Copilot process log. Home and relocated process
+logs were never discovered, and the reader of the historical project-local
+format (`copilot.process_log`) was retired; its identity is now unsupported.
+Both synthetic [upstream cases](../tests/upstream_formats/cases/copilot/) are
+`out_of_scope`: they stage a synthetic log in the historical format at the
+documented paths, not an upstream-generated transcript, and record that it is
+not selected.
 
 Bounded Linux harness capture used official Copilot CLI 1.0.117
 ([release](https://github.com/github/copilot-cli/releases/tag/v1.0.117)):
@@ -530,9 +580,11 @@ OpenCode adapter notes:
   and inventory, not successful full-store live ingestion or complete history.
   Detailed evidence remains local; canonical limits were not relaxed.
 
-- `opencode.db` holds the legacy `message`/`part` tables, OpenCode v2
-  `session_v2`/`session_message`, or both after a migration. One schema is
-  read per scan, and complete v2 tables take precedence; see
+- Telltale reads the OpenCode v2 `session_v2`/`session_message` tables of
+  `opencode.db`. An older store that holds only the `message`/`part` tables is
+  reported as the [retired format](#retired-formats) `opencode_message_part`
+  and not read. Any other database without both tables fails as
+  `unsupported_source_schema` instead of scanning empty; see
   [OpenCode live ingestion](opencode-live-ingestion.md#native-schemas).
 - SQLite sources open with a 5-second `busy_timeout` so scans fail fast when OpenCode holds a write lock, surfacing a bounded `SourceReadError::Locked` failure instead of hanging indefinitely.
 - Per-source acquisition reads are sequential; a single slow or contended source blocks the current scan (known limitation).
@@ -544,63 +596,31 @@ OpenCode adapter notes:
 - Live OpenCode SQLite stores also carry a top-level `message.session_id` column even when the JSON payload does not.
 - Telltale needs all roles and tool records, not only assistant token-usage rows.
 
-### OpenCode incremental saturation and recovery
+### OpenCode windows and admission
 
-This section describes legacy `message`/`part` stores. OpenCode v2
-(`session_message`) stores evaluate rolling windows instead: a selection over
-the row limit or the 8 MiB retained budget is drained in overlapping windows
-within one scan (up to 64), and later scans continue any remainder. Only a
-window that cannot pass its resume point fails. For a forensic pass over a
-whole v2 store, use `telltale scan --once --history all --client opencode --log-path <file>`,
-which reads from the earliest message and never touches scan state. See
+OpenCode stores are evaluated in rolling windows: a selection over the row
+limit or the 8 MiB retained budget is drained in overlapping windows within one
+scan (up to 64), and later scans continue any remainder. Only a window that
+cannot pass its resume point fails. For a forensic pass over a whole store, use
+`telltale scan --once --history all --client opencode --log-path <file>`, which
+reads from the earliest message and never touches scan state. See
 [OpenCode live ingestion](opencode-live-ingestion.md).
 
-Current development supports source-atomic recovery of an incremental selection
-up to 25,000 text/tool parts. Queries return at most 5,000 parts per page from
-one read snapshot, including ties in `time_updated`; the complete selection is
-mapped and evaluated once. All messages are still read. The public acquisition
-default and CLI bootstrap, `--backfill` and `--dry-run` remain newest-5,000
-sampling. Those modes do not recover or advance an existing production cursor.
-An ordinary bootstrap can initialize a timestamp cursor while omitting older
-parts; this sampling does not establish complete historical coverage.
+SQLite extraction additionally admits at most 100,000 delivered rows,
+134,217,728 aggregate projected row-envelope bytes, and 8,388,608 bytes per
+TEXT/BLOB cell or UTF-8 column name (inclusive). Every column occurrence charges
+its name plus SQLite-exposed UTF-8 TEXT bytes, BLOB bytes, zero for NULL or eight
+for numeric cells, including repeated joined session context. Zero-row schemas
+check names but charge no aggregate bytes. Oversized sources fail atomically as
+`source_limit_exceeded`, with unchanged source baseline/cursor. These fixed
+internal limits have no public configuration.
 
-Recognition and safe response:
-
-1. Check scan summaries for an OpenCode parse failure and the bounded
-   `canonical_acquisition_failed` scanner error. This can indicate saturation,
-   schema/payload failure or contention; it does not uniquely diagnose overflow.
-2. Retry ordinary scans with the same state using a binary containing this
-   recovery implementation. Successful incremental acquisition must exhaust its
-   selection; required output persistence gates cursor installation. A failed
-   acquisition or required output write leaves the committed cursor unchanged.
-   Restart retries the whole selection from that timestamp minus ten minutes.
-   If that unchanged overlap selection still exceeds a budget, retries and
-   restarts can remain saturated; they do not drain it in smaller batches.
-3. If failures persist, preserve the database, state and output artifacts under
-   their existing privacy controls and seek support. More than 25,000 selected
-   parts, malformed data, or independent canonical/projection budgets still fail
-   closed. There is no supported arbitrary-backlog recovery command. Do not
-   delete state, shrink overlap, or use backfill/dry-run as a recovery workaround.
-
-SQLite extraction additionally admits at most 100,000 delivered rows shared by
-all messages and selected part pages, 134,217,728 aggregate projected row-envelope
-bytes, and 8,388,608 bytes per TEXT/BLOB cell or UTF-8 column name (inclusive).
-Every column occurrence charges its name plus SQLite-exposed UTF-8 TEXT bytes,
-BLOB bytes, zero for NULL or eight for numeric cells, including unknown fields,
-overwritten aliases, suppressed metadata and repeated joined context. Zero-row
-schemas check names but charge no aggregate bytes. Oversized sources fail
-atomically as `source_limit_exceeded`, with unchanged source baseline/cursor.
-These fixed internal limits have no public configuration.
-
-Admission precedes owned row construction and retains one complete native batch
-for suppression/evaluation. It does not bound SQLite preparation, filtering,
-UTF-8 conversion or engine allocation, decoded DOM/native heap, RSS, CPU or
-end-to-end memory; unselected payloads are outside its scope. The pre-existing
-nonunique message-ID join can duplicate keyset coordinates: same-page duplicates
-reject, while page-boundary duplicates can be skipped. This is not exhaustive
-join recovery. A snapshot captures currently visible rows, not deleted
-rows or overwritten intermediate revisions; backdated writes outside overlap
-are not guaranteed. Accounting remains partial, not whole-database coverage.
+Admission precedes owned row construction. It does not bound SQLite
+preparation, filtering, UTF-8 conversion or engine allocation, decoded
+DOM/native heap, RSS, CPU or end-to-end memory; unselected payloads are outside
+its scope. A snapshot captures currently visible rows, not deleted rows or
+overwritten intermediate revisions; backdated writes outside overlap are not
+guaranteed. Accounting remains partial, not whole-database coverage.
 
 Claude Code adapter notes:
 

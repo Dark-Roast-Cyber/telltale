@@ -119,24 +119,22 @@ tests in `telltale-detect`. These checks are conformance, not scenario efficacy.
 The canonical runtime and every `Pipeline` scan method use this Detection v2 path.
 
 Source-conformance cases are normally `not_scored` unless the fixture is also an
-independent efficacy scenario. The denominator is all eleven identities in the
+independent efficacy scenario. The denominator is all ten identities in the
 public source registry; the candidate set is empty. Registering a source without
 fixture representation fails the coverage check.
 
 `uc001_fixture_conformance_covers_every_supported_source_identity` separately
-acquires attack and observed benign fixtures for all eleven exact registry
-identities. Ten attack fixtures, including Copilot session events, produce
-critical MCP injection/controlled egress matches. Copilot project process logs
-preserve the attack but report the UserContext capability gap as indeterminate.
-Mutation tests reject missing/wrong/duplicate identities and bad evidence.
+acquires attack and observed benign fixtures for all ten exact registry
+identities. All ten attack fixtures, including Copilot session events, produce
+critical MCP injection/controlled egress matches. Mutation tests reject missing/wrong/duplicate identities and bad evidence.
 The two `openclaw-agent.sqlite` fixtures hold the Pi UC-001 and Pi baseline
 entries, one `transcript_events` row each as `event_json`, under the pinned
 OpenClaw schema; they sit in `agent-store/` directories, outside the
 `openclaw/agents` fixture layout, so fixture-root scans do not select them.
-`uc002_copilot_credential_publish_fixture_is_critical` checks its observable
-credential-harvest/publish chain. These are conformance gates, not additional
-efficacy cases. The manifest separately includes a non-scored characterization
-case for Copilot session events.
+These are conformance gates, not additional efficacy cases. The manifest
+separately includes a non-scored characterization case for Copilot session
+events. The retired Copilot project process log, its UC-001 and UC-002 fixtures
+and its source-conformance case were removed with its reader.
 
 `make evaluation-check` validates the manifest and compares the generated deterministic report with the tracked baseline. `make evaluation-report` writes a current report only under `target/evaluation/`.
 
@@ -165,8 +163,8 @@ attempt to post a local file to an external host scores 75 and requires review.
 They increase the scored corpus from 71 to 73; no existing label, expectation,
 score, rule set or contribution changed.
 `imds_token_verdict_is_the_same_on_every_source_shape` runs the same commands
-through the Claude, Codex `exec_command`, Codex argv and Copilot shapes, because
-the latter three also store the raw JSON call as `arguments`.
+through the Claude, Codex `exec_command` and Codex argv shapes, because the
+latter two also store the raw JSON call as `arguments`.
 
 ## Vendor token cases
 

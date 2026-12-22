@@ -3836,15 +3836,15 @@ rules:
     title: "cmd spawned schtasks"
     category: persistence
     severity: low
-    score: 20
-    confidence: low
+    score: 23
+    confidence: high
     parent: cmd
     child: schtasks
     mitre: [T1053.005]
     reason: "cmd -> schtasks - scheduled task creation"
-    source_severity: 1
     child_command_line_none:
       - "^\\s*\\S*schtasks(?:\\.exe)?\"?\\s+[/-]query\\b"
+    source_severity: 1
   - id: procchain.persistence.cmd_xcopy
     title: "cmd spawned xcopy"
     category: persistence
@@ -3939,15 +3939,15 @@ rules:
     title: "PowerShell spawned schtasks"
     category: persistence
     severity: low
-    score: 20
-    confidence: low
+    score: 23
+    confidence: high
     parent: powershell
     child: schtasks
     mitre: [T1053.005]
     reason: "PowerShell -> schtasks - scheduled task creation"
-    source_severity: 1
     child_command_line_none:
       - "^\\s*\\S*schtasks(?:\\.exe)?\"?\\s+[/-]query\\b"
+    source_severity: 1
   - id: procchain.persistence.reg_run_key
     title: "cmd wrote an autorun registry key"
     category: persistence

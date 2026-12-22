@@ -41,6 +41,20 @@ fn event_ids(batch: &super::FeedBatch) -> Vec<String> {
         .collect()
 }
 
+/// Event ids from polling `feed` until it is caught up, at most `max_polls`
+/// times.
+fn drain(feed: &mut LocalEventFeed, max_polls: usize) -> Vec<String> {
+    let mut emitted = Vec::new();
+    for _ in 0..max_polls {
+        let batch = feed.poll().expect("poll");
+        emitted.extend(event_ids(&batch));
+        if batch.caught_up {
+            break;
+        }
+    }
+    emitted
+}
+
 fn has_notice(batch: &super::FeedBatch, code: FeedNoticeCode) -> bool {
     batch.notices.iter().any(|notice| notice.code == code)
 }

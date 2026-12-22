@@ -224,6 +224,12 @@ fn unread_jsonl_counts_with_empty_sqlite_and_after_reopen() {
         )
         .expect_err("unread events plus prospective event exceed count");
     assert!(error.to_string().contains("limit_kind=pending_events"));
+    assert!(
+        read_generation_metadata(&outbox.connection)
+            .expect("generation metadata")
+            .is_empty(),
+        "capacity inspection must not record generations"
+    );
     drop(outbox);
 
     let reopened = Outbox::open(&outbox_path).expect("reopen empty outbox");

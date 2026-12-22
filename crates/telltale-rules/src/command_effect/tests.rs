@@ -644,3 +644,77 @@ fn commands_that_request_no_transfer_read_as_none() {
         assert_eq!(transfers(&words(command)), [], "{command}");
     }
 }
+
+#[test]
+fn a_local_wrapper_is_a_row_that_runs_its_operands_here_as_a_program() {
+    for word in [
+        "sudo",
+        "doas",
+        "env",
+        "xargs",
+        "timeout",
+        "nice",
+        "ionice",
+        "stdbuf",
+        "time",
+        "nohup",
+        "command",
+        "exec",
+        "torsocks",
+        "proxychains",
+        "proxychains4",
+        "npx",
+        "/usr/bin/sudo",
+        "SUDO.exe",
+    ] {
+        assert!(super::local_wrapper(word), "{word}");
+    }
+    // A row that runs elsewhere, needs a subcommand, waits for a marker or hands
+    // its words to a shell is no local wrapper, and neither is any other program.
+    for word in [
+        "ssh",
+        "docker",
+        "podman",
+        "kubectl",
+        "aws-vault",
+        "watch",
+        "parallel",
+        "uv",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "bash",
+        "cat",
+        "curl",
+        "",
+    ] {
+        assert!(!super::local_wrapper(word), "{word}");
+    }
+}
+
+#[test]
+fn the_wrapped_program_stands_past_each_wrappers_options_and_positionals() {
+    for (command, program) in [
+        ("cat a", Some("cat")),
+        ("sudo cat a", Some("cat")),
+        ("sudo -u root echo a", Some("echo")),
+        ("ionice -c 3 -n 7 grep a b", Some("grep")),
+        ("ionice -c3 grep a", Some("grep")),
+        ("time -p cat a", Some("cat")),
+        ("timeout -s KILL 5 tee a", Some("tee")),
+        ("nice -n 5 env A=1 B=2 cp a b", Some("cp")),
+        ("proxychains4 -f p.conf -q cat a", Some("cat")),
+        // A launcher that runs elsewhere or hands its words to a shell is the program.
+        ("ssh host cat a", Some("ssh")),
+        ("sudo watch cat a", Some("watch")),
+        ("sudo", None),
+        ("timeout 5", None),
+    ] {
+        let tokens = words(command);
+        assert_eq!(
+            super::wrapped_program(&tokens).map(|at| tokens[at].as_str()),
+            program,
+            "{command}"
+        );
+    }
+}

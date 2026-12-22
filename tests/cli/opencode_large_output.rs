@@ -11,7 +11,9 @@ fn opencode_large_output_wal_restart_and_persistence_recovery() {
     writer
         .execute_batch(
             "pragma journal_mode=WAL; pragma wal_autocheckpoint=0;
-        create table part (id text primary key, session_id text, time_updated integer, data text);",
+        create table session_v2 (id text primary key, agent text, model text);
+        create table session_message (id text primary key, session_id text, type text, seq integer,
+            time_created integer, time_updated integer, data text);",
         )
         .unwrap();
     let rules = temp.path().join("rules.yaml");
@@ -63,24 +65,48 @@ telltale:
         "api_key={secret}\n{}\nsynthetic-output-suffix-marker api_key={secret}",
         "compiler diagnostic\n".repeat(2500)
     );
-    let data = |output: &str| {
-        serde_json::json!({"type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"cargo check"},"output":output}}).to_string()
+    let tool = |id: &str, name: &str, input: Value, output: &str| {
+        serde_json::json!({"content":[{"type":"tool","id":id,"name":name,"state":{"status":"completed",
+            "input":input,"content":[{"type":"text","text":output}]}}]})
+        .to_string()
     };
-    let insert = |id: &str, session: &str, time: i64, text: &str| {
+    let data = |output: &str| {
+        tool(
+            "call",
+            "bash",
+            serde_json::json!({"command":"cargo check"}),
+            output,
+        )
+    };
+    // `seq` doubles as the row's source sequence.
+    let insert_row = |id: &str, session: &str, seq: i64, time: i64, data: String| {
         writer
             .execute(
-                "insert into part values (?1,?2,?3,?4)",
-                rusqlite::params![id, session, time, data(text)],
+                "insert into session_message values (?1,?2,'assistant',?3,?4,?4,?5)",
+                rusqlite::params![id, session, seq, time, data],
             )
             .unwrap();
     };
-    insert("first", "session-first", 1_775_000_000_000, &output);
+    let insert = |id: &str, session: &str, seq: i64, time: i64, text: &str| {
+        insert_row(id, session, seq, time, data(text));
+    };
+    insert("first", "session-first", 1, 1_775_000_000_000, &output);
     let patch = format!(
         "*** Begin Patch\n*** Add File: synthetic.txt\n{}*** End Patch\n",
         "+synthetic authored text\n".repeat(400)
     );
-    writer.execute("insert into part values ('patch','session-first',1775000000000,?1)",
-        [serde_json::json!({"type":"tool","tool":"apply_patch","state":{"status":"completed","input":{"patchText":patch},"output":"ok"}}).to_string()]).unwrap();
+    insert_row(
+        "patch",
+        "session-first",
+        2,
+        1_775_000_000_000,
+        tool(
+            "patch",
+            "apply_patch",
+            serde_json::json!({"patchText":patch}),
+            "ok",
+        ),
+    );
     assert!(database.with_extension("db-wal").is_file());
     let scan = || {
         Command::new(env!("CARGO_BIN_EXE_telltale"))
@@ -127,7 +153,7 @@ telltale:
     };
     let first = successful();
     assert_eq!(first["source_processing"]["parse_error_source_count"], 0);
-    assert_eq!(first["source_processing"]["parsed_record_count"], 2);
+    assert_eq!(first["source_processing"]["parsed_record_count"], 6);
     let first_log = fs::read(&log).unwrap();
     let first_state = fs::read(&state).unwrap();
     let first_cursor = cursor();
@@ -185,7 +211,7 @@ telltale:
 
     // The writer remains open: every committed append is in the WAL. Every scan
     // is a fresh process and must recover from the last durably saved cursor.
-    insert("second", "session-second", 1_775_000_100_000, &output);
+    insert("second", "session-second", 3, 1_775_000_100_000, &output);
     let parked_log = temp.path().join("parked.jsonl");
     fs::rename(&log, &parked_log).unwrap();
     fs::create_dir(&log).unwrap();
@@ -211,6 +237,7 @@ telltale:
     insert(
         "oversized",
         "session-third",
+        4,
         1_775_000_200_000,
         &"x".repeat(65_537),
     );
@@ -259,7 +286,7 @@ telltale:
     assert_eq!(fs::read(&log).unwrap(), bounded_log);
     writer
         .execute(
-            "update part set data=?1 where id='oversized'",
+            "update session_message set data=?1 where id='oversized'",
             [data(&output)],
         )
         .unwrap();
@@ -281,8 +308,14 @@ telltale:
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    let [detection] = appended.as_slice() else {
-        panic!("expected one new event, got {}", appended.len())
+    // The session's activity aggregate changes with its now-whole result and
+    // is re-emitted beside the detection.
+    let (activity, detections): (Vec<_>, Vec<_>) = appended
+        .iter()
+        .partition(|event| event["event_type"] == "activity");
+    assert_eq!(activity.len(), 1);
+    let [detection] = detections.as_slice() else {
+        panic!("expected one new detection, got {}", detections.len())
     };
     assert_eq!(detection["event_type"], "detection");
     assert_eq!(detection["session_id"], "session-third");

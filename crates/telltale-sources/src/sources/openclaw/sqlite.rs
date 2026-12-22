@@ -40,11 +40,11 @@ use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
     limit_error,
 };
-use crate::sources::opencode::session_message::{
-    commit_with, compares_bytes, is_reported_as_stored, unfound_by_hash,
-};
 use crate::sources::pi::canonical::PiEntryAdapter;
 use crate::sources::pi::native::{PiNativeRecord, pi_native_records};
+use crate::sources::sqlite_session::{
+    commit_with, compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
+};
 
 /// Entry types OpenClaw adds to Pi's session state
 /// (`session-entry-codec.ts`): a `reset` boundary and an opaque `leaf`
@@ -370,13 +370,7 @@ fn session_window(
         more: false,
         bytes: 0,
     };
-    let Some(stored) = crate::sources::opencode::session_message::stored_session_id(
-        snapshot,
-        session,
-        SESSION_EXACT,
-        SESSION_SCAN,
-    )?
-    else {
+    let Some(stored) = stored_session_id(snapshot, session, SESSION_EXACT, SESSION_SCAN)? else {
         return Ok(SessionTranscript::Rows(window));
     };
     let unordered = snapshot

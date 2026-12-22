@@ -154,7 +154,11 @@ fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
     let source = database(&directory.path().join("synthetic.db"));
     let connection = rusqlite::Connection::open(&source.path).unwrap();
     connection
-        .execute("UPDATE part SET session_id = 'PRIVATE-other'", [])
+        // A row whose data also names an identity is ambiguous about it.
+        .execute(
+            r#"UPDATE session_message SET data = '{"id":"PRIVATE-other","text":"needle"}'"#,
+            [],
+        )
         .unwrap();
     let result = process_canonical_source(
         &source,
@@ -278,7 +282,9 @@ fn a_store_admission_limit_fails_the_store_with_its_class_and_nothing_to_install
     rusqlite::Connection::open(&opencode.path)
         .unwrap()
         .execute_batch(
-            "INSERT INTO message VALUES ('big','s',1000,1000,cast(zeroblob(8388609) as text));",
+            // Joined session context over the cell limit is charged on each
+            // selected row, so the store fails admission as a whole.
+            "UPDATE session_v2 SET agent = cast(zeroblob(8388609) as text);",
         )
         .unwrap();
     let openclaw = Source {

@@ -19,7 +19,7 @@ fn projection(event: &Event) -> Value {
 fn stateless_opencode_repeats_keep_events_and_action_replay_semantics() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("synthetic.db");
-    // The checked-in synthetic fixture exercises the native message fallback.
+    // The checked-in synthetic fixture is an OpenCode v2 session store.
     // No embedding cursor or lower-bound option is used or implied here.
     let bytes = include_bytes!("../../fixtures/session_stores/opencode/opencode.db");
     std::fs::write(&path, bytes).unwrap();

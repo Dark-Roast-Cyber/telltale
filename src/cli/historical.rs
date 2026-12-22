@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
@@ -23,12 +22,12 @@ static EVENT_3_VALIDATOR: LazyLock<Result<Validator, HistoricalEventValidationEr
     LazyLock::new(|| compile_validator(EVENT_3_SCHEMA));
 
 #[derive(Debug, Clone)]
-pub struct JsonlEventRecord {
+pub(crate) struct JsonlEventRecord {
     pub value: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoricalEventValidationError {
+pub(crate) enum HistoricalEventValidationError {
     MissingSchemaVersion,
     InvalidSchemaVersionType,
     UnknownRequestedSchemaVersion,
@@ -78,7 +77,7 @@ fn validate_journal_record(value: Value) -> Result<Value, HistoricalEventValidat
 
 /// Read strict Event 3.0 records. Repeated IDs require identical object bytes,
 /// excluding line terminators.
-pub fn read_jsonl_records(
+pub(crate) fn read_jsonl_records(
     path: &std::path::Path,
 ) -> Result<Vec<JsonlEventRecord>, Box<dyn std::error::Error>> {
     let mut records = Vec::new();
@@ -104,34 +103,8 @@ pub(crate) fn visit_jsonl_records(
 ) -> Result<(), Box<dyn std::error::Error>> {
     const FRAME_BYTES: usize = 8 * 1024 * 1024;
     const JOURNAL_BYTES: u64 = 1024 * 1024 * 1024;
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err("historical input must be a regular file".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes()
-            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-            != 0
-        {
-            return Err("historical input must not be a reparse point".into());
-        }
-    }
-    if metadata.len() > JOURNAL_BYTES {
+    let (file, length) = crate::file_lock::open_regular_input(path)?;
+    if length > JOURNAL_BYTES {
         return Err("historical journal byte limit exceeded".into());
     }
     let mut reader = BufReader::new(file);

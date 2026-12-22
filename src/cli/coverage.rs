@@ -1,12 +1,44 @@
-//! `telltale rules coverage`: reports which effective rules match the sources
-//! discovered under a root, normally the synthetic fixtures.
+//! Rules-only fixture evaluation for `rules test` and `rules coverage`.
+//! Neither command uses scan state, MCP inventory, or process-chain rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::discovery::discover_sources_best_effort;
 use crate::rules::RuleInputs;
+use telltale_core::canonical_runtime::{
+    SourceContext, SourceFailure, SourceResult, process_source,
+};
 use telltale_schema::event::{PrivacySanitizer, SanitizationContext, terminal_identifier};
+use telltale_schema::source::Source;
+
+pub(super) fn fixture_evaluator(
+    rule_set: &crate::rules::CompiledRuleSet,
+    risk_thresholds: telltale_schema::scoring::RiskThresholds,
+) -> Result<impl Fn(&Source) -> Result<SourceResult, SourceFailure>, Box<dyn std::error::Error>> {
+    let rules = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?;
+    let observed_at = telltale_schema::observation::ObservedAt::new(
+        time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
+    )?;
+    let prior = crate::baseline::BaselineSnapshotStore::default();
+    Ok(move |source: &Source| {
+        process_source(
+            source,
+            observed_at.clone(),
+            None,
+            SourceContext {
+                mcp_servers: &[],
+                rules: &rules,
+                pre_policy_rules: None,
+                process: None,
+                prior: &prior,
+                baseline_deviation: Default::default(),
+                tokenization: None,
+                risk_thresholds,
+            },
+        )
+    })
+}
 
 pub(crate) fn run_rules_coverage(
     root: &Path,
@@ -16,7 +48,7 @@ pub(crate) fn run_rules_coverage(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let resolution = rules.resolve()?;
     let rule_set = &resolution.rule_set;
-    let (all_falsepositives, all_rule_categories) = load_rule_metadata(&resolution.content);
+    let (all_falsepositives, mut all_rule_categories) = load_rule_metadata(&resolution.content);
 
     let sources = discover_sources_best_effort(discovery_root);
     if sources.is_empty() {
@@ -27,35 +59,7 @@ pub(crate) fn run_rules_coverage(
         return Ok(());
     }
 
-    let rules = telltale_detect::v2::compile_rule_v1(&rule_set.compatibility_export())?;
-    let observed_at = telltale_schema::observation::ObservedAt::new(
-        time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
-    )?;
-    let prior = crate::baseline::BaselineSnapshotStore::default();
-    let mut detections = Vec::new();
-    for source in &sources {
-        let result = telltale_core::canonical_runtime::process_source(
-            source,
-            observed_at.clone(),
-            None,
-            telltale_core::canonical_runtime::SourceContext {
-                mcp_servers: &[],
-                rules: &rules,
-                pre_policy_rules: None,
-                process: None,
-                prior: &prior,
-                baseline_deviation: Default::default(),
-                tokenization: None,
-                risk_thresholds,
-            },
-        )?;
-        detections.extend(
-            result
-                .events
-                .into_iter()
-                .map(|event| (source.clone(), event)),
-        );
-    }
+    let evaluate = fixture_evaluator(rule_set, risk_thresholds)?;
 
     // Build coverage map: rule_id -> (positive session_ids, clients).
     let mut positive_sessions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -64,24 +68,29 @@ pub(crate) fn run_rules_coverage(
     let mut detected_source_paths: BTreeSet<String> = BTreeSet::new();
 
     for rule_summary in rule_set.summaries() {
+        all_rule_categories
+            .entry(rule_summary.id.clone())
+            .or_insert(rule_summary.category);
         all_rule_ids.insert(rule_summary.id);
     }
 
-    for (source, event) in &detections {
-        if event.event_type != "detection" {
-            continue;
-        }
-        detected_source_paths.insert(source.path.to_string_lossy().to_string());
-        for rule_id in &event.rule_ids {
-            all_rule_ids.insert(rule_id.clone());
-            positive_sessions
-                .entry(rule_id.clone())
-                .or_default()
-                .insert(event.session_id.clone());
-            rule_clients
-                .entry(rule_id.clone())
-                .or_default()
-                .insert(source.client.as_str().to_string());
+    for source in &sources {
+        for event in evaluate(source)?.events {
+            if event.event_type != "detection" {
+                continue;
+            }
+            detected_source_paths.insert(source.path.to_string_lossy().to_string());
+            for rule_id in &event.rule_ids {
+                all_rule_ids.insert(rule_id.clone());
+                positive_sessions
+                    .entry(rule_id.clone())
+                    .or_default()
+                    .insert(event.session_id.clone());
+                rule_clients
+                    .entry(rule_id.clone())
+                    .or_default()
+                    .insert(source.client.as_str().to_string());
+            }
         }
     }
 
@@ -113,24 +122,14 @@ pub(crate) fn run_rules_coverage(
             PrivacySanitizer::sanitize(SanitizationContext::Metadata, &v.join("; "))
         });
 
-        // Find category from rule set summaries.
-        let category = all_rule_categories
-            .get(rule_id)
-            .cloned()
-            .unwrap_or_else(|| {
-                rule_set
-                    .summaries()
-                    .iter()
-                    .find(|s| s.id == *rule_id)
-                    .map_or(String::new(), |s| s.category.clone())
-            });
+        let category = all_rule_categories.get(rule_id).map_or("", String::as_str);
 
         println!(
             "{:<45} {:<10} {:<10} {:<20} {}",
             terminal_identifier("rule", rule_id),
             pos_count,
             client_count,
-            terminal_identifier("category", &category),
+            terminal_identifier("category", category),
             fps
         );
     }

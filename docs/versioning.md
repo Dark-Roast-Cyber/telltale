@@ -43,10 +43,9 @@ format.
   version.
 - Published v0.7.5 contains six functional Cargo packages: `telltale-schema`,
   `telltale-rules`, `telltale-sources`, `telltale-detect`, `telltale-core`, and
-  `telltale-cli`. The current workspace adds the publishable `telltale-discover`
-  package for independent local inventory and shared filesystem discovery. It
-  participates in package verification and the next release's publication order,
-  but is not part of the already published v0.7.5 artifacts.
+  `telltale-cli`. `telltale-discover`, for independent local inventory and
+  shared filesystem discovery, shipped with 0.8. It is in the current
+  publication order and is not part of the published v0.7.5 artifacts.
 - **Crates.io name warning:** The package named `telltale` is an unrelated
   active session-types crate. It is not this project; the embedding package is
   `telltale-core` and its Rust import is `telltale_core`.
@@ -149,11 +148,11 @@ The Cargo/package version is not the version of every data contract:
 - **Event schema version:** `schema_version` and versioned identities such as
   Event 3.0 and `obs:v2` describe data compatibility independently of the Cargo
   version. Change them only when the event contract changes.
-- **Experimental tool inventory:** `telltale.inventory/v1` is separate from
-  Event3, with its own pinned `catalog_revision`. It reports metadata indicators,
-  not installation or usage totals; see the
-  [inventory guide](../crates/telltale-discover/README.md). It is not part of the
-  published 0.7.5 contract.
+- **Experimental tool inventory:** `telltale.inventory/v1` shipped with 0.8.
+  It is separate from Event3, with its own pinned `catalog_revision`. It
+  reports metadata indicators, not installation or usage totals; see the
+  [inventory guide](../crates/telltale-discover/README.md). It is not part of
+  the published 0.7.5 contract.
 - **Configuration version:** configuration documents such as `version: 1` have
   their own migration rules. A package release does not automatically change a
   configuration version.

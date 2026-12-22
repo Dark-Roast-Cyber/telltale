@@ -54,6 +54,35 @@ fn defaults_match_the_owning_components() {
     }
 }
 
+#[cfg(feature = "hooks")]
+#[test]
+fn config_show_hashes_paths_instead_of_exposing_them() {
+    let temp = tempdir().unwrap();
+    let file = write(
+        temp.path(),
+        "settings.yaml",
+        "version: 1
+diagnostics: {path: private-test-diagnostics}
+hooks:
+  state_dir: private-test-state
+  telemetry_path: private-test-telemetry
+  evaluator: {socket: private-test-socket}
+",
+    );
+    let shown = resolve(&[file], &env(&[]), &CliSettings::default())
+        .expect("resolve paths")
+        .to_json();
+    assert!(!shown.to_string().contains("private-test-"));
+    for (key, path) in [
+        ("diagnostics.path", "private-test-diagnostics"),
+        ("hooks.state_dir", "private-test-state"),
+        ("hooks.telemetry_path", "private-test-telemetry"),
+        ("hooks.evaluator.socket", "private-test-socket"),
+    ] {
+        assert_eq!(shown[key]["value"], path_hash(Path::new(path)), "{key}");
+    }
+}
+
 #[test]
 fn files_then_environment_then_cli_win_per_key() {
     let temp = tempdir().expect("tempdir");

@@ -22,6 +22,8 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            unsupported_format: None,
+            retired_after_current_read: None,
         };
     let summary = source_processing_accounting(&[result(2, 1), result(3, 0)])
         .unwrap()
@@ -57,6 +59,8 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: entries.clone(),
+        unsupported_format: None,
+        retired_after_current_read: None,
     };
     let summary = source_processing_accounting(&[result]).unwrap().json();
     assert_eq!(summary["bounded_value_unit_count"], 2);
@@ -116,6 +120,8 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        unsupported_format: None,
+        retired_after_current_read: None,
     };
     let mut nonempty = SourceAccounting::default();
     nonempty.sessions.push(SessionAccounting {
@@ -292,4 +298,127 @@ fn suspicious_zero_warning_predicates_keep_empty_and_dedup_cases_distinct() {
         ))
         .contains(&"no_effective_detection_candidates")
     );
+}
+
+/// A source skipped as a retired format is counted as selected and in no
+/// parse count: not a failure, not a clean scanned source, and no records
+/// are expected of it. Its coverage warning is a limitation, never a failure,
+/// and it leaves policy accounting available.
+#[test]
+fn a_retired_format_is_neither_a_failure_nor_a_scanned_source() {
+    let path = std::env::temp_dir().join("telltale-synthetic-missing-retired.db");
+    let mut counts =
+        source_processing_accounting(&[canonical::CanonicalProcessingResult::unsupported(
+            "opencode_message_part",
+        )])
+        .unwrap();
+    assert!(
+        counts
+            .unsupported_formats
+            .record("opencode_message_part", &path)
+    );
+    assert!(!counts.unsupported_formats.record("opencode_sqlite", &path));
+    assert_eq!(counts.selected_source_count, 1);
+    assert_eq!(counts.admitted_source_count(), 0);
+    assert_eq!(
+        (
+            counts.parse_success_source_count,
+            counts.parse_error_source_count
+        ),
+        (0, 0)
+    );
+    assert!(counts.failures.is_empty());
+    let summary = counts.json();
+    assert_eq!(summary["selected_source_coverage"], "partial");
+    assert_eq!(summary["unsupported_formats"]["count"], 1);
+    assert_eq!(
+        summary["unsupported_formats"]["details"][0]["last_modified_at"],
+        serde_json::Value::Null
+    );
+    let flow = DetectionFlowAccounting {
+        effective_detection_candidate_count: 0,
+        matched_rule_id_count: 0,
+        allowlist_marked_detection_count: 0,
+        state_deduplicated_detection_count: 0,
+        emitted_detection_count: 0,
+        policy_match_accounting: PolicyMatchAccountingState::NotApplicable,
+    };
+    assert_eq!(
+        warning_codes(&diagnostic_warnings(
+            &test_discovery_accounting(),
+            &counts,
+            &flow,
+            18
+        )),
+        vec!["unsupported_harness_format", "source_coverage_partial"]
+    );
+    assert!(matches!(
+        compute_policy_match_accounting(
+            true,
+            true,
+            &[canonical::CanonicalProcessingResult::unsupported(
+                "opencode_message_part"
+            )]
+        ),
+        PolicyMatchAccountingState::Available(_)
+    ));
+}
+
+/// The summary lists at most 100 artifacts, always at least one of each
+/// (client, format) found, while `count` stays complete; coverage turns
+/// partial only for a selected source skipped as a retired format, never for
+/// an artifact alone.
+#[test]
+fn unsupported_format_details_are_capped_and_keep_every_format() {
+    let path = std::env::temp_dir().join("telltale-synthetic-missing-retired.db");
+    let mut counts = source_processing_accounting(&[]).unwrap();
+    for _ in 0..150 {
+        assert!(
+            counts
+                .unsupported_formats
+                .record("opencode_message_part", &path)
+        );
+    }
+    assert!(
+        counts
+            .unsupported_formats
+            .record("copilot_process_log", &path)
+    );
+    let summary = counts.json();
+    let unsupported = &summary["unsupported_formats"];
+    assert_eq!(unsupported["count"], 151);
+    assert_eq!(unsupported["truncated"], false);
+    let details = unsupported["details"].as_array().unwrap();
+    assert_eq!(details.len(), 100);
+    assert!(
+        details
+            .iter()
+            .any(|detail| detail["format"] == "copilot_process_log")
+    );
+    assert_eq!(summary["selected_source_coverage"], "no_sources");
+
+    let mut artifact_only = source_processing_accounting(&[canonical::CanonicalProcessingResult {
+        events: vec![],
+        status: SourceProcessingStatus::Succeeded,
+        progress: AcquisitionProgress::None,
+        completion: Some(telltale_detect::v2::EvaluationCompletion::Complete),
+        failure: None,
+        accounting: vec![SourceAccounting {
+            coverage: telltale_sources::acquisition::AccountingCoverage::CompleteSource,
+            ..Default::default()
+        }],
+        baseline_replacement: BaselineReplacement::NoReplacement,
+        policy_accounting: None,
+        quarantined: Vec::new(),
+        bounded: Vec::new(),
+        unsupported_format: None,
+        retired_after_current_read: None,
+    }])
+    .unwrap();
+    assert!(
+        artifact_only
+            .unsupported_formats
+            .record("copilot_process_log", &path)
+    );
+    assert_eq!(artifact_only.json()["selected_source_coverage"], "complete");
 }

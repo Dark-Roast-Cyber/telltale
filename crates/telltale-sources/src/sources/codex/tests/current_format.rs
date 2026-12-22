@@ -1,15 +1,13 @@
 //! Record shapes that current Codex releases write on Windows, which failed
 //! whole sources before. Every payload is synthetic.
 
+use super::each;
 use crate::acquisition::{
     AccountingCoverage, AcquisitionBatch, AcquisitionError, AcquisitionOptions, acquire_source,
 };
 use serde_json::{Value, json};
 use telltale_schema::observation::{BoundDimension, JsonValue, ObservationBody, ObservedAt};
-use telltale_schema::{
-    clients::{ClientId, SourceKind},
-    source::Source,
-};
+use telltale_schema::source::Source;
 
 fn meta(extra: Value) -> Value {
     let mut meta = json!({"type":"session_meta","payload":{"id":"thread-a","session_id":"thread-a","history_mode":"paginated"}});
@@ -34,22 +32,6 @@ fn numbered(first: u64, mut values: Vec<Value>) -> Vec<Value> {
         value["ordinal"] = json!(first + offset as u64);
     }
     values
-}
-
-fn each(mut check: impl FnMut(&Source)) {
-    let dir = tempfile::tempdir().unwrap();
-    for (source_id, kind) in [
-        ("codex.sessions", SourceKind::Jsonl),
-        ("codex.archived_sessions", SourceKind::ArchivedJsonl),
-        ("codex.headless_sessions", SourceKind::HeadlessJsonl),
-    ] {
-        check(&Source {
-            client: ClientId::Codex,
-            kind,
-            source_id: source_id.into(),
-            path: dir.path().join("synthetic.jsonl"),
-        });
-    }
 }
 
 fn acquire(source: &Source, values: &[Value]) -> Result<AcquisitionBatch, AcquisitionError> {

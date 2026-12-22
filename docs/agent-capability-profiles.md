@@ -94,13 +94,13 @@ Source: `opencode.sqlite`.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| User and assistant messages | Full | Legacy message and part data, or OpenCode v2 `session_message` user text and assistant text entries. Reasoning is not retained. |
-| Tool calls and results | Full | Legacy tool parts keep their direct lifecycle. v2 tool entries emit a request and, when terminal, a returned result; long authored text (commands, patches, file bodies, prompts) keeps a 64 KB budget, and v2 file tools report their `path`. Rows still over a bound are quarantined and reported by coordinates. |
-| Model, provider, agent | Full | Preserved from source JSON and, for v2, the session row. |
+| User and assistant messages | Full | OpenCode v2 `session_message` user text and assistant text entries. Reasoning is not retained. Older `message`/`part` stores are not read; they are reported as the retired format `opencode_message_part`. |
+| Tool calls and results | Full | Tool entries emit a request and, when terminal, a returned result; long authored text (commands, patches, file bodies, prompts) keeps a 64 KB budget, and file tools report their `path`. Rows still over a bound are quarantined and reported by coordinates. |
+| Model, provider, agent | Full | Preserved from source JSON and the session row. |
 | Workspace | Partial | Preserved only when the SQLite row reports it. |
 | Timestamp and session ID | Full | SQLite rows provide source timing and session context. |
-| Process ID and exit code | Partial | PID is never reported. Exit code is reported only for v2 user shell (`!`) commands and settled v2 agent `shell` tool calls. |
-| Tool execution | Partial | Legacy `running`/terminal parts report execution. v2 tool entries claim execution when `executed: true` or when a completed agent `shell` tool reports how its command settled; other local tools stay Unknown. v2 shell commands report it. |
+| Process ID and exit code | Partial | PID is never reported. Exit code is reported only for user shell (`!`) commands and settled agent `shell` tool calls. |
+| Tool execution | Partial | Tool entries claim execution when `executed: true` or when a completed agent `shell` tool reports how its command settled; other local tools stay Unknown. User shell commands report it. |
 | Call ID, error state, content parts | Partial | Reported call IDs and error states are preserved. |
 
 The `opencode.sqlite` canonical adapter feeds the production Detection v2 source
@@ -126,33 +126,10 @@ Source: `copilot.session_events` (JSONL).
 The canonical adapter reports ToolCall and UserContext **Supported** and
 ToolExecution **Unknown**. System and reasoning content is not mapped.
 
-#### Process logs
-
-Source: `copilot.process_log`.
-
-The capabilities below describe the existing accumulated-output process-log
-adapter. Copilot 1.0.117 default process logs do not contain the adapter's
-expected records in the sampled Linux sessions. Process logs under `~/.copilot`
-or `COPILOT_HOME` are not discovered. See
+Telltale no longer reads Copilot process logs, including the historical
+project-local `copilot.process_log`, which a full scan only reports as a
+[retired format](session-sources.md#retired-formats); see
 [qualification evidence](session-sources.md#copilot-cli-qualification-gap).
-
-| Capability | Status | Notes |
-| --- | --- | --- |
-| User and assistant messages | Lossy | Process logs do not contain full conversation context. |
-| Tool calls | Full | Function-call arrays provide name, arguments, and optional call ID. |
-| Tool results | Partial | Present only on some function-call records. |
-| Model and provider | Partial | Not populated on every record. |
-| Agent | Full | The adapter identifies Copilot. |
-| Workspace | Partial | Workspace initialization records provide a UUID. |
-| Timestamp | Partial | Leading RFC3339 timestamps are preserved when present. |
-| Session ID | Full | Derived from workspace initialization. |
-| Process ID | Partial | May be present in the filename but is not extracted. |
-| Exit code and error state | Absent | Not reported. |
-| Call ID | Full | Preserved when reported. |
-| Content parts | Absent | Not present in process logs. |
-
-The canonical adapter reports ToolCall **Supported**, UserContext
-**Unsupported**, and ToolExecution **Unknown**.
 
 ### Pi
 
@@ -177,7 +154,7 @@ values for Pi. The frozen `ActionRecordV1` schema predates the client.
 
 ## Cross-source implications
 
-- Copilot process-log detections cannot rely on user-context matching; session events can supply it.
+- Copilot user-context matching sees only main-agent original message text from session events.
 - Model/provider attribution is weaker for Copilot and Claude Code.
 - Workspace correlation is available only from some Codex and Copilot records.
 - Error-based detection remains limited by each source's canonical evidence.

@@ -8,16 +8,20 @@ the unbounded parser would lose the newer resource admission guarantees.
 
 ## Native schemas
 
-Each scan reads exactly one schema, chosen inside the same read snapshot as
-its rows:
+Telltale reads one schema, checked inside the same read snapshot as its rows:
 
 - **OpenCode v2** (`session_v2` and `session_message`, verified against
   OpenCode v2.0.27): read whenever both tables and their required columns exist,
-  even beside legacy tables. Legacy rows in such a store are not read.
-- **Legacy** (`message` and `part`): read when neither v2 table exists. Its
-  behavior below is unchanged.
-- **Incomplete v2** (one table, or a missing required column): the source fails
-  as `unsupported_source_schema`. It never falls back to legacy rows.
+  even beside the older `message`/`part` tables, whose rows are not read.
+- **An older store** with only the `message`/`part` tables is not read. It is
+  reported as the [retired format](session-sources.md#retired-formats)
+  `opencode_message_part`: in `source_processing.unsupported_formats`, with one
+  `unsupported_harness_format` alert per episode, never as a failure or a clean
+  empty scan. Such a store is evaluated once OpenCode migrates it.
+- **Anything else** fails the source as `unsupported_source_schema`, reported
+  in `source_processing.failures` with a `scanner_error`, never as a clean
+  empty scan. That includes one v2 table alone, a missing required column and
+  a v2 name used as a view or in another case beside the older tables.
 
 For v2, one `session_message` row is one native unit. Only the message columns
 and the session `agent`/`model` are selected; other session columns and tables
@@ -126,23 +130,23 @@ It reads from the earliest message in overlapping windows without the
 windows, deduplicates detections within the run, and never reads,
 locks or writes scan state, so it can run beside a routine scanner and
 repeating it reports again. The stdout summary carries `"history": "all"` with
-the usual window, quarantine and failure counts. Legacy `part` stores keep
-their newest-5,000 bootstrap.
+the usual window, quarantine and failure counts.
 
 Events are evaluated in session `seq` order. Known gaps: forked
 sessions copy history with the parent's older `time_updated`, reverts delete
 rows, and a clock rollback can hide updates outside the overlap.
 
-v2 progress is a separate `session_message` cursor (CLI) or a
-`resume:v1:opencode.sqlite:session_message:` token (embedding). A legacy `part`
-cursor never resumes a v2 store, so a migrated store bootstraps instead of
-skipping history older than the legacy watermark; the `part` cursor is kept.
+Progress is a `session_message` cursor (CLI) or a
+`resume:v1:opencode.sqlite:session_message:` token (embedding). A `part` cursor
+or token from a release that read older stores still decodes but never resumes
+anything, so a migrated store bootstraps instead of skipping history older than
+that watermark. Scans keep such a cursor; `telltale cursor reset` can discard it.
 
 ## Supported text
 
 Direct `tool.result` strings share the existing message-text budget: 65,536 UTF-8
 bytes, checked before and after NFC normalization. OpenCode uses this for output
-and error text, message-table fallback results and part lifecycle observations.
+and error text.
 Nested result strings retain ordinary bounds; objects are not converted to prose.
 A tool argument or result value over its bound no longer rejects the source: the
 value alone is replaced, the rest of the call is evaluated, the cursor moves on,
@@ -241,7 +245,7 @@ projected events; they do not deduplicate every observation across read windows.
 ## Failure, recovery and coverage
 
 Extraction opens SQLite read-only, with a five-second busy timeout and one
-transaction snapshot across messages and part pages, including committed WAL
+transaction snapshot across its message pages, including committed WAL
 contents. Scanning does not repair, checkpoint or rewrite the session database.
 Malformed state, unsupported variants, bound failures and evaluation/projection
 failure reject the failed window atomically. A later-window failure retains
@@ -261,19 +265,19 @@ state or bypassing rejection is not required. Remote-only best-effort delivery
 retains its documented non-recoverable posture; this change adds no durability.
 
 A store regressed below the cursor fails the same way. That includes a restored
-or replaced older copy, a store whose newest parts were deleted (ordinary session
-deletion can do this) and a store with no `part` table. The scan finds no part
-with an integer `time_updated` at or after the cursor. It emits a privacy-safe
-`scanner_error` and reports acquisition code `resume_regressed` in
+or replaced older copy and a store whose newest messages were deleted (ordinary
+session deletion can do this). The scan finds no message with an integer
+`time_updated` at or after the cursor. It emits a privacy-safe `scanner_error`
+and reports acquisition code `resume_regressed` in
 `source_processing.failures`. The cursor is not advanced, reset or replaced.
-Scans resume on their own once OpenCode writes a part at or after the cursor.
+Scans resume on their own once OpenCode writes a message at or after the cursor.
 Changes the store lost before that point stay unevaluated. `--backfill` reads the
 newest bootstrap window without the cursor and stages no cursor or baseline.
 `--rebuild-baselines` rebuilds baseline snapshots only. For an explicitly accepted
 history gap, use the targeted cursor reset below, not deletion of the state file:
 deleting the file discards every other source's state as well.
-The check does not detect a replaced store whose newest part is at
-or after the cursor, or a clock rollback while such parts remain.
+The check does not detect a replaced store whose newest message is at
+or after the cursor, or a clock rollback while such messages remain.
 
 ### Explicit operator cursor reset
 
@@ -299,8 +303,8 @@ path or database identity. It matches the scanner's `source_path_hash` for that
 same path spelling. Match the intended stored source; do not guess from another
 path spelling. Map keys and stored source/schema ownership must agree.
 
-Select exactly one listed instance and table (`part` or `session_message`),
-and copy its fresh digest:
+Select exactly one listed instance and table (`session_message`, or `part` for
+a cursor kept from a release that read older stores), and copy its fresh digest:
 
 ```sh
 telltale cursor reset --state-path /path/to/telltale-state.json \
@@ -324,11 +328,10 @@ embedding token is rewritten, and this is **not an overlap-safe downgrade**.
 Other unfinished cursors retain their downgrade rejection. To avoid abandonment,
 finish with the current reader or restore coordinated source/state/output.
 
-A subsequent normal scan **if it selects that schema** attempts the existing
-uncursored newest-5,000 bootstrap under all normal bounds. Normal overlap resumes
-on later incremental scans; unfinished v2 windows retain raw-cut continuation.
-Resetting a dormant `part` cursor does not reset active v2 progress, or vice
-versa. Empty/missing/unsupported stores do not acquire invented progress or
+A subsequent normal scan attempts the existing uncursored newest-5,000
+bootstrap under all normal bounds. Normal overlap resumes on later incremental
+scans; unfinished windows retain raw-cut continuation. Discarding a dormant
+`part` cursor does not reset `session_message` progress, or vice versa. Empty/missing/unsupported stores do not acquire invented progress or
 become successfully recovered through reset. Required canonical output/durable
 outbox persistence still precedes installation of any newly evaluated progress.
 Maintenance itself evaluates nothing and installs no scan progress, so it does
@@ -352,13 +355,11 @@ means replacement completed but stdout acknowledgement failed. Inspect state
 before retrying either case; never roll back newly installed state or discard a
 recreated cursor blindly. No state migration or compatibility conversion occurs.
 
-Bootstrap and backfill still select the **newest 5,000 eligible tool/text parts**,
-plus message-table records. Incremental reads use the prior part update high-water
-minus ten minutes, and permit 25,000 selected parts across keyset pages. Overflow
-fails instead of committing incomplete progress. Changes older than the overlap,
-parts outside bootstrap selection, upstream omissions/truncation and unsupported
-parts remain coverage limitations. Accounting remains `PartialSource`, even for
-a store that fits in the sample, and cannot replace a whole-database baseline.
+Bootstrap and backfill select the **newest 5,000 messages**. Changes older than
+the overlap, messages outside bootstrap selection, upstream omissions/truncation
+and unsupported rows remain coverage limitations. Accounting remains
+`PartialSource`, even for a store that fits in the sample, and cannot replace a
+whole-database baseline.
 
 OpenCode scan/watch evaluates bounded selected windows, **not cumulative session
 snapshots or exactly-once actions**. An unchanged `scan --once` retains cursor
@@ -373,9 +374,10 @@ events without a source append, then settled to zero. Its production-risk note
 remains relevant: consumers treating every aggregate as a new action can miscount
 activity or promote duplicate incidents. The isolated two-part store on the
 starting commit and the corrected build showed 2/1/1 parsed records and 2/2/0
-emitted aggregates. Current synthetic
-characterization confirms those counts with unchanged database/WAL bytes and
-high-water; earlier fingerprints remain retained. Both whole-source baseline
+emitted aggregates. Current synthetic characterization of the same two tool
+calls in a v2 store shows 6/3/3 parsed records (each call is a message, a
+request and a result) and the same 2/2/0 emitted aggregates, with unchanged
+database/WAL bytes and high-water; earlier fingerprints remain retained. Both whole-source baseline
 snapshots and source contributions stay empty because `PartialSource` cannot
 replace whole-source accounting.
 
@@ -388,10 +390,9 @@ redesign is promised by this candidate.
 
 The public embedding facade persists nothing. Without a resume token it reads the
 bounded bootstrap selection; with a host-persisted `ResumeToken` it applies the
-same schema-specific incremental read policy as the CLI cursor. Legacy parts
-use the overlap and 25,000-part limit; v2 uses overlapping complete tokens and
-strict raw-cut continuation tokens, with a whole-timestamp-group limit rather
-than ordinary selection overflow. Both schemas detect checkpoint regression as
+same incremental read policy as the CLI cursor: overlapping complete tokens
+and strict raw-cut continuation tokens, with a whole-timestamp-group limit
+rather than ordinary selection overflow. Checkpoint regression is
 `AcquisitionError::ResumeRegressed`; see
 [embedding recovery](embedding.md#resuming-opencode-scans). It has no persisted
 suppression. Repeated scans of unchanged selected input have stable action
@@ -420,8 +421,9 @@ temporary logs/state and no `--allow-fixtures`. Transcripts and private workstat
 evidence stay outside the repository. Append is claimed live only if upstream
 changes are observed; deterministic WAL tests otherwise cover append/recovery.
 
-The corrected debug build acquired 283 selected native records (88 messages and
-195 eligible parts), with zero parse errors. The summary reported five detections
+That validation exercised the older `message`/`part` reader, which Telltale no
+longer reads. The corrected debug build acquired 283 selected native records
+(88 messages and 195 eligible parts), with zero parse errors. The summary reported five detections
 (including one process-chain detection) and eight activity events using bundled
 rules. All 21 JSONL objects across bootstrap and repeats, including health,
 validated against the Event 3.0 schema with format validation. Incremental

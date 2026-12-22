@@ -344,17 +344,15 @@ fn process_verified(
         // size bound, so one row cannot stop a forensic drain. The same
         // selection is re-read and evaluated without them.
         else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
-            let mut batch = acquire_resumable(
-                resolved,
-                AcquisitionOptions::new(observed_at.clone()),
-                bounds,
-            )
-            .map_err(|error| SourceFailure {
-                stage: FailureStage::Acquisition,
-                progress: AcquisitionProgress::None,
-                acquisition: Some(error),
-                processing: None,
-            })?;
+            let mut batch =
+                acquire_resumable(resolved, AcquisitionOptions::new(observed_at), bounds).map_err(
+                    |error| SourceFailure {
+                        stage: FailureStage::Acquisition,
+                        progress: AcquisitionProgress::None,
+                        acquisition: Some(error),
+                        processing: None,
+                    },
+                )?;
             batch.observations.clear();
             // Every row of the window is quarantined, including any whose
             // values were replaced.

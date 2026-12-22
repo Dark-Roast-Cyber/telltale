@@ -30,6 +30,20 @@ fn discovery_and_open_are_read_only_and_identity_survives_rename() {
 }
 
 #[test]
+fn rotation_between_active_and_directory_reads_is_retryable() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("events.jsonl");
+    fs::write(&path, b"one\n").unwrap();
+    let active = discover_generations(&path, 8).unwrap().generations.pop();
+    fs::rename(&path, directory.path().join("events-2026-01-02.jsonl")).unwrap();
+    fs::write(&path, b"two\n").unwrap();
+
+    let error = super::discover_rotations(&path, 8, active).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(discover_generations(&path, 8).unwrap().generations.len(), 2);
+}
+
+#[test]
 fn bounded_directory_discovery_reports_when_the_entry_cap_is_reached() {
     let directory = tempdir().expect("tempdir");
     let active = directory.path().join("events.jsonl");

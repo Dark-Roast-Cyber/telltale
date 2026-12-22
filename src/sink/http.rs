@@ -13,7 +13,7 @@ use crate::sink::{DeliveryError, DeliveryErrorClass};
 /// Retry policy for network sink requests: `max_attempts` total attempts with
 /// exponential backoff starting at `base_delay_ms`.
 #[derive(Debug, Clone)]
-pub struct RetryConfig {
+pub(crate) struct RetryConfig {
     pub max_attempts: u32,
     pub base_delay_ms: u64,
 }
@@ -31,7 +31,7 @@ impl Default for RetryConfig {
 /// with the PEM certificates in the file (corporate CA). `insecure_skip_verify`
 /// disables certificate verification entirely and is only for lab use.
 #[derive(Debug, Clone, Default)]
-pub struct TlsOptions {
+pub(crate) struct TlsOptions {
     pub ca_file: Option<PathBuf>,
     pub insecure_skip_verify: bool,
     /// Explicit lab-only consent to send telemetry and credentials over remote HTTP.
@@ -66,14 +66,14 @@ pub(crate) fn validate_endpoint(
 
 /// A 2xx response.
 #[derive(Debug)]
-pub struct HttpResponse {
+pub(crate) struct HttpResponse {
     pub status: u16,
     pub body: String,
 }
 
 /// Synchronous HTTP client shared by the network sinks: ureq with rustls, a
 /// global timeout, no redirects, and the sink's retry configuration.
-pub struct HttpClient {
+pub(crate) struct HttpClient {
     agent: ureq::Agent,
     retry: RetryConfig,
     allow_insecure_http: bool,
@@ -85,7 +85,7 @@ impl HttpClient {
         RetryBudget::new(&self.retry)
     }
 
-    pub fn new(
+    pub(crate) fn new(
         timeout: Duration,
         retry: RetryConfig,
         tls: &TlsOptions,

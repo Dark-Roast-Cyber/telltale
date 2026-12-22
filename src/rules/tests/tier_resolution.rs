@@ -2,14 +2,12 @@ use super::*;
 
 #[test]
 fn fixture_packs_are_additive_and_stably_ordered() {
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("ordered"),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let resolution = RuleInputs {
+        packs: fixture_pack_paths("ordered"),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("resolve fixture packs");
 
     assert_eq!(
@@ -27,14 +25,11 @@ fn fixture_packs_are_additive_and_stably_ordered() {
 
 #[test]
 fn fixture_pack_replaces_bundled_rule_and_wins_evaluation() {
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("ordered"),
-        &[],
-        None,
-        RuleLoadMode::IncludeDefault,
-        &[],
-        &[],
-    )
+    let resolution = RuleInputs {
+        packs: fixture_pack_paths("ordered"),
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("resolve bundled fixture replacement");
     let replacement = resolution
         .content
@@ -62,14 +57,12 @@ fn fixture_pack_replaces_bundled_rule_and_wins_evaluation() {
 
 #[test]
 fn fixture_pack_equal_tier_conflict_reports_sources() {
-    let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("conflict"),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let error = RuleInputs {
+        packs: fixture_pack_paths("conflict"),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("equal-tier fixture conflict");
     let error = error.to_string();
     assert!(error.starts_with("duplicate rule id: pack.conflict"));
@@ -79,14 +72,12 @@ fn fixture_pack_equal_tier_conflict_reports_sources() {
 
 #[test]
 fn fixture_modifier_replacement_and_conflict_follow_rule_semantics() {
-    let replacement = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("modifier-replacement"),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let replacement = RuleInputs {
+        packs: fixture_pack_paths("modifier-replacement"),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("modifier replacement");
     assert_eq!(modifiers(&replacement.content).next().unwrap().score(), 9);
     assert_eq!(
@@ -101,14 +92,12 @@ fn fixture_modifier_replacement_and_conflict_follow_rule_semantics() {
         1
     );
 
-    let conflict = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("modifier-conflict"),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let conflict = RuleInputs {
+        packs: fixture_pack_paths("modifier-conflict"),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("modifier conflict");
     assert!(
         conflict
@@ -119,14 +108,12 @@ fn fixture_modifier_replacement_and_conflict_follow_rule_semantics() {
 
 #[test]
 fn fixture_cross_kind_collision_is_rejected() {
-    let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &fixture_pack_paths("cross-kind"),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let error = RuleInputs {
+        packs: fixture_pack_paths("cross-kind"),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("cross-kind collision");
     let error = error.to_string();
     assert!(error.starts_with("duplicate rule id: pack.cross_kind"));
@@ -144,17 +131,16 @@ fn canonical_alias_of_managed_file_is_not_loaded_twice() {
         .join("organization-rules.d")
         .join(".")
         .join("10-organization.yaml");
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let resolution = RuleInputs {
+        packs: RulePackPaths {
             organization: vec![managed],
             ..RulePackPaths::default()
         },
-        &[alias],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        explicit: vec![alias],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("canonical alias dedupe");
     assert_eq!(resolution.rule_set.rule_count(), 1);
 }
@@ -175,19 +161,17 @@ fn ordered_packs_add_rules_and_replace_in_place() {
         3,
     );
 
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let resolution = RuleInputs {
+        packs: RulePackPaths {
             organization: vec![temp.path().join("organization-rules.d/organization.yaml")],
             deployment: vec![deployment_first, deployment_second],
             local: vec![local],
             ..RulePackPaths::default()
         },
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("resolve packs");
 
     assert_eq!(
@@ -215,20 +199,16 @@ fn unsupported_pack_versions_fail_even_when_shadowed_or_disabled() {
     let local = temp.path().join("ui-rules.d/local.yaml");
     write_rule(&deployment, "pack.same", "first", 1);
     write_rule(&local, "pack.same", "replacement", 2);
-    let paths = RulePackPaths {
-        deployment: vec![deployment.clone()],
-        local: vec![local.clone()],
-        ..RulePackPaths::default()
+    let inputs = RuleInputs {
+        packs: RulePackPaths {
+            deployment: vec![deployment.clone()],
+            local: vec![local.clone()],
+            ..RulePackPaths::default()
+        },
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
     };
-    let valid = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &paths,
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
-    .expect("pack replacement");
+    let valid = inputs.resolve().expect("pack replacement");
     assert_eq!(rules(&valid.content).next().unwrap().score(), 2);
     assert_eq!(valid.diagnostics.provenance[0].replaced_sources.len(), 1);
 
@@ -244,13 +224,15 @@ fn unsupported_pack_versions_fail_even_when_shadowed_or_disabled() {
                     1
                 )
             );
-            let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-                &paths,
+            let error = telltale_core::rule_resolution::resolve_rule_set(
+                &inputs.packs,
                 &[],
+                Vec::new(),
                 None,
-                RuleLoadMode::CustomOnly,
+                inputs.mode,
                 &[],
                 &[(path.clone(), &raw)],
+                &mut crate::rules::RegexCache::default(),
             )
             .expect_err("unsupported pack version must not be laundered")
             .to_string();
@@ -284,17 +266,15 @@ fn equal_tier_duplicate_reports_both_sources() {
     write_rule(&first, "same.id", "one", 1);
     write_rule(&second, "same.id", "two", 2);
 
-    let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let error = RuleInputs {
+        packs: RulePackPaths {
             organization: vec![first.clone(), second.clone()],
             ..RulePackPaths::default()
         },
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("equal-tier duplicate");
     let error = error.to_string();
     assert!(error.starts_with("duplicate rule id: same.id"));
@@ -310,47 +290,44 @@ fn explicit_rules_are_additive_only_after_managed_packs() {
     write_rule(&managed, "managed.id", "managed", 1);
     write_rule(&explicit, "explicit.id", "explicit", 2);
 
-    let resolution = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let resolution = RuleInputs {
+        packs: RulePackPaths {
             deployment: vec![managed.clone()],
             ..RulePackPaths::default()
         },
-        std::slice::from_ref(&explicit),
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        explicit: vec![explicit.clone()],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("explicit additive rule");
     assert_eq!(resolution.rule_set.rule_count(), 2);
 
-    let collision = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let collision = RuleInputs {
+        packs: RulePackPaths {
             deployment: vec![temp.path().join("rules.d/managed.yaml")],
             ..RulePackPaths::default()
         },
-        std::slice::from_ref(&managed),
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        explicit: vec![managed.clone()],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("same canonical managed and explicit path is deduplicated");
     assert_eq!(collision.rule_set.rule_count(), 1);
 
     let explicit_collision = temp.path().join("explicit-collision.yaml");
     write_rule(&explicit_collision, "managed.id", "collision", 3);
-    let collision = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let collision = RuleInputs {
+        packs: RulePackPaths {
             deployment: vec![managed.clone()],
             ..RulePackPaths::default()
         },
-        std::slice::from_ref(&explicit_collision),
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        explicit: vec![explicit_collision.clone()],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("distinct explicit collision");
     let collision = collision.to_string();
     assert!(collision.contains("managed.yaml#document:0"), "{collision}");
@@ -359,14 +336,12 @@ fn explicit_rules_are_additive_only_after_managed_packs() {
         "{collision}"
     );
 
-    let duplicate = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths::default(),
-        &[explicit.clone(), explicit],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let duplicate = RuleInputs {
+        explicit: vec![explicit.clone(), explicit],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("repeated explicit document");
     assert!(
         duplicate
@@ -383,18 +358,16 @@ fn invalid_higher_tier_winner_does_not_fall_back() {
     write_rule(&deployment, "same.id", "valid", 1);
     write_rule(&local, "same.id", "[", 9);
 
-    let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let error = RuleInputs {
+        packs: RulePackPaths {
             deployment: vec![deployment],
             local: vec![local],
             ..RulePackPaths::default()
         },
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("invalid replacement must fail");
     assert!(error.to_string().contains("same.id"));
 }
@@ -421,28 +394,24 @@ fn package_rules_are_additive_and_operator_tiers_can_replace_them() {
         ..RulePackPaths::default()
     };
 
-    let packaged = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &pack_paths(Vec::new()),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let packaged = RuleInputs {
+        packs: pack_paths(Vec::new()),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("package resolves");
     assert_eq!(rules(&packaged.content).next().unwrap().score(), 5);
     assert_eq!(packaged.diagnostics.packages.len(), 1);
     assert_eq!(packaged.diagnostics.packages[0].id, "acme.rules");
     assert!(!packaged.diagnostics.packages[0].embedded);
 
-    let tuned = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &pack_paths(vec![organization]),
-        &[],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let tuned = RuleInputs {
+        packs: pack_paths(vec![organization]),
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("organization tier replaces package rule");
     assert_eq!(rules(&tuned.content).next().unwrap().score(), 9);
     let provenance = &tuned.diagnostics.provenance[0];
@@ -451,14 +420,13 @@ fn package_rules_are_additive_and_operator_tiers_can_replace_them() {
 
     let explicit = temp.path().join("explicit.yaml");
     write_rule(&explicit, "acme.marker", "explicit", 3);
-    let error = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &pack_paths(Vec::new()),
-        std::slice::from_ref(&explicit),
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+    let error = RuleInputs {
+        packs: pack_paths(Vec::new()),
+        explicit: vec![explicit.clone()],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect_err("explicit rules cannot replace package rules");
     assert!(
         error.to_string().contains("duplicate rule id: acme.marker"),
@@ -469,17 +437,15 @@ fn package_rules_are_additive_and_operator_tiers_can_replace_them() {
 #[test]
 fn embedded_community_package_loads_only_with_bundled_defaults() {
     let resolve = |mode, community| {
-        resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-            &RulePackPaths {
+        RuleInputs {
+            packs: RulePackPaths {
                 community,
                 ..RulePackPaths::default()
             },
-            &[],
-            None,
             mode,
-            &[],
-            &[],
-        )
+            ..RuleInputs::default()
+        }
+        .resolve()
     };
     let default =
         resolve(RuleLoadMode::IncludeDefault, CommunityRules::Embedded).expect("default rules");

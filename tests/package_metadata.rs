@@ -150,12 +150,10 @@ fn package_boundaries_and_bundled_rules_are_explicit() {
     let bundled = include_bytes!("../crates/telltale-rules/data/tool-call-regex.yaml");
     assert!(!bundled.is_empty(), "bundled rules data is empty");
 
-    for package in ["telltale-sources", "telltale-detect"] {
-        assert_fixture_tree_matches_source(
-            &root.join("tests/fixtures"),
-            &root.join(format!("crates/{package}/tests/fixtures")),
-        );
-    }
+    assert_fixture_tree_matches_source(
+        &root.join("tests/fixtures"),
+        &root.join("crates/telltale-sources/tests/fixtures"),
+    );
 
     let canonical_license = fs::read(root.join("LICENSE")).expect("canonical license");
     for package in [
@@ -257,14 +255,12 @@ fn ci_package_verification_uses_posix_shell_and_production_script() {
 }
 
 #[test]
-fn provenance_build_scripts_prefer_packaged_vcs_metadata() {
+fn cli_build_script_supports_packaged_and_checkout_provenance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for relative in ["build.rs", "crates/telltale-schema/build.rs"] {
-        let build_script = fs::read_to_string(root.join(relative)).expect("build script");
-        assert!(build_script.contains(".cargo_vcs_info.json"));
-        assert!(build_script.contains("--show-toplevel"));
-        assert!(build_script.contains("rev-parse"));
-        assert!(build_script.contains("PUBLIC_SHA_LENGTH: usize = 12"));
-        assert!(build_script.contains("public_sha"));
-    }
+    let build_script = fs::read_to_string(root.join("build.rs")).expect("build script");
+    assert!(build_script.contains(".cargo_vcs_info.json"));
+    assert!(build_script.contains("--show-toplevel"));
+    assert!(build_script.contains("rev-parse"));
+    assert!(build_script.contains("PUBLIC_SHA_LENGTH: usize = 12"));
+    assert!(build_script.contains("public_sha"));
 }

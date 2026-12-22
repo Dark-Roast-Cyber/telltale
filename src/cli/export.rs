@@ -32,7 +32,14 @@ pub(crate) struct ExportConfig<'a> {
     pub(crate) risk_thresholds: telltale_schema::scoring::RiskThresholds,
 }
 
-struct ParsedExportRange {
+/// Event filters shared by streaming, timeline and correlation export.
+struct ExportFilters {
+    severities: BTreeSet<String>,
+    clients: BTreeSet<String>,
+    /// Session filters accept a raw id or its reported form; both sides compare
+    /// in the reported form, where only exact canonical markers are kept as given.
+    session_ids: BTreeSet<String>,
+    rule_ids: BTreeSet<String>,
     since: Option<OffsetDateTime>,
     until: Option<OffsetDateTime>,
 }
@@ -52,14 +59,17 @@ struct EventBackedTimelineSummary {
 
 pub(crate) fn run_export(config: ExportConfig<'_>) -> Result<(), Box<dyn std::error::Error>> {
     validate_export_config(&config)?;
-    let range = parse_export_range(&config)?;
+    let filters = ExportFilters::from_config(&config)?;
     if !config.timeline && !config.correlate {
-        return stream_export(&config, &range);
+        return stream_export(&config, &filters);
     }
 
     let events = super::read_jsonl_events(config.log_path)?;
     validate_imported_event_accounting(&events)?;
-    let filtered = filtered_export_events(&events, &config, &range);
+    let filtered = events
+        .iter()
+        .filter(|event| filters.matches(event))
+        .collect::<Vec<_>>();
 
     if config.timeline {
         let timeline_events = build_session_timelines(&filtered);
@@ -87,12 +97,8 @@ pub(crate) fn run_export(config: ExportConfig<'_>) -> Result<(), Box<dyn std::er
 
 fn stream_export(
     config: &ExportConfig<'_>,
-    range: &ParsedExportRange,
+    filters: &ExportFilters,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let severity_filters = lowercase_set(config.severities);
-    let client_filters = string_set(config.clients);
-    let session_filters = reported_session_set(config.session_ids);
-    let rule_filters = string_set(config.rule_ids);
     let mut counts = export_summary_counts(&[]);
     let mut count = 0usize;
     // Stage sanitized output so a malformed tail or collision cannot produce a
@@ -109,39 +115,20 @@ fn stream_export(
     super::historical::visit_jsonl_records(config.log_path, |record, _| {
         let event = record.value;
         validate_imported_event_accounting(std::slice::from_ref(&event))?;
-        if !event_matches_export_filters(
-            &event,
-            &severity_filters,
-            &client_filters,
-            &session_filters,
-            &rule_filters,
-            range.since,
-            range.until,
-        ) {
+        if !filters.matches(&event) {
             return Ok(());
         }
         count += 1;
         if let Some(spool) = &mut spool {
-            let mut terminal = event;
-            sanitize_serialized_event(&mut terminal);
-            let mut bytes = Vec::new();
-            if config.format == super::ExportFormat::ElasticBulk {
-                let action = crate::sink::elastic_bulk_action_json(
-                    crate::sink::DEFAULT_ELASTIC_INDEX,
-                    terminal.get("event_id").and_then(|v| v.as_str()),
-                );
-                serde_json::to_writer(&mut bytes, &action)?;
-                bytes.push(b'\n');
-            }
-            serde_json::to_writer(&mut bytes, &terminal)?;
-            bytes.push(b'\n');
+            let bytes =
+                terminal_export_lines(event, config.format == super::ExportFormat::ElasticBulk)?;
             output_bytes = output_bytes
                 .checked_add(bytes.len())
                 .ok_or("export output limit exceeded")?;
             if output_bytes > 1024 * 1024 * 1024 {
                 return Err("export output limit exceeded".into());
             }
-            spool.write_all(&bytes)?;
+            spool.write_all(bytes.as_bytes())?;
         } else {
             let next = export_summary_counts(&[&event]);
             for (target, source) in [
@@ -190,43 +177,62 @@ fn validate_export_config(config: &ExportConfig<'_>) -> Result<(), Box<dyn std::
     Ok(())
 }
 
-fn parse_export_range(
-    config: &ExportConfig<'_>,
-) -> Result<ParsedExportRange, Box<dyn std::error::Error>> {
-    let since = parse_export_filter_timestamp(config.since, "--since")?;
-    let until = parse_export_filter_timestamp(config.until, "--until")?;
-    if let (Some(since), Some(until)) = (since, until)
-        && since > until
-    {
-        return Err("--since must be less than or equal to --until".into());
-    }
-    Ok(ParsedExportRange { since, until })
-}
-
-fn filtered_export_events<'a>(
-    events: &'a [serde_json::Value],
-    config: &ExportConfig<'_>,
-    range: &ParsedExportRange,
-) -> Vec<&'a serde_json::Value> {
-    let severity_filters = lowercase_set(config.severities);
-    let client_filters = string_set(config.clients);
-    let session_filters = reported_session_set(config.session_ids);
-    let rule_filters = string_set(config.rule_ids);
-
-    events
-        .iter()
-        .filter(|event| {
-            event_matches_export_filters(
-                event,
-                &severity_filters,
-                &client_filters,
-                &session_filters,
-                &rule_filters,
-                range.since,
-                range.until,
-            )
+impl ExportFilters {
+    fn from_config(config: &ExportConfig<'_>) -> Result<Self, Box<dyn std::error::Error>> {
+        let since = parse_export_filter_timestamp(config.since, "--since")?;
+        let until = parse_export_filter_timestamp(config.until, "--until")?;
+        if let (Some(since), Some(until)) = (since, until)
+            && since > until
+        {
+            return Err("--since must be less than or equal to --until".into());
+        }
+        Ok(Self {
+            severities: config
+                .severities
+                .iter()
+                .map(|value| value.to_ascii_lowercase())
+                .collect(),
+            clients: config.clients.iter().cloned().collect(),
+            session_ids: config
+                .session_ids
+                .iter()
+                .map(|value| terminal_historical_session_id(value))
+                .collect(),
+            rule_ids: config.rule_ids.iter().cloned().collect(),
+            since,
+            until,
         })
-        .collect()
+    }
+
+    /// An empty filter admits every event; a non-empty filter rejects an event
+    /// whose field is absent or not a string.
+    fn matches(&self, event: &serde_json::Value) -> bool {
+        let admits = |filter: &BTreeSet<String>, field: &str, key: fn(&str) -> String| {
+            filter.is_empty()
+                || json_str(event, field).is_some_and(|value| filter.contains(&key(value)))
+        };
+        admits(&self.severities, "severity", str::to_ascii_lowercase)
+            && admits(&self.clients, "client", str::to_string)
+            && admits(
+                &self.session_ids,
+                "session_id",
+                terminal_historical_session_id,
+            )
+            && (self.rule_ids.is_empty()
+                || json_strs(event, "rule_ids").any(|rule_id| self.rule_ids.contains(rule_id)))
+            && self.admits_time(json_str(event, "timestamp"))
+    }
+
+    fn admits_time(&self, timestamp: Option<&str>) -> bool {
+        if self.since.is_none() && self.until.is_none() {
+            return true;
+        }
+        let Some(timestamp) = timestamp.and_then(parse_event_timestamp) else {
+            return false;
+        };
+        self.since.is_none_or(|since| timestamp >= since)
+            && self.until.is_none_or(|until| timestamp <= until)
+    }
 }
 
 fn print_single_session_timeline(
@@ -292,9 +298,7 @@ fn correlation_events_from_filtered(
 ) -> Result<Vec<serde_json::Value>, Box<dyn std::error::Error>> {
     let detection_events = filtered
         .iter()
-        .filter(|event| {
-            event.get("event_type").and_then(serde_json::Value::as_str) == Some("detection")
-        })
+        .filter(|event| json_str(event, "event_type") == Some("detection"))
         .map(|event| {
             event_from_json_value(event)?
                 .ok_or_else(|| "correlation input event is not schema-shaped".into())
@@ -328,11 +332,10 @@ fn print_export_events(
     format: super::ExportFormat,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match format {
-        super::ExportFormat::Jsonl => {
+        super::ExportFormat::Jsonl | super::ExportFormat::ElasticBulk => {
             for event in events {
-                let mut terminal = (*event).clone();
-                sanitize_serialized_event(&mut terminal);
-                println!("{}", serde_json::to_string(&terminal)?);
+                let elastic = format == super::ExportFormat::ElasticBulk;
+                print!("{}", terminal_export_lines((*event).clone(), elastic)?);
             }
             Ok(())
         }
@@ -340,7 +343,6 @@ fn print_export_events(
             print_export_summary(events);
             Ok(())
         }
-        super::ExportFormat::ElasticBulk => print_elastic_bulk(events),
         super::ExportFormat::TimelineText => {
             Err("--format timeline-text requires --timeline".into())
         }
@@ -386,17 +388,25 @@ fn ensure_single_timeline_match(
     }
 }
 
-fn print_elastic_bulk(events: &[&serde_json::Value]) -> Result<(), Box<dyn std::error::Error>> {
-    for event in events {
-        let mut terminal = (*event).clone();
-        sanitize_serialized_event(&mut terminal);
-        let event_id = terminal.get("event_id").and_then(|value| value.as_str());
-        let action =
-            crate::sink::elastic_bulk_action_json(crate::sink::DEFAULT_ELASTIC_INDEX, event_id);
-        println!("{}", serde_json::to_string(&action)?);
-        println!("{}", serde_json::to_string(&terminal)?);
+/// One sanitized event as newline-terminated JSONL, preceded by its Elastic
+/// bulk action line when `elastic` is set.
+fn terminal_export_lines(
+    mut terminal: serde_json::Value,
+    elastic: bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    sanitize_serialized_event(&mut terminal);
+    let mut lines = String::new();
+    if elastic {
+        let action = crate::sink::elastic_bulk_action_json(
+            crate::sink::DEFAULT_ELASTIC_INDEX,
+            json_str(&terminal, "event_id"),
+        );
+        lines.push_str(&serde_json::to_string(&action)?);
+        lines.push('\n');
     }
-    Ok(())
+    lines.push_str(&serde_json::to_string(&terminal)?);
+    lines.push('\n');
+    Ok(lines)
 }
 
 fn format_timeline_text(timeline: &serde_json::Value) -> String {
@@ -458,18 +468,16 @@ fn format_risk_summary_text(summary: &serde_json::Value) -> String {
         .get("triage_ran")
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
-    let top_rules = json_string_array(summary, "top_rule_ids").join(", ");
-    let top_categories = json_string_array(summary, "top_categories").join(", ");
-    let top_rules = if top_rules.is_empty() {
-        "none".to_string()
-    } else {
-        top_rules
+    let joined_or_none = |field| {
+        let joined = json_string_array(summary, field).join(", ");
+        if joined.is_empty() {
+            "none".to_string()
+        } else {
+            joined
+        }
     };
-    let top_categories = if top_categories.is_empty() {
-        "none".to_string()
-    } else {
-        top_categories
-    };
+    let top_rules = joined_or_none("top_rule_ids");
+    let top_categories = joined_or_none("top_categories");
 
     format!(
         "Risk: tool_calls={tool_calls} risky_actions={risky_actions} max_severity={max_severity} triage_ran={} top_rules={top_rules} top_categories={top_categories}\n",
@@ -523,51 +531,48 @@ fn format_timeline_entry_text(entry: &serde_json::Value) -> String {
         }
     }
     if let Some(response) = entry.get("response") {
-        if let Some(action) = json_str(response, "recommended_action") {
-            output.push_str(&format!(
-                "  Recommended action: {}\n",
-                PrivacySanitizer::sanitize(SanitizationContext::Summary, action)
-            ));
-        }
-        if let Some(playbook) = json_str(response, "response_playbook") {
-            output.push_str(&format!(
-                "  Playbook: {}\n",
-                PrivacySanitizer::sanitize(SanitizationContext::Summary, playbook)
-            ));
-        }
-        if let Some(summary) = json_str(response, "investigation_summary") {
-            output.push_str(&format!(
-                "  Summary: {}\n",
-                PrivacySanitizer::sanitize(SanitizationContext::Summary, summary)
-            ));
-        }
-        if let Some(escalation) = json_str(response, "escalation") {
-            output.push_str(&format!(
-                "  Escalation: {}\n",
-                PrivacySanitizer::sanitize(SanitizationContext::Summary, escalation)
-            ));
+        for (field, label) in RESPONSE_FIELDS {
+            if let Some(value) = json_str(response, field) {
+                output.push_str(&format!("  {label}: {}\n", sanitize_summary(value)));
+            }
         }
     }
 
     output
 }
 
+/// Response guidance fields in output order, with their timeline-text labels.
+const RESPONSE_FIELDS: [(&str, &str); 4] = [
+    ("recommended_action", "Recommended action"),
+    ("response_playbook", "Playbook"),
+    ("investigation_summary", "Summary"),
+    ("escalation", "Escalation"),
+];
+
+fn sanitize_summary(value: &str) -> String {
+    PrivacySanitizer::sanitize(SanitizationContext::Summary, value)
+}
+
 fn json_str<'a>(value: &'a serde_json::Value, field: &str) -> Option<&'a str> {
     value.get(field).and_then(|value| value.as_str())
 }
 
-fn json_string_array(value: &serde_json::Value, field: &str) -> Vec<String> {
+/// The string items of an array field; absent fields, non-arrays and
+/// non-string items yield nothing.
+fn json_strs<'a>(
+    value: &'a serde_json::Value,
+    field: &str,
+) -> impl Iterator<Item = &'a str> + use<'a> {
     value
         .get(field)
         .and_then(|value| value.as_array())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|value| value.as_str())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.as_str())
+}
+
+fn json_string_array(value: &serde_json::Value, field: &str) -> Vec<String> {
+    json_strs(value, field).map(str::to_string).collect()
 }
 
 /// Build redacted session timelines from filtered JSONL events.
@@ -576,8 +581,6 @@ fn json_string_array(value: &serde_json::Value, field: &str) -> Vec<String> {
 /// one timeline JSON object per session identity containing ordered entries
 /// with detection anchors and triage context.
 fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Value> {
-    use std::collections::BTreeMap;
-
     // Group events by `(session_id, client)` so client-local session ids do not collide.
     // The reported form keys the session, so rows an older version stored raw
     // join the same session's reported rows.
@@ -585,11 +588,7 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
     for event in events {
         let session_id =
             terminal_historical_session_id(json_str(event, "session_id").unwrap_or("unknown"));
-        let client = event
-            .get("client")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let client = json_str(event, "client").unwrap_or("unknown").to_string();
         by_session
             .entry((session_id, client))
             .or_default()
@@ -599,12 +598,8 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
     let mut timelines = Vec::new();
 
     for ((session_id, client), mut session_events) in by_session {
-        // Sort by timestamp.
-        session_events.sort_by(|a, b| {
-            let ts_a = a.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
-            let ts_b = b.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
-            ts_a.cmp(ts_b)
-        });
+        // Sort by timestamp; the stable sort keeps journal order for ties.
+        session_events.sort_by_key(|event| json_str(event, "timestamp").unwrap_or(""));
 
         // Extract session metadata from the first event.
         let first = session_events.first();
@@ -620,40 +615,17 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
             .iter()
             .enumerate()
             .map(|(index, event)| {
-                let event_type = event
-                    .get("event_type")
-                    .and_then(|v| v.as_str())
+                let event_type = json_str(event, "event_type")
                     .map(terminal_export_event_type)
                     .unwrap_or_else(|| opaque_identifier("event-type", "missing"));
-                let severity = event
-                    .get("severity")
-                    .and_then(|v| v.as_str())
+                let severity = json_str(event, "severity")
                     .map(terminal_export_severity)
                     .unwrap_or_else(|| "informational".to_string());
-                let timestamp = event
-                    .get("timestamp")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let tool_name = event.get("tool_name").and_then(|v| v.as_str());
-                let rule_ids = event
-                    .get("rule_ids")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let categories = event
-                    .get("categories")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                let timestamp = json_str(event, "timestamp").unwrap_or("");
+                let tool_name = json_str(event, "tool_name");
+                let rule_ids = terminal_timeline_identifiers("rule", json_strs(event, "rule_ids"));
+                let categories =
+                    terminal_timeline_identifiers("category", json_strs(event, "categories"));
 
                 // Redacted evidence summary: field names and hashes only.
                 let evidence_summary: Vec<serde_json::Value> = event
@@ -663,10 +635,7 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                         arr.iter()
                             .filter_map(|item| {
                                 let field = item.get("field")?.as_str()?;
-                                let hash = item
-                                    .get("hash")
-                                    .and_then(|value| value.as_str())
-                                    .map(terminal_timeline_evidence_hash);
+                                let hash = json_str(item, "hash").map(terminal_timeline_evidence_hash);
                                 Some(serde_json::json!({
                                     "field": terminal_historical_identifier("evidence-field", field),
                                     "hash": hash,
@@ -677,18 +646,19 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                     .unwrap_or_default();
 
                 // Response summary.
-                let response = event.get("response").map(|r| {
-                    serde_json::json!({
-                        "recommended_action": r.get("recommended_action").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                        "response_playbook": r.get("response_playbook").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                        "investigation_summary": r.get("investigation_summary").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                        "escalation": r.get("escalation").and_then(|v| v.as_str()).map(|value| PrivacySanitizer::sanitize(SanitizationContext::Summary, value)),
-                    })
+                let response = event.get("response").map(|response| {
+                    RESPONSE_FIELDS
+                        .iter()
+                        .map(|(field, _)| {
+                            let value = json_str(response, field).map(sanitize_summary);
+                            ((*field).to_string(), serde_json::json!(value))
+                        })
+                        .collect::<serde_json::Map<_, _>>()
                 });
 
                 let mut entry = serde_json::json!({
                     "index": index,
-                    "timestamp": terminal_timeline_timestamp(&timestamp),
+                    "timestamp": terminal_timeline_timestamp(timestamp),
                     "event_type": event_type,
                     "severity": severity,
                 });
@@ -697,10 +667,10 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                     entry["tool_name"] = serde_json::Value::String(terminal_historical_identifier("tool", tool));
                 }
                 if !rule_ids.is_empty() {
-                    entry["rule_ids"] = serde_json::json!(terminal_timeline_identifiers("rule", &rule_ids));
+                    entry["rule_ids"] = serde_json::json!(rule_ids);
                 }
                 if !categories.is_empty() {
-                    entry["categories"] = serde_json::json!(terminal_timeline_identifiers("category", &categories));
+                    entry["categories"] = serde_json::json!(categories);
                 }
                 if let Some(anchors) = event
                     .get("timeline_anchors")
@@ -714,8 +684,8 @@ fn build_session_timelines(events: &[&serde_json::Value]) -> Vec<serde_json::Val
                 if !evidence_summary.is_empty() {
                     entry["evidence"] = serde_json::json!(evidence_summary);
                 }
-                if let Some(r) = response {
-                    entry["response"] = r;
+                if let Some(response) = response {
+                    entry["response"] = serde_json::Value::Object(response);
                 }
 
                 entry
@@ -771,9 +741,11 @@ fn terminal_timeline_summary_identifier(kind: &str, value: &str) -> String {
     }
 }
 
-fn terminal_timeline_identifiers(kind: &str, values: &[&str]) -> Vec<String> {
+fn terminal_timeline_identifiers<'a>(
+    kind: &str,
+    values: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
     values
-        .iter()
         .map(|value| terminal_historical_identifier(kind, value))
         .collect()
 }
@@ -824,11 +796,7 @@ fn build_event_backed_timeline_summary(
     let mut category_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for event in session_events {
-        if let Some(severity) = event
-            .get("severity")
-            .and_then(|value| value.as_str())
-            .map(terminal_export_severity)
-        {
+        if let Some(severity) = json_str(event, "severity").map(terminal_export_severity) {
             let rank = severity_rank(&severity);
             let timeline_rank = (rank, severity == "warning");
             if timeline_max_severity
@@ -841,23 +809,19 @@ fn build_event_backed_timeline_summary(
                 risk_max_severity = severity;
             }
         }
-        match event.get("event_type").and_then(|value| value.as_str()) {
+        match json_str(event, "event_type") {
             Some("activity") if tool_call_count.is_none() => {
                 tool_call_count = extract_tool_call_count(event);
             }
             Some("detection") => {
                 detection_count += 1;
-                if let Some(values) = event.get("rule_ids").and_then(|value| value.as_array()) {
-                    for value in values.iter().filter_map(|value| value.as_str()) {
-                        *rule_counts
-                            .entry(terminal_timeline_summary_identifier("rule", value))
-                            .or_insert(0) += 1;
-                    }
-                }
-                if let Some(values) = event.get("categories").and_then(|value| value.as_array()) {
-                    for value in values.iter().filter_map(|value| value.as_str()) {
-                        *category_counts
-                            .entry(terminal_timeline_summary_identifier("category", value))
+                for (field, kind, counts) in [
+                    ("rule_ids", "rule", &mut rule_counts),
+                    ("categories", "category", &mut category_counts),
+                ] {
+                    for value in json_strs(event, field) {
+                        *counts
+                            .entry(terminal_timeline_summary_identifier(kind, value))
                             .or_insert(0) += 1;
                     }
                 }
@@ -907,10 +871,8 @@ fn extract_tool_call_count(event: &serde_json::Value) -> Option<u64> {
     let evidence = event.get("evidence")?.as_array()?;
     let record_counts = evidence
         .iter()
-        .find(|item| item.get("field").and_then(|value| value.as_str()) == Some("record_counts"))?;
-    let counts = record_counts
-        .get("redacted_value")
-        .and_then(|value| value.as_str())
+        .find(|item| json_str(item, "field") == Some("record_counts"))?;
+    let counts = json_str(record_counts, "redacted_value")
         .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())?;
     counts.get("tool_call").and_then(|value| value.as_u64())
 }
@@ -929,7 +891,7 @@ fn severity_rank(severity: &str) -> u8 {
 fn event_from_json_value(
     event: &serde_json::Value,
 ) -> Result<Option<Event>, Box<dyn std::error::Error>> {
-    let required_string = |key: &str| event.get(key).and_then(|value| value.as_str());
+    let required_string = |key: &str| json_str(event, key);
     let Some(timestamp) = required_string("timestamp") else {
         return Ok(None);
     };
@@ -959,40 +921,20 @@ fn event_from_json_value(
     Ok(Some(Event {
         timestamp: timestamp.to_string(),
         event_time: optional_string(event, "event_time"),
-        observed_at: event
-            .get("observed_at")
-            .and_then(|value| value.as_str())
-            .unwrap_or_else(|| {
-                event
-                    .get("timestamp")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-            })
+        observed_at: json_str(event, "observed_at")
+            .unwrap_or(timestamp)
             .to_string(),
-        ingested_at: event
-            .get("ingested_at")
-            .and_then(|value| value.as_str())
-            .unwrap_or_else(|| {
-                event
-                    .get("timestamp")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-            })
+        ingested_at: json_str(event, "ingested_at")
+            .unwrap_or(timestamp)
             .to_string(),
-        time_source: event
-            .get("time_source")
-            .and_then(|value| value.as_str())
+        time_source: json_str(event, "time_source")
             .unwrap_or("source")
             .to_string(),
-        time_confidence: event
-            .get("time_confidence")
-            .and_then(|value| value.as_str())
+        time_confidence: json_str(event, "time_confidence")
             .unwrap_or("high")
             .to_string(),
         time_override_reason: optional_string(event, "time_override_reason"),
-        schema_version: event
-            .get("schema_version")
-            .and_then(|value| value.as_str())
+        schema_version: json_str(event, "schema_version")
             .ok_or("event is missing schema_version")?
             .to_string(),
         event_id: event_id.to_string(),
@@ -1055,99 +997,7 @@ fn event_from_json_value(
 }
 
 fn optional_string(event: &serde_json::Value, key: &str) -> Option<String> {
-    event
-        .get(key)
-        .and_then(|value| value.as_str())
-        .map(str::to_string)
-}
-
-fn lowercase_set(values: &[String]) -> BTreeSet<String> {
-    values
-        .iter()
-        .map(|value| value.to_ascii_lowercase())
-        .collect()
-}
-
-fn string_set(values: &[String]) -> BTreeSet<String> {
-    values.iter().cloned().collect()
-}
-
-/// Session filters accept a raw id or its reported form; both sides compare in
-/// the reported form, where only exact canonical markers are kept as given.
-fn reported_session_set(values: &[String]) -> BTreeSet<String> {
-    values
-        .iter()
-        .map(|value| terminal_historical_session_id(value))
-        .collect()
-}
-
-fn event_matches_export_filters(
-    event: &serde_json::Value,
-    severity_filters: &BTreeSet<String>,
-    client_filters: &BTreeSet<String>,
-    session_filters: &BTreeSet<String>,
-    rule_filters: &BTreeSet<String>,
-    since: Option<OffsetDateTime>,
-    until: Option<OffsetDateTime>,
-) -> bool {
-    if !severity_filters.is_empty()
-        && !event
-            .get("severity")
-            .and_then(|value| value.as_str())
-            .map(|value| severity_filters.contains(&value.to_ascii_lowercase()))
-            .unwrap_or(false)
-    {
-        return false;
-    }
-    if !client_filters.is_empty()
-        && !event
-            .get("client")
-            .and_then(|value| value.as_str())
-            .map(|value| client_filters.contains(value))
-            .unwrap_or(false)
-    {
-        return false;
-    }
-    if !session_filters.is_empty()
-        && !event
-            .get("session_id")
-            .and_then(|value| value.as_str())
-            .map(|value| session_filters.contains(&terminal_historical_session_id(value)))
-            .unwrap_or(false)
-    {
-        return false;
-    }
-    if !rule_filters.is_empty()
-        && !event
-            .get("rule_ids")
-            .and_then(|value| value.as_array())
-            .map(|rule_ids| {
-                rule_ids
-                    .iter()
-                    .filter_map(|value| value.as_str())
-                    .any(|rule_id| rule_filters.contains(rule_id))
-            })
-            .unwrap_or(false)
-    {
-        return false;
-    }
-    if since.is_some() || until.is_some() {
-        let Some(event_timestamp) = event
-            .get("timestamp")
-            .and_then(|value| value.as_str())
-            .and_then(parse_event_timestamp)
-        else {
-            return false;
-        };
-
-        if since.is_some_and(|since| event_timestamp < since) {
-            return false;
-        }
-        if until.is_some_and(|until| event_timestamp > until) {
-            return false;
-        }
-    }
-    true
+    json_str(event, key).map(str::to_string)
 }
 
 fn parse_export_filter_timestamp(
@@ -1183,23 +1033,21 @@ fn export_summary_counts(events: &[&serde_json::Value]) -> ExportSummaryCounts {
     let mut rule_ids = BTreeMap::new();
 
     for event in events {
-        if let Some(value) = event.get("event_type").and_then(|value| value.as_str()) {
+        if let Some(value) = json_str(event, "event_type") {
             *event_types
                 .entry(terminal_export_event_type(value))
                 .or_insert(0) += 1;
         }
-        if let Some(value) = event.get("severity").and_then(|value| value.as_str()) {
+        if let Some(value) = json_str(event, "severity") {
             *severities
                 .entry(terminal_export_severity(value))
                 .or_insert(0) += 1;
         }
         increment_terminal_identifier_field(event, "client", "client", &mut clients);
-        if let Some(values) = event.get("rule_ids").and_then(|value| value.as_array()) {
-            for value in values.iter().filter_map(|value| value.as_str()) {
-                *rule_ids
-                    .entry(terminal_historical_rule_identifier(value))
-                    .or_insert(0_usize) += 1;
-            }
+        for value in json_strs(event, "rule_ids") {
+            *rule_ids
+                .entry(terminal_historical_rule_identifier(value))
+                .or_insert(0_usize) += 1;
         }
     }
 
@@ -1246,7 +1094,7 @@ fn increment_terminal_identifier_field(
     kind: &str,
     counts: &mut BTreeMap<String, usize>,
 ) {
-    if let Some(value) = event.get(field).and_then(|value| value.as_str()) {
+    if let Some(value) = json_str(event, field) {
         *counts
             .entry(terminal_identifier(kind, value))
             .or_insert(0_usize) += 1;

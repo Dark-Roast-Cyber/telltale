@@ -103,7 +103,7 @@ pub struct RuleLogSource {
 }
 
 /// One rule or chain modifier as loaded and compiled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoadedDefinition {
     body: Body,
     metadata: DefinitionMetadata,
@@ -126,7 +126,7 @@ pub struct AppliedOverride {
     pub score: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Body {
     Rule {
         rule: CompiledRule,
@@ -144,43 +144,6 @@ enum Body {
 pub enum CompiledDefinition {
     Rule(RuleV1CompatibilityRule),
     Modifier(RuleV1CompatibilityModifier),
-}
-
-impl PartialEq for LoadedDefinition {
-    fn eq(&self, other: &Self) -> bool {
-        let body = match (&self.body, &other.body) {
-            (
-                Body::Rule {
-                    rule: left,
-                    enabled: left_enabled,
-                    notices: left_notices,
-                },
-                Body::Rule {
-                    rule: right,
-                    enabled: right_enabled,
-                    notices: right_notices,
-                },
-            ) => {
-                left.export == right.export
-                    && left_enabled == right_enabled
-                    && left_notices == right_notices
-            }
-            (
-                Body::Chain {
-                    modifier: left,
-                    enabled: left_enabled,
-                },
-                Body::Chain {
-                    modifier: right,
-                    enabled: right_enabled,
-                },
-            ) => left == right && left_enabled == right_enabled,
-            _ => false,
-        };
-        body && self.metadata == other.metadata
-            && self.package_id == other.package_id
-            && self.overrides == other.overrides
-    }
 }
 
 impl LoadedDefinition {
@@ -582,12 +545,16 @@ impl LoadedRules {
                 modifiers.push(modifier.clone());
             }
         }
-        let mut compiled = CompiledRuleSet::new(rules, modifiers, policy_name(policy));
-        compiled.notices = self
+        let notices = self
             .definitions
             .iter()
             .flat_map(|definition| definition.notices().iter().cloned())
             .collect();
-        Ok(compiled)
+        Ok(CompiledRuleSet::new(
+            rules,
+            modifiers,
+            policy_name(policy),
+            notices,
+        ))
     }
 }

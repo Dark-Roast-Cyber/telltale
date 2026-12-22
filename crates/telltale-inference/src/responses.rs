@@ -237,8 +237,14 @@ struct Item {
     value: Value,
     closed: bool,
     arguments_done: bool,
-    parts_done: Vec<bool>,
-    text_done: Vec<bool>,
+    parts: Vec<Part>,
+}
+/// Native closure progress of one message content part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Open,
+    TextDone,
+    Done,
 }
 pub(crate) fn response(
     n: &Normalizer,
@@ -342,8 +348,7 @@ pub(crate) fn response(
                     value: item.clone(),
                     closed: false,
                     arguments_done: false,
-                    parts_done: Vec::new(),
-                    text_done: Vec::new(),
+                    parts: Vec::new(),
                 });
             }
             "response.output_item.done"
@@ -360,7 +365,7 @@ pub(crate) fn response(
                 }
                 if kind == "response.output_item.done" {
                     if (text(&item.value, "type")? == "function_call" && !item.arguments_done)
-                        || item.parts_done.iter().any(|done| !done)
+                        || item.parts.iter().any(|&p| p != Part::Done)
                     {
                         return Err(Failure::Incomplete);
                     }
@@ -403,7 +408,7 @@ pub(crate) fn response(
                         }
                         let ci = index_fn(v, "content_index")?;
                         if kind == "response.content_part.added" {
-                            if ci != item.parts_done.len() {
+                            if ci != item.parts.len() {
                                 return Err(Failure::Conflict);
                             }
                             if count >= n.limits.items {
@@ -420,31 +425,26 @@ pub(crate) fn response(
                                 .as_array_mut()
                                 .ok_or(Failure::Malformed)?
                                 .push(part.clone());
-                            item.parts_done.push(false);
-                            item.text_done.push(false);
+                            item.parts.push(Part::Open);
                         } else {
-                            if *item.parts_done.get(ci).ok_or(Failure::Conflict)? {
-                                return Err(Failure::Conflict);
-                            }
+                            let state = item.parts.get_mut(ci).ok_or(Failure::Conflict)?;
                             let part =
                                 item.value["content"].get_mut(ci).ok_or(Failure::Conflict)?;
-                            if kind == "response.content_part.done" {
-                                if !item.text_done[ci] || v.get("part") != Some(part) {
-                                    return Err(Failure::Conflict);
+                            match (*state, kind) {
+                                (Part::TextDone, "response.content_part.done")
+                                    if v.get("part") == Some(part) =>
+                                {
+                                    *state = Part::Done;
                                 }
-                                item.parts_done[ci] = true;
-                            } else {
-                                if item.text_done[ci] {
-                                    return Err(Failure::Conflict);
+                                (Part::Open, "response.output_text.done")
+                                    if v.get("text") == part.get("text") =>
+                                {
+                                    *state = Part::TextDone;
                                 }
-                                if kind.ends_with(".done") {
-                                    if v.get("text") != part.get("text") {
-                                        return Err(Failure::Conflict);
-                                    }
-                                    item.text_done[ci] = true;
-                                } else {
+                                (Part::Open, "response.output_text.delta") => {
                                     append_field(part, "text", v, "delta", n.limits.string_bytes)?;
                                 }
+                                _ => return Err(Failure::Conflict),
                             }
                         }
                     }

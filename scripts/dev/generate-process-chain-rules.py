@@ -15,11 +15,15 @@ Scoring model (see docs/process-chain-detections.md):
     tier_base: informational 0, low 20, medium 40, high 55, critical 80
     tier_max:  informational 0, low 39, medium 49, high 79, critical 100
 
-Run:  python3 scripts/dev/generate-process-chain-rules.py
+Run:  python3 scripts/dev/generate-process-chain-rules.py [--output PATH]
+
+tests/process_chain_generator.rs fails when the committed YAML differs from
+this script's output.
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -915,6 +919,14 @@ TIER_OVERRIDES[("powershell", "gpupdate")] = "informational"
 TIER_OVERRIDES[("cmd", "klist")] = "informational"
 TIER_OVERRIDES[("powershell", "klist")] = "informational"
 
+# Command lines that a source-library pair must not match, keyed by
+# (parent, child). A read-only `schtasks /query` is not task creation; a /Create
+# whose /TR action merely contains "schtasks /query" still matches.
+CMDLINE_NONE: dict[tuple[str, str], list[str]] = {
+    (_parent, "schtasks"): [r'^\s*\S*schtasks(?:\.exe)?"?\s+[/-]query\b']
+    for _parent in ("cmd", "powershell")
+}
+
 CATEGORY_ID_SEGMENT = {
     "execution": "execution",
     "defense_evasion": "evasion",
@@ -982,6 +994,11 @@ def quote(value: str) -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate the process-chain rule pack.")
+    parser.add_argument("--output", type=Path, default=OUT,
+                        help=f"default: {OUT.relative_to(REPO)}")
+    output = parser.parse_args().output
+
     rules: list[dict] = []
     seen_ids: set[str] = set()
 
@@ -1015,6 +1032,7 @@ def main() -> int:
                 technique=technique,
                 reason=reason,
                 source_severity=int(severity_raw),
+                cmdline_none=CMDLINE_NONE.get((parent, child)),
             )
         )
 
@@ -1130,8 +1148,8 @@ def main() -> int:
                     emit(f"          - {child}")
     lines.append("")
 
-    OUT.write_text("\n".join(lines))
-    print(f"wrote {OUT} ({len(rules)} chain rules)")
+    output.write_text("\n".join(lines))
+    print(f"wrote {output} ({len(rules)} chain rules)")
     tier_counts: dict[str, int] = {}
     for rule in rules:
         tier_counts[rule["tier"]] = tier_counts.get(rule["tier"], 0) + 1

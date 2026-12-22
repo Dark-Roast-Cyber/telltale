@@ -15,6 +15,7 @@ use telltale_schema::observation::{
 use telltale_schema::observation::BoundedTarget;
 
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare_in, with_searchable_text, with_source_arguments,
     with_source_result,
@@ -998,15 +999,6 @@ fn file_change_searchable_result(result: &JsonValue) -> Option<String> {
     // Searchable Tool fields are single-line by contract. The structured result
     // above retains exact patch text; only this parsed search view folds CR/LF.
     (!text.is_empty()).then(|| text.replace(['\r', '\n'], " "))
-}
-
-fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
-    let Some(value) = call_id else {
-        return Ok(None);
-    };
-    Ok(Some(
-        CorrelationIds::new().with_call_id(CorrelationId::source_reported(value)?),
-    ))
 }
 
 fn common_builder(

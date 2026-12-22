@@ -2,10 +2,10 @@
 //! positions resume, how a position is written in a resume token, and what
 //! each progress variant means for them.
 //!
-//! A legacy `part` high-water and an OpenCode v2 `session_message` high-water
-//! are separate streams: neither resumes, regress-checks or skips the other
-//! schema's history. The store's schema is selected per read, and a position
-//! applies only to its own stream.
+//! Only the OpenCode v2 `session_message` stream resumes. The `part` stream
+//! belonged to the retired legacy `message`/`part` store: its stored
+//! positions and tokens still decode, so existing state stays readable, but
+//! they resume nothing, and no read advances them.
 
 use telltale_schema::clients::{NativeSource, SourceKind};
 
@@ -13,7 +13,7 @@ use crate::acquisition::{
     AcquisitionProgress, OpenCodeSqliteReadOptions, ResumeDescriptor, ResumePosition, SourceRead,
 };
 
-/// Legacy `message`/`part` store: the selected part `time_updated` high-water.
+/// Retired legacy `message`/`part` store: a part `time_updated` high-water.
 const PART: &str = "part";
 /// OpenCode v2 `session_v2`/`session_message` store, read in bounded windows.
 const SESSION_MESSAGE: &str = "session_message";
@@ -46,15 +46,16 @@ fn history() -> SourceRead {
     SourceRead(OpenCodeSqliteReadOptions::default().session_message_history())
 }
 
-/// Each stored position resumes its own schema with the shared overlap,
+/// A stored `session_message` position resumes with the shared overlap,
 /// incremental limit and regression check. A cut window continues strictly
-/// after its raw cut; an older drain without one replays the overlap.
+/// after its raw cut; an older drain without one replays the overlap. A
+/// retired `part` position is ignored.
 fn resume(positions: &[ResumePosition]) -> SourceRead {
-    let stored = |stream: &str| positions.iter().find(|position| position.stream == stream);
-    let mut read = stored(PART).map_or_else(OpenCodeSqliteReadOptions::default, |part| {
-        OpenCodeSqliteReadOptions::resume_after(part.checkpoint)
-    });
-    if let Some(message) = stored(SESSION_MESSAGE) {
+    let mut read = OpenCodeSqliteReadOptions::default();
+    if let Some(message) = positions
+        .iter()
+        .find(|position| position.stream == SESSION_MESSAGE)
+    {
         read = read.resume_session_messages_after(message.checkpoint);
         if let Some(cut) = message.continue_after {
             read = read.continue_session_messages_after(cut);
@@ -161,7 +162,7 @@ impl AcquisitionProgress {
     }
 }
 
-/// Window scheduling on a resumable read. Legacy part controls are unchanged.
+/// Window scheduling on a resumable read.
 impl SourceRead {
     /// Retained-semantics budget of one window; `None` uses the source-wide
     /// budget.
@@ -192,45 +193,4 @@ impl SourceRead {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn positions_round_trip_through_canonical_token_text() {
-        for (text, position) in [
-            ("5", (PART, 5, false, None)),
-            ("session_message:7", (SESSION_MESSAGE, 7, false, None)),
-            ("session_message_drain:7", (SESSION_MESSAGE, 7, true, None)),
-            (
-                "session_message_window:1900:-1",
-                (SESSION_MESSAGE, 1900, true, Some(-1)),
-            ),
-        ] {
-            let (stream, checkpoint, draining, continue_after) = position;
-            let position = ResumePosition {
-                stream,
-                checkpoint,
-                draining,
-                continue_after,
-            };
-            assert_eq!(decode(text), Some(position), "{text}");
-            assert_eq!(encode(position), text);
-        }
-        for text in [
-            "",
-            "-1",
-            "+5",
-            "05",
-            "5:6",
-            "session_message:",
-            "session_message:-1",
-            "session_message_window:5",
-            "session_message_window:5:6",
-            "session_message_window:5:+1",
-            "session_message_drain:5:1",
-            "part:5",
-        ] {
-            assert_eq!(decode(text), None, "{text}");
-        }
-    }
-}
+mod tests;

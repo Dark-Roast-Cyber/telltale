@@ -8,7 +8,7 @@ this repository owns versioned product contracts.
 | --- | --- |
 | Install, configure, schedule, or verify? | [Install](install.md) |
 | What works on Linux, macOS and Windows, and how is it verified? | [Platform support](platform-support.md) |
-| Upgrade or roll back? | [Controlled deployment](controlled-deployment.md), [migration contract](migration-contract.md), [0.7 migration](migrations/0.7.0.md), [0.8 migration](migrations/0.8.0.md), [0.8.6 migration](migrations/0.8.6.md) |
+| Upgrade or roll back? | [Controlled deployment](controlled-deployment.md), [migration contract](migration-contract.md), [0.7 migration](migrations/0.7.0.md), [0.8 migration](migrations/0.8.0.md), [0.8.6 migration](migrations/0.8.6.md), [0.9 migration (unreleased)](migrations/0.9.0.md) |
 | Source identities and validation depth? | [Source validation matrix](source-validation-matrix.md) |
 | Discovery paths and per-source visibility? | [Session sources](session-sources.md), [agent capability profiles](agent-capability-profiles.md) |
 | Inventory tools outside detection support, without token collection? | [Independent tool inventory](../crates/telltale-discover/README.md) (experimental) |
@@ -21,11 +21,12 @@ this repository owns versioned product contracts.
 | Write, validate, or package a rule? | [Rule format](rule-format.md) (Rule v2, a Sigma profile) |
 | Rule v2 keys, fields, modifiers, and accepted values as data? | [Rule vocabulary](catalog/rule-vocabulary.json), generated from the reader |
 | Community rules, rule packages, or opting out? | [Install: community rules and rule packages](install.md#community-rules-and-rule-packages) |
-| Policy configuration versus enforcement? | [Policy modes](policy-modes.md), [policy authoring](agent-policy-authoring.md) |
+| Which rules stay active? | [Policy modes](policy-modes.md), [policy authoring](agent-policy-authoring.md) |
 | Event 3.0 schema, local output, and sinks? | [Telemetry output](telemetry-output.md) |
 | Rust embedding, action findings, and investigation? | [Embedding](embedding.md), [core package](../crates/telltale/README.md) |
 | Static MCP inventory? | [MCP inventory](mcp-tool-inventory.md) |
-| Pre-execution hooks for agent harnesses? | [Telltale Hooks](hooks/README.md), [hooks threat model](security/hooks-threat-model.md) |
+| Pre-execution hooks or enforcement? | [Telltale Hooks](hooks/README.md#detect-only-and-enforce), [hooks threat model](security/hooks-threat-model.md) |
+| Experimental pre-detection tokenization? | [Install](install.md#pre-detection-tokenization-experimental) |
 | Privacy and untrusted evidence? | [Privacy model](privacy-model.md), [threat model](security/threat-model.md) |
 | Measure detection behavior? | [Evaluation corpus](../tests/evaluation/README.md) |
 | Release integrity and reporting? | [Security operations](security/operations.md), [SECURITY.md](../SECURITY.md) |

@@ -65,11 +65,6 @@ fn acquisition_denominator_matches_builtin_sources() {
                 "copilot.session_events",
                 SourceKind::Jsonl,
             ),
-            (
-                ClientId::Copilot,
-                "copilot.process_log",
-                SourceKind::CopilotProcessLog,
-            ),
         ])
         .collect::<std::collections::BTreeSet<_>>();
     let registered = crate::clients::supported_clients()
@@ -81,7 +76,7 @@ fn acquisition_denominator_matches_builtin_sources() {
                 .map(move |source| (client.id, source.id, source.kind))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(expected.len(), 11);
+    assert_eq!(expected.len(), 10);
     assert_eq!(expected, registered);
     // Hook-journal identities are host-fed: no registered source is one.
     for client in ClientId::ALL {
@@ -182,6 +177,7 @@ fn dispatcher_rejects_identity_and_kind_before_io() {
         (ClientId::Qwen, "Qwen.projects"),
         (ClientId::Claude, "copilot.process_log"),
         (ClientId::Copilot, "Copilot.process_log"),
+        (ClientId::Copilot, "copilot.process_log"),
     ] {
         let source = Source {
             client,
@@ -194,5 +190,16 @@ fn dispatcher_rejects_identity_and_kind_before_io() {
             AcquisitionError::UnsupportedSourceIdentity
         );
     }
+    // The retired project-local process log is no longer read, whatever its kind.
+    let retired = Source {
+        client: ClientId::Copilot,
+        source_id: "copilot.process_log".to_owned(),
+        kind: SourceKind::CopilotProcessLog,
+        path: missing.clone(),
+    };
+    assert_eq!(
+        acquisition_error(super::super::acquire_source(&retired, options())),
+        AcquisitionError::UnsupportedSourceIdentity
+    );
     assert!(!missing.exists());
 }

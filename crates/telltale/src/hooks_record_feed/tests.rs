@@ -5,6 +5,31 @@ use crate::hooks::telemetry::RotationConfig;
 use serde_json::json;
 
 #[test]
+fn unsafe_journals_are_not_reported_as_rotation_races() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target");
+    std::fs::write(&target, b"{}\n").unwrap();
+    let check = |name: &str| {
+        let path = dir.path().join(name);
+        let mut feed =
+            HooksRecordFeed::new(HooksRecordFeedConfig::new(path, StartupMode::Beginning)).unwrap();
+        let batch = feed.poll();
+        assert!(batch.records.is_empty());
+        assert_eq!(batch.notices[0].code, FeedNoticeCode::UnsafeFile, "{name}");
+        assert!(feed.cursor().is_none());
+    };
+    std::fs::create_dir(dir.path().join("directory")).unwrap();
+    check("directory");
+    std::fs::hard_link(&target, dir.path().join("hardlink")).unwrap();
+    check("hardlink");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, dir.path().join("symlink")).unwrap();
+        check("symlink");
+    }
+}
+
+#[test]
 fn rotation_between_discovery_and_open_is_retried_without_a_gap() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("records.jsonl");

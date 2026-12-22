@@ -21,16 +21,10 @@ const AS_WRITTEN: &str = r#"{ "timeout": 2, "command": "deploy with token [redac
 
 const PATCH: &str = "*** Begin Patch\n*** Add File: notes.md\n+synthetic\n*** End Patch";
 
-/// A Copilot request whose text is no JSON.
-const NOT_JSON: &str = "echo synthetic 'words";
-
-/// The same with a line break, which the log holds as an escape.
-const NOT_JSON_LINES: &str = "echo synthetic\necho 'words";
-
 /// The arguments every object-valued case holds.
 pub(super) const CASE_ARGUMENTS: &str = r#"{"command":"echo synthetic"}"#;
 
-/// `text` as a JSON string literal, as Codex and Copilot logs store arguments.
+/// `text` as a JSON string literal, as Codex stores arguments.
 fn encoded(text: &str) -> String {
     Value::from(text).to_string()
 }
@@ -40,10 +34,6 @@ fn encoded(text: &str) -> String {
 fn body(case: &Case) -> String {
     let (from, to) = match case.client {
         ClientId::Codex => (encoded(CASE_ARGUMENTS), encoded(&reported())),
-        ClientId::Copilot if case.source_id == "copilot.process_log" => (
-            encoded(&format!(r#"{{"command":"deploy {}"}}"#, secret())),
-            encoded(&reported()),
-        ),
         _ => (CASE_ARGUMENTS.to_owned(), reported()),
     };
     assert!(case.body.contains(&from), "{}: arguments in body", case.id);
@@ -58,16 +48,6 @@ fn body(case: &Case) -> String {
                 r#""action":{"type":"search","query":"synthetic query","queries":["first query","second query"]}}}"#,
                 "\n"
             ));
-        }
-        "copilot.process_log" => {
-            // The model's JSON can be spread over lines too.
-            let spread = reported().replace(", ", ",\n");
-            for arguments in [NOT_JSON, NOT_JSON_LINES, &spread] {
-                let call = json!([{"type":"function_call","name":"bash","arguments":arguments}]);
-                body.push_str(&format!(
-                    "2026-11-20T10:00:02.000Z [INFO] Accumulated output items (1): {call}\n"
-                ));
-            }
         }
         _ => {}
     }
@@ -85,7 +65,6 @@ fn expected(source_id: &str) -> Vec<&'static str> {
             PATCH,
             r#"{"queries":["first query","second query"],"query":"synthetic query","type":"search"}"#,
         ],
-        "copilot.process_log" => vec![CANONICAL, NOT_JSON, NOT_JSON_LINES, CANONICAL],
         _ => vec![CANONICAL],
     }
 }

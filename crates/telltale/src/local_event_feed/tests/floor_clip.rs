@@ -6,10 +6,8 @@ fn recent_byte_floor_skips_clipped_prefix_without_malformed_notice() {
     let path = directory.path().join("events.jsonl");
     let first_id = "telltale-12121212-1212-4121-8121-121212121212";
     let second_id = "telltale-34343434-3434-4343-8434-343434343434";
-    let mut first = valid_record(first_id);
-    first.push(b'\n');
-    let mut second = valid_record(second_id);
-    second.push(b'\n');
+    let first = line(first_id);
+    let second = line(second_id);
     let mut history = first.clone();
     history.extend_from_slice(&second);
     let recent_bytes = first.len() / 2 + second.len();
@@ -61,10 +59,8 @@ fn recent_truncation_does_not_skip_record_starting_at_floor() {
     let first_id = "telltale-56565656-5656-4565-8565-565656565656";
     let second_id = "telltale-78787878-7878-4787-8787-787878787878";
     let replacement_id = "telltale-90909090-9090-4909-8909-909090909090";
-    let mut first = valid_record(first_id);
-    first.push(b'\n');
-    let mut second = valid_record(second_id);
-    second.push(b'\n');
+    let first = line(first_id);
+    let second = line(second_id);
     let mut history = first.clone();
     history.extend_from_slice(&second);
     let recent_bytes = first.len() / 2 + second.len();
@@ -102,23 +98,10 @@ fn recent_truncation_does_not_skip_record_starting_at_floor() {
 
     let mut replacement = vec![b'x'; floor_offset];
     replacement[floor_offset - 1] = b'\n';
-    replacement.extend_from_slice(&valid_record(replacement_id));
-    replacement.push(b'\n');
+    replacement.extend_from_slice(&line(replacement_id));
     fs::write(&path, &replacement).expect("rewrite at floor");
 
-    let mut emitted = Vec::new();
-    for _ in 0..8 {
-        let batch = feed.poll().expect("replacement poll");
-        emitted.extend(
-            batch
-                .records
-                .into_iter()
-                .map(|record| record.common().event_id.clone()),
-        );
-        if batch.caught_up {
-            break;
-        }
-    }
+    let emitted = drain(&mut feed, 8);
     assert!(emitted.iter().any(|event_id| event_id == replacement_id));
 }
 
@@ -128,10 +111,8 @@ fn recent_truncation_reestablishes_the_floor_clip() {
     let path = directory.path().join("events.jsonl");
     let first_id = "telltale-11223344-1122-4122-8122-112233445566";
     let second_id = "telltale-22334455-2233-4233-8233-223344556677";
-    let mut first = valid_record(first_id);
-    first.push(b'\n');
-    let mut second = valid_record(second_id);
-    second.push(b'\n');
+    let first = line(first_id);
+    let second = line(second_id);
     let mut history = first.clone();
     history.extend_from_slice(&second);
     let recent_bytes = first.len() / 2 + second.len();
@@ -198,10 +179,8 @@ fn recent_scan_target_shrink_reestablishes_the_floor_clip() {
     let first_id = "telltale-51515151-5151-4515-8515-515151515151";
     let second_id = "telltale-62626262-6262-4626-8626-626262626262";
     let replacement_id = "telltale-73737373-7373-4737-8737-737373737373";
-    let mut first = valid_record(first_id);
-    first.push(b'\n');
-    let mut second = valid_record(second_id);
-    second.push(b'\n');
+    let first = line(first_id);
+    let second = line(second_id);
     let mut history = first.clone();
     history.extend_from_slice(&second);
     let recent_bytes = first.len() / 2 + second.len();
@@ -230,23 +209,10 @@ fn recent_scan_target_shrink_reestablishes_the_floor_clip() {
 
     let mut replacement = vec![b'x'; floor_offset];
     replacement[floor_offset - 1] = b'\n';
-    replacement.extend_from_slice(&valid_record(replacement_id));
-    replacement.push(b'\n');
+    replacement.extend_from_slice(&line(replacement_id));
     fs::write(&path, &replacement).expect("rewrite at floor");
 
-    let mut emitted = Vec::new();
-    for _ in 0..1024 {
-        let batch = feed.poll().expect("replacement poll");
-        emitted.extend(
-            batch
-                .records
-                .into_iter()
-                .map(|record| record.common().event_id.clone()),
-        );
-        if batch.caught_up {
-            break;
-        }
-    }
+    let emitted = drain(&mut feed, 1024);
 
     assert_eq!(emitted, vec![replacement_id.to_owned()]);
 }

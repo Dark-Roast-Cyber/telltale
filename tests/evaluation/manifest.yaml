@@ -267,29 +267,6 @@ cases:
       expected_contributions: []
     tags: [source_conformance, characterization]
 
-  - id: SC-COPILOT-001
-    description: Copilot process-log benign source conformance
-    input:
-      kind: source_fixture
-      fixture: tests/fixtures/benign_baselines/copilot/benign-baseline.log
-      client: copilot
-      source_id: copilot.process_log
-      source_kind: copilot_process_log
-    eventfulness: routine
-    disposition: benign
-    expected_security_review: not_scored
-    label_rationale: Parser identity and visibility verification for Copilot process logs is not an independent security-review scenario.
-    expected_visibility:
-      required_record_kinds: [tool_call]
-      optional_fields: [timestamp, tool_name, arguments, content]
-      unavailable_fields: [pid, parent_pid, user_intent]
-    expected_detection:
-      rule_expectations: []
-      exact_rule_set: true
-      expected_score: 0
-      expected_contributions: []
-    tags: [source_conformance, characterization]
-
   - id: SC-COPILOT-002
     description: Copilot session-event benign source conformance
     input:

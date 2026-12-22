@@ -14,6 +14,7 @@ use telltale_schema::observation::{
 use telltale_schema::observation::BoundedTarget;
 
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare_in, with_source_arguments, with_source_result,
 };
@@ -516,15 +517,6 @@ fn with_tool_result(
         ResultText::Direct,
         bounds,
     )?)
-}
-
-fn tool_correlation(call_id: Option<&str>) -> Result<Option<CorrelationIds>, CanonicalError> {
-    let Some(call_id) = call_id else {
-        return Ok(None);
-    };
-    Ok(Some(
-        CorrelationIds::new().with_call_id(CorrelationId::source_reported(call_id)?),
-    ))
 }
 
 fn common_builder(

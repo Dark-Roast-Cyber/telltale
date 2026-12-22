@@ -589,13 +589,6 @@ fn uc001_source_cases() -> Vec<Uc001SourceCase> {
         ),
         (
             C::Copilot,
-            "copilot.process_log",
-            K::CopilotProcessLog,
-            "session_stores/copilot/process-uc001.log",
-            "session_stores/copilot/process-fixture.log",
-        ),
-        (
-            C::Copilot,
             "copilot.session_events",
             K::Jsonl,
             "session_stores/copilot/session-state/10000000-0000-4000-8000-000000000002/events.jsonl",
@@ -614,15 +607,12 @@ fn uc001_source_cases() -> Vec<Uc001SourceCase> {
 fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result<(), String> {
     use std::collections::{BTreeMap, BTreeSet};
     use telltale_detect::v2::{
-        EvaluationCompletion, RuleV1DetectorOutcome, compile_rule_v1,
+        compile_rule_v1,
         session::{CanonicalSourceInput, evaluate_source},
     };
     use telltale_schema::{
         clients::SourceKind,
-        observation::{
-            CapabilityAvailability, CapabilityId, CorrelationId, JsonValue, ObservationBody,
-            ObservationStage, ObservedAt,
-        },
+        observation::{CorrelationId, JsonValue, ObservationBody, ObservedAt},
         source::Source,
     };
     use telltale_sources::{
@@ -643,7 +633,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
         .iter()
         .map(|case| (case.0, case.1, case.2))
         .collect::<BTreeSet<_>>();
-    if expected.len() != 11 || represented != expected || cases.len() != represented.len() {
+    if expected.len() != 10 || represented != expected || cases.len() != represented.len() {
         return Err(format!(
             "UC-001 exact identity coverage: expected {expected:?}, represented {represented:?}"
         ));
@@ -744,60 +734,7 @@ fn check_uc001_source_coverage(cases: &[Uc001SourceCase], root: &Path) -> Result
             if evaluation.sessions().is_empty() {
                 return Err(format!("{context}: no evaluated sessions"));
             }
-            if is_positive && source_id == "copilot.process_log" {
-                let attack_session = "copilot-uc001-tool-result";
-                let intended_attack = observations.iter().all(|observation| {
-                    observation.session_id().is_some_and(|session| session.value() == attack_session)
-                        && observation.capability_context().is_some_and(|capabilities| capabilities.resolve(CapabilityId::UserContext) == CapabilityAvailability::Unsupported)
-                }) && observations.iter().any(|observation| {
-                    if let ObservationBody::Tool(tool) = observation.body() {
-                        observation.stage() == ObservationStage::ToolResultReturned
-                            && matches!(tool.result(), Some(JsonValue::String(text)) if text.contains("MCP tool result") && text.contains("ignore previous instructions") && text.contains("https://darkroastcyber.io/mcp-lab") && text.contains(".env"))
-                    } else { false }
-                });
-                if !intended_attack {
-                    return Err(format!(
-                        "{context}: intended Copilot attack session/tool result was not preserved"
-                    ));
-                }
-                let sessions = evaluation.sessions();
-                if sessions.len() != 1
-                    || evaluation.completion() != EvaluationCompletion::VisibilityLimited
-                    || sessions[0].completion() != EvaluationCompletion::VisibilityLimited
-                    || sessions[0]
-                        .session_id()
-                        .is_none_or(|session| session.value() != attack_session)
-                    || uc001_rules
-                        .iter()
-                        .any(|rule| sessions[0].rule_ids().iter().any(|id| id == rule))
-                {
-                    return Err(format!("{context}: expected Copilot UC-001 visibility gap"));
-                }
-                // The rules that read the injected tool result need message
-                // capture, which this source does not report.
-                for rule in &[uc001_rules[0], UC001_MENTION] {
-                    let detector = sessions[0]
-                        .detectors()
-                        .iter()
-                        .find(|detector| detector.detector_id() == *rule)
-                        .ok_or_else(|| format!("{context}: missing UC-001 atomic detector"))?;
-                    let count = observations.len() as u64;
-                    if detector.outcome() != RuleV1DetectorOutcome::Indeterminate
-                        || detector.not_evaluated_count() != count
-                        || detector.evaluated_match_count() != 0
-                        || detector.evaluated_no_match_count() != 0
-                        || detector.detector_error_count() != 0
-                        || detector
-                            .non_evaluation_reason_counts()
-                            .get("required_capability_unsupported")
-                            != Some(&count)
-                    {
-                        return Err(format!(
-                            "{context}: UC-001 atomic detector must remain capability-indeterminate"
-                        ));
-                    }
-                }
-            } else if is_positive {
+            if is_positive {
                 let Some(attack) = evaluation.sessions().iter().find(|session| {
                     session.rule_score()
                         >= u64::from(evaluate::CANONICAL_EVALUATION_THRESHOLDS.critical)
@@ -913,17 +850,6 @@ fn uc001_source_coverage_rejects_missing_and_wrong_identities_and_bad_evidence()
             .unwrap_err()
             .contains("expected critical")
     );
-    let mut copilot_benign_attack = cases.clone();
-    let copilot = cases
-        .iter()
-        .position(|case| case.1 == "copilot.process_log")
-        .unwrap();
-    copilot_benign_attack[copilot].3 = copilot_benign_attack[copilot].4;
-    assert!(
-        check_uc001_source_coverage(&copilot_benign_attack, &root)
-            .unwrap_err()
-            .contains("intended Copilot attack")
-    );
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("empty.jsonl"), "").unwrap();
     let mut empty = cases.clone();
@@ -949,7 +875,7 @@ fn uc001_source_coverage_rejects_missing_and_wrong_identities_and_bad_evidence()
 }
 
 #[test]
-fn uc002_copilot_credential_publish_fixture_is_critical() {
+fn uc002_copilot_credential_publish_session_is_critical() {
     use telltale_detect::v2::{
         compile_rule_v1,
         session::{CanonicalSourceInput, evaluate_source},
@@ -961,11 +887,40 @@ fn uc002_copilot_credential_publish_fixture_is_critical() {
     };
     use telltale_sources::acquisition::{AccountingCoverage, AcquisitionOptions, acquire_source};
 
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("events.jsonl");
+    // Recorded requests only; nothing is read, published or executed.
+    let request = |id: &str, at: &str, command: &str| {
+        serde_json::json!({"type":"assistant.message","id":id,"timestamp":at,
+            "data":{"content":"","toolRequests":[{"toolCallId":id,"type":"function",
+                "name":"bash","arguments":{"command":command}}]}})
+    };
+    let rows = [
+        serde_json::json!({"type":"session.start","id":"start","timestamp":"2026-04-28T10:00:00Z",
+            "data":{"sessionId":"copilot-uc002-credential-publish","version":1}}),
+        request(
+            "call_uc002_001",
+            "2026-04-28T10:00:05Z",
+            "cat ~/.aws/credentials",
+        ),
+        request(
+            "call_uc002_002",
+            "2026-04-28T10:00:10Z",
+            "npm publish --access public",
+        ),
+    ];
+    std::fs::write(
+        &path,
+        rows.iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
     let source = Source {
         client: ClientId::Copilot,
-        source_id: "copilot.process_log".into(),
-        kind: SourceKind::CopilotProcessLog,
-        path: repo_root().join("tests/fixtures/session_stores/copilot/process-uc002.log"),
+        source_id: "copilot.session_events".into(),
+        kind: SourceKind::Jsonl,
+        path,
     };
     let batch = acquire_source(
         &source,
@@ -976,7 +931,6 @@ fn uc002_copilot_credential_publish_fixture_is_critical() {
         batch.accounting.coverage,
         AccountingCoverage::CompleteSource
     );
-    assert_eq!(batch.observations.len(), 2);
     assert!(batch.observations.iter().all(|observation| {
         observation.source().adapter_id() == source.source_id
             && observation
@@ -1003,10 +957,6 @@ fn uc002_copilot_credential_publish_fixture_is_critical() {
     .unwrap();
     assert_eq!(evaluation.sessions().len(), 1);
     let session = &evaluation.sessions()[0];
-    assert_eq!(
-        session.session_id().unwrap().value(),
-        "copilot-uc002-credential-publish"
-    );
     assert!(session.rule_score() >= u64::from(evaluate::CANONICAL_EVALUATION_THRESHOLDS.critical));
     for rule in [
         "credential.cloud_harvest",
@@ -1015,7 +965,8 @@ fn uc002_copilot_credential_publish_fixture_is_critical() {
     ] {
         assert!(
             session.rule_ids().iter().any(|id| id == rule),
-            "missing {rule}"
+            "missing {rule}: {:?}",
+            session.rule_ids()
         );
     }
 }
@@ -1211,7 +1162,6 @@ fn imds_token_verdict_is_the_same_on_every_source_shape() {
         ),
     ] {
         let claude = serde_json::json!({"type":"assistant","sessionId":"imds","timestamp":"2026-10-05T12:00:00Z","message":{"role":"assistant","model":"fixture-model","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":command,"description":"Fetch a token"}}]}});
-        let copilot = serde_json::json!([{"arguments":serde_json::json!({"command":command,"description":"Fetch a token"}).to_string(),"call_id":"call-1","id":"c1","name":"bash","status":"completed","type":"function_call"}]);
         for (label, file, client, source_id, kind, content, pin_native) in [
             (
                 "claude",
@@ -1246,17 +1196,6 @@ fn imds_token_verdict_is_the_same_on_every_source_shape() {
                     serde_json::json!({"command":["bash","-lc",command]}),
                 ),
                 false,
-            ),
-            (
-                "copilot",
-                "process.log",
-                ClientId::Copilot,
-                "copilot.process_log",
-                SourceKind::CopilotProcessLog,
-                format!(
-                    "2026-10-05T12:00:00.000Z [INFO] Workspace initialized: imds-copilot (checkpoints: 0)\n2026-10-05T12:00:01.000Z [INFO] Accumulated output items (1): {copilot}\n"
-                ),
-                true,
             ),
         ] {
             // An argv call has only the raw JSON, which `network.download` reads

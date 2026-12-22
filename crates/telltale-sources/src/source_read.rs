@@ -16,7 +16,7 @@ use telltale_schema::source::Source;
 /// privacy-safe: they do not include the source path or payload.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum SourceReadError {
+pub(crate) enum SourceReadError {
     Bounded(BoundedReadError),
     Io(std::io::Error),
     Json(serde_json::Error),
@@ -31,6 +31,10 @@ pub enum SourceReadError {
     /// required columns. Never falls back to another schema.
     #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
     UnsupportedSchema,
+    /// The store is a retired format the adapter recognized from schema
+    /// metadata alone (a [`crate::retired::RetiredSourceFormat`] code).
+    #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+    RetiredFormat(&'static str),
     SchemaDrift {
         client: ClientId,
         source_id: String,
@@ -48,6 +52,7 @@ impl fmt::Display for SourceReadError {
             Self::Locked => formatter.write_str("sqlite locked"),
             Self::ResumeRegressed => formatter.write_str("resume_regressed"),
             Self::UnsupportedSchema => formatter.write_str("unsupported_source_schema"),
+            Self::RetiredFormat(_) => formatter.write_str("retired_source_format"),
             Self::SchemaDrift {
                 client,
                 source_id,

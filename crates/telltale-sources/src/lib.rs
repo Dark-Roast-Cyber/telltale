@@ -15,6 +15,7 @@ pub mod journal;
 pub mod mcp;
 pub mod paths;
 pub mod projects;
+pub mod retired;
 pub(crate) mod source_read;
 pub mod sources;
 pub(crate) mod tool_operation;
@@ -54,12 +55,7 @@ pub fn declared_tools() -> Vec<DeclaredTool> {
 
 #[cfg(test)]
 pub(crate) fn test_fixture_path(relative: &str) -> std::path::PathBuf {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir.join("../../tests/fixtures");
-    let root = if workspace_root.is_dir() {
-        workspace_root
-    } else {
-        manifest_dir.join("tests/fixtures")
-    };
-    root.join(relative)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(relative)
 }

@@ -1,8 +1,9 @@
 //! Command-line surface: argument parsing, subcommand dispatch, and resolution
 //! of flags, environment and local configuration into run settings.
 //!
-//! Each subcommand's work lives in its own module (`scan`, `export`, `cursor`,
-//! `coverage`); keep this module to wiring.
+//! Scan/watch and status live in `scan`. Rule commands resolve `RuleInputs`
+//! here and share fixture evaluation in `coverage`. See `config` and `settings`
+//! at the crate root for file discovery and typed settings.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -25,7 +26,7 @@ mod coverage;
 mod cursor;
 mod discover;
 mod export;
-pub mod historical;
+pub(crate) mod historical;
 #[cfg(feature = "hooks")]
 mod hooks;
 mod investigate;
@@ -79,8 +80,8 @@ enum Command {
         command: cursor::CursorCommand,
     },
 
-    /// Pre-execution hooks for agent harnesses (Claude Code, Codex CLI,
-    /// Copilot CLI): `telltale hooks help` lists them.
+    /// Pre-execution hooks for agent harnesses: `telltale hooks help` lists
+    /// them.
     #[cfg(feature = "hooks")]
     #[command(disable_help_flag = true)]
     Hooks {
@@ -206,7 +207,8 @@ struct ScanCommandArgs {
     backfill: bool,
 
     /// Reparse all discovered sources to rebuild precise baseline/source-observation state.
-    /// Detection duplicate suppression still uses existing state.
+    /// Drops the baseline contributions of the selected clients' source identities that are
+    /// no longer supported. Detection duplicate suppression still uses existing state.
     #[arg(long)]
     rebuild_baselines: bool,
 
@@ -1742,7 +1744,7 @@ fn command_runtime(
     matches!(command, Command::Scan(_) | Command::Watch(_)).then(observe)
 }
 
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Diagnostics measure startup from here.
     let command_started = std::time::Instant::now();
     // A hook answers a tool call that is waiting: skip the scanner's startup
@@ -1964,29 +1966,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     source_id: "codex.sessions".to_string(),
                     path: fixture,
                 };
-                let rules = telltale_detect::v2::compile_rule_v1(
-                    &resolution.rule_set.compatibility_export(),
-                )?;
-                let observed_at = telltale_schema::observation::ObservedAt::new(
-                    time::OffsetDateTime::now_utc()
-                        .format(&time::format_description::well_known::Rfc3339)?,
-                )?;
-                let result = telltale_core::canonical_runtime::process_source(
-                    &source,
-                    observed_at,
-                    None,
-                    telltale_core::canonical_runtime::SourceContext {
-                        mcp_servers: &[],
-                        rules: &rules,
-                        pre_policy_rules: None,
-                        process: None,
-                        prior: &crate::baseline::BaselineSnapshotStore::default(),
-                        baseline_deviation: Default::default(),
-                        tokenization: None,
-                        risk_thresholds,
-                    },
-                )
-                .map_err(|error| format!("rules test failed: {error}"))?;
+                let evaluate = coverage::fixture_evaluator(&resolution.rule_set, risk_thresholds)?;
+                let result =
+                    evaluate(&source).map_err(|error| format!("rules test failed: {error}"))?;
                 let matches = result.events
                     .iter()
                     .filter(|event| event.event_type == "detection")

@@ -209,20 +209,9 @@ fn registry_matches_expected_snapshot() {
         false,
         None,
     );
-    assert_client(clients, 5, ClientId::Copilot, "GitHub Copilot", 2);
+    assert_client(clients, 5, ClientId::Copilot, "GitHub Copilot", 1);
     assert_source(
         clients[5].sources[0],
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        PathRoot::ProjectLocal,
-        "logs/copilot",
-        "copilot",
-        SourcePattern::Extension("log"),
-        false,
-        Some("logs/copilot"),
-    );
-    assert_source(
-        clients[5].sources[1],
         "copilot.session_events",
         SourceKind::Jsonl,
         PathRoot::Home,

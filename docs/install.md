@@ -12,8 +12,9 @@ For exact non-production canary identity and output-routing requirements, see
 [Controlled development deployment](controlled-deployment.md). Its tested
 compatibility record and pinned rollback recipe are historical evidence
 against `v0.5.0`, not proof of rollback from the current stable release.
-For the next minor line, see the [0.7.0 migration guide](migrations/0.7.0.md); for
-the 0.8 line, the [0.8.0 migration guide](migrations/0.8.0.md).
+See the [0.8.0 migration guide](migrations/0.8.0.md) before upgrading from
+0.7.x, and the [0.7.0 migration guide](migrations/0.7.0.md) before upgrading
+from 0.6.x.
 
 ## Prerequisites
 
@@ -363,7 +364,7 @@ conflicting or modified tasks are retained and block changes.
 | Scope | Task arguments | Discovers |
 | --- | --- | --- |
 | `Profile` (default) | `--root "<user profile>"` | Default agent-store locations under the user profile. Relocation variables such as `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `OPENCODE_DB` are ignored, and default project roots are not scanned. |
-| `Environment` | `--root .`, as an ordinary `telltale scan --once` | [Environment-resolved discovery](session-sources.md#relocation-variables), using variables visible to the task process. [Project roots](session-sources.md#project-roots) from `TELLTALE_PROJECT_CONFIG`, or the defaults `~/github` and `~/projects`, are searched for project-local sources. |
+| `Environment` | `--root .`, as an ordinary `telltale scan --once` | [Environment-resolved discovery](session-sources.md#relocation-variables), using variables visible to the task process. [Project roots](session-sources.md#project-roots) from `TELLTALE_PROJECT_CONFIG`, or the defaults `~/github` and `~/projects`, are searched for project MCP configuration. |
 
 In `Environment` scope, a variable set only in the installing shell is not
 passed to the scheduled scan. `CODEX_HOME` replaces the default Codex root,
@@ -1010,17 +1011,20 @@ that stays over the limit stays out of detection.
 
 The range is 1 to 134217728 bytes (128 MiB); remove the key from the settings
 files to remove the limit. It covers whole-file JSONL sessions, including
-archived and headless Codex sessions. SQLite and Copilot process logs keep
-their existing handling. This is a file-size check, not a memory ceiling:
+archived and headless Codex sessions. SQLite stores keep their existing
+handling. This is a file-size check, not a memory ceiling:
 the file may grow after the check, and [memory use](embedding.md#source-size)
 depends on its content. A file whose size cannot be observed follows normal
 acquisition and error reporting.
 
-## Project-Local Session Stores
+## Project Roots
 
-Copilot process logs are discovered inside project directories rather than
-under `$HOME`. By default, Telltale scans `~/github` and `~/projects` if they
-exist. To customize, declare project roots in a YAML config file:
+Project roots scope project-level MCP configuration inventory; no session
+store is read from them. A full scan reports an older Copilot process log found
+there as a [retired format](session-sources.md#retired-formats) without
+opening it. By default, Telltale uses `~/github` and
+`~/projects` if they exist. To customize, declare project roots in a YAML
+config file:
 
 ```yaml
 projects:
@@ -1098,7 +1102,8 @@ still be reported while the journal is unavailable (see
 Use `attention_required` and `attention_reasons` instead. Reasons are closed
 codes: `scanner_errors` when the latest health event counted scanner errors,
 plus one code for each kind of operational alert recorded after it
-(`source_parse_outage`, `scanner_error_threshold_exceeded`,
+(`source_parse_outage`, `unsupported_harness_format`,
+`scanner_error_threshold_exceeded`,
 `scan_duration_threshold_exceeded`, `sink_delivery_failure`, or
 `operational_alert` for any other type).
 

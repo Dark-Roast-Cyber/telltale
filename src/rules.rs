@@ -3,8 +3,6 @@
 //! resolution itself lives in `telltale_core::rule_resolution`, which hooks
 //! shares.
 
-#[cfg(test)]
-use std::path::Path;
 use std::path::PathBuf;
 
 pub(crate) use telltale_core::rule_resolution::{
@@ -12,24 +10,6 @@ pub(crate) use telltale_core::rule_resolution::{
 };
 pub(crate) use telltale_rules::package::CommunityRules;
 pub(crate) use telltale_rules::*;
-
-#[cfg(test)]
-fn load_rule_set_from_paths_with_mode_and_override_paths(
-    rule_paths: &[PathBuf],
-    policy_path: Option<&Path>,
-    mode: RuleLoadMode,
-    override_paths: &[PathBuf],
-) -> Result<CompiledRuleSet, Box<dyn std::error::Error>> {
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths::default(),
-        rule_paths,
-        policy_path,
-        mode,
-        override_paths,
-        &[],
-    )
-    .map(|resolution| resolution.rule_set)
-}
 
 /// What a command's rules resolve from: the managed rule files and packages,
 /// `--rules` files, overrides, the policy, and whether bundled defaults load.
@@ -115,28 +95,6 @@ impl RuleInputs {
             )
         })
     }
-}
-
-/// Resolve rule content with patterns compiled afresh.
-#[cfg(test)]
-pub(crate) fn resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-    pack_paths: &RulePackPaths,
-    explicit_rule_paths: &[PathBuf],
-    policy_path: Option<&Path>,
-    mode: RuleLoadMode,
-    override_paths: &[PathBuf],
-    replacements: &[(PathBuf, &str)],
-) -> Result<RuleResolution, Box<dyn std::error::Error>> {
-    telltale_core::rule_resolution::resolve_rule_set(
-        pack_paths,
-        explicit_rule_paths,
-        Vec::new(),
-        policy_path,
-        mode,
-        override_paths,
-        replacements,
-        &mut RegexCache::default(),
-    )
 }
 
 #[cfg(test)]

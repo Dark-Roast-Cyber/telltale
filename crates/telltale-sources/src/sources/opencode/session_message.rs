@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use telltale_schema::event::terminal_session_id;
-use telltale_schema::observation::{CorrelationId, MAX_CANONICAL_RETAINED_BYTES};
+use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
 use telltale_schema::record::RecordKind;
 
 use super::native::{
@@ -22,6 +22,9 @@ use crate::acquisition::{
     AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
 };
 use crate::source_read::{SourceReadError, collect_string_values, limit_error};
+use crate::sources::sqlite_session::{
+    compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
+};
 
 const SESSION_MESSAGE_COLUMNS: &[&str] =
     &["id", "session_id", "type", "seq", "time_updated", "data"];
@@ -81,29 +84,48 @@ fn stream_keyed_rows<P: rusqlite::Params>(
 // The literal in `SELECT` is the admission cell limit.
 const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NativeSchema {
-    Legacy,
-    SessionMessages,
+/// Checked inside the caller's read snapshot. Only complete v2 tables are
+/// read; legacy `message`/`part` tables beside them are ignored. A store
+/// without both v2 tables and one missing a required column fail as
+/// unsupported: nothing else is read in their place, and an older store never
+/// reads as empty. The one exception is an unambiguous older store (see
+/// [`is_retired_message_part_store`]), which fails as the retired format.
+pub(super) fn require_session_message_schema(conn: &Connection) -> Result<(), SourceReadError> {
+    if !(sqlite_table_exists(conn, "session_message")? && sqlite_table_exists(conn, "session_v2")?)
+    {
+        return Err(if is_retired_message_part_store(conn)? {
+            SourceReadError::RetiredFormat(super::RETIRED_MESSAGE_PART.code)
+        } else {
+            SourceReadError::UnsupportedSchema
+        });
+    }
+    require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
+    require_columns(conn, "session_v2", SESSION_COLUMNS)
 }
 
-/// Deterministic selection inside the caller's read snapshot. Complete v2
-/// tables win, even beside legacy tables, so a migrated store never reads stale
-/// legacy rows or both representations. Partial or column-incomplete v2 tables
-/// fail without falling back to legacy history.
-pub(super) fn select_native_schema(conn: &Connection) -> Result<NativeSchema, SourceReadError> {
-    match (
-        sqlite_table_exists(conn, "session_message")?,
-        sqlite_table_exists(conn, "session_v2")?,
-    ) {
-        (false, false) => Ok(NativeSchema::Legacy),
-        (true, true) => {
-            require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
-            require_columns(conn, "session_v2", SESSION_COLUMNS)?;
-            Ok(NativeSchema::SessionMessages)
-        }
-        _ => Err(SourceReadError::UnsupportedSchema),
+/// Columns every older OpenCode `message` and `part` table has.
+const RETIRED_MESSAGE_COLUMNS: &[&str] = &["id", "session_id", "data"];
+const RETIRED_PART_COLUMNS: &[&str] = &["id", "session_id", "data"];
+
+/// Schema metadata only: no object of either v2 name exists in any case or
+/// kind (table, view, index or trigger), and `message` and `part` are tables
+/// with their identifying columns. Anything else, including one v2 table or a
+/// v2 name present as a view, stays an unsupported schema. No row is read.
+fn is_retired_message_part_store(conn: &Connection) -> Result<bool, SourceReadError> {
+    let current_named: bool = conn.query_row(
+        "select exists(select 1 from sqlite_master \
+         where lower(name) in ('session_v2', 'session_message'))",
+        [],
+        |row| row.get(0),
+    )?;
+    if current_named
+        || !sqlite_table_exists(conn, "message")?
+        || !sqlite_table_exists(conn, "part")?
+    {
+        return Ok(false);
     }
+    Ok(has_columns(conn, "message", RETIRED_MESSAGE_COLUMNS)?
+        && has_columns(conn, "part", RETIRED_PART_COLUMNS)?)
 }
 
 fn require_columns(
@@ -111,18 +133,21 @@ fn require_columns(
     table: &str,
     required: &[&str],
 ) -> Result<(), SourceReadError> {
-    let mut stmt = conn.prepare("select lower(name) from pragma_table_info(?1)")?;
-    let present = stmt
-        .query_map([table], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if required
-        .iter()
-        .all(|column| present.iter().any(|name| name == column))
-    {
+    if has_columns(conn, table, required)? {
         Ok(())
     } else {
         Err(SourceReadError::UnsupportedSchema)
     }
+}
+
+fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> Result<bool, SourceReadError> {
+    let mut stmt = conn.prepare("select lower(name) from pragma_table_info(?1)")?;
+    let present = stmt
+        .query_map([table], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(required
+        .iter()
+        .all(|column| present.iter().any(|name| name == column)))
 }
 
 #[derive(Debug)]
@@ -353,7 +378,7 @@ pub(super) fn extract_session_messages(
     admission: &mut SqliteAdmission,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
     if let Some(high_water) = options.message_resume_high_water {
-        // Same snapshot, before selection. Like the part probe, newest rowids are
+        // Same snapshot, before selection. Newest rowids are
         // scanned first and non-integer coordinates never count.
         let reaches_high_water = conn
             .query_row(
@@ -923,44 +948,8 @@ pub(crate) struct SessionTranscriptRows {
 #[derive(Debug)]
 pub(crate) enum SessionTranscript {
     Rows(SessionTranscriptRows),
-    /// The legacy schema keeps no per-session order.
-    Legacy,
     /// A row of the session has no non-negative integer `seq`, or two share one.
     Unordered,
-}
-
-/// Ends a read whose rows are complete, and returns what `proof` finds in its
-/// snapshot. An error in `proof` costs the finding and nothing else.
-///
-/// The rows are of one snapshot if their transaction is still open here: it
-/// holds the snapshot until it ends, and no other begins. A commit that fails
-/// after `proof` says nothing against them. It had nothing to write, so it
-/// fails only where a query met an error for which SQLite ended the
-/// transaction (memory, I/O), or a damaged page, after which SQLite refuses to
-/// commit. A query for the rows that meets one fails the read, so this one was
-/// in `proof`, and what that found may be of another snapshot. The exception
-/// is a damaged page of the planner's statistics, which SQLite reads by itself:
-/// they choose how a query runs, not what it returns.
-pub(crate) fn commit_with<T: Default>(
-    snapshot: rusqlite::Transaction<'_>,
-    proof: impl FnOnce(&Connection) -> T,
-) -> rusqlite::Result<T> {
-    if snapshot.is_autocommit() {
-        // The transaction has ended, which this reports as an error.
-        return snapshot.commit().map(|()| T::default());
-    }
-    let found = proof(&snapshot);
-    Ok(match snapshot.commit() {
-        Ok(()) => found,
-        Err(_) => T::default(),
-    })
-}
-
-/// Whether an observation reports the session id `stored` unchanged. The
-/// reader looks for the id that is reported, so a session stored under an id
-/// that normalizes to another one has no records it can find.
-pub(crate) fn is_reported_as_stored(stored: &str) -> bool {
-    CorrelationId::source_reported(stored).is_ok_and(|reported| reported.value() == stored)
 }
 
 /// The sessions of `records` that their transcript read finds by the id they
@@ -1058,24 +1047,6 @@ fn unique_seq_index(conn: &Connection) -> rusqlite::Result<Option<String>> {
     Ok(None)
 }
 
-/// Whether every column of `table` compares by `BINARY`, the collation of a
-/// column that declares none. No pragma reports a column's collation.
-pub(crate) fn compares_bytes(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "select exists(select 1 from sqlite_master where type = 'table' \
-         and lower(name) = ?1 and sql not like '%collate%')",
-        [table],
-        |row| row.get(0),
-    )
-}
-
-/// Sessions scanned to match a terminal session id that is not the stored
-/// one (a stored id with credential material is shown hashed), and the bytes
-/// of one scanned id and of all of them. Past any bound the read fails.
-const TRANSCRIPT_SESSION_SCAN: i64 = 100_000;
-const TRANSCRIPT_SESSION_ID_BYTES: i64 = 4_096;
-const TRANSCRIPT_SESSION_SCAN_BYTES: i64 = 8 * 1024 * 1024;
-
 /// [`stored_session_id`]'s queries for this store. Session ids are the
 /// primary key of `session_v2`: scanning it needs no DISTINCT (which may sort
 /// through SQLite's temp store).
@@ -1104,17 +1075,15 @@ pub(crate) fn read_session_transcript(
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = conn.transaction()?;
-    let transcript = match select_native_schema(&snapshot)? {
-        NativeSchema::Legacy => SessionTranscript::Legacy,
-        NativeSchema::SessionMessages => session_transcript_rows(
-            &snapshot,
-            session,
-            from_seq,
-            limit,
-            read_bytes,
-            window_bytes,
-        )?,
-    };
+    require_session_message_schema(&snapshot)?;
+    let transcript = session_transcript_rows(
+        &snapshot,
+        session,
+        from_seq,
+        limit,
+        read_bytes,
+        window_bytes,
+    )?;
     snapshot.commit()?;
     Ok(transcript)
 }
@@ -1199,93 +1168,4 @@ fn session_transcript_rows(
         }
     }
     Ok(SessionTranscript::Rows(rows))
-}
-
-/// The stored session id whose terminal form is `session`, in a store read
-/// per session. `exact` selects a row when its `?1` is a stored id. `scan`
-/// lists each stored id once without sorting, as `(id, its byte length)`
-/// with a NULL id when the length exceeds `?1`, at most `?2` rows: SQL
-/// leaves an oversized id out of the row, so the read fails before holding
-/// it.
-pub(crate) fn stored_session_id(
-    conn: &Connection,
-    session: &str,
-    exact: &str,
-    scan: &str,
-) -> Result<Option<String>, SourceReadError> {
-    if terminal_session_id(session) == session
-        && conn
-            .query_row(exact, [session], |_| Ok(()))
-            .optional()?
-            .is_some()
-    {
-        return Ok(Some(session.to_owned()));
-    }
-    let mut found = None;
-    walk_stored_session_ids(conn, scan, |stored| {
-        if terminal_session_id(stored) == session {
-            found = Some(stored.to_owned());
-        }
-        found.is_some()
-    })?;
-    Ok(found)
-}
-
-/// Of `sessions`, the ids reported as a hash that [`stored_session_id`] does
-/// not find with `scan` in this snapshot: before its walk passes a bound, it
-/// lists no id with that hash, or another one first. One walk serves all.
-pub(crate) fn unfound_by_hash<'a>(
-    conn: &Connection,
-    sessions: impl IntoIterator<Item = &'a str>,
-    scan: &str,
-) -> BTreeSet<String> {
-    let mut pending = sessions
-        .into_iter()
-        .map(|session| (terminal_session_id(session), session))
-        .filter(|(hash, session)| hash != session)
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let mut unfound = BTreeSet::new();
-    if !pending.is_empty() {
-        // A walk that fails has found what it listed before.
-        let _ = walk_stored_session_ids(conn, scan, |stored| {
-            if let Some(session) = pending.remove(&terminal_session_id(stored))
-                && session != stored
-            {
-                unfound.insert(session.to_owned());
-            }
-            pending.is_empty()
-        });
-    }
-    unfound.extend(pending.into_values().map(str::to_owned));
-    unfound
-}
-
-/// Gives `visit` each id `scan` lists until it returns true. Past any bound
-/// the walk fails.
-fn walk_stored_session_ids(
-    conn: &Connection,
-    scan: &str,
-    mut visit: impl FnMut(&str) -> bool,
-) -> Result<(), SourceReadError> {
-    let mut stmt = conn.prepare(scan)?;
-    let mut rows = stmt.query(rusqlite::params![
-        TRANSCRIPT_SESSION_ID_BYTES,
-        TRANSCRIPT_SESSION_SCAN + 1
-    ])?;
-    let (mut scanned, mut bytes) = (0i64, 0i64);
-    while let Some(row) = rows.next()? {
-        scanned += 1;
-        bytes = bytes.saturating_add(row.get::<_, i64>(1)?);
-        let stored: Option<String> = row.get(0)?;
-        let Some(stored) = stored else {
-            return Err(limit_error());
-        };
-        if scanned > TRANSCRIPT_SESSION_SCAN || bytes > TRANSCRIPT_SESSION_SCAN_BYTES {
-            return Err(limit_error());
-        }
-        if visit(&stored) {
-            break;
-        }
-    }
-    Ok(())
 }

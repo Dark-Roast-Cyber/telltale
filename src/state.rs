@@ -21,7 +21,7 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
-use telltale_schema::clients::SourceKind;
+use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::source::Source;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
@@ -29,7 +29,7 @@ const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct ScanState {
+pub(crate) struct ScanState {
     pub seen_source_fingerprints: BTreeSet<String>,
     pub seen_detection_fingerprints: BTreeSet<String>,
     #[serde(default)]
@@ -45,7 +45,7 @@ pub struct ScanState {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SourceObservation {
+pub(crate) struct SourceObservation {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct SourceObservation {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SqliteIngestionCursor {
+pub(crate) struct SqliteIngestionCursor {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -72,10 +72,10 @@ pub struct SqliteIngestionCursor {
     pub continue_after_time_updated: Option<i64>,
 }
 
-pub use telltale_schema::source::SourceInventoryChangeSummary;
+pub(crate) use telltale_schema::source::SourceInventoryChangeSummary;
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BaselineSourceContribution {
+pub(crate) struct BaselineSourceContribution {
     pub client: String,
     pub source_id: String,
     #[serde(default)]
@@ -144,7 +144,7 @@ impl ScanState {
 
     /// `source_fingerprint` is the event source's fingerprint for this scan
     /// (see [`ScanSourceFingerprints`]).
-    pub fn should_emit(
+    pub(crate) fn should_emit(
         &mut self,
         source_fingerprint: String,
         event: &Event,
@@ -190,7 +190,7 @@ impl ScanState {
     /// Records a `session_risk_summary` fingerprint that ignores evidence and
     /// event time. Backfill callers must skip this, as they do for
     /// [`Self::should_emit`].
-    pub fn should_emit_session_risk_summary(
+    pub(crate) fn should_emit_session_risk_summary(
         &mut self,
         source_fingerprint: String,
         event: &Event,
@@ -236,26 +236,39 @@ impl ScanState {
     /// outage is new: it stays recorded, and quiet, until a full scan sees the
     /// client process a source successfully, so a recurrence after recovery
     /// alerts again.
-    pub fn enter_source_outage(&mut self, client: &str) -> bool {
+    pub(crate) fn enter_source_outage(&mut self, client: &str) -> bool {
         self.seen_detection_fingerprints
             .insert(source_outage_fingerprint(client))
     }
 
-    pub fn clear_source_outage(&mut self, client: &str) {
+    pub(crate) fn clear_source_outage(&mut self, client: &str) {
         self.seen_detection_fingerprints
             .remove(&source_outage_fingerprint(client));
+    }
+
+    /// Records that a scan found an artifact of a retired harness format.
+    /// True when that episode is new: it stays recorded, and quiet, until a
+    /// scan that looked at every source of the client finds none.
+    pub(crate) fn enter_unsupported_format(&mut self, client: &str, format: &str) -> bool {
+        self.seen_detection_fingerprints
+            .insert(unsupported_format_fingerprint(client, format))
+    }
+
+    pub(crate) fn clear_unsupported_format(&mut self, client: &str, format: &str) {
+        self.seen_detection_fingerprints
+            .remove(&unsupported_format_fingerprint(client, format));
     }
 
     /// Records that a durable full scan saw the pre-dedup `scanner_error` count
     /// above the threshold. True when that crossing is new: it stays recorded,
     /// and quiet, until a durable full scan is at or below the threshold, so a
     /// later rise while still above does not alert again.
-    pub fn enter_scanner_error_threshold(&mut self) -> bool {
+    pub(crate) fn enter_scanner_error_threshold(&mut self) -> bool {
         self.seen_detection_fingerprints
             .insert(scanner_error_threshold_fingerprint())
     }
 
-    pub fn clear_scanner_error_threshold(&mut self) {
+    pub(crate) fn clear_scanner_error_threshold(&mut self) {
         self.seen_detection_fingerprints
             .remove(&scanner_error_threshold_fingerprint());
     }
@@ -301,7 +314,7 @@ impl ScanState {
         };
     }
 
-    pub fn record_baseline_source_contribution(
+    pub(crate) fn record_baseline_source_contribution(
         &mut self,
         source: &Source,
         source_fingerprint: String,
@@ -327,7 +340,22 @@ impl ScanState {
         Ok(())
     }
 
-    pub fn rebuild_baseline_snapshots_from_source_contributions(
+    /// Drops the contributions of source identities the registry no longer
+    /// has, for `clients` (every client when empty). Only an explicit baseline
+    /// rebuild calls this: loading and ordinary scans never prune state.
+    pub(crate) fn drop_retired_baseline_source_contributions(&mut self, clients: &[ClientId]) {
+        self.baseline_source_contributions
+            .retain(|_, contribution| {
+                let client = ClientId::from_name(&contribution.client);
+                let in_scope = clients.is_empty() || client.is_some_and(|id| clients.contains(&id));
+                !in_scope
+                    || client
+                        .and_then(|id| NativeSource::lookup(id, &contribution.source_id))
+                        .is_some()
+            });
+    }
+
+    pub(crate) fn rebuild_baseline_snapshots_from_source_contributions(
         &mut self,
     ) -> Result<(), crate::scoring::RiskAccountingError> {
         let mut staged = BaselineSnapshotStore::default();
@@ -357,7 +385,7 @@ impl ScanState {
 
     /// `first_run` means no scan has saved state yet. Empty observations do
     /// not show that: an earlier scan may have found no sources.
-    pub fn source_inventory_change_summary(
+    pub(crate) fn source_inventory_change_summary(
         &self,
         current_sources: &[Source],
         first_run: bool,
@@ -401,7 +429,7 @@ impl ScanState {
         }
     }
 
-    pub fn observe_sources(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
+    pub(crate) fn observe_sources(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
         for source in sources {
             self.source_observations.insert(
                 source_observation_key(source),
@@ -415,12 +443,16 @@ impl ScanState {
         }
     }
 
-    pub fn replace_source_observations(&mut self, sources: &[Source], observed_at_unix_ms: u64) {
+    pub(crate) fn replace_source_observations(
+        &mut self,
+        sources: &[Source],
+        observed_at_unix_ms: u64,
+    ) {
         self.source_observations.clear();
         self.observe_sources(sources, observed_at_unix_ms);
     }
 
-    pub fn sqlite_ingestion_cursor_time_updated(
+    pub(crate) fn sqlite_ingestion_cursor_time_updated(
         &self,
         source: &Source,
         table: &str,
@@ -430,13 +462,17 @@ impl ScanState {
             .map(|cursor| cursor.last_time_updated)
     }
 
-    pub fn sqlite_ingestion_continue_after(&self, source: &Source, table: &str) -> Option<i64> {
+    pub(crate) fn sqlite_ingestion_continue_after(
+        &self,
+        source: &Source,
+        table: &str,
+    ) -> Option<i64> {
         self.sqlite_ingestion_cursors
             .get(&sqlite_ingestion_cursor_key(source, table))
             .and_then(|cursor| cursor.continue_after_time_updated)
     }
 
-    pub fn observe_sqlite_ingestion_cursor(
+    pub(crate) fn observe_sqlite_ingestion_cursor(
         &mut self,
         source: &Source,
         table: &str,
@@ -460,7 +496,7 @@ impl ScanState {
     }
 
     /// Record both the raw cut for strict continuation and a monotone checkpoint.
-    pub fn observe_sqlite_ingestion_drain(
+    pub(crate) fn observe_sqlite_ingestion_drain(
         &mut self,
         source: &Source,
         table: &str,
@@ -1103,16 +1139,8 @@ fn content_source_fingerprint(source: &Source) -> Option<String> {
     const MAX_FINGERPRINT_BYTES: usize = 128 * 1024 * 1024;
     // Acquisition owns validity and progress. Fingerprinting must not reread a
     // rejected source into an unbounded allocation (including scanner errors).
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let mut file = options.open(&source.path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_FINGERPRINT_BYTES as u64 {
+    let (mut file, length) = crate::file_lock::open_regular_input(&source.path).ok()?;
+    if length > MAX_FINGERPRINT_BYTES as u64 {
         return None;
     }
     let mut hasher = source_path_hasher(source);
@@ -1142,6 +1170,14 @@ fn source_outage_fingerprint(client: &str) -> String {
     ))
 }
 
+/// Kept among the detection fingerprints like the outage latch, so state
+/// written before retired formats were reported loads unchanged.
+fn unsupported_format_fingerprint(client: &str, format: &str) -> String {
+    hex::encode(Sha256::digest(
+        format!("telltale:unsupported_harness_format:{client}:{format}").as_bytes(),
+    ))
+}
+
 /// Kept among the detection fingerprints, like the alert latches, so the
 /// heartbeat needs no state schema change and older readers accept it. Event
 /// fingerprints are hex digests and `telltale:<kind>:` keys, never this prefix.
@@ -1154,7 +1190,7 @@ fn scanner_error_threshold_fingerprint() -> String {
     hex::encode(Sha256::digest(b"telltale:scanner_error_threshold_exceeded"))
 }
 
-pub fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
+pub(crate) fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
     for evidence in &event.evidence {
@@ -1225,6 +1261,21 @@ fn detection_emission_fingerprint(
 }
 
 fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &str) {
+    hash_posture_fields(
+        hasher,
+        event,
+        source_fingerprint,
+        event.tool_name.as_deref(),
+    );
+}
+
+/// The persisted summary key omits the tool, even though its outer prefix includes it.
+fn hash_posture_fields(
+    hasher: &mut Sha256,
+    event: &Event,
+    source_fingerprint: &str,
+    tool_name: Option<&str>,
+) {
     hasher.update(event.client.as_bytes());
     if let Some(source_path_hash) = &event.source_path_hash {
         hasher.update(source_path_hash.as_bytes());
@@ -1249,7 +1300,7 @@ fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &s
     if let Some(provider) = &event.provider {
         hasher.update(provider.as_bytes());
     }
-    if let Some(tool_name) = &event.tool_name {
+    if let Some(tool_name) = tool_name {
         hasher.update(tool_name.as_bytes());
     }
     for rule_id in &event.rule_ids {
@@ -1305,39 +1356,7 @@ fn classification_fingerprint(event: &Event) -> String {
 fn session_risk_summary_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"telltale:session_risk_summary\0");
-    hasher.update(event.client.as_bytes());
-    if let Some(source_path_hash) = &event.source_path_hash {
-        hasher.update(source_path_hash.as_bytes());
-    } else {
-        hasher.update(source_fingerprint.as_bytes());
-    }
-    hasher.update(event.session_id.as_bytes());
-    hasher.update(event.event_type.as_bytes());
-    hasher.update(event.severity.as_bytes());
-    if let Ok(score) = u32::try_from(event.risk_score) {
-        hasher.update(score.to_le_bytes());
-    } else {
-        hasher.update(b"risk_score:u64:");
-        hasher.update(event.risk_score.to_le_bytes());
-    }
-    if let Some(agent) = &event.agent {
-        hasher.update(agent.as_bytes());
-    }
-    if let Some(model) = &event.model {
-        hasher.update(model.as_bytes());
-    }
-    if let Some(provider) = &event.provider {
-        hasher.update(provider.as_bytes());
-    }
-    for rule_id in &event.rule_ids {
-        hasher.update(rule_id.as_bytes());
-    }
-    for category in &event.categories {
-        hasher.update(category.as_bytes());
-    }
-    for tag in &event.tags {
-        hasher.update(tag.as_bytes());
-    }
+    hash_posture_fields(&mut hasher, event, source_fingerprint, None);
     hex::encode(hasher.finalize())
 }
 

@@ -1,8 +1,5 @@
 use super::*;
-use crate::rules::{
-    RuleLoadMode, RulePackPaths,
-    resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements,
-};
+use crate::rules::{RuleInputs, RuleLoadMode, RulePackPaths};
 
 #[test]
 fn detection_evidence_uses_loaded_custom_and_package_severities_not_aggregate_risk() {
@@ -79,17 +76,16 @@ telltale:
 "#,
     )
     .unwrap();
-    let resolved = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let resolved = RuleInputs {
+        packs: RulePackPaths {
             packages: vec![package],
             ..RulePackPaths::default()
         },
-        &[local],
-        None,
-        RuleLoadMode::CustomOnly,
-        &[],
-        &[],
-    )
+        explicit: vec![local],
+        mode: RuleLoadMode::CustomOnly,
+        ..RuleInputs::default()
+    }
+    .resolve()
     .unwrap();
     let routine = routine_evidence_rule_ids(&resolved.rule_set);
     assert_eq!(routine, BTreeSet::from(["synthetic.low".into()]));

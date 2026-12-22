@@ -28,7 +28,7 @@ const MAX_PATH_BYTES: usize = 256;
 const MAX_EVIDENCE_TOKENS: usize = 80;
 /// Upper bound for the reusable serialized-event marker checker. Event payloads
 /// are already bounded before persistence, so larger input is not safe to scan.
-pub const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
+pub(crate) const MAX_SERIALIZED_EVENT_BYTES: usize = 1_048_576;
 const TRUNCATED_SUFFIX: &str = "[truncated]";
 const TRUNCATED_TAIL_MARKER: &str = "[truncated-tail]";
 const REDACTED_SECRET: &str = "[redacted-secret]";
@@ -469,7 +469,7 @@ impl PrivacySanitizer {
     fn try_sanitize_cut<E>(
         context: SanitizationContext,
         text: &str,
-        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        charge: &mut dyn FnMut(usize) -> Result<(), E>,
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
@@ -489,7 +489,7 @@ impl PrivacySanitizer {
     fn redact_cut<E>(
         context: SanitizationContext,
         text: &str,
-        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        charge: &mut dyn FnMut(usize) -> Result<(), E>,
         cut: impl Fn(&str) -> String,
     ) -> Result<(String, String, String), E> {
         charge(text.len().min(MAX_INPUT_BYTES))?;
@@ -566,7 +566,7 @@ fn normalize_whitespace(context: SanitizationContext, text: &str) -> String {
 fn redact_bounded<E>(
     context: SanitizationContext,
     text: String,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<(String, bool), E> {
     Ok(mask_after_escapes(
         context,
@@ -632,7 +632,7 @@ fn read_once(context: SanitizationContext, text: &str) -> String {
 fn run_passes<E>(
     context: SanitizationContext,
     mut redacted: String,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(redacted.len())?;
     charge(encoded_url_search_reads(&redacted))?;
@@ -2087,6 +2087,16 @@ impl PrivacySanitizer {
         hit: Option<Range<usize>>,
         charge: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<EvidenceExcerpt, E> {
+        Self::command_excerpt(text, breaks, shown, hit, charge)
+    }
+
+    fn command_excerpt<E>(
+        text: &str,
+        breaks: &[usize],
+        shown: Option<&ShownWords>,
+        hit: Option<Range<usize>>,
+        charge: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<EvidenceExcerpt, E> {
         let hit = hit.filter(|hit| {
             hit.start < hit.end
                 && hit.end <= text.len()
@@ -2252,7 +2262,7 @@ fn neutralize_leading_cut<E>(
     text: &str,
     start: usize,
     end: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<usize, E> {
     charge(start)?;
     let mut scanner = FragmentScanner::default();
@@ -2278,7 +2288,7 @@ fn skip_open_private_key_block<E>(
     text: &str,
     start: usize,
     end: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<usize, E> {
     // Include a `BEGIN` line that the cut itself splits.
     let scanned = floor_char_boundary(text, start.saturating_add(64).min(end));
@@ -2315,7 +2325,7 @@ fn skip_open_line_value<E>(
     text: &str,
     start: usize,
     end: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<(usize, usize), E> {
     if start >= end {
         return Ok((start, 0));
@@ -2438,7 +2448,7 @@ fn skip_open_line_value<E>(
 /// fragment boundary past the leading guard.
 fn leading_guard<E>(
     region: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<usize, E> {
     charge(region.len())?;
     let mut scanner = FragmentScanner::default();
@@ -2466,7 +2476,7 @@ fn shown_from<E>(
     region: &str,
     guard: usize,
     redacted: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<usize, E> {
     let guarded = redact_region(&region[..guard], charge)?;
     if guarded.is_empty() {
@@ -2489,7 +2499,7 @@ fn neutralize_trailing_cut<E>(
     text: &str,
     start: usize,
     end: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<usize, E> {
     charge(end - start)?;
     let mut scanner = FragmentScanner::default();
@@ -2514,7 +2524,7 @@ fn neutralize_trailing_cut<E>(
 /// output byte and token bounds.
 fn redact_region<E>(
     region: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     Ok(join_words(&redact_region_lines(region, charge)?))
 }
@@ -2522,7 +2532,7 @@ fn redact_region<E>(
 /// [`redact_region`] before its lines are joined.
 fn redact_region_lines<E>(
     region: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     let (redacted, _) = redact_bounded(SanitizationContext::Evidence, region.to_owned(), charge)?;
     charge(redacted.len())?;
@@ -2544,7 +2554,7 @@ fn exact_highlight<E>(
     region: &str,
     hit: Range<usize>,
     whole: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<(Option<Range<usize>>, Range<usize>), E> {
     let (before, at) = (&region[..hit.start], &region[hit.clone()]);
     let prefix = redact_region(before, charge)?;
@@ -3023,7 +3033,7 @@ fn contains_url_userinfo(text: &str) -> bool {
 fn redact_assignments<E>(
     text: &str,
     allow_flags: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(text.len())?;
     // Reserve decoding, URL partitioning and output copies linearly. Assignment
@@ -3113,7 +3123,7 @@ const SCAN_READS_PER_BYTE: usize = 12;
 /// the quotes, then for each the bytes before it and the search on from it.
 fn open_value_start<E>(
     text: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
     let bytes = text.as_bytes();
     // The last plain and escaped quote of each kind, read back from the end.
@@ -3245,7 +3255,7 @@ fn label_is_assignment_key(suffix: &str) -> bool {
 fn redact_assignments_outside_urls<E>(
     text: &str,
     allow_flags: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     let Some(classified) = decode_assignment_syntax(text) else {
         return redact_literal_assignments(text, allow_flags, charge);
@@ -3285,7 +3295,7 @@ fn redact_assignments_outside_urls<E>(
 fn redact_literal_assignments<E>(
     text: &str,
     allow_flags: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     let mut scanner = AssignmentScanner::new(text);
     let mut redacted = String::with_capacity(text.len());
@@ -3603,7 +3613,7 @@ impl<'a> AssignmentScanner<'a> {
     fn reserve<E>(
         &mut self,
         offset: usize,
-        charge: &mut impl FnMut(usize) -> Result<(), E>,
+        charge: &mut dyn FnMut(usize) -> Result<(), E>,
     ) -> Result<(), E> {
         let text = &self.text[offset..];
         if text.starts_with(['"', '\'']) {
@@ -4295,7 +4305,7 @@ fn encoded_url_search_reads(text: &str) -> usize {
 
 fn redact_encoded_url_candidates<E>(
     text: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     if !has_percent_escape(text) {
         return Ok(text.to_owned());
@@ -4471,7 +4481,7 @@ fn decode_url_candidate_until_scheme(candidate: &str) -> Option<String> {
 /// keeps the component-local bounded decoding used by the ordinary URL path.
 fn decode_url_component_for_inspection<E>(
     value: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(value.len())?;
     charge(encoded_url_search_reads(value))?;
@@ -4499,7 +4509,7 @@ fn decode_url_component_for_inspection<E>(
 fn redact_urls_at_depth<E>(
     text: &str,
     depth: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(text.len())?;
     let mut redacted = String::with_capacity(text.len());
@@ -4518,7 +4528,7 @@ fn redact_urls_at_depth<E>(
 fn sanitize_url_at_depth<E>(
     url: &str,
     depth: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(url.len().saturating_mul(64))?;
     let Some((prefix, rest)) = url_prefix_and_authority(url) else {
@@ -4649,7 +4659,7 @@ fn valid_url_authority(authority: &str) -> bool {
 fn redact_query_values<E>(
     query: &str,
     depth: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(query.len().saturating_mul(8))?;
     query
@@ -4724,7 +4734,7 @@ fn sensitive_query_name(name: &str) -> bool {
 fn redact_url_component<E>(
     value: &str,
     depth: usize,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     let decoded = decode_url_component_for_inspection(value, charge)?;
     charge(decoded.len().saturating_mul(16))?;
@@ -4752,7 +4762,7 @@ fn redact_url_path<E>(
     value: &str,
     depth: usize,
     sensitive_path: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     charge(value.len())?;
     if sensitive_path {
@@ -4794,7 +4804,7 @@ fn path_component_replacement(value: &str, replacement: &str) -> String {
 fn is_sensitive_url_path<E>(
     value: &str,
     file_url: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<bool, E> {
     charge(value.len().saturating_mul(4))?;
     if value.is_empty() {
@@ -5426,7 +5436,7 @@ fn bounded_input(text: &str) -> BoundedInput {
 /// the bound falls in blanks; the search for one is charged.
 fn neutralize_truncated_tail<E>(
     bounded: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    charge: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<String, E> {
     let prefix_limit = MAX_INPUT_BYTES - TRUNCATED_TAIL_MARKER.len();
     let open = open_value_start(bounded, charge)?.map(|open| {

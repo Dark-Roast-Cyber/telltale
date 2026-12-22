@@ -67,19 +67,17 @@ telltale:
 "#,
         );
         fs::write(&path, &raw).expect("write rules");
-        let resolution =
-            resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-                &RulePackPaths {
-                    deployment: vec![path.clone()],
-                    ..RulePackPaths::default()
-                },
-                std::slice::from_ref(&other_path),
-                None,
-                RuleLoadMode::CustomOnly,
-                &[],
-                &[],
-            )
-            .expect("resolve rules");
+        let resolution = RuleInputs {
+            packs: RulePackPaths {
+                deployment: vec![path.clone()],
+                ..RulePackPaths::default()
+            },
+            explicit: vec![other_path.clone()],
+            mode: RuleLoadMode::CustomOnly,
+            ..RuleInputs::default()
+        }
+        .resolve()
+        .expect("resolve rules");
         let loaded = super::super::load_rule_set_from_documents(&[&raw, &other], None)
             .expect("load documents");
         assert_eq!(
@@ -236,17 +234,16 @@ fn config_root_and_builder_agree_on_identity_and_action_records() {
     let policy_path = crate::config::resolve_policy_path(None, &discovered.policy_paths)
         .expect("one policy")
         .expect("discovered policy");
-    let cli = resolve_rule_set_from_pack_paths_with_mode_override_paths_and_replacements(
-        &RulePackPaths {
+    let cli = RuleInputs {
+        packs: RulePackPaths {
             organization: discovered.organization_rule_paths.clone(),
             ..RulePackPaths::default()
         },
-        &[],
-        Some(&policy_path),
-        RuleLoadMode::IncludeDefault,
-        &discovered.override_paths,
-        &[],
-    )
+        overrides: discovered.override_paths.clone(),
+        policy: Some(policy_path.clone()),
+        ..RuleInputs::default()
+    }
+    .resolve()
     .expect("CLI resolution")
     .into_pipeline(Default::default())
     .expect("CLI pipeline");

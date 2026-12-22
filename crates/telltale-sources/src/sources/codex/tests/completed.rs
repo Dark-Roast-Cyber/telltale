@@ -1,3 +1,4 @@
+use super::each;
 use crate::acquisition::{
     AcquisitionBatch, AcquisitionOptions, AcquisitionProgress, acquire_source,
 };
@@ -6,10 +7,7 @@ use telltale_schema::observation::{
     BoundDimension, BoundedTarget, JsonValue, MessageRole, ObservationBody, ObservationStage,
     ObservedAt, ToolStatus,
 };
-use telltale_schema::{
-    clients::{ClientId, SourceKind},
-    source::Source,
-};
+use telltale_schema::source::Source;
 
 fn meta() -> Value {
     json!({"type":"session_meta","payload":{"id":"child","session_id":"root","history_mode":"paginated"}})
@@ -22,22 +20,6 @@ fn completed(kind: &str, id: &str) -> Value {
         json!([{"type":"Text","text":"synthetic"}])
     };
     json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"child","turn_id":"turn-a","item":{"type":kind,"id":id,"content":content}}})
-}
-
-fn each(mut check: impl FnMut(&Source)) {
-    let dir = tempfile::tempdir().unwrap();
-    for (source_id, kind) in [
-        ("codex.sessions", SourceKind::Jsonl),
-        ("codex.archived_sessions", SourceKind::ArchivedJsonl),
-        ("codex.headless_sessions", SourceKind::HeadlessJsonl),
-    ] {
-        check(&Source {
-            client: ClientId::Codex,
-            kind,
-            source_id: source_id.into(),
-            path: dir.path().join("synthetic.jsonl"),
-        });
-    }
 }
 
 /// The reported bounded units by coordinates, target and bound.

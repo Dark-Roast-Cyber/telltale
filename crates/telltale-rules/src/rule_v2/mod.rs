@@ -570,10 +570,11 @@ fn read_rule(
             tags: extension.tags.clone(),
             explanation: extension.explanation.clone(),
             falsepositives: document.falsepositives,
-            matchers: Vec::new(),
+            matchers: lowered.matchers,
         },
-        lowered.matchers,
-    );
+        regexes,
+    )
+    .map_err(|error| in_rule(error.into()))?;
     Ok(Definition {
         enabled: extension.enabled && loads_enabled(document.status),
         body: Body::Rule(rule),

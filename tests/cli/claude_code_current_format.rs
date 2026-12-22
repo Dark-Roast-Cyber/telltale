@@ -1331,6 +1331,7 @@ fn counts_summary_omits_only_the_per_unit_lists() {
             "selected_source_coverage",
             "tool_operand_drift",
             "unclassified_tool_calls",
+            "unsupported_formats",
             "visibility_limited_source_count",
         ]
     );

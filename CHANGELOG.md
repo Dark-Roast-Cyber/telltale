@@ -4,6 +4,53 @@
 
 ---
 
+## Unreleased
+
+- Breaking, sources: OpenCode's older `message`/`part` SQLite store is no
+  longer read. Current OpenCode writes the v2 `session_v2`/`session_message`
+  tables, which are read as before. Such an older store is reported as an
+  unsupported harness format, a coverage limitation rather than a failure. It
+  appears in the new `source_processing.unsupported_formats` summary entry with
+  an `unsupported_harness_format` warning and a stderr line, and one
+  `operational_alert` with `alert_type=unsupported_harness_format` marks each
+  episode. It emits no `scanner_error` and never changes the exit status, even
+  with `--fail-on-source-errors`. Any other database without both v2 tables
+  fails as `unsupported_source_schema` with a `scanner_error`, instead of
+  scanning as a clean, empty source; `--fail-on-source-errors` turns that into
+  exit status 3. Embedding hosts see the older store as the new
+  `AcquisitionError::RetiredFormat` (`retired_source_format`), in scans and in
+  `SessionTranscript` reads. A `part` cursor or resume token kept from an
+  earlier release still loads but resumes nothing, and `telltale cursor
+  reset --table part` can discard it. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- Breaking, sources: the Copilot project-local process log
+  (`copilot.process_log`, `logs/copilot/*.log` under project roots) is no
+  longer read. A full scan reports such a file, matched by name and never
+  opened, as the unsupported harness format `copilot_process_log`, as it does
+  an older OpenCode store. Current Copilot CLI sessions are read from
+  `copilot.session_events`, as before. The identity is now unsupported:
+  acquisition returns `unsupported_source_identity`, and
+  `NativeSource::ALL` and `NativeSource::lookup` no longer include it.
+  `NativeSource::COPILOT_PROCESS_LOG` and `SourceKind::CopilotProcessLog`
+  remain for compatibility, and Event 3.0 events that name the source stay
+  readable. Project roots now only scope project MCP configuration
+  inventory. A baseline contribution of the source in existing scanner state
+  is kept, unrefreshed, in the baseline snapshots until `scan
+  --rebuild-baselines` drops it. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#older-session-stores-are-no-longer-read).
+- The `procchain.persistence.cmd_schtasks` and
+  `procchain.persistence.powershell_schtasks` process-chain rules now score 23
+  with high rule confidence instead of 20 with low, like other rules that
+  carry a command-line condition (their `schtasks /query` exclusion). Both
+  stay low severity, and an inferred parent still lowers a detection's
+  confidence one step. The generated process-chain pack is now checked against
+  its generator, `scripts/dev/generate-process-chain-rules.py`.
+- Reading a secret file, or piping a download into an interpreter, is now
+  detected behind every local wrapper program in the command-effect table, such
+  as `ionice`, `time`, `torsocks` and `proxychains`. Before, the read gave no
+  finding and the piped download scored as a plain download. A privileged `tee`
+  that only writes a secret file no longer counts as reading it.
+
 ## 0.8.6 — published stable (2026-12-21)
 
 **0.8.6 has breaking changes for embedding hosts.** By maintainer decision,

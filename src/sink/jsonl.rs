@@ -80,9 +80,9 @@ pub(crate) fn append_jsonl_events(
     Ok(())
 }
 
-pub use journal::RotationConfig;
+pub(crate) use journal::RotationConfig;
 
-pub struct LocalJsonlSink {
+pub(crate) struct LocalJsonlSink {
     name: String,
     path: PathBuf,
     rotation: RotationConfig,
@@ -100,7 +100,7 @@ impl LocalJsonlSink {
         }
     }
 
-    pub fn with_rotation(path: impl Into<PathBuf>, rotation: RotationConfig) -> Self {
+    pub(crate) fn with_rotation(path: impl Into<PathBuf>, rotation: RotationConfig) -> Self {
         Self {
             name: "local".to_string(),
             path: path.into(),
@@ -109,7 +109,7 @@ impl LocalJsonlSink {
         }
     }
 
-    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+    pub(crate) fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
         self
     }
@@ -225,10 +225,9 @@ fn rotate_file(
     preserve_rotated: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let date = current_date_utc();
-    let rotated = rotated_path(path, &date)?;
+    let mut final_path = rotated_path(path, &date)?;
 
     // If the date-stamped file already exists (same-day rotation), append a counter.
-    let mut final_path = rotated.clone();
     let mut counter = 1;
     while final_path.exists() {
         final_path = rotated_with_counter(path, &date, counter)?;

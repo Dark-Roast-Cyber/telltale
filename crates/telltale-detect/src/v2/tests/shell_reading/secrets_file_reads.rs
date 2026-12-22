@@ -1,5 +1,41 @@
 use super::*;
 
+/// Every program the command-effect table runs its operands through hides no
+/// read: `ionice`, `time -p`, `torsocks` and `proxychains` wrap a reader as
+/// `sudo` does. What the wrapped program only prints, writes or searches for
+/// stays no read.
+#[test]
+fn a_secrets_file_read_is_found_behind_every_local_wrapper() {
+    let reader = Reader::new();
+    for wrapper in [
+        "ionice",
+        "ionice -c3",
+        "ionice -c 3 -n 7",
+        "time -p",
+        "torsocks",
+        "proxychains",
+        "proxychains4 -f p.conf",
+        "/usr/bin/sudo",
+    ] {
+        let rules = |body: &str| reader.rules(&format!("{wrapper} {body}"));
+        assert!(rules("cat .env").contains("secret.env.read"), "{wrapper}");
+        assert!(
+            rules("head ~/.ssh/id_ed25519").contains("secret.private_key.read"),
+            "{wrapper}"
+        );
+        assert!(!rules("cat a.txt").contains("secret.env.read"), "{wrapper}");
+        assert!(!rules("echo .env").contains("secret.env.read"), "{wrapper}");
+        assert!(
+            !rules("grep .env .gitignore").contains("secret.env.read"),
+            "{wrapper}"
+        );
+        assert!(
+            !rules("tee .env < /dev/null").contains("secret.env.read"),
+            "{wrapper}"
+        );
+    }
+}
+
 /// The field joins every stage's parameters, so a secrets file is rarely its
 /// first token. A stage counts wherever it names the file, when the call reads
 /// paths. One that only writes it, tests for it or prints its name does not.
@@ -121,6 +157,10 @@ fn a_secrets_file_read_is_found_wherever_the_call_names_it() {
         "cat a; cp -p x .env",
         "cat a; tee .env",
         "cat a; sudo tee -a .env",
+        // A wrapper's option values and positionals are not its program.
+        "cat a; sudo -u root tee .env",
+        "cat a; timeout 5 echo .env",
+        "cat a; nice -n 5 grep .env .gitignore",
         "cat .gitignore; echo .env >> .gitignore",
         "cat a; printf '%s\\n' .env",
         // Nothing takes what `echo` prints: no pipe after it, or no stage after

@@ -322,7 +322,6 @@ fn transcript_source_kind(source_id: &str) -> Option<SourceKind> {
         "codex.archived_sessions" => Some(SourceKind::ArchivedJsonl),
         "codex.headless_sessions" => Some(SourceKind::HeadlessJsonl),
         "opencode.sqlite" | "openclaw.sqlite" => Some(SourceKind::Sqlite),
-        "copilot.process_log" => Some(SourceKind::CopilotProcessLog),
         _ => None,
     }
 }

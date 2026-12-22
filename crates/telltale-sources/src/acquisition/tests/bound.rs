@@ -46,10 +46,6 @@ fn tool_call_corpus(
         json!({"type":"tool_call","sessionId":"synthetic","tool_name":name,"arguments":arguments}),
         json!({"type":"tool_result","sessionId":"synthetic","content":result}),
     );
-    let copilot = format!(
-        "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-        json!([{"type":"function_call","name":name,"call_id":"call_synthetic","arguments":arguments.to_string()}])
-    );
     vec![
         (
             ClientId::Claude,
@@ -70,12 +66,6 @@ fn tool_call_corpus(
             SourceKind::Jsonl,
             qwen,
         ),
-        (
-            ClientId::Copilot,
-            "copilot.process_log",
-            SourceKind::CopilotProcessLog,
-            copilot,
-        ),
     ]
 }
 
@@ -94,22 +84,6 @@ fn acquire_input(
     };
     std::fs::write(&source.path, input).unwrap();
     acquire_source(&source, options()).unwrap_or_else(|error| panic!("{client:?}: {error}"))
-}
-
-/// The contribution labels are checked for every call, with or without
-/// replaced values: a call whose name or time is not a valid label keeps
-/// exactly the outcome it has with in-bound values.
-fn copilot_call(arguments: &str) -> AcquisitionBatch {
-    let log = format!(
-        "Workspace initialized: synthetic (checkpoints: 0)\nAccumulated output items (1): {}\n",
-        json!([{"type":"function_call","name":"exec","call_id":"call_synthetic","arguments":arguments}])
-    );
-    acquire_input(
-        ClientId::Copilot,
-        "copilot.process_log",
-        SourceKind::CopilotProcessLog,
-        &log,
-    )
 }
 
 /// Sweep `sizes` and check the band where a call's values, each admitted on

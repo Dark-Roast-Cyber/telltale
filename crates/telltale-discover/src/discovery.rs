@@ -811,6 +811,96 @@ fn discover_source(
     Ok(sources)
 }
 
+/// The files [`discover_project_local_files`] found, and whether that search
+/// was cut short or could not read part of its path.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProjectLocalFiles {
+    /// Matching files, sorted.
+    pub paths: Vec<PathBuf>,
+    /// The search stopped at `max_files` matches or at its entry bound, so
+    /// more files may exist.
+    pub truncated: bool,
+    /// A directory on the search path could not be read, so files may be
+    /// missing.
+    pub incomplete: bool,
+}
+
+/// Directory entries one [`discover_project_local_files`] call examines
+/// before it stops.
+const MAX_PROJECT_LOCAL_ENTRIES: usize = 4096;
+
+/// Files whose extension is `extension` directly in `subpath` below each
+/// project root, found by the bounded project-local search: `<root>/<subpath>`
+/// and the same path up to two workspace levels down, skipping hidden and
+/// linked directories. At most `max_files` files and a fixed number of
+/// directory entries are examined; which files are found first then depends
+/// on directory order. Metadata only: no file is opened.
+pub fn discover_project_local_files(
+    projects: &[crate::projects::ProjectDef],
+    subpath: &str,
+    extension: &'static str,
+    max_files: usize,
+) -> ProjectLocalFiles {
+    let mut found = ProjectLocalFiles::default();
+    let mut visited = 0usize;
+    'projects: for project in projects {
+        let context = DiscoveryContext {
+            root: &project.path,
+            source_id: "project_local_files",
+        };
+        let roots = match discover_project_local_search_roots(
+            &project.path,
+            subpath,
+            &context,
+            DiscoveryMode::Checked,
+        ) {
+            Ok(roots) => roots,
+            Err(_) => {
+                found.incomplete = true;
+                discover_project_local_search_roots(
+                    &project.path,
+                    subpath,
+                    &context,
+                    DiscoveryMode::BestEffort,
+                )
+                .unwrap_or_default()
+            }
+        };
+        for root in roots {
+            let Ok(entries) = fs::read_dir(&root) else {
+                found.incomplete = true;
+                continue;
+            };
+            for entry in entries {
+                visited += 1;
+                if visited > MAX_PROJECT_LOCAL_ENTRIES {
+                    found.truncated = true;
+                    break 'projects;
+                }
+                let Ok(entry) = entry else {
+                    found.incomplete = true;
+                    continue;
+                };
+                let path = entry.path();
+                let matched = entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && path.extension().is_some_and(|value| value == extension);
+                if !matched {
+                    continue;
+                }
+                if found.paths.len() == max_files {
+                    found.truncated = true;
+                    break 'projects;
+                }
+                found.paths.push(path);
+            }
+        }
+    }
+    found.paths.sort();
+    found.paths.dedup();
+    found
+}
+
 /// Search for project-local subdirectories under a project or workspace root.
 /// For example, if root is ~/github and subpath is "logs/copilot", this checks
 /// both ~/github/logs/copilot and common nested checkout layouts such as

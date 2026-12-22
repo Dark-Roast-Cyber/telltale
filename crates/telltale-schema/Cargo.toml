@@ -16,7 +16,6 @@ include = [
     "/Cargo.toml",
     "/README.md",
     "/LICENSE",
-    "build.rs",
     "/src/**",
     "/data/action-record-v1.schema.json",
     "/data/action-record-v2.schema.json",

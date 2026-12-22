@@ -21,7 +21,7 @@ pub const MAX_TECHNIQUES: usize = 32;
 pub const MAX_EVIDENCE_REFS: usize = 16;
 pub const MAX_OBSERVATION_IDS: usize = 64;
 pub const MAX_SELECTOR_PATHS: usize = 64;
-pub const MAX_DIAGNOSTIC_CODE_BYTES: usize = 96;
+pub(crate) const MAX_DIAGNOSTIC_CODE_BYTES: usize = 96;
 pub const SIGNAL_ID_PREFIX: &str = "sig:v2:sha256:";
 pub const FINDING_ID_PREFIX: &str = "fnd:v2:sha256:";
 

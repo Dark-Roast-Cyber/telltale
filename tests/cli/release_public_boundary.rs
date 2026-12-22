@@ -1257,12 +1257,17 @@ fn makefile_build_install_and_scan_targets_use_primary_binary() {
         "primary binary targets failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("target/release/telltale"));
-    assert!(stdout.contains("install -m 0755 target/release/telltale"));
-    assert!(stdout.contains("does not install or activate a user schedule"));
-    assert!(!stdout.contains("systemctl --user enable telltale-scan.timer"));
-    assert!(stdout.contains("/telltale scan --once"));
+    assert_text(
+        "make build install scan-dry scan",
+        &String::from_utf8_lossy(&output.stdout),
+        &[
+            "target/release/telltale",
+            "install -m 0755 target/release/telltale",
+            "does not install or activate a user schedule",
+            "/telltale scan --once",
+        ],
+        &["systemctl --user enable telltale-scan.timer"],
+    );
 }
 
 #[cfg(unix)]
@@ -1327,8 +1332,7 @@ fn release_artifact_manifest_requires_archives_only_in_strict_mode() {
 
 #[test]
 fn release_workflow_packages_only_canonical_identity() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&read_release_workflow()).expect("release workflow YAML");
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
     let triggers = workflow["on"].as_mapping().expect("workflow triggers");
     assert_eq!(triggers.len(), 1, "publication must be tag-push only");
     let push = workflow["on"]["push"].as_mapping().expect("push trigger");
@@ -1427,8 +1431,16 @@ fn workflow_run(steps: &[serde_yaml::Value], index: usize) -> &str {
     steps[index]["run"].as_str().expect("workflow run script")
 }
 
+fn assert_not_ignored(step: &serde_yaml::Value) {
+    assert!(
+        step["continue-on-error"].is_null() || step["continue-on-error"] == false,
+        "step failure must not be ignored: {:?}",
+        step["run"].as_str().or(step["uses"].as_str())
+    );
+}
+
 fn assert_default_success_gate(step: &serde_yaml::Value) {
-    assert!(step["continue-on-error"].is_null() || step["continue-on-error"] == false);
+    assert_not_ignored(step);
     assert!(
         step["if"].is_null(),
         "gate must use the default success condition"
@@ -1726,10 +1738,7 @@ fn assert_ci_publication_gates(workflow: &serde_yaml::Value) {
         steps[install]["if"],
         "steps.identity.outputs.prospective == 'true' && github.event_name != 'pull_request'"
     );
-    assert!(
-        steps[install]["continue-on-error"].is_null()
-            || steps[install]["continue-on-error"] == false
-    );
+    assert_not_ignored(&steps[install]);
 }
 
 fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
@@ -1803,10 +1812,7 @@ fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
         let index = workflow_step_index(build, "run", marker);
         assert_eq!(build[index]["if"], condition);
         assert_eq!(build[index]["shell"], shell);
-        assert!(
-            build[index]["continue-on-error"].is_null()
-                || build[index]["continue-on-error"] == false
-        );
+        assert_not_ignored(&build[index]);
         assert!(workflow_run(build, index).contains("--version"));
     }
 }
@@ -1829,8 +1835,7 @@ fn release_bundle_inventory_behavior() {
 
 #[test]
 fn release_windows_zip_helper_is_the_fail_closed_gate_before_evidence() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&read_release_workflow()).expect("release workflow YAML");
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow["jobs"]["build"]["steps"].as_sequence().unwrap();
     let stage = workflow_step_index(steps, "run", "--platform windows");
     let runtime = workflow_step_index(steps, "run", "verify-windows-runtime.ps1");
@@ -1843,7 +1848,7 @@ fn release_windows_zip_helper_is_the_fail_closed_gate_before_evidence() {
 
     for index in [stage, runtime, package, smoke, attestation, upload] {
         let step = &steps[index];
-        assert!(step["continue-on-error"].is_null() || step["continue-on-error"] == false);
+        assert_not_ignored(step);
         if index < attestation {
             assert_eq!(step["if"], "matrix.archive == 'zip'");
             assert_eq!(step["shell"], "pwsh");
@@ -1894,9 +1899,7 @@ fn release_windows_zip_helper_is_the_fail_closed_gate_before_evidence() {
 
 #[test]
 fn windows_ci_runs_release_zip_helper_runtime_gate_and_rust_suite() {
-    let workflow =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").expect("CI workflow"))
-            .expect("CI YAML");
+    let workflow = workflow_yaml(".github/workflows/ci.yml");
     assert_windows_ci_gates(&workflow);
     let verifier_tests =
         fs::read_to_string("tests/verify_windows_runtime.ps1").expect("runtime verifier tests");
@@ -1909,8 +1912,7 @@ fn windows_ci_runs_release_zip_helper_runtime_gate_and_rust_suite() {
 #[cfg(unix)]
 #[test]
 fn windows_aggregate_requires_every_lane_to_succeed() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     let aggregate = &workflow["jobs"]["windows"];
     assert_eq!(aggregate["name"], "Windows (x86_64-pc-windows-msvc)");
     assert_eq!(
@@ -1973,14 +1975,11 @@ fn windows_aggregate_requires_every_lane_to_succeed() {
 
 #[test]
 fn ci_centralizes_rust_formatting_in_the_linux_format_job() {
-    let workflow = fs::read_to_string(".github/workflows/ci.yml")
-        .expect("CI workflow")
-        .replace("\r\n", "\n");
     let makefile = normalize_line_endings(fs::read_to_string("Makefile").expect("Makefile"));
     assert!(makefile.contains("fmt:\n\tcargo fmt --all --check"));
     // A separately staged Git consumer has its own manifest and formatting
     // check. Native repository jobs must use the centralized format result.
-    let yaml: serde_yaml::Value = serde_yaml::from_str(&workflow).expect("parse CI workflow");
+    let yaml = workflow_yaml(".github/workflows/ci.yml");
     let fmt = workflow_steps(&yaml, "fmt");
     let index = workflow_step_index(fmt, "run", "make --silent fmt");
     assert_default_success_gate(&fmt[index]);
@@ -2006,8 +2005,7 @@ fn ci_centralizes_rust_formatting_in_the_linux_format_job() {
 
 #[test]
 fn ci_dependency_caches_keep_configuration_identity_and_one_writer() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     let groups = [
         ("clippy", "linux-engine", false),
         ("test", "linux-engine", true),
@@ -2103,71 +2101,86 @@ fn release_static_crt_is_scoped_to_windows_and_pe_check_fails_closed() {
     );
     assert_eq!(steps[windows]["shell"], "pwsh");
     for index in [unix, windows] {
-        assert!(
-            steps[index]["continue-on-error"].is_null()
-                || steps[index]["continue-on-error"] == false
-        );
+        assert_not_ignored(&steps[index]);
     }
-    let windows_build = workflow_run(steps, windows);
-    assert!(windows_build.contains("$env:RUSTFLAGS = '-C target-feature=+crt-static'"));
-    assert!(
-        windows_build.contains("cargo build --locked --release --target x86_64-pc-windows-msvc")
+    assert_text(
+        "release Windows build step",
+        workflow_run(steps, windows),
+        &[
+            "$env:RUSTFLAGS = '-C target-feature=+crt-static'",
+            "cargo build --locked --release --target x86_64-pc-windows-msvc",
+        ],
+        &[],
     );
-
-    let verifier =
-        fs::read_to_string("scripts/verify-windows-runtime.ps1").expect("Windows runtime verifier");
-    for family in ["VCRUNTIME", "MSVCP", "MSVCR", "CONCRT"] {
-        assert!(
-            verifier.contains(family),
-            "missing forbidden DLL family {family}"
-        );
-    }
-    assert!(verifier.contains("dumpbin.exe"));
-    assert!(!verifier.contains("Get-Command dumpbin.exe"));
-    assert!(verifier.contains("Image has the following dependencies:"));
-    assert!(verifier.contains("$global:LASTEXITCODE = 0"));
-    assert!(verifier.contains("$LASTEXITCODE -ne 0"));
-    assert!(!verifier.contains("continue-on-error"));
-    for forbidden in ["vc_redist", "VCRUNTIME140.dll", "MSVCP140.dll"] {
-        assert!(
-            !workflow.contains(forbidden),
-            "release workflow must not bundle or install {forbidden}"
-        );
-    }
-    assert!(!workflow.contains("-DumpbinPath"));
+    assert_text(
+        "scripts/verify-windows-runtime.ps1",
+        &fs::read_to_string("scripts/verify-windows-runtime.ps1")
+            .expect("Windows runtime verifier"),
+        &[
+            // Forbidden DLL families the PE check rejects.
+            "VCRUNTIME",
+            "MSVCP",
+            "MSVCR",
+            "CONCRT",
+            "dumpbin.exe",
+            "Image has the following dependencies:",
+            "$global:LASTEXITCODE = 0",
+            "$LASTEXITCODE -ne 0",
+        ],
+        &["Get-Command dumpbin.exe", "continue-on-error"],
+    );
+    // The release workflow must not bundle or install the VC++ runtime.
+    assert_text(
+        ".github/workflows/release.yml",
+        &workflow,
+        &[],
+        &[
+            "vc_redist",
+            "VCRUNTIME140.dll",
+            "MSVCP140.dll",
+            "-DumpbinPath",
+        ],
+    );
 }
 
 #[test]
 fn public_docs_distinguish_published_static_crt_policy_from_clean_host_proof() {
-    let install = fs::read_to_string("docs/install.md").expect("install docs");
-    let install_flat = normalize_line_endings(install).replace('\n', " ");
-    assert!(install_flat.contains("statically link the applicable MSVC CRT"));
-    assert!(
-        install_flat
-            .contains("do not require a separately installed Microsoft Visual C++ Redistributable")
+    let flat = |path: &str| {
+        normalize_line_endings(fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}")))
+            .replace('\n', " ")
+    };
+    assert_text(
+        "docs/install.md",
+        &flat("docs/install.md"),
+        &[
+            "statically link the applicable MSVC CRT",
+            "do not require a separately installed Microsoft Visual C++ Redistributable",
+            "does not apply retroactively",
+        ],
+        &[],
     );
     assert_doc_links_to(
         "docs/install.md",
         &["docs/versioning.md", "docs/source-validation-matrix.md"],
     );
-    assert!(install_flat.contains("does not apply retroactively"));
-
-    let release_readme = fs::read_to_string("release/README.md").expect("release README");
-    let release_readme_flat = normalize_line_endings(release_readme).replace('\n', " ");
-    for identity in ["`telltale.exe`", "`x86_64-pc-windows-msvc`"] {
-        assert!(
-            release_readme_flat.contains(identity),
-            "missing Windows artifact identity {identity}"
-        );
-    }
-    assert!(release_readme_flat.contains("does not require a separately installed Microsoft"));
-    assert!(release_readme_flat.contains("Microsoft runtime DLLs are not bundled"));
+    assert_text(
+        "release/README.md",
+        &flat("release/README.md"),
+        &[
+            // Windows artifact identity.
+            "`telltale.exe`",
+            "`x86_64-pc-windows-msvc`",
+            "does not require a separately installed Microsoft",
+            "Microsoft runtime DLLs are not bundled",
+        ],
+        &[],
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn release_workflow_requires_exact_current_tag_target_archive_set() {
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     assert_release_publication_gates(&workflow);
     assert_release_archive_gates(&workflow);
     let steps = workflow_steps(&workflow, "release");
@@ -2303,7 +2316,7 @@ fn release_workflow_requires_exact_current_tag_target_archive_set() {
 
 #[test]
 fn release_workflow_has_ci_safe_preflight_and_native_smoke_gates() {
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release workflow YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     assert_release_preflight_gates(&workflow);
     let installer = fs::read_to_string("scripts/install-telltale").expect("installer script");
     assert!(installer.contains("INSTALLER_PROVENANCE=\"git-blob\""));
@@ -2313,9 +2326,7 @@ fn release_workflow_has_ci_safe_preflight_and_native_smoke_gates() {
 #[cfg(unix)]
 #[test]
 fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").expect("CI workflow"))
-            .expect("CI YAML");
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     // Without ready_for_review, a draft marked ready would never get full CI.
     let types = workflow["on"]["pull_request"]["types"]
         .as_sequence()
@@ -2329,20 +2340,8 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
         if always.contains(&id) {
             assert!(job["if"].is_null(), "{id} must run for every event");
         } else if id == "windows" {
-            assert_eq!(
-                job["needs"],
-                serde_yaml::to_value([
-                    "scope",
-                    "windows-tests",
-                    "windows-corpus",
-                    "windows-release"
-                ])
-                .unwrap()
-            );
-            assert_eq!(
-                job["if"],
-                "always() && (needs.scope.result != 'success' || needs.scope.outputs.full == 'true')"
-            );
+            // The aggregate's needs and condition are pinned exactly by
+            // windows_aggregate_requires_every_lane_to_succeed.
         } else {
             assert_eq!(job["needs"], "scope", "{id}");
             assert_eq!(job["if"], "needs.scope.outputs.full == 'true'", "{id}");
@@ -2494,20 +2493,51 @@ fn assert_ci_validator_bootstrap(workflow: &serde_yaml::Value) {
 #[test]
 fn windows_lifecycle_diagnostics_are_command_and_exact_file_scoped() {
     let script = fs::read_to_string("tests/windows_lifecycle.ps1").unwrap();
-    assert!(
-        script.contains("function Get-TestSharingError"),
-        "the controlled-lock characterization needs command-scoped original error capture"
+    assert_text(
+        "tests/windows_lifecycle.ps1",
+        &script,
+        &[
+            // The controlled-lock characterization needs command-scoped
+            // original error capture.
+            "function Get-TestSharingError",
+            "-ErrorVariable uninstallErrors",
+            "command-scoped errors retain original sharing violation",
+            "function Assert-TestDiagnosticTarget",
+            "function Get-TestLockUsers",
+            "RmRegisterResources(session, 1, new[] { path }, 0, null, 0, null)",
+            "ProcessInfo[16]",
+            "count > 8",
+            "[Math]::Min(32, $Records.Count)",
+            "[Math]::Min(4096,",
+            "RmEndSession(session)",
+            // Selected installer operations must retain command-scoped
+            // original errors.
+            "function Invoke-TestDiagnosticInstall",
+            "$record.InvocationInfo.ScriptName, $installer,",
+            "'uninstall-telltale.ps1', 'install-telltale.ps1'",
+            "function Get-TestFileDiagnostic",
+            "Get-TestLockUsers $path $probeFailure",
+            "staged-file query requires an observed sharing refusal",
+            "stage diagnostics preserve open lock and all protected bytes",
+            "stage diagnostics do not release or remediate the lock",
+        ],
+        // Broad or mutating probes.
+        &[
+            "Get-Process",
+            "Get-CimInstance",
+            "Get-WmiObject",
+            "Process.GetProcesses",
+            "RmShutdown",
+            "RmRestart(",
+            "$global:Error",
+            ".Exception.Message",
+            ".InvocationInfo.Line",
+            ".PositionMessage",
+            ".TargetObject",
+            ".AppName",
+            ".ServiceName",
+        ],
     );
-    assert!(script.contains("-ErrorVariable uninstallErrors"));
-    assert!(script.contains("command-scoped errors retain original sharing violation"));
-    assert!(script.contains("function Assert-TestDiagnosticTarget"));
-    assert!(script.contains("function Get-TestLockUsers"));
-    assert!(script.contains("RmRegisterResources(session, 1, new[] { path }, 0, null, 0, null)"));
-    assert!(script.contains("ProcessInfo[16]"));
-    assert!(script.contains("count > 8"));
-    assert!(script.contains("[Math]::Min(32, $Records.Count)"));
-    assert!(script.contains("[Math]::Min(4096,"));
-    assert!(script.contains("RmEndSession(session)"));
     let target_guard = script
         .split("function Assert-TestDiagnosticTarget")
         .nth(1)
@@ -2520,21 +2550,19 @@ fn windows_lifecycle_diagnostics_are_command_and_exact_file_scoped() {
         .unwrap();
     let file_probe = target_guard.find("Get-TTPath $full").unwrap();
     assert!(lexical_scope < file_probe);
-    assert!(target_guard.contains("[IO.Path]::GetFileName($diagnosticRoot) -cnotmatch"));
-    assert!(target_guard.contains("$diagnosticRoot = $script:temp"));
-    assert!(target_guard.contains("$diagnosticLayout = $script:testLayout"));
-    assert!(target_guard.contains("Assert-TTFile $full -Owned"));
-    assert!(
-        script.contains("function Invoke-TestDiagnosticInstall"),
-        "selected installer operations must retain command-scoped original errors"
+    assert_text(
+        "Assert-TestDiagnosticTarget",
+        target_guard,
+        &[
+            "[IO.Path]::GetFileName($diagnosticRoot) -cnotmatch",
+            "$diagnosticRoot = $script:temp",
+            "$diagnosticLayout = $script:testLayout",
+            "Assert-TTFile $full -Owned",
+            "$leaf -cnotin $allowed",
+            "Assert-TTOwner $directory",
+        ],
+        &[],
     );
-    assert!(script.contains("$record.InvocationInfo.ScriptName, $installer,"));
-    assert!(script.contains("'uninstall-telltale.ps1', 'install-telltale.ps1'"));
-    assert!(script.contains("function Get-TestFileDiagnostic"));
-    assert!(script.contains("Get-TestLockUsers $path $probeFailure"));
-    assert!(script.contains("staged-file query requires an observed sharing refusal"));
-    assert!(script.contains("stage diagnostics preserve open lock and all protected bytes"));
-    assert!(script.contains("stage diagnostics do not release or remediate the lock"));
     assert_eq!(
         script
             .matches("Invoke-TestDiagnosticInstall $layout")
@@ -2556,8 +2584,6 @@ fn windows_lifecycle_diagnostics_are_command_and_exact_file_scoped() {
                 .find("Get-TestLockUsers $path $probeFailure")
                 .unwrap()
     );
-    assert!(target_guard.contains("$leaf -cnotin $allowed"));
-    assert!(target_guard.contains("Assert-TTOwner $directory"));
     let attribution = script
         .split("function Get-TestLockUsers")
         .nth(1)
@@ -2565,34 +2591,18 @@ fn windows_lifecycle_diagnostics_are_command_and_exact_file_scoped() {
         .split("function Get-TestFileDiagnostic")
         .next()
         .unwrap();
-    assert!(attribution.contains("$null -eq $Refusal"));
-    assert!(attribution.contains("$_.hresult -eq -2147024864"));
+    assert_text(
+        "Get-TestLockUsers",
+        attribution,
+        &["$null -eq $Refusal", "$_.hresult -eq -2147024864"],
+        &[],
+    );
     assert!(
         attribution
             .find("$checked = Assert-TestDiagnosticTarget $Path")
             .unwrap()
             < attribution.find("::Query($checked)").unwrap()
     );
-    for forbidden in [
-        "Get-Process",
-        "Get-CimInstance",
-        "Get-WmiObject",
-        "Process.GetProcesses",
-        "RmShutdown",
-        "RmRestart(",
-        "$global:Error",
-        ".Exception.Message",
-        ".InvocationInfo.Line",
-        ".PositionMessage",
-        ".TargetObject",
-        ".AppName",
-        ".ServiceName",
-    ] {
-        assert!(
-            !script.contains(forbidden),
-            "broad or mutating probe: {forbidden}"
-        );
-    }
 }
 
 #[test]
@@ -2682,32 +2692,30 @@ fn windows_rollback_keeps_its_original_error_and_installer_has_no_test_hooks() {
     let script = normalize_line_endings(fs::read_to_string("tests/windows_lifecycle.ps1").unwrap());
     // The #147 pre-rollback breakpoint capture was temporary and is removed;
     // the shared-stage-reader scenario keeps the real swap refusal under test.
-    assert!(!script.contains("PreRollback"));
     assert!(!std::path::Path::new("tests/windows_lifecycle_pre_rollback.ps1").exists());
     assert!(!std::path::Path::new("tests/windows_lifecycle_breakpoints.ps1").exists());
-    assert!(script.contains(
-        "'refused swap retains its original native sharing error at the installer swap'"
-    ));
-    assert!(script.contains("public class InjectedRegistrationInterruption : IOException"));
-    assert!(script.contains(
-        "-ExpectedExceptionType 'TelltaleLifecycleTests.InjectedRegistrationInterruption'"
-    ));
-    assert!(
-        script.contains("unrelated failure cannot satisfy the registration interruption assertion")
+    assert_text(
+        "tests/windows_lifecycle.ps1",
+        &script,
+        &[
+            "'refused swap retains its original native sharing error at the installer swap'",
+            "public class InjectedRegistrationInterruption : IOException",
+            "-ExpectedExceptionType 'TelltaleLifecycleTests.InjectedRegistrationInterruption'",
+            "unrelated failure cannot satisfy the registration interruption assertion",
+        ],
+        &["PreRollback"],
     );
-    let installer =
-        normalize_line_endings(fs::read_to_string("scripts/install-telltale.ps1").unwrap());
-    assert!(installer.contains(
-        "$failure = $_\n        try { Restore-TTTransaction $install $data | Out-Null }"
-    ));
-    assert!(!installer.contains("Set-PSBreakpoint"));
-    assert!(!installer.contains("PreRollback"));
+    assert_text(
+        "scripts/install-telltale.ps1",
+        &normalize_line_endings(fs::read_to_string("scripts/install-telltale.ps1").unwrap()),
+        &["$failure = $_\n        try { Restore-TTTransaction $install $data | Out-Null }"],
+        &["Set-PSBreakpoint", "PreRollback"],
+    );
 }
 
 #[test]
 fn ci_validator_bootstrap_precedes_consumers_and_rejects_bypasses() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     assert_ci_validator_bootstrap(&workflow);
     for job in [
         "test",
@@ -2764,9 +2772,8 @@ fn ci_validator_bootstrap_precedes_consumers_and_rejects_bypasses() {
 #[cfg(unix)]
 #[test]
 fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
-    let ci =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
-    let release = serde_yaml::from_str(&read_release_workflow()).unwrap();
+    let ci = workflow_yaml(".github/workflows/ci.yml");
+    let release = workflow_yaml(".github/workflows/release.yml");
     for (workflow, job) in [
         (&ci, "test"),
         (&ci, "windows-tests"),
@@ -2841,7 +2848,7 @@ fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
 
 #[test]
 fn release_workflow_validator_bootstrap_precedes_consumers() {
-    let workflow: serde_yaml::Value = serde_yaml::from_str(&read_release_workflow()).unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
     let consumers = [(
         "preflight",
         &["cargo test", "release-public-docs-check"][..],
@@ -2877,10 +2884,7 @@ fn release_workflow_validator_bootstrap_precedes_consumers() {
 
 #[test]
 fn release_native_validator_bootstrap_includes_format_dependency() {
-    let workflow = serde_yaml::from_str(
-        &fs::read_to_string(".github/workflows/release-native-verify.yml").unwrap(),
-    )
-    .unwrap();
+    let workflow = workflow_yaml(".github/workflows/release-native-verify.yml");
     let steps = workflow_steps(&workflow, "verify");
     for (condition, python) in [
         ("runner.os == 'Windows'", "python"),
@@ -2973,8 +2977,7 @@ fn ci_validator_bootstrap_local_gate_uses_uv_before_execution() {
 
 #[test]
 fn release_workflow_existing_release_guard_is_fail_closed_without_live_calls() {
-    let workflow: serde_yaml::Value =
-        serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&workflow, "release");
     let guard = workflow_step_index(steps, "run", "releases?per_page=100");
     let reserve = workflow_step_index(steps, "run", "gh api --method POST");
@@ -3043,9 +3046,8 @@ fn release_workflow_existing_release_guard_is_fail_closed_without_live_calls() {
 
 #[test]
 fn release_workflow_selectors_tolerate_presentation_and_pin_changes() {
-    let mut workflow: serde_yaml::Value = serde_yaml::from_str(&read_release_workflow()).unwrap();
-    let mut ci: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let mut workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
+    let mut ci: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     for yaml in [&mut workflow, &mut ci] {
         let jobs = yaml["jobs"].as_mapping_mut().unwrap();
         let reordered = jobs
@@ -3097,7 +3099,7 @@ fn release_workflow_selectors_tolerate_presentation_and_pin_changes() {
 
 #[test]
 fn release_workflow_archive_and_preflight_gates_reject_bypass_mutations() {
-    let workflow: serde_yaml::Value = serde_yaml::from_str(&read_release_workflow()).unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&workflow, "release");
     let graph = workflow_step_index(steps, "run", "scripts/generate-sbom.py --check");
     let checksum = workflow_step_index(steps, "run", "xargs -0 sha256sum");
@@ -3154,9 +3156,8 @@ fn release_workflow_archive_and_preflight_gates_reject_bypass_mutations() {
 
 #[test]
 fn publication_and_semver_gates_are_required_and_reject_bypass_mutations() {
-    let release: serde_yaml::Value = serde_yaml::from_str(&read_release_workflow()).unwrap();
-    let ci: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let release: serde_yaml::Value = workflow_yaml(".github/workflows/release.yml");
+    let ci: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     assert_release_preflight_gates(&release);
     assert_ci_publication_gates(&ci);
 
@@ -3322,8 +3323,7 @@ fn publication_and_semver_gates_are_required_and_reject_bypass_mutations() {
 
 #[test]
 fn windows_ci_and_metadata_gates_reject_bypass_mutations() {
-    let ci: serde_yaml::Value =
-        serde_yaml::from_str(&fs::read_to_string(".github/workflows/ci.yml").unwrap()).unwrap();
+    let ci: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     let steps = workflow_steps(&ci, "windows-release");
     let helper = workflow_step_index(steps, "run", "tests\\release_windows_zip.ps1");
     let build = workflow_step_index(steps, "run", "cargo build");
@@ -3462,7 +3462,7 @@ fn assert_manifest_failure_propagates(script: &str) {
 #[cfg(unix)]
 #[test]
 fn release_workflow_manifest_invocation_propagates_actual_failure() {
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&workflow, "release");
     let script = workflow_run(steps, workflow_step_index(steps, "run", "REQUIRE_SBOM=1"));
     assert_manifest_failure_propagates(script);
@@ -3481,7 +3481,7 @@ fn release_workflow_manifest_invocation_propagates_actual_failure() {
 #[cfg(unix)]
 #[test]
 fn release_workflow_existing_release_guard_handles_representative_gh_responses() {
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&workflow, "release");
     let script = workflow_run(
         steps,
@@ -3575,7 +3575,7 @@ fn release_workflow_existing_release_guard_handles_representative_gh_responses()
 #[cfg(unix)]
 #[test]
 fn release_workflow_reservation_uses_exact_draft_rc_inputs_without_live_calls() {
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&workflow, "release");
     let script = workflow_run(
         steps,
@@ -3721,7 +3721,7 @@ fn public_docs_github_release_is_independent_of_crates_io_publication() {
     );
 
     assert!(versioning.contains("scripts/version-consistency-check --publication-order"));
-    let workflow = serde_yaml::from_str(&read_release_workflow()).expect("release YAML");
+    let workflow = workflow_yaml(".github/workflows/release.yml");
     assert_release_publication_gates(&workflow);
     for job in ["preflight", "build", "release"] {
         for step in workflow_steps(&workflow, job) {
@@ -3738,10 +3738,7 @@ fn public_docs_github_release_is_independent_of_crates_io_publication() {
 
 #[test]
 fn release_native_verify_workflow_covers_pinned_targets() {
-    let workflow: serde_yaml::Value = serde_yaml::from_str(
-        &fs::read_to_string(".github/workflows/release-native-verify.yml").unwrap(),
-    )
-    .unwrap();
+    let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/release-native-verify.yml");
     assert_eq!(
         workflow["on"]["workflow_dispatch"]["inputs"]["release_tag"]["type"],
         "string"
@@ -3832,7 +3829,7 @@ fn release_native_verify_pin_and_workflow_are_fail_closed() {
         .expect("native verification workflow")
         .replace("\r\n", "\n");
     serde_yaml::from_str::<serde_yaml::Value>(&workflow).expect("native workflow YAML");
-    for required in [
+    let required = [
         "workflow_dispatch:",
         "type: string",
         "permissions: {}",
@@ -3869,17 +3866,12 @@ fn release_native_verify_pin_and_workflow_are_fail_closed() {
         "printf 'candidate_source_sha=%s\\n' \"${tag_commit}\"",
         "RUNNER_TEMP",
         "telltale-schema-venv",
-    ] {
-        assert!(
-            workflow.contains(required),
-            "workflow is missing {required:?}"
-        );
-    }
-    assert!(!workflow.contains("v0.6.0-rc.2"));
-    assert!(!workflow.contains("v0.6.0-rc.1"));
-    assert!(!workflow.contains("v0.5.0-rc.7"));
-    assert!(!workflow.contains("            archive:"));
-    for forbidden in [
+    ];
+    let forbidden = [
+        "v0.6.0-rc.2",
+        "v0.6.0-rc.1",
+        "v0.5.0-rc.7",
+        "            archive:",
         "contents: write",
         "attestations: write",
         "id-token: write",
@@ -3899,39 +3891,36 @@ fn release_native_verify_pin_and_workflow_are_fail_closed() {
         "options:",
         "inputs.release_tag ==",
         "mapfile",
-    ] {
-        assert!(
-            !workflow.contains(forbidden),
-            "workflow contains forbidden {forbidden:?}"
-        );
-    }
-    let release = read_release_workflow();
-    assert!(!release.contains("workflow_dispatch:"));
-
-    let driver = fs::read_to_string("scripts/release-native-verify").expect("native verify driver");
-    assert!(
-        driver.contains("\"--allow-fixtures\""),
-        "native verify must write isolated fixture JSONL with --allow-fixtures"
+    ];
+    assert_text(
+        ".github/workflows/release-native-verify.yml",
+        &workflow,
+        &required,
+        &forbidden,
     );
-    assert!(
-        driver.contains("\"--install-inventory-disabled\""),
-        "native verify must not probe runner-installed agent inventory"
+    assert_text(
+        ".github/workflows/release.yml",
+        &read_release_workflow(),
+        &[],
+        &["workflow_dispatch:"],
     );
-    assert!(
-        driver.contains("NATIVE_RELEASE_EVIDENCE"),
-        "native verify must emit a deterministic per-target evidence summary"
-    );
-    assert!(
-        !driver.contains("\"--dry-run\""),
-        "native verify must not use --dry-run; dry-run does not write Event 3.0 JSONL"
-    );
-    assert!(
-        driver.contains("Published SHA256SUMS must contain exactly one entry for"),
-        "native verify must select the target line from the published multi-entry SHA256SUMS"
-    );
-    assert!(
-        driver.contains("path.as_posix()"),
-        "pin selection must emit a POSIX path so Windows runners accept the pin"
+    assert_text(
+        "scripts/release-native-verify",
+        &fs::read_to_string("scripts/release-native-verify").expect("native verify driver"),
+        &[
+            // Isolated fixture JSONL.
+            "\"--allow-fixtures\"",
+            // No probe of runner-installed agent inventory.
+            "\"--install-inventory-disabled\"",
+            // Deterministic per-target evidence summary.
+            "NATIVE_RELEASE_EVIDENCE",
+            // Select the target line from the published multi-entry SHA256SUMS.
+            "Published SHA256SUMS must contain exactly one entry for",
+            // POSIX pin path so Windows runners accept the pin.
+            "path.as_posix()",
+        ],
+        // Dry-run does not write Event 3.0 JSONL.
+        &["\"--dry-run\""],
     );
 }
 
@@ -4759,16 +4748,18 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 #[test]
 fn public_docs_runtime_identity_guidance_is_canonical() {
-    let readme = fs::read_to_string("README.md").expect("read README");
-    assert!(readme.contains("./scripts/install-telltale"));
-    assert!(!readme.contains("https://agentarchaeology.ai/telltale_install.sh"));
+    assert_text(
+        "README.md",
+        &fs::read_to_string("README.md").expect("read README"),
+        &["./scripts/install-telltale"],
+        &["https://agentarchaeology.ai/telltale_install.sh"],
+    );
     let install = fs::read_to_string("docs/install.md").expect("read install guide");
     let windows = text_between(
         &install,
         "### Windows",
         "### Windows Scheduled Task example",
     );
-    assert!(windows.contains("scripts\\install-telltale.ps1"));
     let published_tags = fs::read_dir("scripts")
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -4803,10 +4794,18 @@ fn public_docs_runtime_identity_guidance_is_canonical() {
         tag_examples > 0,
         "document an exact published candidate selection"
     );
-    assert!(windows.contains("-DevelopmentBinary"));
-    assert!(windows.contains("Programs\\Telltale"));
-    assert!(windows.contains("telltale-events.jsonl"));
-    assert!(windows.contains("telltale-state.json"));
+    assert_text(
+        "docs/install.md Windows section",
+        windows,
+        &[
+            "scripts\\install-telltale.ps1",
+            "-DevelopmentBinary",
+            "Programs\\Telltale",
+            "telltale-events.jsonl",
+            "telltale-state.json",
+        ],
+        &[],
+    );
 
     assert_doc_links_to(
         "docs/install.md",
@@ -4884,6 +4883,23 @@ fn assert_doc_links_to(path: &str, expected: &[&str]) {
             "{path} must route readers to its owning contract {target}"
         );
     }
+}
+
+/// Checks pinned text on one surface and reports every failing row by
+/// surface, polarity and needle.
+fn assert_text(surface: &str, text: &str, required: &[&str], forbidden: &[&str]) {
+    let failures = required
+        .iter()
+        .filter(|needle| !text.contains(**needle))
+        .map(|needle| format!("{surface}: missing required {needle:?}"))
+        .chain(
+            forbidden
+                .iter()
+                .filter(|needle| text.contains(**needle))
+                .map(|needle| format!("{surface}: contains forbidden {needle:?}")),
+        )
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 fn text_between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
@@ -5092,6 +5108,12 @@ fn read_release_workflow() -> String {
     fs::read_to_string(".github/workflows/release.yml")
         .expect("release workflow")
         .replace("\r\n", "\n")
+}
+
+fn workflow_yaml(path: &str) -> serde_yaml::Value {
+    let text =
+        normalize_line_endings(fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}")));
+    serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 fn normalize_line_endings(text: String) -> String {
@@ -5328,35 +5350,45 @@ fn is_repo_local_link(link: &str) -> bool {
 
 #[test]
 fn shipper_examples_target_default_jsonl_path() {
-    let filebeat = include_str!("../../config/examples/filebeat-filestream.yml");
-    assert!(filebeat.contains("/var/log/telltale/telltale-events.jsonl"));
-    assert!(filebeat.contains("filestream"));
-    assert!(filebeat.contains("ndjson"));
-
-    let logrotate = include_str!("../../config/examples/telltale-logrotate");
-    assert!(logrotate.contains("/var/log/telltale/telltale-events.jsonl"));
-    assert!(logrotate.contains("daily"));
-    assert!(logrotate.contains("rotate 14"));
-    assert!(logrotate.contains("extension .jsonl"));
-    assert!(logrotate.contains("create 0640 telltale telltale-logs"));
-    assert!(logrotate.contains("su telltale telltale-logs"));
-    assert!(
-        !logrotate.contains("copytruncate"),
-        "JSONL rotation should avoid copytruncate by default"
+    assert_text(
+        "config/examples/filebeat-filestream.yml",
+        include_str!("../../config/examples/filebeat-filestream.yml"),
+        &[
+            "/var/log/telltale/telltale-events.jsonl",
+            "filestream",
+            "ndjson",
+        ],
+        &[],
     );
-
+    assert_text(
+        "config/examples/telltale-logrotate",
+        include_str!("../../config/examples/telltale-logrotate"),
+        &[
+            "/var/log/telltale/telltale-events.jsonl",
+            "daily",
+            "rotate 14",
+            "extension .jsonl",
+            "create 0640 telltale telltale-logs",
+            "su telltale telltale-logs",
+        ],
+        // JSONL rotation avoids copytruncate by default.
+        &["copytruncate"],
+    );
     // The Splunk UF helper ships as a tracked, portable example. Its defaults
     // must target the Linux `system` path profile used by managed/Splunk-forwarded
     // deployments, not stale repo-local or host-absolute paths.
-    let splunk_uf_setup = include_str!("../../scripts/slunk_uf_set_up");
-    assert!(splunk_uf_setup.contains("TELLTALE_LOG_PATH:-/var/log/telltale/telltale-events.jsonl"));
-    assert!(splunk_uf_setup.contains("TELLTALE_INDEX:-telltale"));
-    assert!(splunk_uf_setup.contains("TELLTALE_SOURCETYPE:-telltale:json"));
-    assert!(splunk_uf_setup.contains("[telltale:json]"));
-    assert!(splunk_uf_setup.contains("source = telltale"));
-    assert!(
-        splunk_uf_setup.contains("COPILOT_LOG_DIR:-/var/log/telltale/copilot"),
-        "splunk UF helper must default COPILOT_LOG_DIR to the system-profile copilot path"
+    assert_text(
+        "scripts/slunk_uf_set_up",
+        include_str!("../../scripts/slunk_uf_set_up"),
+        &[
+            "TELLTALE_LOG_PATH:-/var/log/telltale/telltale-events.jsonl",
+            "TELLTALE_INDEX:-telltale",
+            "TELLTALE_SOURCETYPE:-telltale:json",
+            "[telltale:json]",
+            "source = telltale",
+            "COPILOT_LOG_DIR:-/var/log/telltale/copilot",
+        ],
+        &[],
     );
 }
 
@@ -5471,75 +5503,63 @@ fn elastic_template_preserves_native_u64_risk_fields() {
 
 #[test]
 fn install_telltale_script_is_user_first_and_sudo_free() {
-    let script = include_str!("../../scripts/install-telltale");
-
-    // No sudo or root in the default path.
-    assert!(
-        !script.contains("sudo "),
-        "installer must not use sudo in the user-first path"
+    assert_text(
+        "scripts/install-telltale",
+        include_str!("../../scripts/install-telltale"),
+        &[
+            // User-writable default install directory.
+            "${HOME:-}/.local/bin",
+            // Runs as the invoking user with user-level scheduling.
+            "systemctl --user",
+            "timers.target",
+            // Architecture detection for Linux release assets.
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+        ],
+        &[
+            // No sudo, system users or groups in the user-first path.
+            "sudo ",
+            "useradd",
+            "groupadd",
+            // No SIEM/shipper configuration (product names in comments are
+            // fine; the script must not configure them).
+            "outputs.conf",
+            "inputs.conf",
+            "filebeat.yml",
+            // The user-first installer does not default to the system profile.
+            "--path-profile system",
+            // Hosted-site cutover is outside this repository's installer boundary.
+            "agentarchaeology.ai/telltale_install.sh",
+        ],
     );
-    assert!(
-        !script.contains("useradd"),
-        "installer must not create system users"
-    );
-    assert!(
-        !script.contains("groupadd"),
-        "installer must not create system groups"
-    );
-
-    // No SIEM/shipper configuration (product names in comments are fine;
-    // we're checking that the script doesn't actually configure them).
-    assert!(
-        !script.contains("outputs.conf"),
-        "installer must not configure Splunk UF outputs"
-    );
-    assert!(
-        !script.contains("inputs.conf"),
-        "installer must not configure Splunk UF inputs"
-    );
-    assert!(
-        !script.contains("filebeat.yml"),
-        "installer must not configure Filebeat"
-    );
-
-    // User-first defaults.
-    assert!(
-        script.contains("${HOME:-}/.local/bin"),
-        "default install dir should be user-writable"
-    );
-    assert!(
-        !script.contains("--path-profile system"),
-        "user-first installer must not default to system profile"
-    );
-
-    // Runs as the invoking user with user-level scheduling.
-    assert!(
-        script.contains("systemctl --user"),
-        "timer should be user-level, not system"
-    );
-    assert!(
-        script.contains("timers.target"),
-        "timer target should be user timers.target"
-    );
-
-    // Architecture detection for Linux release assets.
-    assert!(script.contains("x86_64-unknown-linux-gnu"));
-    assert!(script.contains("aarch64-unknown-linux-gnu"));
-
-    // Hosted-site cutover is outside this repository's installer boundary.
-    assert!(!script.contains("agentarchaeology.ai/telltale_install.sh"));
 }
 
 #[test]
 fn systemd_examples_run_periodic_scan_with_env_defaults() {
     let service = include_str!("../../config/examples/telltale-scan.service");
-    assert!(service.contains("User=telltale"));
-    assert!(service.contains("Group=telltale"));
-    assert!(service.contains("WorkingDirectory=/var/lib/telltale"));
-    assert!(service.contains("TELLTALE_LOG_PATH=/var/log/telltale/telltale-events.jsonl"));
-    assert!(service.contains("TELLTALE_STATE_PATH=/var/lib/telltale/telltale-state.json"));
-    assert!(service.contains("TELLTALE_SCAN_ROOT=/home/telltale"));
-    assert!(service.contains("EnvironmentFile=-/etc/telltale/telltale.env"));
+    assert_text(
+        "config/examples/telltale-scan.service",
+        service,
+        &[
+            "User=telltale",
+            "Group=telltale",
+            "WorkingDirectory=/var/lib/telltale",
+            "TELLTALE_LOG_PATH=/var/log/telltale/telltale-events.jsonl",
+            "TELLTALE_STATE_PATH=/var/lib/telltale/telltale-state.json",
+            "TELLTALE_SCAN_ROOT=/home/telltale",
+            "EnvironmentFile=-/etc/telltale/telltale.env",
+            "ExecStart=/usr/bin/env -- \"/usr/local/bin/telltale\"",
+            "--root \"${TELLTALE_SCAN_ROOT}\"",
+            "--emit-activity",
+            "--summary counts",
+            "--path-profile system",
+            // The system profile disables built-in rotation when OS-native
+            // logrotate is used.
+            "--log-rotate-disabled",
+            "ReadWritePaths=/var/log/telltale /var/lib/telltale",
+        ],
+        &["ExecStart=:"],
+    );
     assert!(
         service
             .find("TELLTALE_SCAN_ROOT=/home/telltale")
@@ -5548,46 +5568,55 @@ fn systemd_examples_run_periodic_scan_with_env_defaults() {
                 .find("EnvironmentFile=-/etc/telltale/telltale.env")
                 .expect("env file")
     );
-    assert!(service.contains("ExecStart=/usr/bin/env -- \"/usr/local/bin/telltale\""));
-    assert!(service.contains("--root \"${TELLTALE_SCAN_ROOT}\""));
-    assert!(!service.contains("ExecStart=:"));
-    assert!(service.contains("--emit-activity"));
-    assert!(service.contains("--summary counts"));
-    assert!(service.contains("--path-profile system"));
-    assert!(
-        service.contains("--log-rotate-disabled"),
-        "system profile service must disable built-in rotation when OS-native logrotate is used"
+    // The installed timer and its template carry the same schedule.
+    for (surface, timer) in [
+        (
+            "config/examples/telltale-scan.timer",
+            include_str!("../../config/examples/telltale-scan.timer"),
+        ),
+        (
+            "config/examples/telltale-scan.timer.in",
+            include_str!("../../config/examples/telltale-scan.timer.in"),
+        ),
+    ] {
+        assert_text(
+            surface,
+            timer,
+            &[
+                "OnActiveSec=1min",
+                "OnUnitActiveSec=5min",
+                "Unit=telltale-scan.service",
+                "WantedBy=timers.target",
+            ],
+            &["OnBootSec="],
+        );
+    }
+    assert_text(
+        "config/examples/telltale-scan.service.in",
+        include_str!("../../config/examples/telltale-scan.service.in"),
+        &[
+            "Environment=\"TELLTALE_SCAN_ROOT=%h\"",
+            "EnvironmentFile=-__TELLTALE_ENV_PATH__",
+            "ExecStart=/usr/bin/env -- \"__BINDIR__/telltale\"",
+            "--root \"${TELLTALE_SCAN_ROOT}\"",
+            "--summary counts",
+        ],
+        &[
+            "EnvironmentFile=-\"__TELLTALE_ENV_PATH__\"",
+            "EnvironmentFile=\"-__TELLTALE_ENV_PATH__\"",
+            "ExecStart=:",
+        ],
     );
-    assert!(service.contains("ReadWritePaths=/var/log/telltale /var/lib/telltale"));
-
-    let timer = include_str!("../../config/examples/telltale-scan.timer");
-    assert!(timer.contains("OnActiveSec=1min"));
-    assert!(!timer.contains("OnBootSec="));
-    assert!(timer.contains("OnUnitActiveSec=5min"));
-    assert!(timer.contains("Unit=telltale-scan.service"));
-    assert!(timer.contains("WantedBy=timers.target"));
-
-    let timer_template = include_str!("../../config/examples/telltale-scan.timer.in");
-    assert!(timer_template.contains("OnActiveSec=1min"));
-    assert!(!timer_template.contains("OnBootSec="));
-    assert!(timer_template.contains("OnUnitActiveSec=5min"));
-    assert!(timer_template.contains("Unit=telltale-scan.service"));
-    assert!(timer_template.contains("WantedBy=timers.target"));
-
-    let service_template = include_str!("../../config/examples/telltale-scan.service.in");
-    assert!(service_template.contains("Environment=\"TELLTALE_SCAN_ROOT=%h\""));
-    assert!(service_template.contains("EnvironmentFile=-__TELLTALE_ENV_PATH__"));
-    assert!(!service_template.contains("EnvironmentFile=-\"__TELLTALE_ENV_PATH__\""));
-    assert!(!service_template.contains("EnvironmentFile=\"-__TELLTALE_ENV_PATH__\""));
-    assert!(service_template.contains("ExecStart=/usr/bin/env -- \"__BINDIR__/telltale\""));
-    assert!(service_template.contains("--root \"${TELLTALE_SCAN_ROOT}\""));
-    assert!(service_template.contains("--summary counts"));
-    assert!(!service_template.contains("ExecStart=:"));
-
-    let task = include_str!("../../config/examples/telltale-scan-task.xml");
-    assert!(task.contains(r#"<URI>\TelltaleScan</URI>"#));
-    assert!(task.contains(r#"<Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>"#));
-    assert!(task.contains(r#"<Arguments>scan --once --emit-activity --summary counts "#));
+    assert_text(
+        "config/examples/telltale-scan-task.xml",
+        include_str!("../../config/examples/telltale-scan-task.xml"),
+        &[
+            r#"<URI>\TelltaleScan</URI>"#,
+            r#"<Command>%LOCALAPPDATA%\Telltale\telltale.exe</Command>"#,
+            r#"<Arguments>scan --once --emit-activity --summary counts "#,
+        ],
+        &[],
+    );
 }
 
 /// Fails when any source of `telltale-core` exports a macro: a

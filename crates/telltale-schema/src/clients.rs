@@ -97,6 +97,10 @@ impl NativeSource {
     pub const OPENCLAW_SQLITE: Self = Self::new(ClientId::OpenClaw, "openclaw.sqlite", "openclaw");
     pub const QWEN_PROJECTS: Self = Self::new(ClientId::Qwen, "qwen.projects", "qwen");
     pub const OPENCODE_SQLITE: Self = Self::new(ClientId::OpenCode, "opencode.sqlite", "opencode");
+    /// The retired Copilot project-local process log. It is not in
+    /// [`Self::ALL`]: no source reads it, [`Self::lookup`] does not return it,
+    /// and evaluation rejects its identity. Kept for API stability; events
+    /// that name it remain readable.
     pub const COPILOT_PROCESS_LOG: Self =
         Self::new(ClientId::Copilot, "copilot.process_log", "copilot");
     pub const COPILOT_SESSION_EVENTS: Self =
@@ -113,7 +117,6 @@ impl NativeSource {
         Self::OPENCLAW_SQLITE,
         Self::QWEN_PROJECTS,
         Self::OPENCODE_SQLITE,
-        Self::COPILOT_PROCESS_LOG,
         Self::COPILOT_SESSION_EVENTS,
         Self::PI_SESSIONS,
     ];
@@ -162,7 +165,9 @@ pub enum SourceKind {
     HeadlessJsonl,
     /// A SQLite database.
     Sqlite,
-    /// A Copilot process log.
+    /// A Copilot process log: the kind of the retired `copilot.process_log`
+    /// source, which is no longer read. Kept for API stability and for
+    /// events that name it.
     CopilotProcessLog,
 }
 

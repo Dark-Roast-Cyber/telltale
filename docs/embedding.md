@@ -151,7 +151,7 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
 
 Optional features:
 
-- `opencode-sqlite`: OpenCode acquisition; see [OpenCode acquisition](#opencode-acquisition).
+- `opencode-sqlite`: [SQLite acquisition](#opencode-acquisition) for OpenCode and OpenClaw.
   The default normal dependency graph has no `rusqlite` and no `ruzstd`.
 - `local-event-feed`: `LocalEventFeed` and its types, with `PathProfile` and
   `PathDefaults`; see
@@ -492,8 +492,8 @@ the bytes read: each is its floor per MiB, never below the floor, and stops
 growing at 64 MiB. The floors are 256 MiB of evaluation byte visits, 65,536 observations,
 8 MiB of canonical retention, 100,000 native units, 4,096 retained or projection
 items and 4 MiB of compatibility text. Limits on one value, such as a record's
-8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows and
-Copilot process logs keep the floors.
+8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
+the floors.
 
 - A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
   them and the reader's limits (128 MiB read, 8 MiB per record), and otherwise
@@ -1085,16 +1085,18 @@ budget per page. Only a single store row larger than `max_source_bytes`, or a
 JSONL or log source larger than it, fails as `source_limit_exceeded`.
 
 **Sources.** `claude.projects`, `codex.sessions`, `codex.archived_sessions`,
-`codex.headless_sessions`, `openclaw.agents`, `qwen.projects`, `pi.sessions`,
-`copilot.process_log`, and `copilot.session_events` are read whole under the bounds a scan applies
+`codex.headless_sessions`, `openclaw.agents`, `qwen.projects`, `pi.sessions`
+and `copilot.session_events` are read whole under the bounds a scan applies
 (8 MiB per record), with `max_source_bytes` as the source bound. A source over
 it fails as `source_limit_exceeded`; it never returns a silent part. Each page
 reads the source again. With the `opencode-sqlite` feature, `opencode.sqlite`
 and `openclaw.sqlite` are read one session at a time, oldest first by the
 store's per-session `seq`, in windows of 256 rows or 32 MiB. Without
 `session_id` they fail as `transcript_session_required`; if the session's rows
-lack a distinct non-negative integer `seq`, or an OpenCode store has the
-legacy schema, the read fails as `transcript_order_unavailable`. An
+lack a distinct non-negative integer `seq`, the read fails as
+`transcript_order_unavailable`; an OpenCode store without the v2 tables fails
+as `unsupported_source_schema`, or as `retired_source_format` when it is the
+older `message`/`part` store. An
 `openclaw.sqlite` row stored zstd-compressed is decoded and read like a text
 row; a row larger than 8 MiB stored or decoded, or whose frame is invalid, is
 not read and counts in `quarantined_units()`. Hook journals are not transcripts
@@ -1127,9 +1129,7 @@ that also holds command output a harness stores as a user record: for Claude
 `<user_shell_command>`. The rule recognizes what the harness writes: a line
 that opens with one of those tags, or a tag with its closing tag later.
 Kinds follow the record shapes each harness writes. Text shaped to pass as a
-prompt, a record shape no harness writes, and, in `copilot.process_log`, a
-logged line that repeats the log's own record framing are read as the kind
-they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
+prompt and a record shape no harness writes are read as the kind they claim, as a scan reads them, and redacted like any other text. `record_key` is a SHA-256
 over kind, tool name, the text redacted at 4,096 bytes, `occurred_at`, and
 `imported`: it reveals nothing redaction hides and does not change with
 `max_record_bytes`.
@@ -1258,8 +1258,7 @@ out: a tool argument or result over a bound of that client's source read is
 replaced before redaction. A tool argument string over 4 KiB is kept whole
 only where the client's tool table declares it as authored text (the shell
 command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects`, `copilot.session_events`, and
-`copilot.process_log` it is replaced
+`openclaw.agents`, `qwen.projects` and `copilot.session_events` it is replaced
 and the call is marked. A message or tool result over 64 KiB of text is not
 returned at all; it is counted in `quarantined_units()`.
 
@@ -1275,7 +1274,10 @@ source over `max_source_bytes` (128 MiB at most) fails as
   swapped in between those steps is only refused at the final component.
 - Long text is redacted in chunks: at line breaks with `Bounded`, and also at
   spaces inside a long line with `Full`. Where a cut could split a value, the
-  text from the cut on is withheld and the record is `truncated`.
+  text from the cut on is withheld and the record is `truncated`. The final
+  `Bounded` size limit is separate: if it cuts inside a prefixed literal or
+  a call such as `b"…"` or `SecretStr("…")`, the start of the secret can
+  remain visible. See the [privacy model](privacy-model.md).
 - `has_more()` can be true for a windowed store when the rest of the session
   holds no matching record.
 - An `opencode.sqlite` or `openclaw.sqlite` session named by its hashed
@@ -1345,8 +1347,8 @@ The link is `None` for:
 - a row of either store with a `seq` of 2^44 or more, and an `opencode.sqlite`
   message with an entry past the positions an ordinal can number: a read that
   reaches such a row fails as `transcript_order_unavailable`;
-- an `opencode.sqlite` store with the legacy schema, without its unique index
-  on `(session_id, seq)`, or with one that SQLite reports as damaged;
+- an `opencode.sqlite` store without its unique index on `(session_id, seq)`,
+  or with one that SQLite reports as damaged;
 - an `opencode.sqlite` session whose id is reported as a hash and has no row in
   `session_v2`, where the reader looks for it, or whose store declares a
   collation for that table;
@@ -1550,7 +1552,7 @@ Host entrypoints can keep `Box<dyn Error>` and use `?`.
 
 ## OpenCode acquisition
 
-Enable `opencode-sqlite` only when scanning OpenCode:
+Enable `opencode-sqlite` to scan `opencode.sqlite` or `openclaw.sqlite`:
 
 ```toml
 telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>", features = ["opencode-sqlite"] }
@@ -1575,7 +1577,7 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
   `telltale_sources::compression::decode_zstd`, which decodes one frame up to
   a caller-given output limit and refuses a frame whose declared window or
   content size exceeds it before decoding.
-- Without the feature, OpenCode fails closed per source with no source I/O:
+- Without the feature, both SQLite readers fail closed per source with no source I/O:
   `failure()` reports `AcquisitionError::CapabilityNotCompiled`
   (`capability_not_compiled`), while Event 3 keeps the generic
   `canonical_acquisition_failed` code. Mixed scans keep JSONL successes.
@@ -1607,8 +1609,8 @@ source, return `None`.
 - Persist `ResumeToken::as_str()` only after durably accepting that scan's
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
-- A token names its coordinate: legacy part tokens keep their form, and OpenCode
-  v2 stores issue `resume:v1:opencode.sqlite:session_message:` tokens. After a
+- A token names its coordinate: OpenCode stores issue
+  `resume:v1:opencode.sqlite:session_message:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
   hold the whole selection), they issue
   `resume:v1:opencode.sqlite:session_message_window:<checkpoint>:<cut>:<binding>`.
@@ -1618,12 +1620,19 @@ source, return `None`.
   backlog; complete windows return to the overlapping form. Older
   `session_message_drain:` tokens still parse, but replay the checkpoint's
   overlap because they do not retain a trustworthy raw cut. Older readers
-  reject the new coordinate. A token
-  for the other schema is not applied; the scan reads that store's bootstrap
-  selection and returns a token for the schema it read. A store with an
-  incomplete v2 schema fails as `UnsupportedSourceSchema`
+  reject the new coordinate. A `part` token from a release that read older
+  `message`/`part` stores still parses but is not applied: the scan reads the
+  bootstrap selection and returns a `session_message` token. A store without
+  the complete v2 schema fails as `UnsupportedSourceSchema`
   (`unsupported_source_schema`) without a token; keep the prior token and scan
-  again once the store's schema is complete.
+  again once the store's schema is complete. An older `message`/`part` store
+  fails as `AcquisitionError::RetiredFormat { format: "opencode_message_part" }`
+  (`retired_source_format`), also without a token. Its
+  `SourceScan::failure()` is set as for any failed source, and its
+  `acquisition_error()` tells it apart from other failures and from an empty
+  scan. A host that reports it as a coverage limitation rather than an error
+  matches the variant; nothing in the store was read beyond its schema
+  catalog.
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
   must not exceed its checkpoint. For example, checkpoint `0` can have an
@@ -1631,23 +1640,22 @@ source, return `None`.
   row at `-1`, while a cut at `-1` continues from `0`. This is progress, not
   authorization: supplied cuts never remove row/byte admission caps, whole
   timestamp-group boundaries or checkpoint regression checks.
-- Legacy part tokens, complete v2 tokens and older drain-token replays read from
+- Complete tokens and older drain-token replays read from
   the checkpoint minus a fixed ten-minute overlap, the same policy as the CLI
-  cursor. New v2 cut tokens instead use strict raw-cut continuation as described
+  cursor. Cut tokens instead use strict raw-cut continuation as described
   above. Expect actions from overlapping reads again and deduplicate with replay
   identity or source-bound coordinates. Chains whose earlier steps fall before
   the window are not reconstructed.
-- Legacy resumed reads select every part at or after that lower bound, not only
-  parts inside the overlap. V2 reads evaluate bounded windows and issue cut
-  tokens until the selection completes.
+- Resumed reads evaluate bounded windows and issue cut tokens until the
+  selection completes.
 - These resumed acquisition failures are atomic, with `coverage() == None` and
   no new token. A tokenless bootstrap is a bounded rebaseline with possible
   history gaps, not an overlap-safe rollback:
 
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
-  | `BoundedSourceRead(LimitExceeded)` | Legacy: more than 25,000 selected parts. V2: one whole `time_updated` group cannot fit a bounded window; ordinary larger selections return cut windows instead. Either schema: a read over the store's admission bounds: a selected cell or column name over 8 MiB (a v2 message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized v2 group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No row in the selected schema with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `BoundedSourceRead(LimitExceeded)` | One whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
+  | `ResumeRegressed` (`resume_regressed`) | No message with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows

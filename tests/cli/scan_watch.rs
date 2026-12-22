@@ -873,7 +873,7 @@ fn scan_dry_run_reports_selected_source_coverage_without_private_details() {
         let database = opencode.join("opencode.db");
         let connection = Connection::open(&database).unwrap();
         connection
-            .execute_batch("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT); CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);")
+            .execute_batch("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT); CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);")
             .unwrap();
         drop(connection);
         let partial_accounting = scan();
@@ -1708,8 +1708,8 @@ fn assert_runtime_snapshot(summary: &Value) {
 fn scan_once_reports_fixture_source_and_detection_accounting() {
     let summary = &fixture_scan().summary;
     assert_eq!(summary["event_type"], "health");
-    // Copilot session events add a UC-001 hit; project process logs are still visibility-limited.
-    assert_eq!(summary["detection_count"], 42);
+    // Copilot session events add a UC-001 hit.
+    assert_eq!(summary["detection_count"], 41);
     assert_runtime_snapshot(summary);
     assert_eq!(
         summary["effective_configuration"]["local_config"]["mode"],
@@ -1735,8 +1735,8 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         crate::default_rule_source_count()
     );
     assert_source_processing_accounting(summary);
-    assert_detection_flow_accounting(summary, 42, 0);
-    assert_eq!(summary["source_processing"]["selected_source_count"], 71);
+    assert_detection_flow_accounting(summary, 41, 0);
+    assert_eq!(summary["source_processing"]["selected_source_count"], 66);
     assert_eq!(summary["source_discovery"]["basis"], "current_full_scan");
     assert_eq!(
         summary["source_discovery"]["performed_for_current_scan"],
@@ -1751,8 +1751,8 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         summary["source_discovery"]["best_effort_fallback_used"],
         false
     );
-    assert_eq!(summary["source_discovery"]["returned_source_count"], 71);
-    assert_eq!(summary["source_discovery"]["operational_source_count"], 71);
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 66);
+    assert_eq!(summary["source_discovery"]["operational_source_count"], 66);
     assert_eq!(
         summary["source_discovery"]["project_configuration"],
         serde_json::json!({
@@ -1779,33 +1779,31 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
         summary["source_processing"]["accounting_partial_source_count"],
         1
     );
-    assert!(
-        summary["source_processing"]["visibility_limited_source_count"]
-            .as_u64()
-            .unwrap()
-            > 0
+    assert_eq!(
+        summary["source_processing"]["visibility_limited_source_count"],
+        0
     );
     assert_eq!(
         summary["source_processing"]["parse_success_source_count"],
-        71
+        66
     );
     assert_eq!(summary["source_processing"]["empty_source_count"], 0);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     // A native record counts each of its kinds once, so a Copilot assistant
     // event holding two requests adds one tool-call record.
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 195);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 179);
     assert_eq!(
         summary["source_processing"]["record_kind_counts"],
         serde_json::json!({
             "user_message": 32,
-            "assistant_message": 28,
-            "tool_call": 53,
-            "tool_result": 19,
-            "session_meta": 57,
+            "assistant_message": 29,
+            "tool_call": 44,
+            "tool_result": 17,
+            "session_meta": 51,
             "other": 6,
         })
     );
-    assert_eq!(summary["detection_flow"]["matched_rule_id_count"], 171);
+    assert_eq!(summary["detection_flow"]["matched_rule_id_count"], 167);
     assert_eq!(summary["source_counts"]["claude.jsonl"], 3);
     assert_eq!(summary["source_counts"]["codex.jsonl"], 50);
     assert_eq!(summary["source_counts"]["codex.archived_jsonl"], 2);
@@ -1814,11 +1812,39 @@ fn scan_once_reports_fixture_source_and_detection_accounting() {
     assert_eq!(summary["source_counts"]["qwen.jsonl"], 2);
     assert_eq!(summary["source_counts"]["pi.jsonl"], 2);
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 1);
-    assert_eq!(summary["source_counts"]["copilot.copilot_process_log"], 5);
+    assert!(
+        summary["source_counts"]
+            .get("copilot.copilot_process_log")
+            .is_none()
+    );
     assert_eq!(summary["source_counts"]["copilot.jsonl"], 2);
 
     let events = &fixture_scan().events;
-    assert_eq!(events.len(), 44);
+    assert_eq!(events.len(), 43);
+}
+
+/// Runs one successful `scan --once` over the fixture corpus against the given
+/// log and state files and returns its summary.
+#[track_caller]
+fn run_fixture_scan(log_path: &Path, state_path: &Path, extra: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+        .args([
+            "scan",
+            "--once",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--root",
+            "tests/fixtures/session_stores",
+        ])
+        .args(extra)
+        .arg("--log-path")
+        .arg(log_path)
+        .arg("--state-path")
+        .arg(state_path)
+        .output()
+        .expect("run telltale");
+    assert_success(&output);
+    serde_json::from_slice(&output.stdout).expect("summary json")
 }
 
 struct FixtureScan {
@@ -1833,33 +1859,11 @@ fn fixture_scan() -> &'static FixtureScan {
         let temp = tempdir().expect("tempdir");
         let log_path = temp.path().join("telltale-events.jsonl");
         let state_path = temp.path().join("telltale-state.json");
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .args(["--state-path"])
-            .arg(&state_path)
-            .output()
-            .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let summary = serde_json::from_slice(&output.stdout).expect("summary json");
-        let lines = fs::read_to_string(log_path).expect("log file");
-        let events = lines
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-            .collect();
-        FixtureScan { summary, events }
+        let summary = run_fixture_scan(&log_path, &state_path, &[]);
+        FixtureScan {
+            summary,
+            events: log_events(&log_path),
+        }
     })
 }
 
@@ -1993,7 +1997,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["telltale_version"], env!("CARGO_PKG_VERSION"));
     assert!(event["scan_duration_ms"].as_u64().is_some());
     assert_eq!(event["rule_count"], crate::default_rule_count());
-    assert_eq!(event["emitted_count"], 43);
+    assert_eq!(event["emitted_count"], 42);
     assert_eq!(event["suppressed_count"], 0);
     assert_eq!(event["scanner_error_count"], 0);
     assert_eq!(event["threshold_config"]["low"], 20);
@@ -2013,7 +2017,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["evidence"][0]["field"], "source_inventory");
     assert_eq!(
         event["evidence"][0]["redacted_value"],
-        "sources=71; client_source_kinds=10"
+        "sources=66; client_source_kinds=9"
     );
     assert!(
         event["evidence"][0]["hash"]
@@ -2023,7 +2027,7 @@ fn scan_once_writes_schema_shaped_health_jsonl() {
     assert_eq!(event["evidence"][1]["field"], "source_inventory_change");
     assert_eq!(
         event["evidence"][1]["redacted_value"],
-        "baseline=true; added=71; removed=0; unchanged=0"
+        "baseline=true; added=66; removed=0; unchanged=0"
     );
     assert!(
         event["evidence"][1]["hash"]
@@ -3202,17 +3206,13 @@ fn scan_once_max_sources_limits_discovered_sources() {
 
 #[test]
 fn scan_once_max_sources_rejects_zero() {
+    // Argument validation rejects the value; an empty root keeps a regression
+    // from falling through to a corpus or default-discovery scan.
+    let root = tempdir().expect("tempdir");
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--dry-run",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--max-sources",
-            "0",
-        ])
+        .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+        .arg(root.path())
+        .args(["--max-sources", "0"])
         .output()
         .expect("run telltale");
 
@@ -3226,45 +3226,22 @@ fn repeated_scans_suppress_duplicate_detections() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
+    let run_scan = |extra: &[&str]| run_fixture_scan(&log_path, &state_path, extra);
 
-    let run_scan = |extra: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .arg("--state-path")
-            .arg(&state_path)
-            .args(extra)
-            .output()
-            .expect("run telltale");
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice::<Value>(&output.stdout).expect("scan summary json")
-    };
     let first_summary = run_scan(&[]);
-    assert_eq!(first_summary["detection_count"], 42);
-    assert_eq!(first_summary["emitted_count"], 43);
+    assert_eq!(first_summary["detection_count"], 41);
+    assert_eq!(first_summary["emitted_count"], 42);
     assert_source_processing_accounting(&first_summary);
-    assert_detection_flow_accounting(&first_summary, 42, 0);
+    assert_detection_flow_accounting(&first_summary, 41, 0);
 
     let second_summary = run_scan(&[]);
-    assert_eq!(second_summary["detection_count"], 42);
+    assert_eq!(second_summary["detection_count"], 41);
     assert_eq!(second_summary["emitted_count"], 0);
     assert_source_processing_accounting(&second_summary);
-    assert_detection_flow_accounting(&second_summary, 0, 42);
+    assert_detection_flow_accounting(&second_summary, 0, 41);
     assert_eq!(
         second_summary["detection_flow"]["matched_rule_id_count"],
-        171
+        167
     );
     assert!(
         !second_summary["diagnostic_warnings"]
@@ -3279,14 +3256,14 @@ fn repeated_scans_suppress_duplicate_detections() {
         .lines()
         .count();
     let backfill_summary = run_scan(&["--dry-run", "--backfill"]);
-    assert_eq!(backfill_summary["detection_count"], 42);
+    assert_eq!(backfill_summary["detection_count"], 41);
     assert_eq!(
         backfill_summary["detection_flow"]["effective_detection_candidate_count"],
-        42
+        41
     );
     assert_eq!(
         backfill_summary["detection_flow"]["emitted_detection_count"],
-        42
+        41
     );
     assert_eq!(
         backfill_summary["detection_flow"]["state_deduplicated_detection_count"],
@@ -3301,7 +3278,7 @@ fn repeated_scans_suppress_duplicate_detections() {
     );
 
     let lines = fs::read_to_string(log_path).expect("log file");
-    assert_eq!(lines.lines().count(), 44);
+    assert_eq!(lines.lines().count(), 43);
 }
 
 #[test]
@@ -3310,28 +3287,14 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
     let run_scan = || {
-        Command::new(env!("CARGO_BIN_EXE_telltale"))
-            .args([
-                "scan",
-                "--once",
-                "--allow-fixtures",
-                "--emit-activity",
-                "--install-inventory-disabled",
-                "--no-local-config",
-                "--root",
-                "tests/fixtures/session_stores",
-                "--log-path",
-            ])
-            .arg(&log_path)
-            .args(["--state-path"])
-            .arg(&state_path)
-            .output()
-            .expect("run telltale")
+        run_fixture_scan(
+            &log_path,
+            &state_path,
+            &["--emit-activity", "--install-inventory-disabled"],
+        )
     };
 
-    let first = run_scan();
-    assert_success(&first);
-    let first_summary: Value = serde_json::from_slice(&first.stdout).expect("first summary");
+    let first_summary = run_scan();
     assert!(
         first_summary["detection_count"]
             .as_u64()
@@ -3351,10 +3314,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let first_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("first state"))
             .expect("first state json");
-    let first_events = first_log
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("first event json"))
-        .collect::<Vec<_>>();
+    let first_events = log_events(&log_path);
     assert!(
         first_events
             .iter()
@@ -3388,9 +3348,7 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
             .is_some_and(|count| count > 0)
     );
 
-    let second = run_scan();
-    assert_success(&second);
-    let second_summary: Value = serde_json::from_slice(&second.stdout).expect("second summary");
+    let second_summary = run_scan();
     assert_eq!(
         second_summary["detection_count"],
         first_summary["detection_count"]
@@ -3408,12 +3366,24 @@ fn repeated_telltale_scans_share_state_and_deduplicate() {
     let second_state: Value =
         serde_json::from_str(&fs::read_to_string(&state_path).expect("second state"))
             .expect("second state json");
+    // A cursor's observation time is refreshed by every successful read;
+    // its position is the dedup state.
+    let positions = |state: &Value| {
+        let mut cursors = state["sqlite_ingestion_cursors"].clone();
+        for cursor in cursors.as_object_mut().unwrap().values_mut() {
+            cursor
+                .as_object_mut()
+                .unwrap()
+                .remove("observed_at_unix_ms");
+        }
+        cursors
+    };
+    assert_eq!(positions(&second_state), positions(&first_state));
     for field in [
         "seen_source_fingerprints",
         "seen_detection_fingerprints",
         "baseline_source_contributions",
         "baseline_snapshots",
-        "sqlite_ingestion_cursors",
         "install_inventory",
     ] {
         assert_eq!(
@@ -3724,45 +3694,210 @@ fn scan_once_rebuild_baselines_reparses_unchanged_sources_without_reemitting_det
     assert_eq!(lines.lines().count(), 4);
 }
 
+/// Scanner state from an earlier release can hold baseline contributions of a
+/// source identity the registry no longer has. Ordinary scans keep them and
+/// they keep shaping the snapshots; only an explicit `--rebuild-baselines`
+/// drops them, and only for the clients that rebuild covers.
+#[test]
+fn rebuild_baselines_drops_contributions_of_retired_source_identities_in_scope() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("session_store");
+    let source_dir = root.join("codex/sessions/2026/05");
+    fs::create_dir_all(&source_dir).expect("source dir");
+    let source_path = source_dir.join("session-a.jsonl");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let state_path = temp.path().join("telltale-state.json");
+    let session = concat!(
+        r#"{"type":"session_meta","session_id":"session-a","timestamp":"2026-05-17T10:00:00Z","payload":{"source":"cli","model_provider":"openai","agent_nickname":"codex-baseline-test","model":"o3"}}"#,
+        "\n",
+        r#"{"type":"event_msg","timestamp":"2026-05-17T10:00:01Z","payload":{"type":"user_message","message":"Inspect the project files."}}"#,
+        "\n",
+    );
+    fs::write(&source_path, session).expect("write source");
+
+    let run_scan = |clients: &[&str], extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+        command
+            .env_clear()
+            .env("HOME", temp.path())
+            .args([
+                "scan",
+                "--once",
+                "--allow-fixtures",
+                "--no-local-config",
+                "--install-inventory-disabled",
+                "--root",
+            ])
+            .arg(&root)
+            .arg("--log-path")
+            .arg(&log_path)
+            .arg("--state-path")
+            .arg(&state_path)
+            .args(extra);
+        for client in clients {
+            command.args(["--client", client]);
+        }
+        let output = command.output().expect("run telltale");
+        assert_success(&output);
+    };
+    let read_state = || -> Value {
+        serde_json::from_str(&fs::read_to_string(&state_path).expect("state json"))
+            .expect("state parses")
+    };
+    let contribution_ids = |state: &Value| -> Vec<String> {
+        let mut ids: Vec<String> = state["baseline_source_contributions"]
+            .as_object()
+            .expect("contributions")
+            .values()
+            .map(|contribution| {
+                format!(
+                    "{}/{}",
+                    contribution["client"].as_str().unwrap(),
+                    contribution["source_id"].as_str().unwrap()
+                )
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    let snapshot_agents = |state: &Value| -> Vec<String> {
+        let mut agents: Vec<String> = state["baseline_snapshots"]["snapshots"]
+            .as_object()
+            .expect("snapshots")
+            .values()
+            .map(|snapshot| snapshot["key"]["agent"].as_str().unwrap().to_string())
+            .collect();
+        agents.sort();
+        agents
+    };
+    let current_contribution = |state: &Value| -> Value {
+        state["baseline_source_contributions"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|contribution| contribution["source_id"] == "codex.sessions")
+            .expect("current contribution")
+            .clone()
+    };
+
+    run_scan(&["codex"], &[]);
+    let mut state = read_state();
+    let current = current_contribution(&state);
+    let snapshot = current["snapshots"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .expect("current snapshot")
+        .clone();
+    let contributions = state["baseline_source_contributions"]
+        .as_object_mut()
+        .unwrap();
+    for (client, source_id, agent) in [
+        // Retired after 0.8.6.
+        (
+            "copilot",
+            "copilot.process_log",
+            "retired-process-log-agent",
+        ),
+        // A synthetic future retirement of a client that is still supported.
+        ("codex", "codex.retired_store", "retired-store-agent"),
+    ] {
+        let mut retired_snapshot = snapshot.clone();
+        retired_snapshot["key"]["client"] = Value::from(client);
+        retired_snapshot["key"]["agent"] = Value::from(agent);
+        contributions.insert(
+            format!("{client}\u{1f}{source_id}\u{1f}instance"),
+            serde_json::json!({
+                "client": client,
+                "source_id": source_id,
+                "source_instance_id": "instance",
+                "source_fingerprint": format!("{source_id}-fingerprint"),
+                "snapshots": { "retired": retired_snapshot },
+            }),
+        );
+    }
+    fs::write(
+        &state_path,
+        serde_json::to_string_pretty(&state).expect("serialize state"),
+    )
+    .expect("rewrite state");
+
+    // An ordinary scan that replaces the current source's contribution keeps
+    // the retired ones, and they still shape the rebuilt snapshots.
+    fs::write(
+        &source_path,
+        format!(
+            "{session}{}\n",
+            r#"{"type":"event_msg","timestamp":"2026-05-17T10:00:02Z","payload":{"type":"user_message","message":"List the tests."}}"#
+        ),
+    )
+    .expect("append source");
+    run_scan(&["codex"], &[]);
+    let ordinary = read_state();
+    assert_eq!(
+        contribution_ids(&ordinary),
+        [
+            "codex/codex.retired_store",
+            "codex/codex.sessions",
+            "copilot/copilot.process_log"
+        ]
+    );
+    assert_eq!(
+        snapshot_agents(&ordinary),
+        [
+            "codex-baseline-test",
+            "retired-process-log-agent",
+            "retired-store-agent"
+        ]
+    );
+    let current = current_contribution(&ordinary);
+
+    // A dry run writes nothing.
+    let before_dry_run = fs::read(&state_path).expect("state bytes");
+    run_scan(&["codex"], &["--rebuild-baselines", "--dry-run"]);
+    assert_eq!(fs::read(&state_path).expect("state bytes"), before_dry_run);
+
+    // A rebuild scoped to codex drops only codex's retired identity.
+    run_scan(&["codex"], &["--rebuild-baselines"]);
+    let codex_rebuilt = read_state();
+    assert_eq!(
+        contribution_ids(&codex_rebuilt),
+        ["codex/codex.sessions", "copilot/copilot.process_log"]
+    );
+    assert_eq!(
+        snapshot_agents(&codex_rebuilt),
+        ["codex-baseline-test", "retired-process-log-agent"]
+    );
+    assert_eq!(current_contribution(&codex_rebuilt), current);
+
+    // An ordinary scan after that drops nothing more.
+    run_scan(&[], &[]);
+    assert_eq!(
+        contribution_ids(&read_state()),
+        ["codex/codex.sessions", "copilot/copilot.process_log"]
+    );
+
+    // An unscoped rebuild drops the other client's retired identity too and
+    // rebuilds the current source's contribution as before.
+    run_scan(&[], &["--rebuild-baselines"]);
+    let rebuilt = read_state();
+    assert_eq!(contribution_ids(&rebuilt), ["codex/codex.sessions"]);
+    assert_eq!(snapshot_agents(&rebuilt), ["codex-baseline-test"]);
+    assert_eq!(current_contribution(&rebuilt), current);
+}
+
 #[test]
 fn scan_once_can_emit_activity_events() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--emit-activity",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--log-path",
-        ])
-        .arg(&log_path)
-        .args(["--state-path"])
-        .arg(&state_path)
-        .output()
-        .expect("run telltale");
-
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
+    let summary = run_fixture_scan(&log_path, &state_path, &["--emit-activity"]);
     assert!(summary["activity_count"].as_u64().unwrap_or_default() > 0);
-    assert_eq!(summary["detection_count"], 42);
+    assert_eq!(summary["detection_count"], 41);
 
-    let lines = fs::read_to_string(log_path).expect("log file");
-    let events = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("event json"))
-        .collect::<Vec<_>>();
-    assert!(events.iter().any(|event| {
+    assert!(log_events(&log_path).iter().any(|event| {
         event["event_type"] == "activity"
             && event["client"] == "opencode"
             && (event["severity"] == "informational" || event["severity"] == "low")
@@ -3901,48 +4036,29 @@ telltale:
     let db_path = opencode_dir.join("opencode.db");
     let conn = Connection::open(&db_path).expect("open db");
     conn.execute_batch(
-        "create table message (
+        "create table session_v2 (id text primary key, agent text, model text);
+        create table session_message (
             id text primary key,
             session_id text not null,
+            type text not null,
+            seq integer not null,
             time_created integer not null,
             time_updated integer not null,
             data text not null
         );
-        create table part (
-            id text primary key,
-            message_id text not null,
-            session_id text not null,
-            time_created integer not null,
-            time_updated integer not null,
-            data text not null
-        );",
+        insert into session_v2 values ('session-a', null, null);",
     )
     .expect("schema");
     conn.execute(
-        "insert into message (id, session_id, time_created, time_updated, data)
-         values (?1, ?2, ?3, ?4, ?5)",
+        "insert into session_message values (?1, 'session-a', 'assistant', 1, ?2, ?2, ?3)",
         (
             "message-a",
-            "session-a",
-            1_775_000_000_000_i64,
-            1_775_000_000_000_i64,
-            serde_json::json!({"role": "assistant"}).to_string(),
+            1_775_000_001_000_i64,
+            serde_json::json!({"content": [{"type": "text", "text": format!("benign assistant response api_key={secret}")}]})
+                .to_string(),
         ),
     )
     .expect("insert message");
-    conn.execute(
-        "insert into part (id, message_id, session_id, time_created, time_updated, data)
-         values (?1, ?2, ?3, ?4, ?5, ?6)",
-        (
-            "part-a",
-            "message-a",
-            "session-a",
-            1_775_000_001_000_i64,
-            1_775_000_001_000_i64,
-            serde_json::json!({"type": "text", "text": format!("benign assistant response api_key={secret}")}).to_string(),
-        ),
-    )
-    .expect("insert part");
     drop(conn);
 
     let log_path = temp.path().join("telltale-events.jsonl");
@@ -4005,7 +4121,7 @@ telltale:
         .expect("sqlite cursors");
     assert_eq!(cursors.len(), 1);
     let cursor = cursors.values().next().expect("cursor");
-    assert_eq!(cursor["table"], "part");
+    assert_eq!(cursor["table"], "session_message");
     assert_eq!(cursor["last_time_updated"], 1_775_000_001_000_i64);
     // SQLite acquisition is explicitly partial-source coverage, so it must not
     // install complete-source baseline contributions, even on successful scans.
@@ -4025,9 +4141,12 @@ telltale:
     fs::copy(&log_path, &backup_log).unwrap();
     let baseline_log = fs::read(&backup_log).unwrap();
 
-    // A projected unknown column is admission scope even though mapping ignores it.
+    // Joined session context is admission scope even though mapping only
+    // reads its size-bounded fields.
     let admission_writer = Connection::open(&db_path).unwrap();
-    admission_writer.execute_batch("alter table part add column admission_unknown blob; update part set admission_unknown=zeroblob(8388609);").unwrap();
+    admission_writer
+        .execute_batch("update session_v2 set agent=cast(zeroblob(8388609) as text);")
+        .unwrap();
     let oversized = scan();
     assert!(
         oversized.status.success(),
@@ -4065,7 +4184,7 @@ telltale:
     );
     // Repair and restart through a new process; keep the existing test's schema.
     admission_writer
-        .execute_batch("alter table part drop column admission_unknown")
+        .execute_batch("update session_v2 set agent=null")
         .unwrap();
     drop(admission_writer);
     assert!(scan().status.success());
@@ -4074,27 +4193,27 @@ telltale:
     let mut writer = Connection::open(&db_path).unwrap();
     let tx = writer.transaction().unwrap();
     for i in 0..5000 {
-        tx.execute("insert into part values (?1,'message-a','session-a',1775000002000,1775000002000,'{\"type\":\"text\",\"text\":\"synthetic recovery\"}')", [format!("extra-{i}")]).unwrap();
+        tx.execute("insert into session_message values (?1,'session-a','assistant',?2,1775000002000,1775000002000,'{\"content\":[{\"type\":\"text\",\"text\":\"synthetic recovery\"}]}')", rusqlite::params![format!("extra-{i}"), i + 2]).unwrap();
     }
     tx.commit().unwrap();
     writer
         .execute(
-            "update part set data=?1 where id='extra-0'",
-            [serde_json::json!({"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}).to_string()],
+            "update session_message set data=?1 where id='extra-0'",
+            [serde_json::json!({"content": [{"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}]}).to_string()],
         )
         .unwrap();
     writer
         .execute(
-            "update part set data=?1 where id='extra-4999'",
+            "update session_message set data=?1 where id='extra-4999'",
             [
-                serde_json::json!({"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")})
+                serde_json::json!({"content": [{"type": "text", "text": format!("synthetic-page-two-security-marker api_key={secret}")}]})
                     .to_string(),
             ],
         )
         .unwrap();
     writer
         .execute(
-            "update part set time_updated='invalid' where id='extra-4999'",
+            "update session_message set time_updated='invalid' where id='extra-4999'",
             [],
         )
         .unwrap();
@@ -4136,7 +4255,7 @@ telltale:
     );
     writer
         .execute(
-            "update part set time_updated=1775000002000 where id='extra-4999'",
+            "update session_message set time_updated=1775000002000 where id='extra-4999'",
             [],
         )
         .unwrap();
@@ -4171,7 +4290,7 @@ telltale:
         String::from_utf8_lossy(&restarted.stderr)
     );
     let summary: Value = serde_json::from_slice(&restarted.stdout).unwrap();
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 5002);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 5001);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     let events: Vec<Value> = fs::read_to_string(&log_path)
         .unwrap()
@@ -4197,7 +4316,7 @@ telltale:
     assert_eq!(
         detections[0]["timeline_anchors"].as_array().unwrap().len(),
         2,
-        "both early and late matching parts must survive recovery"
+        "both early and late matching messages must survive recovery"
     );
     let recovered_activities = events
         .iter()
@@ -4246,7 +4365,7 @@ telltale:
     let restored = scan();
     assert!(restored.status.success());
     let summary: Value = serde_json::from_slice(&restored.stdout).unwrap();
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 5002);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 5001);
     assert_eq!(summary["source_processing"]["parse_error_source_count"], 0);
     let restored_state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
     let restored_cursors = restored_state["sqlite_ingestion_cursors"]
@@ -4895,12 +5014,7 @@ fn project_config_failures_are_aggregated_without_path_or_error_leakage() {
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("invalid-root-sentinel");
     let project = temp.path().join("valid-project");
-    fs::create_dir_all(project.join("logs/copilot")).expect("project");
-    fs::copy(
-        "tests/fixtures/session_stores/copilot/process-uc001.log",
-        project.join("logs/copilot/process-uc001.log"),
-    )
-    .expect("copilot project source");
+    fs::create_dir_all(&project).expect("project");
     let good_config = temp.path().join("good-projects.yaml");
     let bad_config = temp.path().join("bad-projects-error-sentinel.yaml");
     fs::write(
@@ -4945,12 +5059,9 @@ fn project_config_failures_are_aggregated_without_path_or_error_leakage() {
         summary["source_discovery"]["best_effort_fallback_used"],
         true
     );
-    assert!(
-        summary["source_discovery"]["returned_source_count"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
+    // Configured projects scope MCP inventory; no session source is
+    // project-local.
+    assert_eq!(summary["source_discovery"]["returned_source_count"], 0);
     assert!(
         summary["diagnostic_warnings"]
             .as_array()
@@ -5642,17 +5753,20 @@ fn scan_once_allows_fixture_root_with_dry_run() {
     let temp = tempdir().expect("tempdir");
     let log_path = temp.path().join("telltale-events.jsonl");
     let state_path = temp.path().join("telltale-state.json");
+    // The flattened fixture layout alone makes this a fixture root.
+    let root = temp.path().join("fixture-root");
+    let sessions = root.join("codex/sessions/2026/04");
+    fs::create_dir_all(&sessions).expect("fixture sessions");
+    fs::copy(
+        "tests/fixtures/session_stores/codex/sessions/2026/04/private-key-read.jsonl",
+        sessions.join("private-key-read.jsonl"),
+    )
+    .expect("copy fixture session");
 
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
-        .args([
-            "scan",
-            "--once",
-            "--dry-run",
-            "--no-local-config",
-            "--root",
-            "tests/fixtures/session_stores",
-            "--log-path",
-        ])
+        .args(["scan", "--once", "--dry-run", "--no-local-config", "--root"])
+        .arg(&root)
+        .arg("--log-path")
         .arg(&log_path)
         .args(["--state-path"])
         .arg(&state_path)
@@ -5666,7 +5780,9 @@ fn scan_once_allows_fixture_root_with_dry_run() {
     );
     let summary: Value = serde_json::from_slice(&output.stdout).expect("summary json");
     assert_eq!(summary["event_type"], "health");
-    assert_eq!(summary["detection_count"], 42);
+    assert_eq!(summary["source_counts"]["codex.jsonl"], 1);
+    assert_eq!(summary["detection_count"], 1);
+    assert!(!log_path.exists(), "dry-run must not write fixture events");
 }
 
 #[test]
@@ -6200,6 +6316,620 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
         eprintln!("synthetic existing-WAL child status: {status:?}; stderr: {stderr}");
         std::panic::resume_unwind(panic);
     }
+}
+
+/// Detection rule IDs in a log, one sorted entry per detection, sorted.
+fn detection_rule_ids(log: &Path) -> Vec<String> {
+    let mut detections = log_events(log)
+        .into_iter()
+        .filter(|event| event["event_type"] == "detection")
+        .map(|event| {
+            let mut ids = event["rule_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids.join(",")
+        })
+        .collect::<Vec<_>>();
+    detections.sort();
+    detections
+}
+
+/// Whether scanner state holds the open (client, format) episode.
+fn unsupported_format_episode_open(state: &Path, client: &str, format: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let key = hex::encode(Sha256::digest(
+        format!("telltale:unsupported_harness_format:{client}:{format}").as_bytes(),
+    ));
+    let state: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    state["seen_detection_fingerprints"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String(key))
+}
+
+fn unsupported_format_alert_count(log: &Path) -> usize {
+    log_events(log)
+        .iter()
+        .filter(|event| {
+            event["event_type"] == "operational_alert"
+                && event["evidence"][0]["redacted_value"] == "unsupported_harness_format"
+        })
+        .count()
+}
+
+/// An older OpenCode store beside another client's sources is reported as an
+/// unsupported harness format and nothing else changes: the other sources
+/// produce the same detections as without it, the exit status stays 0 under
+/// `--fail-on-source-errors`, and no `scanner_error` is written. The episode
+/// alerts once, across restarts and a `--client` scan that did not look at
+/// OpenCode; state written before the format was seen loads unchanged. No
+/// path, home directory or secret-looking path component reaches the summary,
+/// diagnostics, events or `telltale status`.
+#[test]
+fn an_older_opencode_store_leaves_other_clients_and_the_exit_status_unchanged() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(sessions.join("rollout-synthetic.jsonl"), UC001_POSITIVE).unwrap();
+    let secret = "ghp_SYNTHETICretiredFormatMarker0123456789abcd";
+    let database = home.join(".local/share").join(secret).join("opencode.db");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+             CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
+             INSERT INTO part VALUES ('p', 'm', 's', 1, '{\"text\":\"PRIVATE-ROW-MARKER\"}');",
+        )
+        .unwrap();
+    let mut outputs = Vec::new();
+    let mut scan = |work: &Path, store: bool, extra: &[&str]| {
+        fs::create_dir_all(work).unwrap();
+        let mut command = isolated_session_store_command(&home, work, "scan");
+        if store {
+            command.env("OPENCODE_DB", &database);
+        }
+        let output = command
+            .arg("--fail-on-source-errors")
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        outputs.push(output);
+        summary
+    };
+
+    let baseline = root.join("baseline");
+    let without = scan(&baseline, false, &[]);
+    assert_eq!(
+        without["source_processing"]["unsupported_formats"]["count"],
+        0
+    );
+    let work = root.join("work");
+    let with = scan(&work, true, &[]);
+    let processing = &with["source_processing"];
+    assert_eq!(processing["unsupported_formats"]["count"], 1, "{with}");
+    assert_eq!(processing["parse_error_source_count"], 0, "{with}");
+    assert_eq!(
+        processing["parse_success_source_count"],
+        without["source_processing"]["parse_success_source_count"]
+    );
+    assert_eq!(processing["failures"], serde_json::json!([]));
+    let (baseline_log, log) = (baseline.join("events.jsonl"), work.join("events.jsonl"));
+    assert!(!detection_rule_ids(&baseline_log).is_empty());
+    assert_eq!(detection_rule_ids(&log), detection_rule_ids(&baseline_log));
+    assert_eq!(unsupported_format_alert_count(&log), 1);
+
+    // A scan that did not look at OpenCode keeps the episode; restarts stay
+    // quiet while the store is present.
+    let codex_only = scan(&work, true, &["--client", "codex"]);
+    assert_eq!(
+        codex_only["source_processing"]["unsupported_formats"]["count"],
+        0
+    );
+    let state_path = work.join("state.json");
+    assert!(unsupported_format_episode_open(
+        &state_path,
+        "opencode",
+        "opencode_message_part"
+    ));
+    // The scan back to every client changes the inventory, so its health
+    // event is followed by the alert again; the next quiet scan adds nothing.
+    scan(&work, true, &[]);
+    let alerts = unsupported_format_alert_count(&log);
+    scan(&work, true, &[]);
+    assert_eq!(unsupported_format_alert_count(&log), alerts);
+
+    // State written before any unsupported format was seen loads and alerts.
+    let earlier = root.join("earlier");
+    scan(&earlier, false, &[]);
+    scan(&earlier, true, &[]);
+    scan(&earlier, true, &[]);
+    assert_eq!(
+        unsupported_format_alert_count(&earlier.join("events.jsonl")),
+        1
+    );
+    assert!(unsupported_format_episode_open(
+        &earlier.join("state.json"),
+        "opencode",
+        "opencode_message_part"
+    ));
+
+    // Status reports the alert until the next health record.
+    let status = scan_status(&earlier.join("events.jsonl"), &earlier.join("state.json"));
+    let status_text = status.to_string();
+    assert!(
+        status["attention_reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("unsupported_harness_format")),
+        "{status}"
+    );
+
+    let mut rendered = vec![status_text];
+    for log in [&log, &earlier.join("events.jsonl")] {
+        rendered.push(fs::read_to_string(log).unwrap());
+        for event in log_events(log) {
+            assert!(event_schema_validator().is_valid(&event), "{event}");
+            assert_ne!(event["event_type"], "scanner_error", "{event}");
+        }
+    }
+    for output in &outputs {
+        rendered.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        rendered.push(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let home_text = home.to_string_lossy().into_owned();
+    for (index, text) in rendered.iter().enumerate() {
+        for marker in [secret, home_text.as_str(), "PRIVATE-ROW-MARKER"] {
+            assert!(
+                !text.contains(marker),
+                "output {index} names a private marker"
+            );
+        }
+    }
+}
+
+/// An episode survives scans that did not see every source of its client: an
+/// OpenCode one truncated by `--max-sources`, and a Copilot one that deferred
+/// the Copilot session over `scan.max_source_bytes` (admission defers JSONL
+/// sessions only). The older store leaves baselines unchanged, and a
+/// real failure of another source still fails a strict scan beside it.
+#[test]
+fn an_unsupported_format_episode_survives_scans_that_did_not_see_every_source() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let sessions = home.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let codex = sessions.join("rollout-synthetic.jsonl");
+    fs::write(&codex, UC001_POSITIVE).unwrap();
+    let database = root.join("store/opencode.db");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+             CREATE TABLE part (id TEXT, session_id TEXT, data TEXT);",
+        )
+        .unwrap();
+    // A Copilot session (JSONL, so admission can defer it) beside an older
+    // Copilot process log under a project root.
+    let copilot = home.join(".copilot/session-state/10000000-0000-4000-8000-000000000001");
+    fs::create_dir_all(&copilot).unwrap();
+    fs::write(
+        copilot.join("events.jsonl"),
+        include_str!(
+            "../fixtures/session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl"
+        ),
+    )
+    .unwrap();
+    let logs = home.join("github/repo/logs/copilot");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("process-1.log"), "synthetic\n").unwrap();
+    let config = root.join("config");
+    let scan = |work: &Path, store: bool, extra: &[&str], max_source_bytes: Option<u64>| {
+        fs::create_dir_all(work).unwrap();
+        let mut command = isolated_session_store_command(&home, work, "scan");
+        if let Some(bytes) = max_source_bytes {
+            // The admission limit is a settings-file choice only.
+            admission_settings(&config, Some(bytes));
+            command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+            command
+                .env_clear()
+                .current_dir(work)
+                .env("HOME", &home)
+                .args(["scan", "--once", "--install-inventory-disabled"])
+                .arg("--config-dir")
+                .arg(&config)
+                .arg("--state-path")
+                .arg(work.join("state.json"))
+                .arg("--log-path")
+                .arg(work.join("events.jsonl"));
+        }
+        if store {
+            command.env("OPENCODE_DB", &database);
+        }
+        let output = command
+            .args(["--emit-activity", "--fail-on-source-errors"])
+            .args(extra)
+            .output()
+            .unwrap();
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), summary)
+    };
+    let state = |work: &Path| -> Value {
+        serde_json::from_slice(&fs::read(work.join("state.json")).unwrap()).unwrap()
+    };
+
+    let baseline = root.join("baseline");
+    assert_eq!(scan(&baseline, false, &[], None).0, Some(0));
+    let work = root.join("work");
+    let (code, first) = scan(&work, true, &[], None);
+    assert_eq!(code, Some(0), "{first}");
+    assert_eq!(
+        first["source_processing"]["unsupported_formats"]["count"],
+        2
+    );
+    for key in ["baseline_snapshots", "baseline_source_contributions"] {
+        assert_eq!(state(&work)[key], state(&baseline)[key], "{key}");
+    }
+    let log = work.join("events.jsonl");
+    assert_eq!(unsupported_format_alert_count(&log), 2);
+    let open = || {
+        unsupported_format_episode_open(
+            &work.join("state.json"),
+            "opencode",
+            "opencode_message_part",
+        )
+    };
+    let copilot_open = || {
+        unsupported_format_episode_open(&work.join("state.json"), "copilot", "copilot_process_log")
+    };
+    assert!(open() && copilot_open());
+
+    // Codex sorts first, so one source leaves the store unselected; the
+    // Copilot artifact is no selected source and is still reported.
+    let (code, truncated) = scan(&work, true, &["--max-sources", "1"], None);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        truncated["source_processing"]["unsupported_formats"]["details"][0]["format"],
+        "copilot_process_log",
+        "{truncated}"
+    );
+    assert_eq!(
+        truncated["source_processing"]["unsupported_formats"]["count"],
+        1
+    );
+    assert!(open(), "a truncated scan keeps the episode");
+    // Admission defers JSONL sessions only: the Copilot session is deferred
+    // while its process log is gone, so the Copilot episode stays open.
+    fs::rename(logs.join("process-1.log"), root.join("parked.log")).unwrap();
+    let (code, deferred) = scan(&work, true, &[], Some(1));
+    assert_eq!(code, Some(0), "{deferred}");
+    assert_eq!(
+        deferred["source_processing"]["admission"]["deferred_source_count"], 2,
+        "{deferred}"
+    );
+    assert_eq!(
+        deferred["source_processing"]["unsupported_formats"]["count"],
+        1
+    );
+    assert!(
+        copilot_open(),
+        "a scan that deferred a Copilot source keeps the episode"
+    );
+    fs::rename(root.join("parked.log"), logs.join("process-1.log")).unwrap();
+
+    // A real failure beside the older store still fails a strict scan.
+    fs::write(sessions.join("rollout-malformed.jsonl"), MALFORMED_SOURCE).unwrap();
+    let (code, failed) = scan(&work, true, &[], None);
+    assert_eq!(code, Some(3), "{failed}");
+    let processing = &failed["source_processing"];
+    assert_eq!(processing["unsupported_formats"]["count"], 2);
+    assert_eq!(processing["parse_error_source_count"], 1);
+    assert_eq!(processing["failures"].as_array().unwrap().len(), 1);
+    assert!(open() && copilot_open());
+}
+
+/// A Copilot process log under an approved project root is an older artifact,
+/// recognized by name and never opened: it is reported beside a current
+/// `copilot.session_events` store, which still scans, and never fails the
+/// scan. Each episode alerts once; a `--client` scan of another client
+/// neither reports nor ends it, a full scan without the log ends it, and the
+/// log returning alerts again. No path reaches the output.
+#[test]
+fn copilot_process_logs_under_project_roots_are_reported_and_never_read() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let session = home.join(".copilot/session-state/10000000-0000-4000-8000-000000000001");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+        session.join("events.jsonl"),
+        include_str!(
+            "../fixtures/session_stores/copilot/session-state/10000000-0000-4000-8000-000000000001/events.jsonl"
+        ),
+    )
+    .unwrap();
+    let logs = home.join("github/PRIVATE-REPO-MARKER/logs/copilot");
+    fs::create_dir_all(&logs).unwrap();
+    let log = logs.join("process-1.log");
+    let mut outputs = Vec::new();
+    let mut scan = |extra: &[&str]| {
+        let output = isolated_session_store_command(&home, &work, "scan")
+            .arg("--fail-on-source-errors")
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        outputs.push(output);
+        (summary, stderr)
+    };
+    let events = work.join("events.jsonl");
+    let alerts = || unsupported_format_alert_count(&events);
+
+    let (absent, _) = scan(&[]);
+    assert_eq!(
+        absent["source_processing"]["unsupported_formats"],
+        serde_json::json!({"count": 0, "details": [], "truncated": false})
+    );
+    let parsed = absent["source_processing"]["parse_success_source_count"].clone();
+    assert_eq!(parsed, 1, "{absent}");
+
+    fs::write(&log, "PRIVATE-LOG-CONTENT-MARKER\n").unwrap();
+    // Unreadable where the platform allows it: only metadata is used.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let (present, stderr) = scan(&[]);
+    let processing = &present["source_processing"];
+    assert_eq!(processing["unsupported_formats"]["count"], 1, "{present}");
+    let detail = &processing["unsupported_formats"]["details"][0];
+    assert_eq!(detail["client"], "copilot");
+    assert_eq!(detail["format"], "copilot_process_log");
+    assert!(detail["last_modified_at"].is_string(), "{present}");
+    assert_eq!(processing["parse_success_source_count"], parsed);
+    assert_eq!(processing["parse_error_source_count"], 0);
+    assert_eq!(processing["failures"], serde_json::json!([]));
+    // An artifact is not a selected source: coverage is unchanged, and the
+    // warning alone reports it.
+    assert_eq!(
+        processing["selected_source_coverage"],
+        absent["source_processing"]["selected_source_coverage"]
+    );
+    assert_eq!(
+        warning_codes(&present)
+            .into_iter()
+            .filter(|code| code != "unsupported_harness_format")
+            .collect::<Vec<_>>(),
+        warning_codes(&absent)
+    );
+    assert!(warning_codes(&present).contains(&"unsupported_harness_format".to_owned()));
+    assert_eq!(alerts(), 1);
+    assert!(
+        stderr.contains("GitHub Copilot: older process log artifact (logs/copilot), not read; current sessions are read from session-state; last modified "),
+        "{stderr}"
+    );
+
+    let state = work.join("state.json");
+    let open = || unsupported_format_episode_open(&state, "copilot", "copilot_process_log");
+    scan(&[]);
+    assert_eq!(alerts(), 1, "a latched episode is quiet");
+    let (other, _) = scan(&["--client", "codex"]);
+    assert_eq!(
+        other["source_processing"]["unsupported_formats"]["count"],
+        0
+    );
+    assert!(open(), "a scan of another client keeps the episode");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::remove_file(&log).unwrap();
+    scan(&[]);
+    assert!(!open(), "a full scan without the log ends the episode");
+    fs::write(&log, "PRIVATE-LOG-CONTENT-MARKER\n").unwrap();
+    let before = alerts();
+    scan(&[]);
+    assert_eq!(alerts(), before + 1, "a returning log starts a new episode");
+    assert!(open());
+
+    let mut rendered = vec![fs::read_to_string(&events).unwrap()];
+    for event in log_events(&events) {
+        assert!(event_schema_validator().is_valid(&event), "{event}");
+        assert_ne!(event["event_type"], "scanner_error", "{event}");
+    }
+    for output in &outputs {
+        rendered.push(String::from_utf8_lossy(&output.stdout).into_owned());
+        rendered.push(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let home_text = home.to_string_lossy().into_owned();
+    for text in &rendered {
+        for marker in [
+            "PRIVATE-REPO-MARKER",
+            "PRIVATE-LOG-CONTENT-MARKER",
+            home_text.as_str(),
+        ] {
+            assert!(!text.contains(marker), "an output names a private marker");
+        }
+    }
+}
+
+/// The artifact search stops at its cap: the summary reports `truncated`
+/// with the count it reached, the alert says so, and work stays bounded
+/// however many logs a project holds.
+#[test]
+fn copilot_process_log_search_is_bounded_and_reports_truncation() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let logs = home.join("github/repo/logs/copilot");
+    fs::create_dir_all(&logs).unwrap();
+    for index in 0..70 {
+        fs::write(logs.join(format!("process-{index}.log")), "synthetic\n").unwrap();
+    }
+    let output = isolated_session_store_command(&home, &work, "scan")
+        .arg("--fail-on-source-errors")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let unsupported = &summary["source_processing"]["unsupported_formats"];
+    assert_eq!(unsupported["count"], 64, "{summary}");
+    assert_eq!(unsupported["truncated"], true, "{summary}");
+    assert_eq!(unsupported["details"].as_array().unwrap().len(), 64);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("; at least 64 artifacts; newest examined last modified "),
+        "{stderr}"
+    );
+    let alerts = log_events(&work.join("events.jsonl"))
+        .into_iter()
+        .filter(|event| event["evidence"][0]["redacted_value"] == "unsupported_harness_format")
+        .map(|event| {
+            event["evidence"][2]["redacted_value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(alerts.len(), 1);
+    assert!(
+        alerts[0].starts_with("client=copilot; format=copilot_process_log; artifact_count=64; truncated=true; newest_last_modified_at="),
+        "{}",
+        alerts[0]
+    );
+}
+
+/// Under watch, one write to an older OpenCode store or to a partial v2
+/// schema leads to a bounded number of scans, and then watch settles. The
+/// older store is reported as an unsupported format on every scan, with one
+/// alert and no `scanner_error`; the partial schema fails each scan as
+/// `unsupported_source_schema` with one `scanner_error` each.
+#[test]
+fn opencode_watch_settles_on_older_and_partial_stores() {
+    let _guard = watch_process_guard();
+    let older = "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);";
+    let partial = "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+        seq INTEGER, time_updated INTEGER, data TEXT);";
+    let mut scans = Vec::new();
+    for (schema, write) in [
+        (older, "INSERT INTO message VALUES ('m', 's', '{}')"),
+        (
+            partial,
+            "INSERT INTO session_message VALUES ('m', 's', 'user', 1, 1, '{}')",
+        ),
+    ] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (home, work, store) = (root.join("home"), root.join("work"), root.join("store"));
+        for directory in [&home, &work, &store] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let database = store.join("opencode.db");
+        let writer = rusqlite::Connection::open(&database).unwrap();
+        writer
+            .execute_batch(&format!("PRAGMA journal_mode=WAL; {schema}"))
+            .unwrap();
+        let mut command = relocated_opencode_command(&home, &work, "watch");
+        command
+            .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+            .env("OPENCODE_DB", &database)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines() {
+                if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                    let _ = send.send(summary);
+                }
+            }
+        });
+        let (ready, stderr_lines) = watch_ready_line(&mut child);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ready
+                .recv_timeout(Duration::from_secs(60))
+                .expect("watch must report readiness");
+            #[cfg(target_os = "linux")]
+            wait_for_watch_ready(&mut child, &store);
+            writer.execute_batch(write).unwrap();
+            let mut summaries = vec![
+                receive
+                    .recv_timeout(Duration::from_secs(30))
+                    .expect("a write must trigger a scan"),
+            ];
+            // Outlast every SQLite re-check window (the last is 10 s).
+            while let Ok(summary) = receive.recv_timeout(Duration::from_secs(12)) {
+                summaries.push(summary);
+                assert!(summaries.len() <= 3, "watch kept rescanning: {summaries:?}");
+            }
+            let older = schema == older;
+            for summary in &summaries {
+                let processing = &summary["source_processing"];
+                if older {
+                    assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
+                    assert_eq!(processing["failures"], serde_json::json!([]), "{summary}");
+                    assert_eq!(processing["unsupported_formats"]["count"], 1, "{summary}");
+                } else {
+                    assert_eq!(processing["parse_error_source_count"], 1, "{summary}");
+                    assert_eq!(
+                        processing["failures"][0]["acquisition_code"], "unsupported_source_schema",
+                        "{summary}"
+                    );
+                    assert_eq!(processing["unsupported_formats"]["count"], 0, "{summary}");
+                }
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            let log = work.join("events.jsonl");
+            let errors = log_events(&log)
+                .iter()
+                .filter(|event| event["event_type"] == "scanner_error")
+                .count();
+            if older {
+                assert_eq!(errors, 0);
+                assert_eq!(unsupported_format_alert_count(&log), 1);
+            } else {
+                assert_eq!(errors, summaries.len());
+                assert_eq!(unsupported_format_alert_count(&log), 0);
+            }
+            summaries.len()
+        }));
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        let stderr = stderr_lines.join().unwrap().join("\n");
+        match result {
+            Ok(count) => scans.push(count),
+            Err(panic) => {
+                eprintln!("watch status: {status:?}; stderr: {stderr}");
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+    assert_eq!(scans[0], scans[1]);
 }
 
 /// SQLite writes a commit's WAL frames, which notify the watcher, before it

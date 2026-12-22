@@ -184,7 +184,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
 }
 
 #[test]
-fn schema_selection_is_deterministic_and_never_falls_back_to_legacy() {
+fn only_complete_v2_tables_are_read_and_older_stores_are_never_read() {
     let legacy_rows = |store: &Store| {
         store
             .connection
@@ -227,20 +227,32 @@ fn schema_selection_is_deterministic_and_never_falls_back_to_legacy() {
         }
     );
 
-    // Legacy-only stores keep the legacy path and progress coordinate.
-    let legacy = Store::new(LEGACY_SCHEMA);
-    legacy_rows(&legacy);
-    let batch = legacy.acquire_default();
-    assert_eq!(batch.observations.len(), 1);
+    // An older `message`/`part` store is recognized from its schema names
+    // alone as the retired format: never a clean empty read, and none of its
+    // rows are read.
+    let older = Store::new(LEGACY_SCHEMA);
+    legacy_rows(&older);
+    let error = older.acquire_default_error();
     assert_eq!(
-        batch.progress,
-        AcquisitionProgress::OpenCodeSqlite {
-            part_max_time_updated: Some(9_999_999_999_999)
+        error,
+        AcquisitionError::RetiredFormat {
+            format: "opencode_message_part"
         }
     );
+    assert_eq!(error.code(), "retired_source_format");
 
-    // Partial or column-incomplete v2 schemas fail, with or without legacy tables.
+    // A store with neither, partial or column-incomplete v2 schemas, and
+    // anything ambiguous about the older one (a v2 name as a view or in
+    // another case, missing identifying columns, only one older table) fail
+    // as unsupported: no legacy rows are read in their place.
     for schema in [
+        "create table unrelated (id text);".to_owned(),
+        format!("{LEGACY_SCHEMA}create view session_v2 as select 1 as id;"),
+        format!("{LEGACY_SCHEMA}create table SESSION_MESSAGE (id text);"),
+        format!("{LEGACY_SCHEMA}create index session_message on part (id);"),
+        "create table message (id text, session_id text); create table part (id text, session_id text, data text);".to_owned(),
+        "create table message (id text, session_id text, data text);".to_owned(),
+        format!("create table session_v2 (id text, agent text, model text);{LEGACY_SCHEMA}"),
         "create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);".to_owned(),
         "create table session_v2 (id text, agent text, model text);".to_owned(),
         format!("create table session_message (id text, session_id text, type text, seq integer, time_updated integer, data text);{LEGACY_SCHEMA}"),
@@ -250,7 +262,7 @@ fn schema_selection_is_deterministic_and_never_falls_back_to_legacy() {
          create table session_v2 (id text, agent text);".to_owned(),
     ] {
         let store = Store::new(&schema);
-        if schema.contains("create table part") {
+        if schema.contains(LEGACY_SCHEMA) {
             legacy_rows(&store);
         }
         let error = store.acquire_default_error();
@@ -404,7 +416,7 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
 /// one that ended before means the rows are not one snapshot.
 #[test]
 fn a_read_survives_losing_its_transaction_only_to_its_proof() {
-    use super::super::super::session_message::commit_with;
+    use crate::sources::sqlite_session::commit_with;
     let mut connection = Connection::open_in_memory().unwrap();
     let mut proved = |lost_before: bool, lost_in_proof: bool| {
         let snapshot = connection.transaction().unwrap();

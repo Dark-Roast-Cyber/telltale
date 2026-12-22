@@ -549,7 +549,7 @@ impl Outbox {
         let namespace = journal_namespace(&transaction)?;
         ensure_journal_path(&transaction, &path_hash)?;
         ensure_sink_identities(&transaction, &sink_ids)?;
-        ensure_generation_metadata(&transaction, &path_hash, &generations, &sink_ids)?;
+        ensure_generation_metadata(&transaction, &path_hash, &generations)?;
 
         if generations.is_empty() {
             if current_cursor.is_some() {
@@ -1635,123 +1635,86 @@ fn validate_observed_generations(
     Ok(identities)
 }
 
+/// Return the journal's recorded identities after checking them against disk.
+/// Only ingest may record newly discovered generations.
+fn validate_generation_metadata(
+    connection: &Connection,
+    path_hash: &str,
+    generations: &[JsonlGeneration],
+) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
+    let path_hash = validate_journal_path_hash(path_hash)?;
+    let observed = validate_observed_generations(generations)?;
+    let metadata = read_generation_metadata(connection)?;
+    let mut persisted = BTreeSet::new();
+    for record in metadata {
+        if record.journal_path_hash != path_hash {
+            return Err(storage_message(
+                "durable generation metadata belongs to a different JSONL journal",
+            ));
+        }
+        let present = observed.contains(&record.generation_id);
+        if !persisted.insert(record.generation_id) {
+            return Err(storage_message(
+                "durable JSONL generation metadata is invalid or ambiguous",
+            ));
+        }
+        match record.lifecycle {
+            GenerationLifecycle::Present if !present => {
+                return Err(storage_message(
+                    "durable JSONL generation metadata contains a missing present generation",
+                ));
+            }
+            GenerationLifecycle::Pruned if present => {
+                return Err(storage_message(
+                    "pruned durable JSONL generation reappeared",
+                ));
+            }
+            GenerationLifecycle::Present
+            | GenerationLifecycle::PrunePending
+            | GenerationLifecycle::Pruned => {}
+        }
+    }
+    Ok(persisted)
+}
+
+/// Read-only form for capacity inspection and pruning: an unrecorded
+/// generation is an error, except before the journal has been initialized
+/// when `allow_uninitialized` is set.
 fn validate_generation_metadata_readonly(
     connection: &Connection,
     path_hash: &str,
     generations: &[JsonlGeneration],
     allow_uninitialized: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let path_hash = validate_journal_path_hash(path_hash)?;
-    let observed = validate_observed_generations(generations)?;
-    let metadata = read_generation_metadata(connection)?;
-    if allow_uninitialized && metadata.is_empty() {
+    let persisted = validate_generation_metadata(connection, path_hash, generations)?;
+    if (allow_uninitialized && persisted.is_empty())
+        || generations.iter().all(|g| persisted.contains(&g.identity))
+    {
         return Ok(());
     }
-    let mut persisted = BTreeMap::new();
-    for record in metadata {
-        if record.journal_path_hash != path_hash {
-            return Err(storage_message(
-                "durable generation metadata belongs to a different JSONL journal",
-            ));
-        }
-        if persisted
-            .insert(record.generation_id.clone(), record.lifecycle)
-            .is_some()
-        {
-            return Err(storage_message(
-                "durable JSONL generation metadata is ambiguous",
-            ));
-        }
-        match record.lifecycle {
-            GenerationLifecycle::Present if !observed.contains(&record.generation_id) => {
-                return Err(storage_message(
-                    "durable JSONL generation metadata is missing a present generation",
-                ));
-            }
-            GenerationLifecycle::Pruned if observed.contains(&record.generation_id) => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
-            }
-            GenerationLifecycle::PrunePending => {}
-            GenerationLifecycle::Present | GenerationLifecycle::Pruned => {}
-        }
-    }
-    for generation_id in observed {
-        match persisted.get(&generation_id) {
-            Some(GenerationLifecycle::Present | GenerationLifecycle::PrunePending) => {}
-            Some(GenerationLifecycle::Pruned) => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
-            }
-            None => {
-                return Err(storage_message(
-                    "durable JSONL generation metadata is missing an observed generation",
-                ));
-            }
-        }
-    }
-    Ok(())
+    Err(storage_message(
+        "durable JSONL generation metadata is missing an observed generation",
+    ))
 }
 
+/// Ingest form: validate, then record every unrecorded generation as present
+/// in the caller's transaction.
 fn ensure_generation_metadata(
     transaction: &Transaction<'_>,
     path_hash: &str,
     generations: &[JsonlGeneration],
-    _sink_ids: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let path_hash = validate_journal_path_hash(path_hash)?;
-    let observed = validate_observed_generations(generations)?;
-    let metadata = read_generation_metadata(transaction)?;
-    let mut persisted = BTreeMap::new();
-    for record in metadata {
-        if record.journal_path_hash != path_hash {
-            return Err(storage_message(
-                "durable generation metadata belongs to a different JSONL journal",
-            ));
-        }
-        if persisted
-            .insert(record.generation_id.clone(), record.lifecycle)
-            .is_some()
-        {
-            return Err(storage_message(
-                "durable JSONL generation metadata is invalid or ambiguous",
-            ));
-        }
-        match record.lifecycle {
-            GenerationLifecycle::Present if !observed.contains(&record.generation_id) => {
-                return Err(storage_message(
-                    "durable JSONL generation metadata contains a missing present generation",
-                ));
-            }
-            GenerationLifecycle::Pruned if observed.contains(&record.generation_id) => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
-            }
-            GenerationLifecycle::PrunePending => {}
-            GenerationLifecycle::Present | GenerationLifecycle::Pruned => {}
-        }
-    }
-
+    let persisted = validate_generation_metadata(transaction, path_hash, generations)?;
     for generation in generations {
-        let generation_id = bounded_cursor_text(&generation.identity, "generation identity")?;
-        match persisted.get(&generation_id) {
-            Some(GenerationLifecycle::Present | GenerationLifecycle::PrunePending) => continue,
-            Some(GenerationLifecycle::Pruned) => {
-                return Err(storage_message(
-                    "pruned durable JSONL generation reappeared",
-                ));
-            }
-            None => {}
+        if persisted.contains(&generation.identity) {
+            continue;
         }
         transaction
             .execute(
                 "INSERT INTO journal_generations
                  (generation_id, journal_path_hash, observed_at, lifecycle, pruned_at)
                  VALUES (?1, ?2, ?3, 'present', NULL)",
-                params![generation_id, &path_hash, unix_seconds()],
+                params![generation.identity, path_hash, unix_seconds()],
             )
             .map_err(|error| storage_error("insert generation metadata", error))?;
     }
@@ -1806,12 +1769,7 @@ fn inspect_unread_jsonl_capacity(
 ) -> Result<CapacityInspection, Box<dyn std::error::Error>> {
     let namespace = bounded_cursor_text(namespace, "journal namespace")?;
     let path_hash = validate_journal_path_hash(path_hash)?;
-    let observed = validate_observed_generations(generations)?;
-    if observed.len() != generations.len() {
-        return Err(storage_message(
-            "durable JSONL generation identity is ambiguous",
-        ));
-    }
+    validate_observed_generations(generations)?;
 
     let (start_index, start_offset) = match cursor {
         None => (0, 0),

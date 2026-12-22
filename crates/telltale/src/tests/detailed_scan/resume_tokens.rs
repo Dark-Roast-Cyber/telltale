@@ -6,117 +6,7 @@ fn test_token(binding: String, coordinate: ResumeCoordinate, high_water: i64) ->
 
 #[cfg(feature = "opencode-sqlite")]
 #[test]
-fn opencode_resume_token_reads_from_the_overlap_window_and_binds_to_its_source() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("resume.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let tool = |id: &str, call: &str, updated: i64| {
-        format!(
-            r#"INSERT INTO part VALUES ('{id}','a','s',{updated},'{{"type":"tool","tool":"shell","callID":"{call}","state":{{"status":"running","input":{{"command":"cat .env"}},"time":{{"start":{start}}}}}}}');"#,
-            start = 1_789_603_200_000_i64 + updated
-        )
-    };
-    conn.execute_batch(&format!(
-        r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('a','s','{{"role":"assistant","time":{{"created":1789603200000}}}}');
-        {old}
-        {mid}"#,
-        old = tool("old", "call-old", 1_000),
-        mid = tool("mid", "call-mid", 2_000_000),
-    ))
-    .unwrap();
-    let source = Source {
-        client: ClientId::OpenCode,
-        source_id: "opencode.sqlite".into(),
-        kind: SourceKind::Sqlite,
-        path: path.clone(),
-    };
-    let pipeline = Pipeline::builder().build().unwrap();
-    let options = DetailedEvaluationOptions::default();
-
-    // Bootstrap reads the bounded recent window and issues a token.
-    let bootstrap = pipeline
-        .scan_source_detailed_resuming(&source, None, &options)
-        .unwrap();
-    assert!(bootstrap.failure().is_none());
-    assert_eq!(bootstrap.coverage(), Some(SourceCoverage::Partial));
-    assert_eq!(bootstrap.action_findings.len(), 2);
-    let token = bootstrap.resume_token().cloned().expect("bootstrap token");
-    assert!(
-        token
-            .as_str()
-            .starts_with("resume:v1:opencode.sqlite:2000000:")
-    );
-    assert_eq!(ResumeToken::parse(token.as_str()).unwrap(), token);
-    let mid = bootstrap
-        .action_findings
-        .iter()
-        .map(|a| a.coordinate().clone())
-        .collect::<Vec<_>>();
-
-    // Resuming reads parts updated since the high-water minus the overlap:
-    // the overlap part again (same coordinate), the new part, not the old one.
-    conn.execute_batch(&tool("new", "call-new", 9_000_000))
-        .unwrap();
-    let resumed = pipeline
-        .scan_source_detailed_resuming(&source, Some(&token), &options)
-        .unwrap();
-    assert!(resumed.failure().is_none());
-    assert_eq!(resumed.action_findings.len(), 2);
-    assert!(
-        resumed
-            .action_findings
-            .iter()
-            .any(|a| mid.contains(a.coordinate()))
-    );
-    let next = resumed.resume_token().cloned().expect("resumed token");
-    assert!(
-        next.as_str()
-            .starts_with("resume:v1:opencode.sqlite:9000000:")
-    );
-
-    // No newer parts: an idle resumed scan keeps its token.
-    let idle_token = pipeline
-        .scan_source_detailed_resuming(&source, Some(&next), &options)
-        .unwrap()
-        .resume_token()
-        .cloned();
-    assert_eq!(idle_token.as_ref(), Some(&next));
-
-    // A token is bound to its source and is rejected before any I/O.
-    let other_path = root.path().join("other-missing.db");
-    let other = Source {
-        path: other_path.clone(),
-        ..source.clone()
-    };
-    assert!(matches!(
-        pipeline.scan_source_detailed_resuming(&other, Some(&next), &options),
-        Err(PipelineError::InvalidResumeToken)
-    ));
-    assert!(!other_path.exists());
-    let jsonl = write_source(
-        root.path(),
-        "plain.jsonl",
-        "session",
-        &[call("call", "2026-09-17T00:00:00Z", "cat .env")],
-    );
-    assert!(matches!(
-        pipeline.scan_source_detailed_resuming(&jsonl, Some(&next), &options),
-        Err(PipelineError::InvalidResumeToken)
-    ));
-    let plain = pipeline
-        .scan_source_detailed_resuming(&jsonl, None, &options)
-        .unwrap();
-    assert!(plain.resume_token().is_none());
-    for bad in ["", "resume:v1:opencode.sqlite:-1:00", "resume:v2:x:1:y"] {
-        assert!(ResumeToken::parse(bad).is_err(), "{bad}");
-    }
-}
-
-#[cfg(feature = "opencode-sqlite")]
-#[test]
-fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
+fn opencode_v2_resume_tokens_name_their_coordinate_and_bind_to_their_source() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("v2.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -180,8 +70,9 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
     );
     assert_eq!(scan(Some(&next)).resume_token(), Some(&next));
 
-    // A legacy part token far ahead of every message neither skips v2 history
-    // nor bounds the new token: the v2 store reads its bootstrap selection.
+    // A token of the retired legacy part stream still parses but resumes
+    // nothing: far ahead of every message it neither skips v2 history nor
+    // bounds the new token, and the v2 store reads its bootstrap selection.
     let legacy = test_token(resume_binding(&source), ResumeCoordinate::Part, 99_000_000);
     let crossed = scan(Some(&legacy));
     assert!(crossed.failure().is_none());
@@ -201,37 +92,81 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
     assert!(regressed.resume_token().is_none());
     assert!(regressed.coverage().is_none());
 
-    // A session_message token does not apply to a legacy store.
+    // A token is bound to its source and is rejected before any I/O.
+    let other_path = root.path().join("other-missing.db");
+    let other = Source {
+        path: other_path.clone(),
+        ..source.clone()
+    };
+    assert!(matches!(
+        pipeline.scan_source_detailed_resuming(&other, Some(&next), &options),
+        Err(PipelineError::InvalidResumeToken)
+    ));
+    assert!(!other_path.exists());
+    let jsonl = write_source(
+        root.path(),
+        "plain.jsonl",
+        "session",
+        &[call("call", "2026-09-17T00:00:00Z", "echo synthetic")],
+    );
+    assert!(matches!(
+        pipeline.scan_source_detailed_resuming(&jsonl, Some(&next), &options),
+        Err(PipelineError::InvalidResumeToken)
+    ));
+    let plain = pipeline
+        .scan_source_detailed_resuming(&jsonl, None, &options)
+        .unwrap();
+    assert!(plain.resume_token().is_none());
+
+    // An older OpenCode `message`/`part` store is no longer read: with or
+    // without a token it fails closed as the retired format, distinct from an
+    // unsupported schema, and issues no token, instead of scanning clean.
     let legacy_path = root.path().join("legacy.db");
     rusqlite::Connection::open(&legacy_path)
         .unwrap()
         .execute_batch(
-            r#"CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-            INSERT INTO part VALUES ('p','a','s',5000,'{"type":"tool","tool":"bash","callID":"c","state":{"status":"running","input":{"command":"cat .env"}}}');"#,
+            r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
+            CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
+            INSERT INTO part VALUES ('p','a','s',5000,'{"type":"tool","tool":"bash","callID":"c","state":{"status":"running","input":{"command":"echo synthetic"}}}');"#,
         )
         .unwrap();
     let legacy_source = Source {
         path: legacy_path,
         ..source.clone()
     };
-    let v2_token = test_token(
-        resume_binding(&legacy_source),
-        ResumeCoordinate::SessionMessage,
-        99_000_000,
-    );
-    let legacy_scan = pipeline
-        .scan_source_detailed_resuming(&legacy_source, Some(&v2_token), &options)
-        .unwrap();
-    assert!(legacy_scan.failure().is_none());
-    assert!(
-        legacy_scan
-            .resume_token()
-            .unwrap()
-            .as_str()
-            .starts_with("resume:v1:opencode.sqlite:5000:")
-    );
+    for token in [
+        None,
+        Some(test_token(
+            resume_binding(&legacy_source),
+            ResumeCoordinate::SessionMessage,
+            99_000_000,
+        )),
+        Some(test_token(
+            resume_binding(&legacy_source),
+            ResumeCoordinate::Part,
+            1_000,
+        )),
+    ] {
+        let legacy_scan = pipeline
+            .scan_source_detailed_resuming(&legacy_source, token.as_ref(), &options)
+            .unwrap();
+        assert_eq!(
+            legacy_scan
+                .failure()
+                .and_then(|failure| failure.acquisition_error()),
+            Some(AcquisitionError::RetiredFormat {
+                format: "opencode_message_part"
+            })
+        );
+        assert!(legacy_scan.resume_token().is_none());
+        assert!(legacy_scan.coverage().is_none());
+        assert!(legacy_scan.action_findings.is_empty());
+    }
 
     for bad in [
+        "",
+        "resume:v1:opencode.sqlite:-1:00",
+        "resume:v2:x:1:y",
         "resume:v1:opencode.sqlite:session_message:-1:00",
         "resume:v1:opencode.sqlite:session_message:",
         "resume:v1:opencode.sqlite:session_message:1",
@@ -241,58 +176,38 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_never_cross_schemas() {
     }
 }
 
+/// An OpenCode v2 store with the tables and columns the reader requires.
 #[cfg(feature = "opencode-sqlite")]
-#[test]
-fn opencode_resume_overflow_is_typed_and_recoverable_by_bootstrap() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("overflow.db");
-    let mut conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('a','s','{"role":"assistant","time":{"created":1789603200000}}');
-        INSERT INTO part VALUES ('first','a','s',1000,'{"type":"text","text":"synthetic"}');"#)
-        .unwrap();
-    let source = Source {
+fn v2_store(path: &std::path::Path) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(V2_TABLES).unwrap();
+    conn
+}
+
+#[cfg(feature = "opencode-sqlite")]
+const V2_TABLES: &str = r#"CREATE TABLE session_v2 (id TEXT PRIMARY KEY, agent TEXT, model TEXT);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+        time_created INTEGER, time_updated INTEGER, data TEXT);
+    INSERT INTO session_v2 VALUES ('ses', 'build', '{"id":"m","providerID":"p"}');"#;
+
+/// A user text row: evidence without findings.
+#[cfg(feature = "opencode-sqlite")]
+fn v2_text(conn: &rusqlite::Connection, id: &str, seq: i64, updated: impl rusqlite::ToSql) {
+    conn.execute(
+        r#"INSERT INTO session_message VALUES (?1, 'ses', 'user', ?2, 0, ?3, '{"text":"synthetic"}')"#,
+        rusqlite::params![id, seq, updated],
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "opencode-sqlite")]
+fn v2_source(path: std::path::PathBuf) -> Source {
+    Source {
         client: ClientId::OpenCode,
         source_id: "opencode.sqlite".into(),
         kind: SourceKind::Sqlite,
         path,
-    };
-    let pipeline = Pipeline::builder().build().unwrap();
-    let options = DetailedEvaluationOptions::default();
-    let token = pipeline
-        .scan_source_detailed_resuming(&source, None, &options)
-        .unwrap()
-        .resume_token()
-        .cloned()
-        .expect("bootstrap token");
-    let transaction = conn.transaction().unwrap();
-    for i in 0..=telltale_sources::acquisition::OPENCODE_SQLITE_RESUME_PART_LIMIT {
-        transaction
-            .execute(
-                "INSERT INTO part VALUES (?1, 'a', 's', 2000, '{\"type\":\"text\",\"text\":\"synthetic\"}')",
-                [format!("bulk-{i}")],
-            )
-            .unwrap();
     }
-    transaction.commit().unwrap();
-    let overflow = pipeline
-        .scan_source_detailed_resuming(&source, Some(&token), &options)
-        .unwrap();
-    let failure = overflow.failure().expect("resumed overflow fails");
-    assert_eq!(
-        failure.acquisition_error(),
-        Some(AcquisitionError::BoundedSourceRead(
-            BoundedReadError::LimitExceeded
-        ))
-    );
-    assert!(overflow.resume_token().is_none());
-    // Recovery: a bootstrap read of the bounded recent window succeeds.
-    let recovered = pipeline
-        .scan_source_detailed_resuming(&source, None, &options)
-        .unwrap();
-    assert!(recovered.failure().is_none());
-    assert!(recovered.resume_token().is_some());
 }
 
 #[cfg(feature = "opencode-sqlite")]
@@ -300,19 +215,10 @@ fn opencode_resume_overflow_is_typed_and_recoverable_by_bootstrap() {
 fn opencode_resume_against_an_older_store_fails_typed_and_recovers_by_bootstrap() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("regressed.db");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-        CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO message VALUES ('a','s','{"role":"assistant","time":{"created":1789603200000}}');
-        INSERT INTO part VALUES ('old','a','s',1000,'{"type":"text","text":"synthetic"}');
-        INSERT INTO part VALUES ('newest','a','s',5000000,'{"type":"text","text":"synthetic"}');"#)
-        .unwrap();
-    let source = Source {
-        client: ClientId::OpenCode,
-        source_id: "opencode.sqlite".into(),
-        kind: SourceKind::Sqlite,
-        path,
-    };
+    let conn = v2_store(&path);
+    v2_text(&conn, "old", 1, 1_000);
+    v2_text(&conn, "newest", 2, 5_000_000);
+    let source = v2_source(path);
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
     let token = pipeline
@@ -323,34 +229,51 @@ fn opencode_resume_against_an_older_store_fails_typed_and_recovers_by_bootstrap(
         .expect("bootstrap token");
 
     // The store no longer reaches the token's high-water (restored, replaced,
-    // or newest parts deleted). Older parts written later
-    // would never be selected, so this is a typed failure, not an idle scan.
-    for regress in [
-        "DELETE FROM part WHERE id = 'newest';",
+    // or newest messages deleted). Older messages written later would never be
+    // selected, so this is a typed failure, not an idle scan.
+    let regressions: [&dyn Fn(); 3] = [
+        &|| {
+            conn.execute("DELETE FROM session_message WHERE id = 'newest'", [])
+                .unwrap();
+        },
         // SQLite orders TEXT above INTEGER; a non-integer timestamp never counts.
-        r#"INSERT INTO part VALUES ('textual','a','s','not-a-time','{"type":"step-finish"}');"#,
-        "DELETE FROM part;",
-        "DROP TABLE part;",
-    ] {
-        conn.execute_batch(regress).unwrap();
+        &|| v2_text(&conn, "textual", 3, "not-a-time"),
+        &|| {
+            conn.execute("DELETE FROM session_message", []).unwrap();
+        },
+    ];
+    for regress in regressions {
+        regress();
         let regressed = pipeline
             .scan_source_detailed_resuming(&source, Some(&token), &options)
             .unwrap();
         let failure = regressed.failure().expect("regressed store fails");
         assert_eq!(
             failure.acquisition_error(),
-            Some(AcquisitionError::ResumeRegressed),
-            "{regress}"
+            Some(AcquisitionError::ResumeRegressed)
         );
         assert_eq!(regressed.coverage(), None);
         assert!(regressed.resume_token().is_none());
         assert!(regressed.action_findings.is_empty());
     }
+    // Without its table the store is no longer a supported schema at all.
+    conn.execute_batch("DROP TABLE session_message;").unwrap();
+    let dropped = pipeline
+        .scan_source_detailed_resuming(&source, Some(&token), &options)
+        .unwrap();
+    assert_eq!(
+        dropped.failure().and_then(|f| f.acquisition_error()),
+        Some(AcquisitionError::UnsupportedSourceSchema)
+    );
+    assert!(dropped.resume_token().is_none());
 
     // Recovery: a tokenless bootstrap read succeeds and rebaselines.
-    conn.execute_batch(r#"CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-        INSERT INTO part VALUES ('restored','a','s',2000,'{"type":"text","text":"synthetic"}');"#)
-        .unwrap();
+    conn.execute_batch(
+        "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT);",
+    )
+    .unwrap();
+    v2_text(&conn, "restored", 1, 2_000);
     let recovered = pipeline
         .scan_source_detailed_resuming(&source, None, &options)
         .unwrap();
@@ -359,7 +282,7 @@ fn opencode_resume_against_an_older_store_fails_typed_and_recovers_by_bootstrap(
     assert!(
         rebaselined
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:2000:")
+            .starts_with("resume:v1:opencode.sqlite:session_message:2000:")
     );
 }
 
@@ -368,31 +291,19 @@ fn opencode_resume_against_an_older_store_fails_typed_and_recovers_by_bootstrap(
 fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappears() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("wal.db");
-    let create = |path: &std::path::Path, parts: &[(&str, i64)]| {
+    let create = |path: &std::path::Path, messages: &[(&str, i64)]| {
         let conn = rusqlite::Connection::open(path).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        conn.execute_batch(r#"CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
-            CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);
-            INSERT INTO message VALUES ('a','s','{"role":"assistant","time":{"created":1789603200000}}');"#)
-            .unwrap();
-        for (id, updated) in parts {
-            conn.execute(
-                "INSERT INTO part VALUES (?1,'a','s',?2,'{\"type\":\"text\",\"text\":\"synthetic\"}')",
-                (id, updated),
-            )
-            .unwrap();
+        conn.execute_batch(V2_TABLES).unwrap();
+        for (seq, (id, updated)) in (1..).zip(messages) {
+            v2_text(&conn, id, seq, updated);
         }
         conn
     };
     let writer = create(&path, &[("first", 1_000_000)]);
     // Keep the WAL from being checkpointed into the main file.
     writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-    let source = Source {
-        client: ClientId::OpenCode,
-        source_id: "opencode.sqlite".into(),
-        kind: SourceKind::Sqlite,
-        path: path.clone(),
-    };
+    let source = v2_source(path.clone());
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
     let token = pipeline
@@ -402,13 +313,8 @@ fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappea
         .cloned()
         .expect("bootstrap token");
 
-    // A part committed only to the WAL is visible to the resumed read.
-    writer
-        .execute(
-            "INSERT INTO part VALUES ('wal','a','s',9000000,'{\"type\":\"text\",\"text\":\"synthetic\"}')",
-            [],
-        )
-        .unwrap();
+    // A message committed only to the WAL is visible to the resumed read.
+    v2_text(&writer, "wal", 2, 9_000_000);
     assert!(root.path().join("wal.db-wal").metadata().unwrap().len() > 0);
     let resumed = pipeline
         .scan_source_detailed_resuming(&source, Some(&token), &options)
@@ -418,7 +324,7 @@ fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappea
     assert!(
         token
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:9000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_message:9000000:")
     );
 
     // The store disappears: a typed failure, no token, nothing created.
@@ -452,10 +358,9 @@ fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappea
             .resume_token()
             .unwrap()
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:2000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_message:2000000:")
     );
 }
-
 #[cfg(unix)]
 #[test]
 fn resume_binding_uses_exact_path_bytes() {

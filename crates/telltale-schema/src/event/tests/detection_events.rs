@@ -1,42 +1,9 @@
 use super::*;
 
-#[test]
-fn detection_event_scored_90_is_critical_and_keeps_its_source_time() {
-    let event = detection_event(DetectionEventInput {
-        risk_thresholds: Default::default(),
-        client: ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "session".to_string(),
-        source_path_hash: "hash".to_string(),
-        tool_name: None,
-        rule_ids: vec!["rule.test".to_string()],
-        categories: vec!["category".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
-        tags: vec!["tag".to_string()],
-        evidence: Vec::new(),
-        risk_contributions: test_contribution(90),
-        event_time: Some("2026-05-01T00:00:00Z".to_string()),
-    })
-    .expect("build detection event");
-
-    assert_eq!(event.severity, "critical");
-    assert_eq!(event.timestamp, "2026-05-01T00:00:00.000Z");
-    assert_eq!(
-        event.event_time.as_deref(),
-        Some("2026-05-01T00:00:00.000Z")
-    );
-    assert_eq!(event.time_source, "source");
-    assert_eq!(event.time_confidence, "high");
-}
-
-#[test]
-fn detection_event_without_contributions_is_informational() {
-    let event = detection_event(DetectionEventInput {
+/// The detection every test here starts from; each test names the fields it
+/// changes.
+fn detection_input() -> DetectionEventInput {
+    DetectionEventInput {
         risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
@@ -55,8 +22,30 @@ fn detection_event_without_contributions_is_informational() {
         evidence: Vec::new(),
         risk_contributions: Vec::new(),
         event_time: Some("2026-05-01T00:00:00Z".to_string()),
+    }
+}
+
+#[test]
+fn detection_event_scored_90_is_critical_and_keeps_its_source_time() {
+    let event = detection_event(DetectionEventInput {
+        risk_contributions: test_contribution(90),
+        ..detection_input()
     })
     .expect("build detection event");
+
+    assert_eq!(event.severity, "critical");
+    assert_eq!(event.timestamp, "2026-05-01T00:00:00.000Z");
+    assert_eq!(
+        event.event_time.as_deref(),
+        Some("2026-05-01T00:00:00.000Z")
+    );
+    assert_eq!(event.time_source, "source");
+    assert_eq!(event.time_confidence, "high");
+}
+
+#[test]
+fn detection_event_without_contributions_is_informational() {
+    let event = detection_event(detection_input()).expect("build detection event");
 
     assert_eq!(event.severity, "informational");
 }
@@ -64,22 +53,9 @@ fn detection_event_without_contributions_is_informational() {
 #[test]
 fn detection_event_populates_response_metadata() {
     let event = detection_event(DetectionEventInput {
-        risk_thresholds: Default::default(),
-        client: ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "session".to_string(),
-        source_path_hash: "hash".to_string(),
-        tool_name: None,
         rule_ids: vec!["mcp.tool_metadata.prompt_injection".to_string()],
         categories: vec!["mcp_prompt_injection".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
         atlas_tags: vec!["atlas:AML.T0051".to_string()],
-        tags: vec!["tag".to_string()],
-        evidence: Vec::new(),
         risk_contributions: vec![
             RiskContribution::new(
                 "mcp.tool_metadata.prompt_injection",
@@ -89,7 +65,7 @@ fn detection_event_populates_response_metadata() {
             )
             .expect("contribution"),
         ],
-        event_time: Some("2026-05-01T00:00:00Z".to_string()),
+        ..detection_input()
     })
     .expect("build detection event");
 
@@ -113,8 +89,8 @@ fn detection_event_populates_response_metadata() {
 }
 
 #[test]
-fn event_builder_sanitizes_null_string_tool_name() {
-    let event = detection_event(DetectionEventInput {
+fn tool_bearing_constructors_drop_null_string_tool_name() {
+    let activity = activity_event(ActivityEventInput {
         risk_thresholds: Default::default(),
         client: ClientId::Codex,
         agent: None,
@@ -123,16 +99,24 @@ fn event_builder_sanitizes_null_string_tool_name() {
         session_id: "session".to_string(),
         source_path_hash: "hash".to_string(),
         tool_name: Some("null".to_string()),
-        rule_ids: vec!["rule.test".to_string()],
-        categories: vec!["category".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
-        tags: vec!["tag".to_string()],
+        tags: Vec::new(),
         evidence: Vec::new(),
         risk_contributions: Vec::new(),
-        event_time: Some("2026-05-01T00:00:00Z".to_string()),
+        event_time: None,
+    })
+    .expect("build activity event");
+    assert_eq!(activity.tool_name, None);
+
+    let process = process_chain_event(ProcessChainEventInput {
+        tool_name: Some("null".to_string()),
+        ..controlled_process_input()
+    })
+    .expect("build process-chain event");
+    assert_eq!(process.tool_name, None);
+
+    let event = detection_event(DetectionEventInput {
+        tool_name: Some("null".to_string()),
+        ..detection_input()
     })
     .expect("build detection event");
 
@@ -142,24 +126,8 @@ fn event_builder_sanitizes_null_string_tool_name() {
 #[test]
 fn detection_event_falls_back_to_observed_time_for_future_source_timestamp() {
     let event = detection_event(DetectionEventInput {
-        risk_thresholds: Default::default(),
-        client: ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "session".to_string(),
-        source_path_hash: "hash".to_string(),
-        tool_name: None,
-        rule_ids: vec!["rule.test".to_string()],
-        categories: vec!["category".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
-        tags: vec!["tag".to_string()],
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
         event_time: Some("2999-01-01T00:00:00Z".to_string()),
+        ..detection_input()
     })
     .expect("build detection event");
 
@@ -180,24 +148,8 @@ fn detection_event_falls_back_to_observed_time_for_future_source_timestamp() {
 #[test]
 fn detection_event_falls_back_to_observed_time_for_missing_source_timestamp() {
     let event = detection_event(DetectionEventInput {
-        risk_thresholds: Default::default(),
-        client: ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "session".to_string(),
-        source_path_hash: "hash".to_string(),
-        tool_name: None,
-        rule_ids: vec!["rule.test".to_string()],
-        categories: vec!["category".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
-        tags: vec!["tag".to_string()],
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
         event_time: None,
+        ..detection_input()
     })
     .expect("build detection event");
 
@@ -215,24 +167,8 @@ fn detection_event_falls_back_to_observed_time_for_missing_source_timestamp() {
 #[test]
 fn detection_event_normalizes_non_utc_source_timestamp() {
     let event = detection_event(DetectionEventInput {
-        risk_thresholds: Default::default(),
-        client: ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "session".to_string(),
-        source_path_hash: "hash".to_string(),
-        tool_name: None,
-        rule_ids: vec!["rule.test".to_string()],
-        categories: vec!["category".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["atomic".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        atlas_tags: Vec::new(),
-        tags: vec!["tag".to_string()],
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
         event_time: Some("2026-05-01T12:00:00+02:00".to_string()),
+        ..detection_input()
     })
     .expect("build detection event");
 

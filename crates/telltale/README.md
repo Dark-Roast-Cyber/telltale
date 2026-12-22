@@ -17,7 +17,7 @@ the supported API; optional surfaces sit behind the `local-event-feed`,
 ```toml
 [dependencies]
 telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>" }
-# To scan OpenCode (rusqlite 0.32.1 through 0.41), add the feature inline instead:
+# To scan OpenCode or OpenClaw SQLite stores, add the feature inline instead:
 # telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<commit>", features = ["opencode-sqlite"] }
 ```
 
@@ -110,8 +110,8 @@ immutable-history or fuzzy-match guarantee. Event3 remains authoritative.
 
 The direct reader supports the existing Claude, Codex, OpenClaw, and Qwen JSONL
 identities, including a single JSON object in such a source. No new JSON source
-layouts are enabled. Retired JSON layouts and Copilot process logs are not
-session investigation providers.
+layouts are enabled. Retired JSON layouts and the retired Copilot process log are
+not session investigation providers.
 
 **OpenCode investigation is unavailable and deferred.** Source-correlatable
 OpenCode requests return `SourceUnavailable(ReadOnlyProviderUnavailable)` before discovery, source I/O, or

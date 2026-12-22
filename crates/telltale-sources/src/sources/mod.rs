@@ -2,11 +2,11 @@
 //!
 //! Each agent module owns its static source definitions, harness-specific
 //! extraction, and install-inventory evidence. Sources with the same JSONL
-//! envelope share the reader in `envelope`. `registry` collects the fixed table that
-//! `crate::clients::supported_clients()` wraps; there is no trait-based adapter
-//! contract and no runtime registration. Acquisition dispatches the same nine
-//! identities explicitly. `SourceKind` is container/reporting metadata, not a
-//! second routing key.
+//! envelope share the reader in `envelope`. SQLite adapters share snapshot
+//! checks and bounded session lookup in `sqlite_session` but own their queries.
+//! `registry` collects the fixed table that `crate::clients::supported_clients()`
+//! wraps. `crate::acquisition` dispatches each registered identity explicitly.
+//! `SourceKind` is container/reporting metadata, not a second routing key.
 //!
 //! Acquisition also knows one hook-journal identity per `ClientId`
 //! (`ClientId::hook_journal_source_id`), whether or not the client has a source
@@ -23,6 +23,23 @@ pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod qwen;
 pub mod registry;
+#[cfg(feature = "opencode-sqlite")]
+mod sqlite_session;
 
 #[cfg(test)]
 mod tests;
+
+use telltale_schema::observation::{CorrelationId, CorrelationIds};
+
+use crate::acquisition::CanonicalError;
+
+/// A tool record's correlation from its optional source-reported call ID. A
+/// missing ID yields no correlation; a present one must be a valid
+/// source-reported ID.
+pub(crate) fn tool_correlation(
+    call_id: Option<&str>,
+) -> Result<Option<CorrelationIds>, CanonicalError> {
+    call_id
+        .map(|id| Ok(CorrelationIds::new().with_call_id(CorrelationId::source_reported(id)?)))
+        .transpose()
+}

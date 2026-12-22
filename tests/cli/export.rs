@@ -234,7 +234,11 @@ fn status_reports_latest_health_event() {
     assert_eq!(summary["threshold_config"]["critical"], 90);
     assert_eq!(summary["source_counts"]["codex.jsonl"], 50);
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 1);
-    assert_eq!(summary["source_counts"]["copilot.copilot_process_log"], 5);
+    assert!(
+        summary["source_counts"]
+            .get("copilot.copilot_process_log")
+            .is_none()
+    );
 }
 
 #[test]
@@ -2748,3 +2752,250 @@ fn export_timeline_text_produces_human_readable_session_timeline() {
     assert!(stdout.contains("critical Telltale detection matched"));
     assert!(!stdout.contains("\"event_type\""));
 }
+
+fn filter_characterization_journal(dir: &std::path::Path) -> std::path::PathBuf {
+    let log_path = dir.join("telltale-events.jsonl");
+    let events = [
+        native_test_event(
+            "detection",
+            "telltale-00000000-0000-4000-8000-0000000000a1",
+            "2026-05-01T00:00:00.000Z",
+            "critical",
+            "codex",
+            "session-a",
+            &["mcp.test", "secret.test"],
+        ),
+        native_test_event(
+            "detection",
+            "telltale-00000000-0000-4000-8000-0000000000a2",
+            "2026-05-01T00:10:00.000Z",
+            "high",
+            "opencode",
+            "session-b",
+            &["secret.test"],
+        ),
+        native_test_event(
+            "activity",
+            "telltale-00000000-0000-4000-8000-0000000000a3",
+            "2026-05-01T00:20:00.000Z",
+            "informational",
+            "codex",
+            "session-a",
+            &[],
+        ),
+        native_test_event(
+            "detection",
+            "telltale-00000000-0000-4000-8000-0000000000a4",
+            "2026-05-01T00:30:00.000Z",
+            "medium",
+            "codex",
+            "session-c",
+            &["other.rule"],
+        ),
+    ];
+    let body = events
+        .iter()
+        .map(|event| format!("{event}\n"))
+        .collect::<String>();
+    fs::write(&log_path, body).expect("write log");
+    log_path
+}
+
+#[test]
+fn export_each_filter_selects_an_exact_ordered_event_set() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = filter_characterization_journal(temp.path());
+    let id = |suffix: &str| format!("telltale-00000000-0000-4000-8000-0000000000{suffix}");
+    let cases: &[(&[&str], &[&str])] = &[
+        (&[], &["a1", "a2", "a3", "a4"]),
+        (&["--severity", "HIGH"], &["a2"]),
+        (
+            &["--severity", "medium", "--severity", "Critical"],
+            &["a1", "a4"],
+        ),
+        (&["--severity", "warning"], &[]),
+        (&["--client", "codex"], &["a1", "a3", "a4"]),
+        (&["--client", "Codex"], &[]),
+        (&["--session-id", "session-a"], &["a1", "a3"]),
+        (&["--session-id", "session-z"], &[]),
+        (&["--rule-id", "secret.test"], &["a1", "a2"]),
+        (&["--rule-id", "mcp.test"], &["a1"]),
+        (&["--rule-id", "secret"], &[]),
+        (&["--since", "2026-05-01T00:10:00Z"], &["a2", "a3", "a4"]),
+        (&["--until", "2026-05-01T00:10:00Z"], &["a1", "a2"]),
+        (
+            &[
+                "--since",
+                "2026-05-01T00:20:00Z",
+                "--until",
+                "2026-05-01T00:20:00Z",
+            ],
+            &["a3"],
+        ),
+        (&["--client", "codex", "--rule-id", "other.rule"], &["a4"]),
+    ];
+    for (args, expected) in cases {
+        let output = export_log(&log_path, args);
+        let event_ids = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("exported json")["event_id"]
+                    .as_str()
+                    .expect("event id")
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        let expected = expected.iter().map(|suffix| id(suffix)).collect::<Vec<_>>();
+        assert_eq!(event_ids, expected, "args {args:?}");
+    }
+
+    let summary = export_log(&log_path, &["--client", "codex", "--format", "summary"]);
+    assert_eq!(
+        String::from_utf8_lossy(&summary.stdout),
+        "events: 3\n\
+         event_types:\n  activity: 1\n  detection: 2\n\
+         severities:\n  critical: 1\n  informational: 1\n  medium: 1\n\
+         clients:\n  codex: 3\n\
+         rule_ids:\n  mcp.test: 1\n  other.rule: 1\n  secret.test: 1\n"
+    );
+    let empty = export_log(&log_path, &["--client", "nobody", "--format", "summary"]);
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stdout),
+        "events: 0\nevent_types:\n  none: 0\nseverities:\n  none: 0\nclients:\n  none: 0\nrule_ids:\n  none: 0\n"
+    );
+}
+
+#[test]
+fn export_rejects_a_schema_invalid_line_after_a_valid_prefix_in_every_mode() {
+    let temp = tempdir().expect("tempdir");
+    let valid = native_test_event(
+        "detection",
+        "telltale-00000000-0000-4000-8000-0000000000b1",
+        "2026-05-01T00:00:00.000Z",
+        "critical",
+        "codex",
+        "session-a",
+        &["mcp.test"],
+    );
+    let mut missing_client = valid.clone();
+    missing_client["event_id"] =
+        Value::String("telltale-00000000-0000-4000-8000-0000000000b2".into());
+    missing_client
+        .as_object_mut()
+        .expect("object")
+        .remove("client");
+    let mut wrong_type = missing_client.clone();
+    wrong_type["client"] = Value::from(7);
+    let mut extra_field = valid.clone();
+    extra_field["event_id"] = Value::String("telltale-00000000-0000-4000-8000-0000000000b2".into());
+    extra_field["unexpected"] = Value::String("x".into());
+    let mut wrong_severity = extra_field.clone();
+    wrong_severity
+        .as_object_mut()
+        .expect("object")
+        .remove("unexpected");
+    wrong_severity["severity"] = Value::String("warning".into());
+
+    for (label, invalid) in [
+        ("missing client", missing_client),
+        ("non-string client", wrong_type),
+        ("extra field", extra_field),
+        ("detection warning severity", wrong_severity),
+    ] {
+        let log_path = temp.path().join("telltale-events.jsonl");
+        fs::write(&log_path, format!("{valid}\n{invalid}\n")).expect("write log");
+        for args in [
+            &[][..],
+            &["--format", "summary"][..],
+            &["--format", "elastic-bulk"][..],
+            &["--correlate"][..],
+            &["--timeline", "--session-id", "session-a"][..],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+                .args(["export", "--log-path"])
+                .arg(&log_path)
+                .args(args)
+                .output()
+                .expect("run telltale export");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{label} {args:?}: {stderr}");
+            assert!(output.stdout.is_empty(), "{label} {args:?} wrote a prefix");
+            assert!(
+                stderr.starts_with("invalid event at ")
+                    && stderr.ends_with(":2: historical_schema_violation\n"),
+                "{label} {args:?}: {stderr}"
+            );
+        }
+    }
+}
+
+/// Two detections share a timestamp; the timeline keeps journal order for the
+/// tie. Exact bytes pin entry layout, response sanitization and summaries.
+#[test]
+fn export_timeline_json_and_text_bytes_are_stable_with_timestamp_ties() {
+    let temp = tempdir().expect("tempdir");
+    let log_path = temp.path().join("telltale-events.jsonl");
+    let mut activity = native_test_event(
+        "activity",
+        "telltale-00000000-0000-4000-8000-0000000000c1",
+        "2026-05-01T00:00:00.000Z",
+        "informational",
+        "codex",
+        "tie-session",
+        &[],
+    );
+    activity["agent"] = Value::String("codex".to_string());
+    activity["evidence"] = serde_json::json!([{
+        "field": "record_counts",
+        "redacted_value": "{\"tool_call\":3}",
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }]);
+    let mut high = native_test_event(
+        "detection",
+        "telltale-00000000-0000-4000-8000-0000000000c2",
+        "2026-05-01T00:00:30.000Z",
+        "high",
+        "codex",
+        "tie-session",
+        &["secret.test", "mcp.test"],
+    );
+    high["tool_name"] = Value::String("shell".to_string());
+    high["evidence"] = serde_json::json!([{
+        "field": "tool_input",
+        "redacted_value": "visible",
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }]);
+    let critical = native_test_event(
+        "detection",
+        "telltale-00000000-0000-4000-8000-0000000000c3",
+        "2026-05-01T00:00:30.000Z",
+        "critical",
+        "codex",
+        "tie-session",
+        &["mcp.test"],
+    );
+    fs::write(&log_path, format!("{high}\n{activity}\n{critical}\n")).expect("write log");
+
+    let json = export_log(&log_path, &["--timeline", "--session-id", "tie-session"]);
+    let text = export_log(
+        &log_path,
+        &[
+            "--timeline",
+            "--session-id",
+            "tie-session",
+            "--format",
+            "timeline-text",
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&json.stdout),
+        EXPECTED_TIE_TIMELINE_JSON
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout),
+        EXPECTED_TIE_TIMELINE_TEXT
+    );
+}
+
+const EXPECTED_TIE_TIMELINE_JSON: &str = "{\"agent\":\"codex\",\"client\":\"codex\",\"detection_count\":2,\"entries\":[{\"event_type\":\"activity\",\"evidence\":[{\"field\":\"record_counts\",\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"index\":0,\"severity\":\"informational\",\"timestamp\":\"2026-05-01T00:00:00.000Z\"},{\"categories\":[\"synthetic\"],\"event_type\":\"detection\",\"evidence\":[{\"field\":\"tool_input\",\"hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}],\"index\":1,\"response\":{\"escalation\":\"security_review_required\",\"investigation_summary\":\"high Telltale detection matched secret.test,mcp.test in synthetic; review redacted evidence, timeline anchors when present, and the local source session before containment.\",\"recommended_action\":\"investigate\",\"response_playbook\":\"telltale-playbook-mcp-prompt-injection\"},\"rule_ids\":[\"secret.test\",\"mcp.test\"],\"severity\":\"high\",\"timestamp\":\"2026-05-01T00:00:30.000Z\",\"tool_name\":\"shell\"},{\"categories\":[\"synthetic\"],\"event_type\":\"detection\",\"index\":2,\"response\":{\"escalation\":\"security_review_required\",\"investigation_summary\":\"critical Telltale detection matched mcp.test in synthetic; review redacted evidence, timeline anchors when present, and the local source session before containment.\",\"recommended_action\":\"investigate_immediately\",\"response_playbook\":\"telltale-playbook-mcp-prompt-injection\"},\"rule_ids\":[\"mcp.test\"],\"severity\":\"critical\",\"timestamp\":\"2026-05-01T00:00:30.000Z\"}],\"entry_count\":3,\"event_type\":\"timeline\",\"has_triage\":false,\"max_severity\":\"critical\",\"model\":null,\"provider\":null,\"record_status\":\"native\",\"risk_summary\":{\"max_severity\":\"critical\",\"risky_action_count\":2,\"tool_call_count\":3,\"top_categories\":[\"synthetic\"],\"top_rule_ids\":[\"mcp.test\",\"secret.test\"],\"triage_ran\":false},\"session_id\":\"tie-session\"}\n";
+const EXPECTED_TIE_TIMELINE_TEXT: &str = "Timeline tie-session (codex)\nAgent: codex | Model: unknown | Provider: unknown\nEntries: 3 | Detections: 2 | Max severity: critical | Triage: no\nRisk: tool_calls=3 risky_actions=2 max_severity=critical triage_ran=no top_rules=mcp.test, secret.test top_categories=synthetic\n[0] 2026-05-01T00:00:00.000Z informational activity\n  Evidence: record_counts hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n[1] 2026-05-01T00:00:30.000Z high detection tool=shell\n  Rules: secret.test, mcp.test\n  Categories: synthetic\n  Evidence: tool_input hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  Recommended action: investigate\n  Playbook: telltale-playbook-mcp-prompt-injection\n  Summary: high Telltale detection matched secret.test,mcp.test in synthetic; review redacted evidence, timeline anchors when present, and the local source session before containment.\n  Escalation: security_review_required\n[2] 2026-05-01T00:00:30.000Z critical detection\n  Rules: mcp.test\n  Categories: synthetic\n  Recommended action: investigate_immediately\n  Playbook: telltale-playbook-mcp-prompt-injection\n  Summary: critical Telltale detection matched mcp.test in synthetic; review redacted evidence, timeline anchors when present, and the local source session before containment.\n  Escalation: security_review_required\n";

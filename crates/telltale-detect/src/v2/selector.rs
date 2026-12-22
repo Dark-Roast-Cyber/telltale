@@ -39,7 +39,7 @@ macro_rules! selectors {
         /// match these constants, never a string literal, so a renamed registry
         /// entry fails the selector tests instead of falling through.
         pub(super) mod governed {
-            $(pub const $facet: &str = $fname;)*
+            $(pub(crate) const $facet: &str = $fname;)*
             #[cfg(test)]
             pub const ALL: &[&str] = &[$($fname),*];
         }

@@ -12,7 +12,7 @@ documentation = "https://docs.rs/telltale-detect"
 readme = "README.md"
 keywords = ["security", "detection", "sessions", "correlation"]
 categories = ["development-tools", "parser-implementations"]
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "build.rs", "/src/**", "/tests/fixtures/**"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/src/**"]
 
 [features]
 default = ["source-io"]

@@ -343,9 +343,8 @@ mod resolved_acquisition {
 
     const RECORD: &str = "{\"type\":\"user\",\"sessionId\":\"synthetic\",\"session_id\":\"synthetic\",\"content\":\"synthetic\"}\n";
     const COPILOT: &str = concat!(
-        "Workspace initialized: synthetic (checkpoints: 0)\n",
-        "Accumulated output items (1): [{\"type\":\"function_call\",\"name\":\"view\",\"call_id\":\"synthetic-call\",\"arguments\":\"needle\"}]\n",
-        "Session completed.\n"
+        "{\"id\":\"start\",\"type\":\"session.start\",\"timestamp\":\"2026-11-30T12:00:00Z\",\"data\":{\"sessionId\":\"synthetic\",\"version\":1}}\n",
+        "{\"id\":\"message\",\"type\":\"user.message\",\"timestamp\":\"2026-11-30T12:00:01Z\",\"data\":{\"content\":\"needle\"}}\n"
     );
 
     fn options() -> AcquisitionOptions {
@@ -422,8 +421,8 @@ mod resolved_acquisition {
             (ClientId::Qwen, "qwen.projects", SourceKind::Jsonl, RECORD),
             (
                 ClientId::Copilot,
-                "copilot.process_log",
-                SourceKind::CopilotProcessLog,
+                "copilot.session_events",
+                SourceKind::Jsonl,
                 COPILOT,
             ),
         ] {
@@ -501,9 +500,9 @@ mod resolved_acquisition {
         for (source_id, client, kind) in [
             ("codex.sessions", ClientId::Codex, SourceKind::Jsonl),
             (
-                "copilot.process_log",
+                "copilot.session_events",
                 ClientId::Copilot,
-                SourceKind::CopilotProcessLog,
+                SourceKind::Jsonl,
             ),
         ] {
             let path = dir.path().join(format!("{source_id}.fifo"));

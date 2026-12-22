@@ -31,6 +31,23 @@ fn non_object_envelope_is_schema_drift() {
     assert!(!message.contains(source.path.to_string_lossy().as_ref()));
 }
 
+/// Run `check` against a Codex source of each kind, all on one synthetic path.
+fn each(mut check: impl FnMut(&Source)) {
+    let dir = tempfile::tempdir().unwrap();
+    for (source_id, kind) in [
+        ("codex.sessions", SourceKind::Jsonl),
+        ("codex.archived_sessions", SourceKind::ArchivedJsonl),
+        ("codex.headless_sessions", SourceKind::HeadlessJsonl),
+    ] {
+        check(&Source {
+            client: ClientId::Codex,
+            kind,
+            source_id: source_id.into(),
+            path: dir.path().join("synthetic.jsonl"),
+        });
+    }
+}
+
 #[cfg(test)]
 mod completed;
 

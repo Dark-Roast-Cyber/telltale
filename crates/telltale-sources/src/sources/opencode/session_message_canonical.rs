@@ -23,7 +23,6 @@ use crate::tool_operation::{
     with_source_result,
 };
 
-use super::canonical::{require_source_id, with_argument_facets};
 use super::session_message::{
     OpenCodeAssistantContent, OpenCodeAssistantTool, OpenCodeSessionMessageBody,
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
@@ -539,4 +538,45 @@ fn with_tool_result(
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
     Ok(with_source_result(body, value, ResultText::Direct, bounds)?)
+}
+
+/// Clear command and file-path arguments become Parsed facets; they never
+/// produce File, Process, or Network observations.
+fn with_argument_facets(
+    mut builder: ObservationBuilder,
+    arguments: &Value,
+    replaced: &[&str],
+) -> Result<ObservationBuilder, CanonicalError> {
+    let view = arguments.as_object();
+    let admitted = |key: &str| !replaced.contains(&key);
+    let argument = |key: &str| {
+        view?
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|_| admitted(key))
+            .map(ToOwned::to_owned)
+    };
+    if let Some(command) = argument("command").or_else(|| argument("cmd")) {
+        builder = builder
+            .facet(
+                "command.text",
+                SemanticFacet::new(JsonValue::string(command)),
+            )?
+            .fact_metadata("command.text", FactMetadata::parsed()?);
+    }
+    if let Some(path) = argument("file_path") {
+        builder = builder
+            .facet("resource.path", SemanticFacet::new(JsonValue::string(path)))?
+            .fact_metadata("resource.path", FactMetadata::parsed()?);
+    }
+    Ok(builder)
+}
+
+fn require_source_id(value: Option<&str>) -> Result<&str, CanonicalError> {
+    value.ok_or_else(|| {
+        mapping(
+            "replay_unverifiable",
+            "OpenCode source identity is unavailable",
+        )
+    })
 }

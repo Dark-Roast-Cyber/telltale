@@ -1,11 +1,11 @@
 use super::*;
 
-#[test]
-fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
-    let marker = |field: &str| format!("TT_PRIVACY_JSONL_CONTROLLED_{field}_31");
-    let mut cases = Vec::new();
+use crate::event::Event;
 
-    let mut event = health_event_with_metadata(HealthEventInput {
+const CONTROLLED_METADATA_ERROR: &str = "event contains invalid controlled metadata";
+
+fn health_event() -> Event {
+    health_event_with_metadata(HealthEventInput {
         sources: &[],
         source_inventory_change: None,
         scan_duration_ms: 0,
@@ -15,109 +15,65 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         emitted_count: 0,
         suppressed_count: 0,
         scanner_error_count: 0,
-    });
-    event.time_source = marker("time_source");
-    cases.push(("time_source", marker("time_source"), event));
+    })
+}
 
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.time_confidence = marker("time_confidence");
-    cases.push(("time_confidence", marker("time_confidence"), event));
+/// A valid process-chain event whose session ID also serves as its
+/// risk-entity value and dedup key.
+fn process_event(session_id: &str, source_path_hash: &str) -> Event {
+    process_chain_event(ProcessChainEventInput {
+        risk_thresholds: Default::default(),
+        client: telltale_schema::clients::ClientId::Codex,
+        agent: None,
+        model: None,
+        provider: None,
+        session_id: session_id.to_string(),
+        source_path_hash: source_path_hash.to_string(),
+        tool_name: Some("shell".to_string()),
+        rule_ids: vec!["rule.synthetic".to_string()],
+        categories: vec!["execution".to_string()],
+        detection_classes: vec!["security_detection".to_string()],
+        signal_types: vec!["chain".to_string()],
+        analytic_intents: vec!["alert".to_string()],
+        tags: Vec::new(),
+        evidence: Vec::new(),
+        risk_contributions: Vec::new(),
+        event_time: None,
+        confidence: "low".to_string(),
+        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
+        mitre_attack_techniques: Vec::new(),
+        risk_entity_type: "session".to_string(),
+        risk_entity_value: Some(session_id.to_string()),
+        process: ProcessContext {
+            host: None,
+            user: None,
+            source_process_name: "shell".to_string(),
+            source_process_path: None,
+            source_process_id: None,
+            source_process_command_line: None,
+            target_process_name: "curl".to_string(),
+            target_process_path: None,
+            target_process_id: None,
+            target_process_command_line: None,
+            parent_process_name: None,
+            parent_process_path: None,
+            source_event_id: None,
+            source_process_inferred: false,
+            rule_name: "synthetic".to_string(),
+            secondary_rule_ids: Vec::new(),
+            investigation_fields: Vec::new(),
+            falsepositives: Vec::new(),
+            dedup_key: session_id.to_string(),
+            suppression_window_seconds: 0,
+            rule_severity: "low".to_string(),
+            risk_adjustment: None,
+        },
+    })
+    .expect("controlled process event")
+}
 
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.event_type = marker("event_type");
-    cases.push(("event_type", marker("event_type"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.severity = marker("severity");
-    cases.push(("severity", marker("severity"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.schema_version = marker("schema_version");
-    cases.push(("schema_version", marker("schema_version"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.detection_classes = vec![marker("detection_classes")];
-    cases.push(("detection_classes", marker("detection_classes"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.signal_types = vec![marker("signal_types")];
-    cases.push(("signal_types", marker("signal_types"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
-    });
-    event.analytic_intents = vec![marker("analytic_intents")];
-    cases.push(("analytic_intents", marker("analytic_intents"), event));
-
-    let mut event = correlation_event(CorrelationEventInput {
+fn correlation_fixture() -> Event {
+    correlation_event(CorrelationEventInput {
         risk_thresholds: Default::default(),
         client: "codex".to_string(),
         agent: None,
@@ -144,369 +100,134 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         window_end: "2026-05-01T00:01:00Z".to_string(),
         max_risk_score: 2,
     })
-    .expect("controlled correlation event");
-    event.categories = vec![marker("correlation_category")];
-    cases.push((
+    .expect("controlled correlation event")
+}
+
+fn install_event() -> Event {
+    install_inventory_event(vec![Evidence {
+        field: "inventory".to_string(),
+        redacted_value: "synthetic".to_string(),
+        hash: None,
+        rule_id: None,
+    }])
+    .expect("controlled install inventory event")
+}
+
+#[test]
+fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
+    let marker = |field: &str| format!("TT_PRIVACY_JSONL_CONTROLLED_{field}_31");
+    let mut cases = Vec::new();
+    let mut push =
+        |field: &'static str, sentinel: &str, mut event: Event, mutate: fn(&mut Event, String)| {
+            mutate(&mut event, marker(sentinel));
+            cases.push((field, marker(sentinel), event));
+        };
+
+    push("time_source", "time_source", health_event(), |e, m| {
+        e.time_source = m
+    });
+    push(
+        "time_confidence",
+        "time_confidence",
+        health_event(),
+        |e, m| e.time_confidence = m,
+    );
+    push("event_type", "event_type", health_event(), |e, m| {
+        e.event_type = m
+    });
+    push("severity", "severity", health_event(), |e, m| {
+        e.severity = m
+    });
+    push(
+        "schema_version",
+        "schema_version",
+        health_event(),
+        |e, m| e.schema_version = m,
+    );
+    push(
+        "detection_classes",
+        "detection_classes",
+        health_event(),
+        |e, m| {
+            e.detection_classes = vec![m];
+        },
+    );
+    push("signal_types", "signal_types", health_event(), |e, m| {
+        e.signal_types = vec![m]
+    });
+    push(
+        "analytic_intents",
+        "analytic_intents",
+        health_event(),
+        |e, m| {
+            e.analytic_intents = vec![m];
+        },
+    );
+    push(
         "correlation.categories",
-        marker("correlation_category"),
-        event,
-    ));
-
-    let mut process_event = process_chain_event(ProcessChainEventInput {
-        risk_thresholds: Default::default(),
-        client: telltale_schema::clients::ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "jsonl-controlled-process".to_string(),
-        source_path_hash: "jsonl-controlled-source".to_string(),
-        tool_name: Some("shell".to_string()),
-        rule_ids: vec!["rule.synthetic".to_string()],
-        categories: vec!["execution".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["chain".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        tags: Vec::new(),
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
-        event_time: None,
-        confidence: "low".to_string(),
-        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-        mitre_attack_techniques: Vec::new(),
-        risk_entity_type: "session".to_string(),
-        risk_entity_value: Some("jsonl-controlled-process".to_string()),
-        process: ProcessContext {
-            host: None,
-            user: None,
-            source_process_name: "shell".to_string(),
-            source_process_path: None,
-            source_process_id: None,
-            source_process_command_line: None,
-            target_process_name: "curl".to_string(),
-            target_process_path: None,
-            target_process_id: None,
-            target_process_command_line: None,
-            parent_process_name: None,
-            parent_process_path: None,
-            source_event_id: None,
-            source_process_inferred: false,
-            rule_name: "synthetic".to_string(),
-            secondary_rule_ids: Vec::new(),
-            investigation_fields: Vec::new(),
-            falsepositives: Vec::new(),
-            dedup_key: "jsonl-controlled-process".to_string(),
-            suppression_window_seconds: 0,
-            rule_severity: "low".to_string(),
-            risk_adjustment: None,
+        "correlation_category",
+        correlation_fixture(),
+        |e, m| {
+            e.categories = vec![m];
         },
-    })
-    .expect("controlled process event");
-    process_event.confidence = Some(marker("confidence"));
-    cases.push(("confidence", marker("confidence"), process_event));
-
-    let mut process_event = process_chain_event(ProcessChainEventInput {
-        risk_thresholds: Default::default(),
-        client: telltale_schema::clients::ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "jsonl-controlled-risk".to_string(),
-        source_path_hash: "jsonl-controlled-risk-source".to_string(),
-        tool_name: Some("shell".to_string()),
-        rule_ids: vec!["rule.synthetic".to_string()],
-        categories: vec!["execution".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["chain".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        tags: Vec::new(),
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
-        event_time: None,
-        confidence: "low".to_string(),
-        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-        mitre_attack_techniques: Vec::new(),
-        risk_entity_type: "session".to_string(),
-        risk_entity_value: Some("jsonl-controlled-risk".to_string()),
-        process: ProcessContext {
-            host: None,
-            user: None,
-            source_process_name: "shell".to_string(),
-            source_process_path: None,
-            source_process_id: None,
-            source_process_command_line: None,
-            target_process_name: "curl".to_string(),
-            target_process_path: None,
-            target_process_id: None,
-            target_process_command_line: None,
-            parent_process_name: None,
-            parent_process_path: None,
-            source_event_id: None,
-            source_process_inferred: false,
-            rule_name: "synthetic".to_string(),
-            secondary_rule_ids: Vec::new(),
-            investigation_fields: Vec::new(),
-            falsepositives: Vec::new(),
-            dedup_key: "jsonl-controlled-risk".to_string(),
-            suppression_window_seconds: 0,
-            rule_severity: "low".to_string(),
-            risk_adjustment: None,
-        },
-    })
-    .expect("controlled process event");
-    process_event.risk_entity_type = Some(marker("risk_entity_type"));
-    cases.push((
+    );
+    push(
+        "confidence",
+        "confidence",
+        process_event("jsonl-controlled-process", "jsonl-controlled-source"),
+        |e, m| e.confidence = Some(m),
+    );
+    push(
         "risk_entity_type",
-        marker("risk_entity_type"),
-        process_event,
-    ));
-
-    let mut process_event = process_chain_event(ProcessChainEventInput {
-        risk_thresholds: Default::default(),
-        client: telltale_schema::clients::ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "jsonl-controlled-rule".to_string(),
-        source_path_hash: "jsonl-controlled-rule-source".to_string(),
-        tool_name: Some("shell".to_string()),
-        rule_ids: vec!["rule.synthetic".to_string()],
-        categories: vec!["execution".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["chain".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        tags: Vec::new(),
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
-        event_time: None,
-        confidence: "low".to_string(),
-        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-        mitre_attack_techniques: Vec::new(),
-        risk_entity_type: "session".to_string(),
-        risk_entity_value: Some("jsonl-controlled-rule".to_string()),
-        process: ProcessContext {
-            host: None,
-            user: None,
-            source_process_name: "shell".to_string(),
-            source_process_path: None,
-            source_process_id: None,
-            source_process_command_line: None,
-            target_process_name: "curl".to_string(),
-            target_process_path: None,
-            target_process_id: None,
-            target_process_command_line: None,
-            parent_process_name: None,
-            parent_process_path: None,
-            source_event_id: None,
-            source_process_inferred: false,
-            rule_name: "synthetic".to_string(),
-            secondary_rule_ids: Vec::new(),
-            investigation_fields: Vec::new(),
-            falsepositives: Vec::new(),
-            dedup_key: "jsonl-controlled-rule".to_string(),
-            suppression_window_seconds: 0,
-            rule_severity: "low".to_string(),
-            risk_adjustment: None,
-        },
-    })
-    .expect("controlled process event");
-    process_event
-        .process
-        .as_mut()
-        .expect("process context")
-        .rule_severity = marker("rule_severity");
-    cases.push((
+        "risk_entity_type",
+        process_event("jsonl-controlled-risk", "jsonl-controlled-risk-source"),
+        |e, m| e.risk_entity_type = Some(m),
+    );
+    push(
         "process.rule_severity",
-        marker("rule_severity"),
-        process_event,
-    ));
-
-    let mut process_event = process_chain_event(ProcessChainEventInput {
-        risk_thresholds: Default::default(),
-        client: telltale_schema::clients::ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "jsonl-controlled-response".to_string(),
-        source_path_hash: "jsonl-controlled-response-source".to_string(),
-        tool_name: Some("shell".to_string()),
-        rule_ids: vec!["rule.synthetic".to_string()],
-        categories: vec!["execution".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["chain".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        tags: Vec::new(),
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
-        event_time: None,
-        confidence: "low".to_string(),
-        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-        mitre_attack_techniques: Vec::new(),
-        risk_entity_type: "session".to_string(),
-        risk_entity_value: Some("jsonl-controlled-response".to_string()),
-        process: ProcessContext {
-            host: None,
-            user: None,
-            source_process_name: "shell".to_string(),
-            source_process_path: None,
-            source_process_id: None,
-            source_process_command_line: None,
-            target_process_name: "curl".to_string(),
-            target_process_path: None,
-            target_process_id: None,
-            target_process_command_line: None,
-            parent_process_name: None,
-            parent_process_path: None,
-            source_event_id: None,
-            source_process_inferred: false,
-            rule_name: "synthetic".to_string(),
-            secondary_rule_ids: Vec::new(),
-            investigation_fields: Vec::new(),
-            falsepositives: Vec::new(),
-            dedup_key: "jsonl-controlled-response".to_string(),
-            suppression_window_seconds: 0,
-            rule_severity: "low".to_string(),
-            risk_adjustment: None,
-        },
-    })
-    .expect("controlled process event");
-    process_event
-        .response
-        .as_mut()
-        .expect("process response")
-        .recommended_action = marker("recommended_action");
-    cases.push((
+        "rule_severity",
+        process_event("jsonl-controlled-rule", "jsonl-controlled-rule-source"),
+        |e, m| e.process.as_mut().expect("process context").rule_severity = m,
+    );
+    push(
         "response.recommended_action",
-        marker("recommended_action"),
-        process_event,
-    ));
-
-    let mut process_event = process_chain_event(ProcessChainEventInput {
-        risk_thresholds: Default::default(),
-        client: telltale_schema::clients::ClientId::Codex,
-        agent: None,
-        model: None,
-        provider: None,
-        session_id: "jsonl-controlled-escalation".to_string(),
-        source_path_hash: "jsonl-controlled-escalation-source".to_string(),
-        tool_name: Some("shell".to_string()),
-        rule_ids: vec!["rule.synthetic".to_string()],
-        categories: vec!["execution".to_string()],
-        detection_classes: vec!["security_detection".to_string()],
-        signal_types: vec!["chain".to_string()],
-        analytic_intents: vec!["alert".to_string()],
-        tags: Vec::new(),
-        evidence: Vec::new(),
-        risk_contributions: Vec::new(),
-        event_time: None,
-        confidence: "low".to_string(),
-        detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-        mitre_attack_techniques: Vec::new(),
-        risk_entity_type: "session".to_string(),
-        risk_entity_value: Some("jsonl-controlled-escalation".to_string()),
-        process: ProcessContext {
-            host: None,
-            user: None,
-            source_process_name: "shell".to_string(),
-            source_process_path: None,
-            source_process_id: None,
-            source_process_command_line: None,
-            target_process_name: "curl".to_string(),
-            target_process_path: None,
-            target_process_id: None,
-            target_process_command_line: None,
-            parent_process_name: None,
-            parent_process_path: None,
-            source_event_id: None,
-            source_process_inferred: false,
-            rule_name: "synthetic".to_string(),
-            secondary_rule_ids: Vec::new(),
-            investigation_fields: Vec::new(),
-            falsepositives: Vec::new(),
-            dedup_key: "jsonl-controlled-escalation".to_string(),
-            suppression_window_seconds: 0,
-            rule_severity: "low".to_string(),
-            risk_adjustment: None,
+        "recommended_action",
+        process_event(
+            "jsonl-controlled-response",
+            "jsonl-controlled-response-source",
+        ),
+        |e, m| {
+            e.response
+                .as_mut()
+                .expect("process response")
+                .recommended_action = m
         },
-    })
-    .expect("controlled process event");
-    process_event
-        .response
-        .as_mut()
-        .expect("process response")
-        .escalation = marker("escalation");
-    cases.push(("response.escalation", marker("escalation"), process_event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
+    );
+    push(
+        "response.escalation",
+        "escalation",
+        process_event(
+            "jsonl-controlled-escalation",
+            "jsonl-controlled-escalation-source",
+        ),
+        |e, m| e.response.as_mut().expect("process response").escalation = m,
+    );
+    push("component", "component", health_event(), |e, m| {
+        e.component = Some(m)
     });
-    event.component = Some(marker("component"));
-    cases.push(("component", marker("component"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
+    push("check_name", "check_name", health_event(), |e, m| {
+        e.check_name = Some(m)
     });
-    event.check_name = Some(marker("check_name"));
-    cases.push(("check_name", marker("check_name"), event));
-
-    let mut event = health_event_with_metadata(HealthEventInput {
-        sources: &[],
-        source_inventory_change: None,
-        scan_duration_ms: 0,
-        rule_count: 0,
-        threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-        active_policy_name: None,
-        emitted_count: 0,
-        suppressed_count: 0,
-        scanner_error_count: 0,
+    push("status", "status", health_event(), |e, m| {
+        e.status = Some(m)
     });
-    event.status = Some(marker("status"));
-    cases.push(("status", marker("status"), event));
-
-    let mut event = install_inventory_event(vec![Evidence {
-        field: "inventory".to_string(),
-        redacted_value: "synthetic".to_string(),
-        hash: None,
-        rule_id: None,
-    }])
-    .expect("controlled install inventory event");
-    event.client = marker("client");
-    cases.push(("client", marker("client"), event));
-
-    let mut event = install_inventory_event(vec![Evidence {
-        field: "inventory".to_string(),
-        redacted_value: "synthetic".to_string(),
-        hash: None,
-        rule_id: None,
-    }])
-    .expect("controlled install inventory event");
-    event.session_id = marker("session_id");
-    cases.push(("session_id", marker("session_id"), event));
-
-    let mut event = install_inventory_event(vec![Evidence {
-        field: "inventory".to_string(),
-        redacted_value: "synthetic".to_string(),
-        hash: None,
-        rule_id: None,
-    }])
-    .expect("controlled install inventory event");
-    event.tags[0] = marker("install_tag");
-    cases.push(("install.tags", marker("install_tag"), event));
+    push("client", "client", install_event(), |e, m| e.client = m);
+    push("session_id", "session_id", install_event(), |e, m| {
+        e.session_id = m
+    });
+    push("install.tags", "install_tag", install_event(), |e, m| {
+        e.tags[0] = m
+    });
 
     let directory = tempdir().expect("temporary directory");
     for (field, marker, event) in cases {
@@ -514,7 +235,7 @@ fn canonical_jsonl_rejects_invalid_controlled_fields_before_opening_file() {
         let error = append_jsonl_events(&path, &[event]).expect_err(field);
         let message = error.to_string();
         assert!(
-            message.contains("event contains invalid controlled metadata"),
+            message.contains(CONTROLLED_METADATA_ERROR),
             "{field} did not fail with the generic controlled-field error: {message}"
         );
         assert!(
@@ -530,17 +251,7 @@ fn canonical_jsonl_rejects_invalid_event_identity_and_timestamps_before_opening_
     let marker = |field: &str| format!("TT_PRIVACY_JSONL_CANONICAL_{field}_32");
     let mut cases = Vec::new();
     for field in ["event_id", "timestamp", "observed_at", "ingested_at"] {
-        let mut event = health_event_with_metadata(HealthEventInput {
-            sources: &[],
-            source_inventory_change: None,
-            scan_duration_ms: 0,
-            rule_count: 0,
-            threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-            active_policy_name: None,
-            emitted_count: 0,
-            suppressed_count: 0,
-            scanner_error_count: 0,
-        });
+        let mut event = health_event();
         let value = marker(field);
         match field {
             "event_id" => event.event_id = value.clone(),
@@ -555,20 +266,9 @@ fn canonical_jsonl_rejects_invalid_event_identity_and_timestamps_before_opening_
     let directory = tempdir().expect("temporary directory");
     for (field, marker, event) in cases {
         let path = directory.path().join(format!("{field}.jsonl"));
-        let valid_event = health_event_with_metadata(HealthEventInput {
-            sources: &[],
-            source_inventory_change: None,
-            scan_duration_ms: 0,
-            rule_count: 0,
-            threshold_config: telltale_schema::scoring::RiskThresholds::default(),
-            active_policy_name: None,
-            emitted_count: 0,
-            suppressed_count: 0,
-            scanner_error_count: 0,
-        });
-        let error = append_jsonl_events(&path, &[valid_event, event]).expect_err(field);
+        let error = append_jsonl_events(&path, &[health_event(), event]).expect_err(field);
         let message = error.to_string();
-        assert_eq!(message, "event contains invalid controlled metadata");
+        assert_eq!(message, CONTROLLED_METADATA_ERROR);
         assert!(!message.contains(&marker));
         assert!(!path.exists(), "{field} opened or wrote its JSONL target");
     }
@@ -589,55 +289,8 @@ fn canonical_jsonl_batch_rejects_unreviewed_response_playbooks_before_opening_fi
     let directory = tempdir().expect("temporary directory");
 
     for (playbook, case_name) in cases {
-        let mut event = process_chain_event(ProcessChainEventInput {
-            risk_thresholds: Default::default(),
-            client: telltale_schema::clients::ClientId::Codex,
-            agent: None,
-            model: None,
-            provider: None,
-            session_id: format!("jsonl-response-{case_name}"),
-            source_path_hash: format!("jsonl-response-{case_name}-source"),
-            tool_name: Some("shell".to_string()),
-            rule_ids: vec!["rule.synthetic".to_string()],
-            categories: vec!["execution".to_string()],
-            detection_classes: vec!["security_detection".to_string()],
-            signal_types: vec!["chain".to_string()],
-            analytic_intents: vec!["alert".to_string()],
-            tags: Vec::new(),
-            evidence: Vec::new(),
-            risk_contributions: Vec::new(),
-            event_time: None,
-            confidence: "low".to_string(),
-            detection_reason: "synthetic JSONL controlled-field fixture".to_string(),
-            mitre_attack_techniques: Vec::new(),
-            risk_entity_type: "session".to_string(),
-            risk_entity_value: Some(format!("jsonl-response-{case_name}")),
-            process: ProcessContext {
-                host: None,
-                user: None,
-                source_process_name: "shell".to_string(),
-                source_process_path: None,
-                source_process_id: None,
-                source_process_command_line: None,
-                target_process_name: "curl".to_string(),
-                target_process_path: None,
-                target_process_id: None,
-                target_process_command_line: None,
-                parent_process_name: None,
-                parent_process_path: None,
-                source_event_id: None,
-                source_process_inferred: false,
-                rule_name: "synthetic".to_string(),
-                secondary_rule_ids: Vec::new(),
-                investigation_fields: Vec::new(),
-                falsepositives: Vec::new(),
-                dedup_key: format!("jsonl-response-{case_name}"),
-                suppression_window_seconds: 0,
-                rule_severity: "low".to_string(),
-                risk_adjustment: None,
-            },
-        })
-        .expect("controlled process event");
+        let session_id = format!("jsonl-response-{case_name}");
+        let mut event = process_event(&session_id, &format!("{session_id}-source"));
         let valid_event = event.clone();
         event
             .response
@@ -647,10 +300,7 @@ fn canonical_jsonl_batch_rejects_unreviewed_response_playbooks_before_opening_fi
         let path = directory.path().join(format!("response-{case_name}.jsonl"));
 
         let error = append_jsonl_events(&path, &[valid_event, event]).expect_err(case_name);
-        assert_eq!(
-            error.to_string(),
-            "event contains invalid controlled metadata"
-        );
+        assert_eq!(error.to_string(), CONTROLLED_METADATA_ERROR);
         assert!(!error.to_string().contains(playbook));
         assert!(
             !path.exists(),

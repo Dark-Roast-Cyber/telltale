@@ -29,7 +29,7 @@ fn every_client_has_its_own_hook_journal_source_id() {
 /// journal. Exact matching is pinned at the detector entrypoint.
 #[test]
 fn native_sources_are_distinct_exact_pairs() {
-    assert_eq!(NativeSource::ALL.len(), 11);
+    assert_eq!(NativeSource::ALL.len(), 10);
     for (index, source) in NativeSource::ALL.iter().enumerate() {
         let pair = (source.client(), source.source_id());
         assert_eq!(NativeSource::lookup(pair.0, pair.1), Some(*source));
@@ -43,6 +43,13 @@ fn native_sources_are_distinct_exact_pairs() {
     }
     assert_eq!(
         NativeSource::lookup(ClientId::Claude, "codex.sessions"),
+        None
+    );
+    // The retired process log keeps its constant but is no native source.
+    let retired = NativeSource::COPILOT_PROCESS_LOG;
+    assert!(!NativeSource::ALL.contains(&retired));
+    assert_eq!(
+        NativeSource::lookup(retired.client(), retired.source_id()),
         None
     );
     assert_eq!(

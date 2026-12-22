@@ -1,5 +1,12 @@
 use super::*;
 
+fn configured(database: &Path) -> WatchPathFilter {
+    WatchPathFilter {
+        sqlite_override: Some(database.to_path_buf()),
+        exclusive_parent: None,
+    }
+}
+
 #[test]
 fn normalize_watch_event_path_handles_sqlite_sidecars() {
     let wal = Path::new("/data/opencode/opencode.db-wal");
@@ -79,9 +86,9 @@ fn pending_changes_target_arbitrarily_named_sqlite_wal() {
     };
     let index = BTreeMap::from([(source.path.clone(), source.clone())]);
     let mut pending = PendingWatchChanges::default();
-    pending.absorb_with_override(
+    pending.absorb_with_filter(
         &change("/watch-test/custom-store.sqlite-wal".into()),
-        Some(&source.path),
+        &configured(&source.path),
     );
     match pending.scan_action(&index) {
         WatchScanAction::Targeted(sources) => assert_eq!(sources, [source]),
@@ -98,23 +105,15 @@ fn configured_sqlite_names_take_precedence_over_sidecar_suffixes() {
         "actual.db-journal",
     ] {
         let database = Path::new("/watch-test").join(name);
+        let filter = configured(&database);
+        assert_eq!(filter.normalize(&database), Some(database.clone()));
         assert_eq!(
-            normalize_watch_event_path_with_override(&database, Some(&database)),
-            Some(database.clone())
-        );
-        assert_eq!(
-            normalize_watch_event_path_with_override(
-                &PathBuf::from(format!("{}-wal", database.display())),
-                Some(&database)
-            ),
+            filter.normalize(Path::new(&format!("{}-wal", database.display()))),
             Some(database.clone())
         );
         for suffix in ["-shm", "-journal"] {
             assert_eq!(
-                normalize_watch_event_path_with_override(
-                    &PathBuf::from(format!("{}{suffix}", database.display())),
-                    Some(&database)
-                ),
+                filter.normalize(Path::new(&format!("{}{suffix}", database.display()))),
                 None
             );
         }
@@ -122,12 +121,12 @@ fn configured_sqlite_names_take_precedence_over_sidecar_suffixes() {
         let (errors, _receive_errors) = mpsc::sync_channel(1);
         let overflow = AtomicBool::new(false);
         for _ in 0..WATCH_NOTIFICATION_CAPACITY * 2 {
-            admit_watch_event_with_override(
+            admit_filtered_watch_event(
                 &tx,
                 &errors,
                 &overflow,
                 Ok(change(format!("{}-shm", database.display()).into())),
-                Some(&database),
+                &filter,
             );
         }
         assert!(rx.try_recv().is_err());
@@ -135,10 +134,7 @@ fn configured_sqlite_names_take_precedence_over_sidecar_suffixes() {
     }
     let unrelated = Path::new("/watch-test/unrelated-wal");
     assert_eq!(
-        normalize_watch_event_path_with_override(
-            unrelated,
-            Some(Path::new("/watch-test/custom.sqlite"))
-        ),
+        configured(Path::new("/watch-test/custom.sqlite")).normalize(unrelated),
         Some(unrelated.to_path_buf())
     );
 }
@@ -150,7 +146,7 @@ fn configured_reader_sidecar_removals_do_not_reconcile() {
         let event = NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
             .add_path(format!("{}{suffix}", database.display()).into());
         let mut pending = PendingWatchChanges::default();
-        pending.absorb_with_override(&event, Some(database));
+        pending.absorb_with_filter(&event, &configured(database));
         assert!(matches!(
             pending.scan_action(&BTreeMap::new()),
             WatchScanAction::Skip
@@ -158,22 +154,42 @@ fn configured_reader_sidecar_removals_do_not_reconcile() {
     }
 }
 
+#[test]
+fn exclusive_parent_admits_only_the_configured_store_and_its_wal() {
+    let database = PathBuf::from("/watch-test/exclusive/custom.sqlite");
+    let wal = PathBuf::from("/watch-test/exclusive/custom.sqlite-wal");
+    let sibling = PathBuf::from("/watch-test/exclusive/other.db-wal");
+    let elsewhere = PathBuf::from("/watch-test/other/session.jsonl");
+    let filter = WatchPathFilter {
+        sqlite_override: Some(database.clone()),
+        exclusive_parent: Some("/watch-test/exclusive".into()),
+    };
+    assert_eq!(filter.normalize(&database), Some(database.clone()));
+    assert_eq!(filter.normalize(&wal), Some(database.clone()));
+    assert_eq!(filter.normalize(&sibling), None);
+    assert_eq!(filter.normalize(&elsewhere), Some(elsewhere.clone()));
+    let remove =
+        |path| NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any)).add_path(path);
+    let mut pending = PendingWatchChanges::default();
+    pending.absorb_with_filter(&remove(sibling), &filter);
+    assert!(pending.is_empty());
+    pending.absorb_with_filter(&remove(wal), &filter);
+    assert!(matches!(
+        pending.scan_action(&BTreeMap::new()),
+        WatchScanAction::Full
+    ));
+}
+
 #[cfg(windows)]
 #[test]
 fn configured_windows_notifications_preserve_native_case_aliases() {
     let database = Path::new(r"C:\synthetic\Store-Σ.sqlite");
     assert_eq!(
-        normalize_watch_event_path_with_override(
-            Path::new(r"C:\synthetic\store-σ.sqlite-wal"),
-            Some(database)
-        ),
+        configured(database).normalize(Path::new(r"C:\synthetic\store-σ.sqlite-wal")),
         Some(database.to_path_buf())
     );
     assert_eq!(
-        normalize_watch_event_path_with_override(
-            Path::new(r"C:\synthetic\STORE-Σ.SQLITE-shm"),
-            Some(database)
-        ),
+        configured(database).normalize(Path::new(r"C:\synthetic\STORE-Σ.SQLITE-shm")),
         None
     );
 }
@@ -188,19 +204,13 @@ fn configured_non_utf8_and_symlink_sidecars_use_their_names_not_targets() {
     ));
     let mut sidecar = database.as_os_str().to_os_string();
     sidecar.push("-shm");
-    assert_eq!(
-        normalize_watch_event_path_with_override(Path::new(&sidecar), Some(&database)),
-        None
-    );
+    assert_eq!(configured(&database).normalize(Path::new(&sidecar)), None);
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("custom.sqlite");
     std::fs::write(&database, b"synthetic metadata only").unwrap();
     let sidecar = temp.path().join("custom.sqlite-shm");
     std::os::unix::fs::symlink(&database, &sidecar).unwrap();
-    assert_eq!(
-        normalize_watch_event_path_with_override(&sidecar, Some(&database)),
-        None
-    );
+    assert_eq!(configured(&database).normalize(&sidecar), None);
 }
 
 #[test]
