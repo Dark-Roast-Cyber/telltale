@@ -32,29 +32,6 @@ fn watch_synthetic_fixed_load_64_settled_cycles() {
     watch_synthetic_settled_case("watch-fixed-load-64-settled", 120, 2000, 64);
 }
 
-#[test]
-fn settled_write_overrun_is_observed_only_for_one_source() {
-    assert!(!sustained_process::settled_write_overrun(1, 99.9));
-    assert!(!sustained_process::settled_write_overrun(16, 99.9));
-    assert!(sustained_process::settled_write_overrun(1, 100.0));
-    assert!(sustained_process::settled_write_overrun(1, 113.4));
-    for source_count in [16, 64] {
-        let panic = std::panic::catch_unwind(|| {
-            sustained_process::settled_write_overrun(source_count, 100.0)
-        })
-        .unwrap_err();
-        assert!(
-            panic
-                .downcast_ref::<String>()
-                .unwrap()
-                .contains("tier writes exceeded debounce batch"),
-            "{source_count} sources"
-        );
-    }
-    assert_eq!(sustained_process::workload_positive(0).len(), 708);
-    assert_eq!(sustained_process::workload_positive(1).len(), 708);
-}
-
 fn watch_synthetic_settled_case(
     name: &'static str,
     default_cycles: u64,

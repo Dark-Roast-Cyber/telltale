@@ -389,3 +389,16 @@ fn watch_without_initial_scan_says_existing_sessions_wait_for_changes() {
     assert!(line.starts_with("telltale watch: ready"), "{line}");
     assert!(line.contains("--initial-scan"), "{line}");
 }
+
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).expect("create copy target dir");
+    for entry in fs::read_dir(src).expect("read copy source dir") {
+        let entry = entry.expect("copy dir entry");
+        let target = dst.join(entry.file_name());
+        if entry.file_type().expect("copy entry file type").is_dir() {
+            copy_dir_recursive(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("copy fixture file");
+        }
+    }
+}

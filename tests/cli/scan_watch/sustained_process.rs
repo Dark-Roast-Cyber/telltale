@@ -1,5 +1,7 @@
+//! Shared support for `watch_capacity` and `watch_soak`.
+//!
 //! File-backed process output avoids pipe backpressure and reader threads on
-//! panic. All waits have deadlines; WatchChildGuard kills and reaps on unwind.
+//! panic. Waits have deadlines or socket timeouts; WatchChildGuard kills and reaps on unwind.
 
 use super::*;
 
@@ -672,4 +674,25 @@ pub(super) fn queue_health(
         snapshot["deliveries"]["dead"]["rows"]
     );
     queue.clone()
+}
+
+#[test]
+fn settled_write_overrun_is_observed_only_for_one_source() {
+    assert!(!settled_write_overrun(1, 99.9));
+    assert!(!settled_write_overrun(16, 99.9));
+    assert!(settled_write_overrun(1, 100.0));
+    assert!(settled_write_overrun(1, 113.4));
+    for source_count in [16, 64] {
+        let panic =
+            std::panic::catch_unwind(|| settled_write_overrun(source_count, 100.0)).unwrap_err();
+        assert!(
+            panic
+                .downcast_ref::<String>()
+                .unwrap()
+                .contains("tier writes exceeded debounce batch"),
+            "{source_count} sources"
+        );
+    }
+    assert_eq!(workload_positive(0).len(), 708);
+    assert_eq!(workload_positive(1).len(), 708);
 }

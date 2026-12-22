@@ -273,11 +273,9 @@ impl WatchProcess {
             let mut summaries = Vec::new();
             for line in stdout.lines() {
                 let line = line.expect("watch stdout line");
-                if line.starts_with('{') {
-                    let summary: Value = serde_json::from_str(&line).expect("summary json");
-                    let _ = summary_tx.send(summary.clone());
-                    summaries.push(summary);
-                }
+                let summary: Value = serde_json::from_str(&line).expect("summary json");
+                let _ = summary_tx.send(summary.clone());
+                summaries.push(summary);
             }
             summaries
         });

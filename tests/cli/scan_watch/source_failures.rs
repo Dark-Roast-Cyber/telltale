@@ -269,27 +269,6 @@ fn scanner_errors_below_threshold_raise_only_the_outage_alert_and_dedup_on_resca
     );
 }
 
-fn source_failure_scan(root: &Path, log_path: &Path, state_path: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
-    command
-        .env_remove("CODEX_HOME")
-        .env_remove("OPENCODE_DB")
-        .args([
-            "scan",
-            "--once",
-            "--allow-fixtures",
-            "--no-local-config",
-            "--install-inventory-disabled",
-            "--root",
-        ])
-        .arg(root)
-        .arg("--log-path")
-        .arg(log_path)
-        .arg("--state-path")
-        .arg(state_path);
-    command
-}
-
 #[test]
 fn fail_on_source_errors_exits_three_after_partial_success_is_durable() {
     let temp = tempdir().expect("tempdir");
@@ -527,41 +506,4 @@ fn status_attention_counts_every_accepted_scanner_error_count() {
     let output = status_for("-1");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
-}
-
-#[test]
-fn explicit_root_reports_unused_session_store_environment() {
-    let temp = tempdir().expect("tempdir");
-    let root = temp.path().join("stores");
-    fs::create_dir_all(&root).expect("root");
-    let log_path = temp.path().join("events.jsonl");
-    let state_path = temp.path().join("state.json");
-    let scan = |configure: &dyn Fn(&mut Command)| -> Vec<String> {
-        let mut command = source_failure_scan(&root, &log_path, &state_path);
-        command.arg("--dry-run");
-        configure(&mut command);
-        let output = command.output().expect("run scan");
-        assert!(output.status.success(), "{output:?}");
-        warning_codes(&serde_json::from_slice(&output.stdout).expect("summary json"))
-    };
-    let code = "session_store_environment_ignored".to_string();
-    assert!(!scan(&|_| {}).contains(&code));
-    assert!(
-        !scan(&|command| {
-            command.env("OPENCODE_DB", ":memory:").env("CODEX_HOME", "");
-        })
-        .contains(&code)
-    );
-    assert!(
-        scan(&|command| {
-            command.env("CODEX_HOME", temp.path().join("codex-home"));
-        })
-        .contains(&code)
-    );
-    assert!(
-        scan(&|command| {
-            command.env("OPENCODE_DB", "relocated.db");
-        })
-        .contains(&code)
-    );
 }

@@ -270,19 +270,6 @@ fn isolated_session_store_command(home: &Path, work: &Path, subcommand: &str) ->
     command
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).expect("create copy target dir");
-    for entry in fs::read_dir(src).expect("read copy source dir") {
-        let entry = entry.expect("copy dir entry");
-        let target = dst.join(entry.file_name());
-        if entry.file_type().expect("copy entry file type").is_dir() {
-            copy_dir_recursive(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).expect("copy fixture file");
-        }
-    }
-}
-
 fn scan_status(log_path: &Path, state_path: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
         .arg("status")
@@ -322,4 +309,25 @@ fn admission_settings(config_root: &Path, max_source_bytes: Option<u64>) {
 fn unix_ms() -> u64 {
     u64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
         .expect("unix ms")
+}
+
+fn source_failure_scan(root: &Path, log_path: &Path, state_path: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .env_remove("CODEX_HOME")
+        .env_remove("OPENCODE_DB")
+        .args([
+            "scan",
+            "--once",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--install-inventory-disabled",
+            "--root",
+        ])
+        .arg(root)
+        .arg("--log-path")
+        .arg(log_path)
+        .arg("--state-path")
+        .arg(state_path);
+    command
 }
