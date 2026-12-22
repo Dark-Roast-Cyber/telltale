@@ -273,6 +273,8 @@ fn watch_exits_cleanly_on_sigterm() {
         r#"{{"type":"event_msg","timestamp":"2026-04-01T00:00:02Z","payload":{{"type":"user_message","message":"synthetic SIGTERM watch trigger"}}}}"#
     )
     .expect("append synthetic message");
+    // macOS reports the append only once the file is closed.
+    drop(session);
     let summary = watch.next_summary(Duration::from_secs(20));
     assert_eq!(summary["event_type"], "health");
     assert!(
