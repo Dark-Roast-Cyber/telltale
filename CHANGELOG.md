@@ -43,9 +43,13 @@
   with high rule confidence instead of 20 with low, like other rules that
   carry a command-line condition (their `schtasks /query` exclusion). Both
   stay low severity, and an inferred parent still lowers a detection's
-  confidence one step. The
-  generated process-chain pack is now checked against its generator,
-  `scripts/dev/generate-process-chain-rules.py`.
+  confidence one step. The generated process-chain pack is now checked against
+  its generator, `scripts/dev/generate-process-chain-rules.py`.
+- Reading a secret file, or piping a download into an interpreter, is now
+  detected behind every local wrapper program in the command-effect table, such
+  as `ionice`, `time`, `torsocks` and `proxychains`. Before, the read gave no
+  finding and the piped download scored as a plain download. A privileged `tee`
+  that only writes a secret file no longer counts as reading it.
 
 ## 0.8.6 — published stable (2026-12-21)
 

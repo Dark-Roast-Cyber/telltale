@@ -3794,7 +3794,7 @@ fn rebuild_baselines_drops_contributions_of_retired_source_identities_in_scope()
         .as_object_mut()
         .unwrap();
     for (client, source_id, agent) in [
-        // Retired in 0.8.6.
+        // Retired after 0.8.6.
         (
             "copilot",
             "copilot.process_log",
