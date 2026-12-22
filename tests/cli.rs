@@ -797,7 +797,7 @@ mod release_public_boundary;
 mod rules_config;
 #[path = "cli/scan_diagnostics.rs"]
 mod scan_diagnostics;
-#[path = "cli/scan_watch.rs"]
+#[path = "cli/scan_watch/mod.rs"]
 mod scan_watch;
 #[path = "cli/settings.rs"]
 mod settings;

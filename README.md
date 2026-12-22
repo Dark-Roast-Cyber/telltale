@@ -98,6 +98,8 @@ body is at most 40 lines. Split files above about 800 lines by topic under
 top-level `tests/`; avoid `#[path]` for unit test wiring.
 The [layout gate](tests/test_layout.rs) checks the
 [accepted exceptions](tests/test_layout_exceptions.txt); that list may only shrink.
+The gate covers `src/` and `crates/*/src/`. The size limit is guidance, not a
+gate, for integration tests under `tests/`; `tests/cli/scan_watch/` is split this way.
 
 ### Debugging test failures
 
