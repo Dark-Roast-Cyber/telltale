@@ -300,6 +300,7 @@ impl Store {
 
 mod adaptive_windows;
 mod incremental_reads;
+mod interleaving;
 mod message_mapping;
 mod quarantine;
 mod session_parts;
