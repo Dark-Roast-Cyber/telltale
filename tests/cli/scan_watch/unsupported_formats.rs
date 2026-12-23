@@ -509,7 +509,6 @@ fn copilot_process_log_search_is_bounded_and_reports_truncation() {
 /// `unsupported_source_schema` with one `scanner_error` each.
 #[test]
 fn opencode_watch_settles_on_older_and_partial_stores() {
-    let _guard = watch_process_guard();
     let older = "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);
         CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_updated INTEGER, data TEXT);";
     let partial = "CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT,

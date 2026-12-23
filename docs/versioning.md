@@ -73,7 +73,8 @@ release that carries the `hooks` feature of `telltale-core` (see the
 the independently locked external consumer, in all eight feature combinations
 (hooks off, the default, and on, with the SQLite readers, the optional feeds
 and `investigation`),
-on exactly Rust 1.89.0 on Linux, macOS and Windows (`make embedding-msrv-check`).
+on exactly Rust 1.89.0 on Linux and Windows, and on macOS for pushes to `main`
+(`make embedding-msrv-check`).
 That lock holds the newest dependency releases Rust 1.89 can build
 (`make embedding-lock-update`). A host on an older Rust than current stable should
 resolve with Cargo's

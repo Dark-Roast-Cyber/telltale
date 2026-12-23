@@ -16,7 +16,6 @@ fn idle_durable_watch_case(
             (401, _) => "durable-blocked",
             _ => "durable-idle",
         });
-    let _guard = watch_process_guard();
     let temp = tempdir().unwrap();
     let root = temp.path().join("stores");
     let sessions = root.join("codex/sessions");
@@ -372,7 +371,6 @@ fn watch_idle_durable_dry_run_does_not_send_or_write() {
 
 #[test]
 fn watch_idle_durable_validates_before_output_activation() {
-    let _guard = watch_process_guard();
     for case in [
         "dry-run",
         "overlap",

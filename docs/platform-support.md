@@ -10,12 +10,13 @@ Each cell gives the support status (**supported**, **partial**, or **not
 supported**) and its evidence:
 
 - **CI:** tests run in a named GitHub Actions lane of
-  [ci.yml](../.github/workflows/ci.yml). The Linux lane is `Test`
-  (ubuntu-latest, `make ci-linux-test`). The macOS lane is
+  [ci.yml](../.github/workflows/ci.yml). The Linux lanes are `Test`
+  and `Test feature slices` (ubuntu-latest, `make ci-linux-test`). The macOS lane is
   `macOS (aarch64-apple-darwin)`. The Windows lanes are `Windows tests`,
-  `Windows Hooks corpus` and `Windows release and lifecycle`, all on
-  `x86_64-pc-windows-msvc`. The macOS and Windows lanes do not run on draft
-  or documentation-only pull requests. CI uses synthetic fixtures on hosted
+  `Windows feature slices`, `Windows Hooks corpus` and `Windows release and lifecycle`, all on
+  `x86_64-pc-windows-msvc`. The Windows lanes do not run on draft
+  or documentation-only pull requests. The macOS lane runs for pushes to `main`
+  and manual runs, not pull requests. CI uses synthetic fixtures on hosted
   runners and is not real-host validation.
 - **Host:** validated on a real host, with the version and date the linked
   record gives.

@@ -192,8 +192,8 @@ Gates: `make embedding-contract-check` tests eight feature combinations
 `hooks-record-feed` with `investigation`), fails if a consumer resolves
 `cli-seams`, and is part of `ci-local`. `make clippy` also lints
 `telltale-core` alone with no default features and with all features. `make embedding-msrv-check` runs the same combinations on the
-embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux,
-macOS and Windows; it is not a CLI MSRV promise. `make semver-check` compares
+embedding crates' declared `rust-version` (Rust 1.89.0), which CI checks on Linux
+and Windows, and on macOS after merging to `main`; it is not a CLI MSRV promise. `make semver-check` compares
 the supported API, including every root name in the
 [supported item index](#supported-item-index), with a reviewed baseline (see
 [API compatibility check](versioning.md#api-compatibility-check)). External coverage lives in

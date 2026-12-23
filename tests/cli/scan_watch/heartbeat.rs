@@ -409,7 +409,6 @@ fn scan_without_sources_writes_the_heartbeat_only_when_due() {
 
 #[test]
 fn watch_without_sources_writes_health_only_for_its_first_full_scan() {
-    let _watch_guard = watch_process_guard();
     let store = HeartbeatStore::without_sources(false);
     let watch = WatchProcess::spawn(store.command(&[
         "watch",
@@ -571,9 +570,8 @@ fn scan_heartbeat_is_recorded_only_after_its_required_outbox_write() {
 fn heartbeat_deadline_widens_a_targeted_watch_change_after_rate_limit() {
     // This test sleeps for a minute. The harness starts tests in name order, so
     // the module and test names keep it ahead of most other watch tests and its
-    // wait overlaps their work instead of ending the suite. It does not hold
-    // `watch_process_guard` for the same reason: every other watch test would
-    // wait behind it. Its margins are seconds wide and its store is its own.
+    // wait overlaps their work instead of ending the suite. Its margins are
+    // seconds wide and its store is its own.
     let store = HeartbeatStore::new(false);
     fs::write(store.sessions.join("unchanged.jsonl"), b"").expect("second known source");
     store.scan(&["--health-heartbeat-interval-seconds", "3600"]);
@@ -651,7 +649,6 @@ fn heartbeat_deadline_widens_a_targeted_watch_change_after_rate_limit() {
 
 #[test]
 fn watch_initial_scan_with_due_heartbeat_stays_uncounted_until_a_later_trigger() {
-    let _watch_guard = watch_process_guard();
     let store = HeartbeatStore::new(false);
     store.scan(&["--health-heartbeat-interval-seconds", "3600"]);
     store.set_heartbeat(0);
@@ -709,7 +706,6 @@ fn watch_initial_scan_with_due_heartbeat_stays_uncounted_until_a_later_trigger()
 /// outside the source index forces a full scan, which must leave it alone.
 #[test]
 fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
-    let _watch_guard = watch_process_guard();
     let store = HeartbeatStore::new(false);
     let interval = ["--health-heartbeat-interval-seconds", "3600"];
     store.scan(&interval);
@@ -749,7 +745,6 @@ fn watch_full_scan_for_a_change_before_the_heartbeat_is_due_writes_nothing() {
 /// is not a heartbeat scan and must not write; elsewhere it must not happen.
 #[test]
 fn idle_watch_heartbeat_runs_one_full_scan_when_due_and_writes_nothing_before() {
-    let _watch_guard = watch_process_guard();
     // Durable delivery adds the one-second idle delivery wakeups. Windows has
     // no durable storage, so there it covers the plain JSONL path.
     let store = HeartbeatStore::new(!cfg!(windows));

@@ -33,6 +33,7 @@ mod workload;
 
 use watch_process::*;
 
+#[cfg(target_os = "linux")]
 static WATCH_PROCESS_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const UC001_POSITIVE: &str =
@@ -59,6 +60,9 @@ fn log_events(log: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Keeps the opt-in load tests, which measure time and resources, from
+/// overlapping. Other watch tests own their stores and wait on the ready line.
+#[cfg(target_os = "linux")]
 fn watch_process_guard() -> std::sync::MutexGuard<'static, ()> {
     WATCH_PROCESS_MUTEX
         .lock()

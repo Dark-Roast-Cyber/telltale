@@ -459,7 +459,6 @@ fn scan_admission_limit_defers_large_jsonl_sources_and_readmits_them_whole() {
 /// the limit.
 #[test]
 fn watch_admission_limit_defers_then_readmits_a_changed_source() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     let (large, small_bytes, _) = admission_store(&root, "sessions/2026/04");
