@@ -23,7 +23,7 @@ use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 
 use super::classification::finding_kind_for_detection_class;
 use super::matcher::{MAX_PATTERN_BYTES, MatchState};
-use super::observation_match::{CompiledObservationMatchDetector, RuleContent};
+use super::observation_match::{CompiledObservationMatchDetector, ObservationOutcome, RuleContent};
 use super::retention::{Group, Level};
 use super::selector::SelectorPresence;
 use super::session::RetentionBudget;
@@ -811,10 +811,10 @@ fn aggregate_detector_session(
     for (occurrence, observation) in observations.iter().enumerate() {
         let typed = tokens.and_then(|t| t.session_matcher(detector.detector().id(), observation));
         let withheld = tokens.is_some_and(|t| t.message_withheld(observation));
-        let result = detector
+        let outcome = detector
             .try_evaluate_with(observation, budget, typed, withheld)
             .map_err(|_| RuleV1SessionError::Bounds)?;
-        if result.evaluation_status() == EvaluationStatus::EvaluatedMatch {
+        if outcome.status == EvaluationStatus::EvaluatedMatch {
             budget.charge(1).map_err(|_| RuleV1SessionError::Bounds)?;
             matched.push(occurrence);
         }
@@ -823,8 +823,8 @@ fn aggregate_detector_session(
         // later observations so failures and other detectors remain visible.
         let retain_projection =
             detector.detector().id() != "execution.shell" || aggregate.evaluated_match_count == 0;
-        if result.evaluation_status() == EvaluationStatus::EvaluatedMatch && retain_projection {
-            let paths = result.matched_selector_paths();
+        if outcome.status == EvaluationStatus::EvaluatedMatch && retain_projection {
+            let paths = &outcome.paths;
             let place = aggregate.group.matches;
             aggregate.group.matches += 1;
             aggregate.group.width = aggregate.group.width.max(paths.len());
@@ -872,24 +872,21 @@ fn aggregate_detector_session(
                 }
             }
         }
-        add_detector_result(&mut aggregate, result);
+        add_outcome(&mut aggregate, outcome);
     }
     aggregate.matched_selector_paths.sort();
     aggregate.matched_selector_paths.dedup();
     Ok(aggregate)
 }
 
-fn add_detector_result(
-    aggregate: &mut RuleV1DetectorSessionEvaluation,
-    result: super::types::DetectorResult,
-) {
-    match result.evaluation_status() {
+fn add_outcome(aggregate: &mut RuleV1DetectorSessionEvaluation, outcome: ObservationOutcome) {
+    match outcome.status {
         EvaluationStatus::EvaluatedMatch => {
             aggregate.evaluated_match_count += 1;
             aggregate.outcome = max_outcome(aggregate.outcome, RuleV1DetectorOutcome::Match);
-            for path in result.matched_selector_paths() {
-                if !aggregate.matched_selector_paths.contains(path) {
-                    aggregate.matched_selector_paths.push(path.clone());
+            for path in outcome.paths {
+                if !aggregate.matched_selector_paths.contains(&path) {
+                    aggregate.matched_selector_paths.push(path);
                 }
             }
         }
@@ -901,7 +898,7 @@ fn add_detector_result(
             aggregate.not_evaluated_count += 1;
             aggregate.outcome =
                 max_outcome(aggregate.outcome, RuleV1DetectorOutcome::Indeterminate);
-            if let Some(reason) = result.non_evaluation_reason() {
+            if let Some(reason) = outcome.reason {
                 *aggregate
                     .non_evaluation_reason_counts
                     .entry(reason.as_str().to_owned())

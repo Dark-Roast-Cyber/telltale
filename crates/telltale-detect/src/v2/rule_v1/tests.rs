@@ -23,6 +23,18 @@ fn metadata() -> FindingMetadata {
     FindingMetadata::new(FindingKind::SecurityDetection, "synthetic", Severity::Low).unwrap()
 }
 
+fn add_detector_result(aggregate: &mut RuleV1DetectorSessionEvaluation, result: DetectorResult) {
+    add_outcome(
+        aggregate,
+        ObservationOutcome {
+            status: result.evaluation_status(),
+            reason: result.non_evaluation_reason(),
+            paths: result.matched_selector_paths().to_vec(),
+            reached_content: true,
+        },
+    );
+}
+
 #[test]
 fn detector_session_precedence_retains_counts_and_reasons() {
     let mut aggregate = RuleV1DetectorSessionEvaluation {

@@ -13,7 +13,7 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
                         .with_arguments(
                             JsonValue::object([(
                                 "command".into(),
-                                JsonValue::string("x".repeat(60_000)),
+                                JsonValue::string("x".repeat(30_000)),
                             )])
                             .unwrap(),
                         ),
@@ -37,6 +37,12 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             )
             .fact_metadata("tool.name", metadata())
             .fact_metadata("tool.arguments", metadata())
+            .facet(
+                "command.text",
+                SemanticFacet::new(JsonValue::string("x".repeat(30_000))),
+            )
+            .unwrap()
+            .fact_metadata("command.text", metadata())
             .build()
             .unwrap()
         })
@@ -49,7 +55,12 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             < telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES
     );
     let instance = CorrelationId::source_reported("synthetic-instance").unwrap();
-    for (target, field) in [("arguments", "tool.arguments"), ("tool_name", "tool.name")] {
+    // The arguments are an object, which is no text to a rule on their text.
+    for (field, reads_text) in [
+        ("tool.command", true),
+        ("tool.arguments", false),
+        ("tool.name", false),
+    ] {
         let document = (0..40)
             .map(|index| synthetic_never_match_rule(index, field))
             .collect::<Vec<_>>()
@@ -68,7 +79,7 @@ fn work_budget_control_rules_do_not_scan_unrelated_authored_arguments() {
             None,
             &work,
         );
-        if target == "arguments" {
+        if reads_text {
             assert!(matches!(result, Err(ProcessingError::Bounds)));
             assert!(work.is_exhausted(), "actual full-input scans remain fatal");
         } else {
@@ -475,4 +486,124 @@ fn evaluation_work_is_charged_for_no_matches_and_never_reset_between_detectors()
     budget.charge(MAX_EVALUATION_BYTE_VISITS).unwrap();
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
     assert_eq!(budget.charge(0), Err(ProcessingError::Bounds));
+}
+
+/// Resolving a selector is charged at least the text it copies, and nothing
+/// for fields it does not read: the charge grows with the field, whatever the
+/// rest of the observation holds.
+#[test]
+fn a_selector_is_charged_for_the_fields_it_reads() {
+    use super::super::super::{SelectorId, SelectorRegistry};
+
+    let call = |arguments: JsonValue, result: usize| {
+        CanonicalObservationV2::builder(
+            ObservationBody::Tool(
+                ToolObservation::new()
+                    .with_name("Write")
+                    .unwrap()
+                    .with_arguments(arguments)
+                    .with_result(JsonValue::string("r".repeat(result))),
+            ),
+            ObservationStage::ToolRequested,
+            ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+            SourceProvenance::new(
+                IngestionMode::SessionStore,
+                "claude_code",
+                "claude.projects",
+                Fidelity::FullNative,
+            )
+            .unwrap()
+            .with_native_id("synthetic-call")
+            .unwrap(),
+        )
+        .session_id(CorrelationId::source_reported("synthetic-session").unwrap())
+        .fact_metadata("tool.name", metadata())
+        .fact_metadata("tool.arguments", metadata())
+        .fact_metadata("tool.result", metadata())
+        .build()
+        .unwrap()
+    };
+    let object = |members: &[(&str, usize)]| {
+        JsonValue::object(
+            members
+                .iter()
+                .map(|(key, bytes)| ((*key).to_owned(), JsonValue::string("v".repeat(*bytes)))),
+        )
+        .unwrap()
+    };
+    let charged = |selector: SelectorId, observation: &CanonicalObservationV2| {
+        let work = EvaluationWorkBudget::default();
+        let mut budget = RetentionBudget::with_work(work.used.clone(), work.scale);
+        let resolution = SelectorRegistry::new()
+            .try_resolve(selector, observation, &mut budget)
+            .unwrap();
+        let copied = match resolution.value() {
+            Some(JsonValue::String(text)) => text.len(),
+            _ => 0,
+        };
+        assert!(work.used_bytes() >= copied, "{selector:?}");
+        (work.used_bytes(), copied)
+    };
+    let text = |bytes: usize| {
+        message(
+            "synthetic-text",
+            Some("s"),
+            &"m".repeat(bytes),
+            CapabilityAvailability::Supported,
+        )
+    };
+    // (selector, its field at a size)
+    type Sized<'a> = (SelectorId, &'a dyn Fn(usize) -> CanonicalObservationV2);
+    let reads: [Sized; 4] = [
+        (SelectorId::CompatUrl, &|bytes| {
+            call(object(&[("url", bytes)]), 1)
+        }),
+        (SelectorId::CompatWrittenPath, &|bytes| {
+            call(object(&[("file_path", bytes)]), 1)
+        }),
+        (SelectorId::CompatArguments, &|bytes| {
+            call(JsonValue::string("a".repeat(bytes)), 1)
+        }),
+        (SelectorId::MessageContent, &text),
+    ];
+    for (selector, at) in reads {
+        let ((small, _), (large, copied)) =
+            (charged(selector, &at(500)), charged(selector, &at(4_000)));
+        assert_eq!(copied, 4_000, "{selector:?}");
+        assert!(
+            large - small >= 3_500 && large < 4 * 4_000,
+            "{selector:?}: {small} {large}"
+        );
+    }
+    // What it does not read costs it nothing.
+    for selector in [
+        SelectorId::SessionId,
+        SelectorId::MessageRole,
+        SelectorId::MessageContent,
+        SelectorId::ToolReportedStatus,
+        SelectorId::ToolIsError,
+        SelectorId::ToolExitCode,
+        SelectorId::CompatToolKind,
+        SelectorId::CompatArguments,
+        SelectorId::CompatUrl,
+        SelectorId::CompatWrittenPath,
+    ] {
+        let at = |bytes| {
+            charged(
+                selector,
+                &call(object(&[("content", bytes), ("url", 9)]), bytes),
+            )
+        };
+        assert_eq!(at(10), at(4_000), "{selector:?}");
+    }
+    // Keys are read to select among them.
+    let keys = |count: usize| {
+        let keys = (0..count).map(|index| (format!("key{index:04}"), JsonValue::Bool(true)));
+        call(JsonValue::object(keys).unwrap(), 1)
+    };
+    let (few, many) = (
+        charged(SelectorId::CompatUrl, &keys(8)).0,
+        charged(SelectorId::CompatUrl, &keys(30)).0,
+    );
+    assert!(many - few >= 22 * 7, "{few} {many}");
 }

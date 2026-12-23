@@ -23,6 +23,11 @@
   `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
   Sources that scanned before are unchanged. See
   [busy sources](docs/embedding.md#busy-sources).
+- Fixed, detection: one long word no longer hides a source or a call. Redacting
+  a word of about 4 KB, such as an encoded payload, was charged for hundreds of
+  times the work it takes. Three uploads that carried one lost a file all of its
+  detections, one lost it in `Pipeline::scan_sources_detailed`, and Telltale
+  Hooks did not evaluate such a call, so a command it denies was not denied.
 - Known limit, detection: a source can still run out of evaluation work, and
   then all of it is still lost. `Pipeline::scan_sources_detailed` and the
   resuming and controlled scans get there first: a file of up to 1 MiB failed
