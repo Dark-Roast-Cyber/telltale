@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      linux_release: ${{ steps.scope.outputs.linux_release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -40,7 +41,9 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           full=true
+          linux_release=false
           reason="not a pull request"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then linux_release=true; fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
             if [ "$DRAFT" = "true" ]; then
               full=false
@@ -53,10 +56,16 @@ jobs:
                 full=false
                 reason="documentation-only change"
               fi
+              # What decides whether the Linux release archives still build and
+              # run on their oldest system.
+              if printf '%s\n' "$changed" | grep -E '^(\.github/workflows/(ci|release)\.yml|scripts/(build-linux-release|verify-linux-runtime)|rust-toolchain\.toml|Cargo\.lock)$' >/dev/null; then
+                linux_release=true
+              fi
             fi
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "CI scope: full=$full ($reason)"
+          echo "linux_release=$linux_release" >> "$GITHUB_OUTPUT"
+          echo "CI scope: full=$full ($reason), linux_release=$linux_release"
 
   fmt:
     name: Format
@@ -245,6 +254,37 @@ jobs:
         run: make --silent semver-check
       - name: Prove a removed supported method fails the check
         run: make --silent semver-self-test
+
+  # The release workflow's Linux build, so a broken image, toolchain or
+  # dependency shows up before a tag. It uploads nothing.
+  linux-release:
+    name: Linux release build (${{ matrix.target }})
+    needs: scope
+    if: needs.scope.outputs.linux_release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.99.1
+      - name: Build in the pinned image
+        run: scripts/build-linux-release "${{ matrix.target }}"
+      - name: Verify the binary needs at most glibc 2.28 or is static musl
+        run: python3 scripts/verify-linux-runtime "${{ matrix.target }}" "target/linux-release/${{ matrix.target }}/release/telltale"
 
   windows:
     name: Windows (x86_64-pc-windows-msvc)

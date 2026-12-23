@@ -6,6 +6,12 @@
 
 ## Unreleased
 
+- Changed, packaging: the Linux `x86_64` and `aarch64` release archives now run
+  on glibc 2.28 and newer, such as RHEL 8, Ubuntu 20.04, Debian 11 and Amazon
+  Linux 2023. v0.8.6 needed glibc 2.34. Archive names are unchanged.
+- Added, packaging: static `linux-musl` release archives for `x86_64` and
+  `aarch64`, for Alpine. See
+  [which Linux archive](docs/install.md#which-linux-archive).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

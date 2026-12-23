@@ -64,6 +64,20 @@ TARGET_CONTRACTS = {
         "binary": "telltale",
         "archive_suffix": ".tar.gz",
     },
+    "x86_64-unknown-linux-musl": {
+        "runner": "ubuntu-latest",
+        "expected_os": "Linux",
+        "expected_unames": ["x86_64"],
+        "binary": "telltale",
+        "archive_suffix": ".tar.gz",
+    },
+    "aarch64-unknown-linux-musl": {
+        "runner": "ubuntu-24.04-arm",
+        "expected_os": "Linux",
+        "expected_unames": ["aarch64", "arm64"],
+        "binary": "telltale",
+        "archive_suffix": ".tar.gz",
+    },
 }
 
 
@@ -218,11 +232,9 @@ def validate_pin(pin: object) -> dict:
     return pin
 
 
-def select_pin(pins_dir: Path, release_tag: str, target_name: str) -> tuple[Path, str]:
+def find_pin(pins_dir: Path, release_tag: str) -> tuple[Path, dict]:
     if not SEMVER.fullmatch(release_tag.removeprefix("v")) or not release_tag.startswith("v"):
         fail("Requested release tag is not a v-prefixed SemVer value")
-    if target_name not in TARGET_CONTRACTS:
-        fail(f"Unsupported native target: {target_name}")
     if not pins_dir.is_dir() or pins_dir.is_symlink():
         fail("Pins directory must be a real directory")
     directory = pins_dir.resolve(strict=True)
@@ -243,7 +255,13 @@ def select_pin(pins_dir: Path, release_tag: str, target_name: str) -> tuple[Path
             matches.append((path, validate_pin(pin)))
     if len(matches) != 1:
         fail(f"Expected exactly one checked-in pin for {release_tag}, found {len(matches)}")
-    path, pin = matches[0]
+    return matches[0]
+
+
+def select_pin(pins_dir: Path, release_tag: str, target_name: str) -> tuple[Path, str]:
+    if target_name not in TARGET_CONTRACTS:
+        fail(f"Unsupported native target: {target_name}")
+    path, pin = find_pin(pins_dir, release_tag)
     if target_name not in pin["targets"]:
         fail(f"Target is not present in the release pin: {target_name}")
     return path, pin["targets"][target_name]["archive"]
@@ -340,16 +358,32 @@ def validate_native_paths(paths: list[Path], expected_os: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--select-pin", action="store_true")
+    parser.add_argument(
+        "--list-targets",
+        action="store_true",
+        help="print the pinned targets and runners of --release-tag as a JSON job matrix",
+    )
     parser.add_argument("--pins-dir", type=Path)
     parser.add_argument("--release-tag")
     parser.add_argument("--repo-root", type=Path)
     parser.add_argument("--pin", type=Path)
-    parser.add_argument("--target", required=True)
+    parser.add_argument("--target")
     parser.add_argument("--release-metadata", type=Path)
     parser.add_argument("--download-dir", type=Path)
     parser.add_argument("--manifest-helper", type=Path)
     parser.add_argument("--event-validator", type=Path)
     args = parser.parse_args()
+    if args.list_targets:
+        if args.pins_dir is None or args.release_tag is None:
+            parser.error("--list-targets requires --pins-dir and --release-tag")
+        _, pin = find_pin(args.pins_dir, args.release_tag)
+        # Older releases have fewer targets than TARGET_CONTRACTS.
+        print(json.dumps([
+            {"target": name, "os": target["runner"]} for name, target in sorted(pin["targets"].items())
+        ]))
+        return 0
+    if args.target is None:
+        parser.error("--target is required")
     if args.select_pin:
         if args.pins_dir is None or args.release_tag is None:
             parser.error("--select-pin requires --pins-dir and --release-tag")

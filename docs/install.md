@@ -42,6 +42,31 @@ for Linux, macOS, and Windows. Download the canonical archive that matches your
 platform, extract the sole `telltale` binary, and use it (`telltale.exe` on
 Windows).
 
+### Which Linux archive
+
+Releases after `v0.8.6` have two archives for each of `x86_64` and `aarch64`:
+
+| System | Archive | Needs |
+| --- | --- | --- |
+| Most distributions: RHEL, AlmaLinux and Rocky 8 or newer, Ubuntu 20.04 or newer, Debian 11 or newer, Amazon Linux 2023, Fedora | `telltale-v<version>-<arch>-unknown-linux-gnu.tar.gz` | glibc 2.28 or newer and `libgcc_s.so.1` (package `libgcc` or `libgcc-s1`, normally installed) |
+| Alpine and other musl systems, or a glibc older than 2.28 | `telltale-v<version>-<arch>-unknown-linux-musl.tar.gz` | Nothing: the binary is static |
+
+Use the `gnu` archive where it runs. The `musl` binary gives the same results
+but can scan more slowly: in one local comparison it used 2 to 8% more CPU time
+on synthetic Codex sessions and about 65% more on a Claude Code session of many
+small tool calls. `ldd --version` prints the system's glibc version. On Alpine
+the `gnu` binary fails with `not found`, although the file exists.
+
+`v0.8.6` and earlier have only the `gnu` archives. The `v0.8.6` ones need glibc
+2.34, and between 2.34 and 2.38 the loader prints a harmless
+``weak version `GLIBC_2.39' not found`` line on every run.
+
+`scripts/install-telltale` always installs the `gnu` archive. On Alpine,
+download, [verify](#verify-a-release-archive) and extract the `musl` archive
+yourself.
+
+### Archive contents and policy
+
 The selected policy for official `x86_64-pc-windows-msvc` release builds is to
 statically link the applicable MSVC CRT. These binaries do not require a
 separately installed Microsoft Visual C++ Redistributable. The exact

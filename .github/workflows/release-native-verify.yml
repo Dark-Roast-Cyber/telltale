@@ -11,8 +11,34 @@ on:
 permissions: {}
 
 jobs:
+  # The pin lists what the release published; musl archives start after v0.8.6.
+  targets:
+    name: Select pinned targets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      include: ${{ steps.pin.outputs.include }}
+    steps:
+      - name: Checkout workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: List the targets and runners in the checked-in release pin
+        id: pin
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          include="$(python3 scripts/release-native-verify \
+            --list-targets --pins-dir scripts --release-tag "${RELEASE_TAG}")"
+          printf 'include=%s\n' "${include}" >> "${GITHUB_OUTPUT}"
+
   verify:
     name: Native release verification (${{ matrix.target }})
+    needs: targets
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -20,17 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       TARGET: ${{ matrix.target }}
