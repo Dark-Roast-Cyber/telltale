@@ -85,6 +85,10 @@ impl Harness {
     }
 
     fn scan_with(&self, extra: &[&str]) -> std::process::Output {
+        self.scan_client("opencode", extra)
+    }
+
+    fn scan_client(&self, client: &str, extra: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_telltale"))
             .env_clear()
             .current_dir(self.temp.path())
@@ -92,7 +96,7 @@ impl Harness {
                 "scan",
                 "--once",
                 "--client",
-                "opencode",
+                client,
                 "--no-local-config",
                 "--emit-activity",
                 "--install-inventory-disabled",
@@ -1813,6 +1817,103 @@ fn opencode_v2_quarantined_row_in_a_reread_tail_is_reported_once() {
         String::from_utf8_lossy(&result.stderr)
     );
     reported_once(&serde_json::from_slice(&result.stdout).unwrap());
+}
+
+/// Two stored session ids that differ only in Unicode normalization are one
+/// reported session. The store is still scanned: the unrelated session and the
+/// one stored under the reported id are evaluated, and the other one's rows are
+/// quarantined and reported as partial coverage.
+#[test]
+fn opencode_v2_session_ids_equal_once_normalized_do_not_hide_other_sessions() {
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    for (index, (id, name)) in IDS_EQUAL_ONCE_NORMALIZED.into_iter().enumerate() {
+        session(&writer, id);
+        message(
+            &writer,
+            &format!("msg_{name}"),
+            id,
+            0,
+            T0 + index as i64,
+            assistant(bash(
+                &format!("call_{name}"),
+                "echo synthetic-v2-command-marker",
+                serde_json::json!({"status":"running", "metadata":{}}),
+            )),
+        );
+    }
+    let summary = h.successful();
+    let units = &summary["source_processing"]["quarantined_units"];
+    assert_eq!(units.as_array().unwrap().len(), 1, "{units}");
+    assert_eq!(units[0]["native_id"], "msg_colliding");
+    only_the_colliding_session_is_unevaluated(&summary, &h.events());
+}
+
+/// The OpenClaw agent store holds session ids the same way.
+#[test]
+fn openclaw_store_session_ids_equal_once_normalized_do_not_hide_other_sessions() {
+    let h = Harness::new();
+    let path = h
+        .root
+        .join(".openclaw/agents/main/agent/openclaw-agent.sqlite");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE transcript_events (session_id TEXT NOT NULL, seq INTEGER NOT NULL, \
+             event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, \
+             PRIMARY KEY (session_id, seq)) STRICT;",
+        )
+        .unwrap();
+    for (id, name) in IDS_EQUAL_ONCE_NORMALIZED {
+        let header = serde_json::json!({"type":"session","version":3,"id":id,
+            "timestamp":"2026-11-29T10:00:00.000Z","cwd":"/synthetic"});
+        let call = serde_json::json!({"type":"message","id":format!("entry_{name}"),
+            "parentId":null,"timestamp":"2026-11-29T10:00:01.000Z",
+            "message":{"role":"assistant","timestamp":1,"content":[
+                {"type":"toolCall","id":format!("call_{name}"),"name":"exec",
+                    "arguments":{"command":"echo synthetic-v2-command-marker"}}]}});
+        for (seq, entry) in [(0, header), (1, call)] {
+            writer
+                .execute(
+                    "INSERT INTO transcript_events (session_id, seq, event_json, created_at) \
+                     VALUES (?1, ?2, ?3, 0)",
+                    rusqlite::params![id, seq, entry.to_string()],
+                )
+                .unwrap();
+        }
+    }
+    drop(writer);
+    let result = h.scan_client("openclaw", &[]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let units = &summary["source_processing"]["quarantined_units"];
+    // The session's header row and its call.
+    assert_eq!(units.as_array().unwrap().len(), 2, "{summary}");
+    only_the_colliding_session_is_unevaluated(&summary, &h.events());
+}
+
+const IDS_EQUAL_ONCE_NORMALIZED: [(&str, &str); 3] = [
+    ("cafe\u{301}", "colliding"),
+    ("caf\u{e9}", "owner"),
+    ("unrelated", "unrelated"),
+];
+
+fn only_the_colliding_session_is_unevaluated(summary: &Value, events: &[Value]) {
+    let processing = &summary["source_processing"];
+    assert_eq!(processing["failures"], serde_json::json!([]));
+    assert_eq!(processing["parse_error_source_count"], 0);
+    assert_eq!(processing["selected_source_coverage"], "partial");
+    for unit in processing["quarantined_units"].as_array().unwrap() {
+        assert_eq!(unit["code"], "ambiguous_session_identity");
+    }
+    assert_eq!(detections(events, "synthetic.v2.command"), 2, "{events:#?}");
+    assert_eq!(scanner_errors(events), ["canonical_units_quarantined"]);
 }
 
 /// The closed codes of the `scanner_error` events, in log order.

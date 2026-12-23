@@ -1,7 +1,10 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fmt,
+};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -131,6 +134,40 @@ pub(crate) fn session_identity<'a>(
         selected = Some(value);
     }
     Ok(selected.map(str::to_owned))
+}
+
+/// Quarantine code of a unit whose session [`shadowed_sessions`] names.
+pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity";
+
+/// Of the session ids one source stores, those reported as the same session as
+/// another of them: a reported id is normalized, so ids that differ only in
+/// normalization cannot be told apart downstream. One id of each such group
+/// keeps the session and is not returned: the one stored as it is reported,
+/// which no other spelling can displace, or else the lowest by its bytes. An id
+/// that cannot be reported is not judged here; accounting refuses it.
+pub(super) fn shadowed_sessions<'a>(
+    stored: impl IntoIterator<Item = Option<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let stored = stored.into_iter().flatten().collect::<BTreeSet<_>>();
+    let mut owners = BTreeMap::<String, &str>::new();
+    let mut shadowed = BTreeSet::new();
+    for id in stored {
+        let Ok(reported) = CorrelationId::source_reported(id) else {
+            continue;
+        };
+        match owners.entry(reported.value().to_owned()) {
+            Entry::Vacant(owner) => {
+                owner.insert(id);
+            }
+            Entry::Occupied(mut owner) if owner.key() == id => {
+                shadowed.insert(owner.insert(id));
+            }
+            Entry::Occupied(_) => {
+                shadowed.insert(id);
+            }
+        }
+    }
+    shadowed
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.

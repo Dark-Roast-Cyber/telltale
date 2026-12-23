@@ -232,7 +232,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   was still cut when the scan stopped draining; the next scan continues the
   backlog. A `--history all` scan adds `"history": "all"`.
   `quarantined_unit_count` counts native units excluded for an oversized or
-  invalid value or for exceeding evaluation capacity, once each even when an
+  invalid value, for an ambiguous session ID or for exceeding evaluation
+  capacity, once each even when an
   overlapping window re-reads them, and `quarantined_units` lists up to 1,000
   of them as `{source,
   session_id, native_id, source_sequence, code, bound_category,
@@ -245,7 +246,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   `invalid_compressed_cell` (an OpenClaw agent-store zstd frame that is
   corrupt, truncated or fails its checksum), `compressed_native_cell` (an
   OpenClaw agent-store frame in a compression Telltale does not decode, such
-  as one that needs a zstd dictionary) or
+  as one that needs a zstd dictionary), `ambiguous_session_identity` (the
+  unit's session ID equals another one of the source once Unicode-normalized,
+  and that other session is the one evaluated) or
   `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an

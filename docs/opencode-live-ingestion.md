@@ -113,7 +113,11 @@ budgets, a request input over a contribution bound, a requested tool name the
 canonical body cannot hold (`invalid_body`), a stored payload over
 the 8 MiB read cell limit (`oversized_native_cell`), which is never loaded,
 and rows that exceed evaluation capacity even alone
-(`evaluation_capacity_exceeded`).
+(`evaluation_capacity_exceeded`). The rows of a session whose stored ID equals
+another one of the window once Unicode-normalized are quarantined too
+(`ambiguous_session_identity`): both would be reported as one session. The
+session stored under the reported ID is the one evaluated or, when neither is,
+the one whose ID is lowest by its bytes. OpenCode's own IDs are ASCII.
 Shell commands, including user `!` commands, keep the 64 KB direct-text budget;
 the `command.text` copy of a command counts once toward an observation's 64 KB
 total.

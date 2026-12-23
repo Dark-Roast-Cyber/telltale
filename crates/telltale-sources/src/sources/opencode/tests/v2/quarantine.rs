@@ -204,3 +204,97 @@ fn oversized_cells_are_quarantined_without_being_read() {
     assert_eq!(counts.native_units, 3);
     assert_eq!(counts.record_counts.user_message, 3);
 }
+
+/// Two stored session ids that are equal once normalized are one reported
+/// session, so the rows of only one of them are evaluated. The session stored
+/// under the reported id wins; without one, the id lowest by its bytes. Every
+/// other session of the store is untouched, whatever the row order.
+#[test]
+fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
+    const COMPOSED: &str = "ses_caf\u{e9}";
+    const DECOMPOSED: &str = "ses_cafe\u{301}";
+    const KELVIN: &str = "ses_\u{212a}";
+    for (colliding, owner, rows) in [
+        (DECOMPOSED, COMPOSED, [DECOMPOSED, COMPOSED]),
+        (DECOMPOSED, COMPOSED, [COMPOSED, DECOMPOSED]),
+        // A singleton that normalizes to ASCII cannot displace an ASCII id.
+        (KELVIN, "ses_K", [KELVIN, "ses_K"]),
+        // Neither is stored as reported.
+        (
+            "ses_\u{212b}\u{327}",
+            "ses_A\u{30a}\u{327}",
+            ["ses_\u{212b}\u{327}", "ses_A\u{30a}\u{327}"],
+        ),
+    ] {
+        let store = Store::v2();
+        store.message("msg_other", 1, T0 + 1, user("unrelated", T0));
+        for (index, session) in rows.into_iter().enumerate() {
+            store.session(session);
+            let id = if session == owner {
+                "owner"
+            } else {
+                "colliding"
+            };
+            let time = T0 + 2 + 2 * index as i64;
+            store.message_in(session, &format!("{id}_1"), 1, time, user("text", T0));
+            let call = completed_tool("call", "shell", json!({"command": "ls"}), "ok", T0);
+            store.message_in(
+                session,
+                &format!("{id}_2"),
+                2,
+                time + 1,
+                assistant(json!([call]), T0),
+            );
+        }
+        let batch = store.acquire_default();
+        let units = batch
+            .quarantined
+            .iter()
+            .map(|unit| {
+                (
+                    unit.session_id.as_deref().unwrap(),
+                    unit.native_id.as_str(),
+                    unit.source_sequence,
+                    unit.code,
+                    unit.bound,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            units,
+            [1, 2].map(|seq| (
+                colliding,
+                ["colliding_1", "colliding_2"][seq as usize - 1],
+                seq,
+                "ambiguous_session_identity",
+                None
+            ))
+        );
+        let ids = shape(&batch)
+            .into_iter()
+            .map(|(id, ..)| id)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            ids,
+            ["msg_other", "owner_1", "owner_2"]
+                .map(str::to_owned)
+                .into()
+        );
+        // One attestation per reported session; the quarantined rows are
+        // counted outside session scope.
+        let accounting = &batch.accounting;
+        assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
+        assert_eq!(
+            accounting
+                .sessions
+                .iter()
+                .map(|session| session.session_id.value())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            accounting.sessions.len()
+        );
+        assert_eq!(accounting.sessions.len(), 2);
+        assert_eq!(accounting.unscoped.native_units, 2);
+        assert!(accounting.unscoped.contributions.tool_calls.is_empty());
+    }
+}

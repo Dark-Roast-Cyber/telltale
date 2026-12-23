@@ -45,6 +45,7 @@ mod contributions;
 pub(crate) mod transcript;
 pub(crate) use accounting::AccountingBuilder;
 pub(crate) use accounting::session_identity;
+use accounting::{AMBIGUOUS_SESSION_IDENTITY, shadowed_sessions};
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
@@ -100,7 +101,10 @@ pub struct QuarantinedUnit {
     /// (a stored payload in a compression this build does not decode, never
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
-    /// exceeded evaluation work or projection capacity).
+    /// exceeded evaluation work or projection capacity) or
+    /// `ambiguous_session_identity` (the unit's session ID equals another one
+    /// of the source once normalized, and that other session is the one
+    /// evaluated).
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -953,9 +957,17 @@ fn acquire_source_impl(
             let (records, bytes) = extract_envelope_records_with_limits(adapter, source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            let shadowed =
+                shadowed_sessions(records.iter().map(|record| record.session_id.as_deref()));
+            let mut excluded = Excluded::new();
             for record in &records {
+                let session = record.session_id.as_deref();
+                let in_scope = session.filter(|id| !shadowed.contains(id));
+                if session != in_scope {
+                    excluded.insert(record.source_sequence, (AMBIGUOUS_SESSION_IDENTITY, None));
+                }
                 accounting.record(
-                    record.session_id.as_deref(),
+                    in_scope,
                     &record.attestation,
                     &[record.accounting_kind()],
                     unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
@@ -968,7 +980,6 @@ fn acquire_source_impl(
             )
             .map_err(map_canonical_error)?;
             bounded = bounded_units(&observations);
-            let mut excluded = std::collections::BTreeMap::new();
             for record in &records {
                 let unit = NativeUnit {
                     session_id: record.session_id.as_deref(),
@@ -1348,9 +1359,20 @@ pub fn acquire_opencode_sqlite(
                 (left.session_id.as_deref(), left.seq)
                     .cmp(&(right.session_id.as_deref(), right.seq))
             });
+            // A window evaluates one of the sessions whose ids are equal once
+            // normalized; the rows of the others keep no session scope.
+            let shadowed = shadowed_sessions(
+                window
+                    .iter()
+                    .map(|(record, ..)| record.session_id.as_deref()),
+            );
             let mut collector = CanonicalCollector::default();
-            for (record, tools, outcome) in window {
-                let session = record.session_id.as_deref();
+            for (record, tools, mut outcome) in window {
+                let mut session = record.session_id.as_deref();
+                if session.is_some_and(|id| shadowed.contains(id)) {
+                    session = None;
+                    outcome = outcome.and(Err((AMBIGUOUS_SESSION_IDENTITY, None)));
+                }
                 let kinds = record.accounting_kinds();
                 accounting.record(
                     session,
@@ -1598,12 +1620,19 @@ fn acquire_records<R>(
     quarantined: &mut Vec<QuarantinedUnit>,
     bounded: &mut Vec<BoundedUnit>,
 ) -> Result<Vec<CanonicalObservationV2>, AcquisitionError> {
+    let shadowed = shadowed_sessions(records.iter().map(|record| facts(record).session_id));
+    let mut ambiguous = Excluded::new();
     // Ownership and attestation are whole-source integrity: every
     // record is counted, and checked, before any is projected.
     for record in records {
         let facts = facts(record);
+        // A record of a shadowed session is counted outside session scope.
+        let session = facts.session_id.filter(|id| !shadowed.contains(id));
+        if session != facts.session_id {
+            ambiguous.insert(facts.source_sequence, (AMBIGUOUS_SESSION_IDENTITY, None));
+        }
         accounting.record(
-            facts.session_id,
+            session,
             facts.attestation,
             &[facts.kind],
             unit_tool_calls(facts.kind, &facts.tool_names),
@@ -1611,11 +1640,13 @@ fn acquire_records<R>(
     }
     let projection = project().map_err(map_canonical_error)?;
     let replaced = replaced_by_sequence(projection.bounded);
-    let mut excluded = projection
-        .quarantined
-        .iter()
-        .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-        .collect::<Excluded>();
+    let mut excluded = ambiguous;
+    excluded.extend(
+        projection
+            .quarantined
+            .iter()
+            .map(|unit| (unit.source_sequence, (unit.code, unit.bound))),
+    );
     for record in records {
         let facts = facts(record);
         let replaced_records = replaced.get(&facts.source_sequence);
