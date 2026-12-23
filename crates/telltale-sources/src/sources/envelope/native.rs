@@ -25,6 +25,9 @@ pub(crate) enum ContentBlock {
         name: Option<String>,
         result: Option<Value>,
         result_present: bool,
+        /// Whether the source knows the result as the tool's direct output
+        /// text, which gets that budget.
+        direct_text: bool,
         is_error: Option<bool>,
         is_error_present: bool,
     },
@@ -42,6 +45,7 @@ pub(crate) struct ToolFields {
     pub(crate) call_id: Option<String>,
     pub(crate) result: Option<Value>,
     pub(crate) result_present: bool,
+    pub(crate) direct_text: bool,
     pub(crate) error: Option<Value>,
     pub(crate) error_present: bool,
     pub(crate) is_error: Option<bool>,
@@ -412,6 +416,7 @@ fn content_block(adapter: &EnvelopeAdapter, value: &Value) -> ContentBlock {
                 name: None,
                 result_present: result.is_some(),
                 result,
+                direct_text: false,
                 is_error: object.get("is_error").and_then(Value::as_bool),
                 is_error_present: object.contains_key("is_error"),
             }
@@ -487,6 +492,7 @@ fn record_tool_fields(adapter: &EnvelopeAdapter, value: &Value) -> ToolFields {
         arguments_present: arguments.is_some(),
         call_id: (adapter.record_call_id)(value, discriminator == "tool_result"),
         result_present: result.is_some(),
+        direct_text: false,
         result: result.cloned(),
         error_present: error.is_some(),
         error: error.cloned(),

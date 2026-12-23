@@ -12,6 +12,9 @@
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.
+- Fixed, sources: `tool.result` rules now read the tool results of current Qwen
+  Code sessions and the error text of failed Copilot calls. A session record of
+  a Qwen Code result now holds its text instead of the JSON object around it.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

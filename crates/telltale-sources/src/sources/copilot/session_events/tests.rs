@@ -533,3 +533,79 @@ fn absent_wrong_version_and_conflicting_session_headers_fail_closed() {
         Some(AcquisitionError::ConflictingSessionOwnership)
     );
 }
+
+/// A failed call reports its text as its error's message. It is the call's
+/// result, under the same budget, and changes no status.
+#[test]
+fn a_failed_calls_error_message_is_its_result_text() {
+    let result = |outcome: Value| {
+        let mut completed = json!({"toolCallId":"call-1"});
+        completed
+            .as_object_mut()
+            .unwrap()
+            .extend(outcome.as_object().unwrap().clone());
+        read(&[
+            header(),
+            event(
+                "assistant",
+                "assistant.message",
+                json!({"content":"","toolRequests":[
+                    {"toolCallId":"call-1","name":"view","type":"function","arguments":{}}]}),
+            ),
+            event("done", "tool.execution_complete", completed),
+        ])
+        .unwrap()
+    };
+    let long = "x".repeat(20_000);
+    for (outcome, text, status) in [
+        (
+            json!({"success":false,"error":{"message":"no such file","code":"failure"}}),
+            Some("no such file"),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":false,"error":{"message":long}}),
+            Some(long.as_str()),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":false,"error":{"message":"rejected","code":"denied"}}),
+            Some("rejected"),
+            ToolStatus::Denied,
+        ),
+        (
+            json!({"success":false,"error":{"code":"failure"}}),
+            None,
+            ToolStatus::Failed,
+        ),
+        // Result content is what the model was sent.
+        (
+            json!({"success":false,"result":{"content":"partial"},"error":{"message":"failed"}}),
+            Some("partial"),
+            ToolStatus::Failed,
+        ),
+        (
+            json!({"success":true,"result":null,"error":{"message":"unused"}}),
+            None,
+            ToolStatus::Succeeded,
+        ),
+    ] {
+        let batch = result(outcome);
+        assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+        let observation = batch.observations.last().unwrap();
+        assert_eq!(observation.stage(), ObservationStage::ToolResultReturned);
+        let ObservationBody::Tool(tool) = observation.body() else {
+            panic!("tool result")
+        };
+        assert_eq!(tool.result(), text.map(JsonValue::string).as_ref());
+        assert_eq!(tool.reported_status(), Some(status));
+        assert_eq!(
+            observation.fact_metadata().contains_key("tool.result"),
+            text.is_some()
+        );
+    }
+    // Over the budget the message is replaced and reported, never shortened.
+    let over = json!({"success":false,"error":{"message":"x".repeat(70_000)}});
+    let batch = result(over);
+    assert_eq!(batch.bounded.len(), 1);
+}

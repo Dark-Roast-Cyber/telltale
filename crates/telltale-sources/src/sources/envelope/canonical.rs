@@ -420,6 +420,7 @@ fn block_tool(
             name,
             result,
             result_present,
+            direct_text,
             is_error,
             is_error_present,
         } => Ok(Some((
@@ -428,6 +429,7 @@ fn block_tool(
                 call_id: call_id.clone(),
                 result: result.clone(),
                 result_present: *result_present,
+                direct_text: *direct_text,
                 is_error: *is_error,
                 is_error_present: *is_error_present,
                 ..ToolFields::default()
@@ -524,7 +526,12 @@ fn emit_tool(
                 metadata.push(("tool.arguments", FactProvenance::Reported));
             }
             if let Some(result) = result {
-                body = with_source_result(body, result, ResultText::Structured, bounds)?;
+                let text = if fields.direct_text {
+                    ResultText::Direct
+                } else {
+                    ResultText::Structured
+                };
+                body = with_source_result(body, result, text, bounds)?;
                 metadata.push(("tool.result", FactProvenance::Reported));
             }
             if let Some(is_error) = fields.is_error {

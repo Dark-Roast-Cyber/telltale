@@ -330,3 +330,102 @@ fn a_token_beside_an_image_is_found_and_redacted() {
         assert!(!output.contains(TOKEN), "{case}: token is redacted");
     }
 }
+
+/// One tool result with `response`, as current Qwen Code records it.
+fn qwen_response(directory: &Path, response: &Value) -> Source {
+    let record = json!({"uuid": "t1", "parentUuid": null, "sessionId": SESSION, "timestamp": TIME,
+        "type": "tool_result", "cwd": "/synthetic", "version": "0.25.1",
+        "message": {"role": "user", "parts": [{"functionResponse": {
+            "id": "call-1", "name": "synthetic_tool", "response": response}}]}});
+    jsonl(directory, ClientId::Qwen, "qwen.projects", &[record])
+}
+
+/// A Copilot call and its completion with `outcome`'s members.
+fn copilot_completion(directory: &Path, outcome: Value) -> Source {
+    let event = |id: u32, kind: &str, data: Value| {
+        json!({"type": kind, "data": data, "timestamp": TIME, "parentId": null,
+            "id": format!("00000000-0000-4000-8000-{id:012}")})
+    };
+    let mut completed = json!({"toolCallId": "call-1", "turnId": "0"});
+    completed
+        .as_object_mut()
+        .unwrap()
+        .extend(outcome.as_object().unwrap().clone());
+    let lines = [
+        event(
+            1,
+            "session.start",
+            json!({"sessionId": SESSION, "version": 1}),
+        ),
+        event(
+            2,
+            "assistant.message",
+            json!({"content": "", "toolRequests": [
+                {"toolCallId": "call-1", "name": "view", "type": "function", "arguments": {}}]}),
+        ),
+        event(3, "tool.execution_complete", completed),
+    ];
+    let home = directory.join(".copilot/session-state").join(SESSION);
+    std::fs::create_dir_all(&home).unwrap();
+    let source = jsonl(&home, ClientId::Copilot, "copilot.session_events", &lines);
+    let path = home.join("events.jsonl");
+    std::fs::rename(&source.path, &path).unwrap();
+    Source { path, ..source }
+}
+
+/// Qwen Code wraps a result's text in an object, and Copilot puts a failed
+/// call's in its error. Both are the result's text, long output included.
+#[test]
+fn qwen_results_and_failed_copilot_calls_are_read_and_redacted() {
+    let bundled = Pipeline::builder().build().unwrap();
+    let synthetic = synthetic();
+    let long = "row ".repeat(5_000);
+    for text in [
+        format!("result-needle {TOKEN}"),
+        format!("result-needle {TOKEN} {long}"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let at = |name: &str| {
+            let path = directory.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        };
+        for (case, source) in [
+            (
+                "qwen output",
+                qwen_response(&at("output"), &json!({"output": text})),
+            ),
+            (
+                "qwen error",
+                qwen_response(&at("error"), &json!({"error": text})),
+            ),
+            (
+                "copilot failure",
+                copilot_completion(
+                    &at("failure"),
+                    json!({"success": false, "error": {"message": text, "code": "failure"}}),
+                ),
+            ),
+            (
+                "copilot result",
+                copilot_completion(
+                    &at("result"),
+                    json!({"success": true, "result": {"content": text}}),
+                ),
+            ),
+        ] {
+            let read = scan(&synthetic, &source, case);
+            assert!(read.bounded_units().is_empty(), "{case}");
+            let (evidence, actions) = findings(&read);
+            assert_eq!((evidence.len(), actions), (1, 1), "{case}");
+            let found = scan(&bundled, &source, case);
+            assert_eq!(findings(&found).0.len(), 1, "{case}: token");
+            let output = format!(
+                "{}{:?}",
+                serde_json::to_string(&found.events).unwrap(),
+                found.action_findings
+            );
+            assert!(!output.contains(TOKEN), "{case}: token is redacted");
+        }
+    }
+}

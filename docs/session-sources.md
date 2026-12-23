@@ -364,6 +364,8 @@ call ID. A `tool.execution_start` is checked against its request's tool name
 and otherwise ignored; a start that names another tool, or no known request,
 is quarantined, and a mismatch leaves that call's later completion unlinked.
 Reported status and text are kept, but denial is not evidence of execution.
+A failed call's text is its `error.message`, read when it has no result
+content.
 MCP calls with both upstream names use `mcp__<server>__<tool>`. UserContext
 and ToolCall are Supported; ToolExecution is Unknown. Child-agent work in the
 same file is identified by envelope `agentId`. Its evidence-bearing records
@@ -716,7 +718,9 @@ Qwen adapter notes:
 - Current ChatRecord lines (v0.25.1) hold a Gemini `Content` message:
   `parts[].text` is message text, `functionCall` and `functionResponse` parts
   are a tool request and result correlated on their `id`, and `thought` and
-  media parts are dropped. `type: system` records are counted, not projected.
+  media parts are dropped. A `functionResponse` whose `response` is the one
+  member `output`, or `error` for a failure, has that text as its direct
+  result, under the authored-text budget; the harness sets no error state. `type: system` records are counted, not projected.
 
 Pi adapter notes:
 

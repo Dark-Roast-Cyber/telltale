@@ -451,9 +451,16 @@ impl Unit<'_> {
         success: bool,
     ) -> Result<CanonicalObservationV2, ObservationError> {
         let correlation = CorrelationIds::new().with_call_id(CorrelationId::source_reported(id)?);
+        // A failed call's text is its error's message: `result` holds the text
+        // of a call that succeeded.
         let result = data["result"]
             .get("content")
-            .filter(|content| content.is_string());
+            .filter(|content| content.is_string())
+            .or_else(|| {
+                data["error"]
+                    .get("message")
+                    .filter(|message| !success && message.is_string())
+            });
         let status = if success {
             ToolStatus::Succeeded
         } else if text(&data["error"], "code") == Some("denied") {
