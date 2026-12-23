@@ -11,9 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use notify::{
@@ -59,6 +59,8 @@ pub(crate) struct WatchConfig<'a> {
 
 const WATCH_SHUTDOWN_POLL: Duration = Duration::from_millis(200);
 const WATCH_DELIVERY_INTERVAL: Duration = Duration::from_secs(1);
+/// How often to try a lost root again.
+const WATCH_ROOT_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 const WATCH_NOTIFICATION_CAPACITY: usize = 256;
 const WATCH_EVENT_PATH_CAPACITY: usize = 64;
 const WATCH_PENDING_PATH_CAPACITY: usize = 4096;
@@ -227,6 +229,52 @@ fn admit_filtered_watch_event(
     }
 }
 
+/// Roots whose watch ended after startup, shared with the notification handler.
+type LostRoots = Arc<Mutex<BTreeSet<PathBuf>>>;
+
+/// What a notification says about coverage once every root is registered.
+#[derive(Debug, PartialEq, Eq)]
+enum WatchCoverage {
+    /// Nothing below is lost, or the result keeps its ordinary handling.
+    Unchanged,
+    /// Something below a root cannot be watched, such as an unreadable new
+    /// directory. The rest of the root still is.
+    Partial,
+    /// These roots failed or were deleted; watch them again when possible.
+    Lost(Vec<PathBuf>),
+}
+
+/// One unreadable or missing store must not end monitoring of the others. An
+/// exhausted watch limit and an error that names no watched path stay fatal.
+fn watch_coverage(result: &notify::Result<NotifyEvent>, roots: &[PathBuf]) -> WatchCoverage {
+    let paths = match result {
+        Ok(event) if matches!(event.kind, EventKind::Remove(_)) => &event.paths,
+        Err(error) if !matches!(error.kind, notify::ErrorKind::MaxFilesWatch) => &error.paths,
+        _ => return WatchCoverage::Unchanged,
+    };
+    let lost: Vec<_> = roots
+        .iter()
+        .filter(|root| paths.iter().any(|path| watch_paths_equal(path, root)))
+        .cloned()
+        .collect();
+    if !lost.is_empty() {
+        WatchCoverage::Lost(lost)
+    } else if result.is_err()
+        && !paths.is_empty()
+        && paths
+            .iter()
+            .all(|path| roots.iter().any(|root| path.starts_with(root)))
+    {
+        WatchCoverage::Partial
+    } else {
+        WatchCoverage::Unchanged
+    }
+}
+
+fn lock_lost_roots(lost: &LostRoots) -> MutexGuard<'_, BTreeSet<PathBuf>> {
+    lost.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) struct WatchRoots {
     roots: Vec<PathBuf>,
     projects: Vec<crate::projects::ProjectDef>,
@@ -354,22 +402,50 @@ pub(crate) fn run_watch(
         overflow: Arc::clone(&overflow),
         filter: filter.clone(),
     };
+    // Errors while registering stay fatal: watch never starts partly covered.
+    let registered = Arc::new(AtomicBool::new(false));
+    let handler_registered = Arc::clone(&registered);
+    let handler_roots = watch_roots.clone();
+    let lost_roots = LostRoots::default();
+    let handler_lost = Arc::clone(&lost_roots);
+    let mut warned = false;
     let mut watcher = RecommendedWatcher::new(
-        move |result| {
+        move |result: notify::Result<NotifyEvent>| {
+            if handler_registered.load(Ordering::SeqCst) {
+                match watch_coverage(&result, &handler_roots) {
+                    WatchCoverage::Unchanged => {}
+                    WatchCoverage::Partial => {
+                        if !warned {
+                            eprintln!(
+                                "warning: telltale watch: part of a session-store root cannot be watched; changes there will not trigger scans"
+                            );
+                            warned = true;
+                        }
+                        return;
+                    }
+                    WatchCoverage::Lost(roots) => {
+                        lock_lost_roots(&handler_lost).extend(roots);
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
             admit_filtered_watch_event(&tx, &error_tx, &overflow, result, &filter);
         },
         NotifyConfig::default(),
     )?;
+    let mode = |root: &PathBuf| {
+        if non_recursive.contains(root) {
+            RecursiveMode::NonRecursive
+        } else {
+            RecursiveMode::Recursive
+        }
+    };
     for root in &watch_roots {
-        watcher.watch(
-            root,
-            if non_recursive.contains(root) {
-                RecursiveMode::NonRecursive
-            } else {
-                RecursiveMode::Recursive
-            },
-        )?;
+        watcher.watch(root, mode(root))?;
     }
+    registered.store(true, Ordering::SeqCst);
 
     let (sources, discovery) = discover_operational_sources(
         config.execution.discovery_root,
@@ -422,6 +498,9 @@ pub(crate) fn run_watch(
         report_watch_ready(watch_roots.len(), false, heartbeat_interval.is_some());
     }
 
+    let mut missing_roots = BTreeSet::new();
+    let mut next_root_retry = Instant::now();
+
     'watch: loop {
         // Delivery wakeups do not scan sources, save scanner state, or consume iterations.
         let mut pending = PendingWatchChanges::default();
@@ -432,6 +511,28 @@ pub(crate) fn run_watch(
             inbox.take_signals(&mut pending)?;
             if shutdown.load(Ordering::SeqCst) {
                 break 'watch;
+            }
+            let newly_lost = std::mem::take(&mut *lock_lost_roots(&lost_roots));
+            if !newly_lost.is_empty() {
+                if missing_roots.is_empty() {
+                    eprintln!(
+                        "warning: telltale watch: a session-store root can no longer be watched; retrying while other roots stay watched"
+                    );
+                }
+                missing_roots.extend(newly_lost);
+                next_root_retry = Instant::now() + WATCH_ROOT_RETRY_INTERVAL;
+            }
+            if !missing_roots.is_empty() && Instant::now() >= next_root_retry {
+                let before = missing_roots.len();
+                missing_roots.retain(|root| watcher.watch(root, mode(root)).is_err());
+                next_root_retry = Instant::now() + WATCH_ROOT_RETRY_INTERVAL;
+                if missing_roots.len() < before {
+                    // Changes made while the root was unwatched were not seen.
+                    pending.require_full_scan();
+                    if missing_roots.is_empty() {
+                        eprintln!("telltale watch: every session-store root is watched again");
+                    }
+                }
             }
             if !pending.is_empty() {
                 break;

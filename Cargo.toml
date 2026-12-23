@@ -101,7 +101,7 @@ telltale-sources = { workspace = true, features = ["opencode-sqlite"] }
 telltale-detect.workspace = true
 telltale-core = { workspace = true, features = ["opencode-sqlite", "cli-seams"] }
 clap = { version = "4.5", features = ["derive"] }
-notify = "8.0"
+notify = "9.0"
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
