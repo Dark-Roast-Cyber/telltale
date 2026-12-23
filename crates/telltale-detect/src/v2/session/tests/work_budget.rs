@@ -607,3 +607,68 @@ fn a_selector_is_charged_for_the_fields_it_reads() {
     );
     assert!(many - few >= 22 * 7, "{few} {many}");
 }
+
+/// A lookup copies the metadata of the field it reads. Its charge follows that
+/// field's fingerprint and no other field's.
+#[test]
+fn a_lookup_is_charged_for_the_metadata_it_copies() {
+    let tagged = |path: &str, epoch: usize| {
+        let fingerprint = KeyedFingerprint::from_digest(
+            path,
+            "e".repeat(epoch),
+            format!("hmac-sha256:v1:{}", "a".repeat(64)),
+        )
+        .unwrap();
+        FactMetadata::new(FactProvenance::Reported, Sensitivity::Secret)
+            .unwrap()
+            .with_keyed_fingerprint(fingerprint)
+            .unwrap()
+    };
+    // Both fields carry the epoch, and only the name is looked up.
+    let charge = |epoch: usize| {
+        let observation = CanonicalObservationV2::builder(
+            ObservationBody::Tool(
+                ToolObservation::new()
+                    .with_name("Bash")
+                    .unwrap()
+                    .with_arguments(
+                        JsonValue::try_from_source_value(&serde_json::json!({"command": "ls"}))
+                            .unwrap(),
+                    ),
+            ),
+            ObservationStage::ToolRequested,
+            ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+            SourceProvenance::new(
+                IngestionMode::SessionStore,
+                "claude_code",
+                "claude.projects",
+                Fidelity::FullNative,
+            )
+            .unwrap()
+            .with_native_id("synthetic-metadata")
+            .unwrap()
+            .with_producer_identity_key_ref(
+                LocalReference::new("producerkey:v2:synthetic", "identity_key").unwrap(),
+            )
+            .unwrap(),
+        )
+        .fact_metadata("tool.name", tagged("tool.name", epoch))
+        .fact_metadata("tool.arguments", tagged("tool.arguments", epoch))
+        .build()
+        .unwrap();
+        let mut budget = RetentionBudget::new();
+        let resolved = super::super::super::SelectorRegistry::new()
+            .try_resolve(
+                super::super::super::SelectorId::ToolName,
+                &observation,
+                &mut budget,
+            )
+            .unwrap();
+        let [copied] = resolved.metadata().unwrap().keyed_fingerprints() else {
+            panic!("the name's own fingerprint");
+        };
+        assert_eq!(copied.key_epoch_ref().len(), epoch);
+        budget.work_bytes.load(Ordering::Relaxed)
+    };
+    assert_eq!(charge(100_000) - charge(8), 100_000 - 8);
+}

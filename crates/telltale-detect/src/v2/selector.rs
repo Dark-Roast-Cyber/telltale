@@ -271,19 +271,26 @@ impl SelectorRegistry {
         budget: &mut super::session::RetentionBudget,
     ) -> Result<SelectorResolution, super::session::ProcessingError> {
         budget.charge(1)?;
-        for (path, metadata) in observation.fact_metadata() {
-            budget.charge(path.len())?;
-            for fingerprint in metadata.keyed_fingerprints() {
-                budget.charge(
-                    fingerprint
-                        .location()
-                        .len()
-                        .saturating_add(fingerprint.key_epoch_ref().len())
-                        .saturating_add(fingerprint.algorithm().len())
-                        .saturating_add(fingerprint.digest().len()),
-                )?;
-            }
-        }
+        let resolution = self.try_resolve_field(selector, observation, budget)?;
+        // The metadata of the one field read is copied with it.
+        let fingerprints = resolution.metadata.iter().flat_map(|metadata| {
+            metadata.keyed_fingerprints().iter().map(|fingerprint| {
+                fingerprint.location().len()
+                    + fingerprint.key_epoch_ref().len()
+                    + fingerprint.algorithm().len()
+                    + fingerprint.digest().len()
+            })
+        });
+        budget.charge(fingerprints.sum())?;
+        Ok(resolution)
+    }
+
+    fn try_resolve_field(
+        &self,
+        selector: SelectorId,
+        observation: &CanonicalObservationV2,
+        budget: &mut super::session::RetentionBudget,
+    ) -> Result<SelectorResolution, super::session::ProcessingError> {
         if matches!(
             selector,
             SelectorId::GovernedFacet(governed::MESSAGE_TEXT)

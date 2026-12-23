@@ -7,6 +7,7 @@ use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
@@ -123,6 +124,53 @@ impl<'a> ModifierGroups<'a> {
     }
 }
 
+/// The rationales a source's records show. They are the rules' own text, so
+/// each is redacted once and not again for every action.
+#[derive(Default)]
+struct Rationales {
+    redacted: RefCell<BTreeMap<String, String>>,
+    shown: RefCell<BTreeMap<String, String>>,
+}
+impl Rationales {
+    /// A rule's explanation as a contribution holds it.
+    fn redacted(
+        &self,
+        explanation: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.redacted, explanation, budget, redact)
+    }
+
+    /// A contribution's rationale as a record shows it.
+    fn shown(
+        &self,
+        rationale: &str,
+        budget: &mut RetentionBudget,
+    ) -> Result<String, ProcessingError> {
+        once(&self.shown, rationale, budget, |text, budget| {
+            PrivacySanitizer::try_sanitize_record_rationale(text, &mut |bytes| budget.charge(bytes))
+        })
+    }
+}
+
+/// `sanitize` of `text`, kept in `known`: later uses only copy it.
+fn once(
+    known: &RefCell<BTreeMap<String, String>>,
+    text: &str,
+    budget: &mut RetentionBudget,
+    sanitize: impl FnOnce(&str, &mut RetentionBudget) -> Result<String, ProcessingError>,
+) -> Result<String, ProcessingError> {
+    if let Some(sanitized) = known.borrow().get(text) {
+        budget.charge(text.len() + sanitized.len())?;
+        return Ok(sanitized.clone());
+    }
+    let sanitized = sanitize(text, budget)?;
+    known
+        .borrow_mut()
+        .insert(text.to_owned(), sanitized.clone());
+    Ok(sanitized)
+}
+
 /// Records a modifier on the action: its ID, and its contribution when
 /// `score` is positive.
 fn record_modifier(
@@ -130,6 +178,7 @@ fn record_modifier(
     score: u64,
     ids: &mut BTreeSet<String>,
     contributions: &mut Vec<RiskContribution>,
+    rationales: &Rationales,
     budget: &mut RetentionBudget,
 ) -> Result<(), ProcessingError> {
     ids.insert(modifier.id.clone());
@@ -139,7 +188,7 @@ fn record_modifier(
                 &modifier.id,
                 RiskContributionType::ChainModifier,
                 score,
-                redact(&modifier.explanation, budget)?,
+                rationales.redacted(&modifier.explanation, budget)?,
             )
             .map_err(|_| ProcessingError::Evaluation)?,
         );
@@ -2824,6 +2873,7 @@ pub(crate) struct ActionEvaluator<'a> {
     rules: &'a ActionRules,
     options: &'a DetailedEvaluationOptions,
     semantic_identity: String,
+    rationales: Rationales,
 }
 impl<'a> ActionEvaluator<'a> {
     pub(crate) fn new(
@@ -2844,6 +2894,7 @@ impl<'a> ActionEvaluator<'a> {
             rules,
             options,
             semantic_identity: provenance.identity,
+            rationales: Rationales::default(),
         })
     }
 
@@ -3056,38 +3107,29 @@ impl<'a> ActionEvaluator<'a> {
                         )
                     })
                     .collect::<Vec<_>>();
-                let matched = {
-                    let mut matched = Vec::new();
-                    for (name, value, hit) in
-                        matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
-                            budget.charge(bytes)
-                        })?
-                    {
-                        for (field, text, offset, counted) in &fields {
-                            budget.charge(field.len() + name.len())?;
-                            if *field == name
-                                || (name == "tool_result"
-                                    && matches!(*field, "authored_content" | "user_context"))
-                            {
-                                budget.charge(text.len() + value.len())?;
-                                if *text == value {
-                                    matched.push((
-                                        name,
-                                        *field,
-                                        *text,
-                                        *offset,
-                                        counted.clone(),
-                                        hit,
-                                    ));
-                                    break;
-                                }
+                let matched =
+                    matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
+                        budget.charge(bytes)
+                    })?;
+                let mut candidate = None;
+                for (name, value, hit) in matched {
+                    let mut found = None;
+                    for (field, text, offset, counted) in &fields {
+                        budget.charge(field.len() + name.len())?;
+                        if *field == name
+                            || (name == "tool_result"
+                                && matches!(*field, "authored_content" | "user_context"))
+                        {
+                            budget.charge(text.len() + value.len())?;
+                            if *text == value {
+                                found = Some((*field, *text, *offset, counted.clone()));
+                                break;
                             }
                         }
                     }
-                    matched
-                };
-                let mut candidate = None;
-                for (name, field, text, offset, counted, hit) in matched {
+                    let Some((field, text, offset, counted)) = found else {
+                        continue;
+                    };
                     let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
                         let typed =
                             tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
@@ -3345,7 +3387,7 @@ impl<'a> ActionEvaluator<'a> {
                         &rule.id,
                         RiskContributionType::DeterministicRule,
                         rule.score,
-                        redact(&rule.explanation, budget)?,
+                        self.rationales.redacted(&rule.explanation, budget)?,
                     )
                     .map_err(|_| ProcessingError::Evaluation)?,
                 );
@@ -3357,6 +3399,7 @@ impl<'a> ActionEvaluator<'a> {
                 done.score,
                 &mut ids,
                 &mut contributions,
+                &self.rationales,
                 budget,
             )?;
         }
@@ -3526,12 +3569,7 @@ impl<'a> ActionEvaluator<'a> {
                     rationale: contributions
                         .iter()
                         .find(|c| c.id() == id)
-                        .map(|c| {
-                            PrivacySanitizer::try_sanitize_record_rationale(
-                                c.rationale(),
-                                &mut |bytes| budget.charge(bytes),
-                            )
-                        })
+                        .map(|c| self.rationales.shown(c.rationale(), budget))
                         .transpose()?
                         .unwrap_or_default(),
                 })
@@ -4492,4 +4530,33 @@ fn encoded_len(value: &impl Serialize) -> Result<usize, ProcessingError> {
     serde_json::to_vec(value)
         .map(|bytes| bytes.len())
         .map_err(|_| ProcessingError::Evaluation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    /// A rationale is redacted the first time and copied after that, and each
+    /// charge is for what was done.
+    #[test]
+    fn a_rationale_is_redacted_once_and_charged_for_what_is_read() {
+        let used = |budget: &RetentionBudget| budget.work_bytes.load(Ordering::Relaxed);
+        for text in ["A synthetic rationale.", &"synthetic ".repeat(20)] {
+            let rationales = Rationales::default();
+            let mut budget = RetentionBudget::new();
+            let first = rationales.redacted(text, &mut budget).unwrap();
+            assert_eq!(first, redact(text, &mut RetentionBudget::new()).unwrap());
+            let redacting = used(&budget);
+            assert!(redacting > 8 * text.len(), "redaction reads it many times");
+            for _ in 0..100 {
+                assert_eq!(rationales.redacted(text, &mut budget).unwrap(), first);
+            }
+            assert_eq!(
+                used(&budget) - redacting,
+                100 * (text.len() + first.len()),
+                "a later use only looks it up and copies it"
+            );
+        }
+    }
 }
