@@ -228,3 +228,17 @@ fn selection_does_not_depend_on_arrival_order() {
         assert_eq!(held, reference);
     }
 }
+
+#[test]
+fn a_level_for_things_that_rank_alone_keeps_at_most_the_limit() {
+    let level = |values: &[usize], limit| {
+        super::fit_levels(values.iter().copied().map(Level).collect(), limit).0
+    };
+    assert_eq!(level(&[], 3), 0);
+    assert_eq!(level(&[7, 2, 9], 3), 9);
+    assert_eq!(level(&[7, 2, 9], 2), 8);
+    // Equal ones are kept or left out together.
+    assert_eq!(level(&[7, 2, 7, 9], 2), 6);
+    // The lowest is never refused.
+    assert_eq!(level(&[0, 0, 0, 4], 2), 0);
+}

@@ -1702,6 +1702,7 @@ struct SourceProcessingAccounting {
     /// Matches whose evidence no detection event shows; every one was
     /// evaluated and scored.
     evidence_match_omitted_count: usize,
+    process_event_omitted_count: usize,
     /// Selected sources deferred by `scan.max_source_bytes`; counted in
     /// `selected_source_count` but in none of the parse counts.
     admission: admission::AdmissionAccounting,
@@ -1803,6 +1804,7 @@ fn source_processing_accounting(
             None => {}
         }
         accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
+        accounting.process_event_omitted_count += result.process_events_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
@@ -2462,6 +2464,7 @@ impl SourceProcessingAccounting {
             "bounded_value_unit_count": self.bounded_value_unit_count,
             "bounded_value_units": self.bounded_value_units,
             "evidence_match_omitted_count": self.evidence_match_omitted_count,
+            "process_event_omitted_count": self.process_event_omitted_count,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
             "unsupported_formats": self.unsupported_formats.json(),

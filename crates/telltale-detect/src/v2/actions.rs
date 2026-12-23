@@ -2,7 +2,7 @@
 use self::downloads::Downloads;
 use super::Severity;
 use super::retention::Weight;
-use super::session::{ProcessingError, RetentionBudget};
+use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
 use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
@@ -3743,26 +3743,38 @@ pub(crate) fn process_findings(
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
     let mut output = Vec::new();
     let mut shortened = 0;
+    if results.is_empty() {
+        return Ok((output, shortened));
+    }
+    let places = observations
+        .iter()
+        .enumerate()
+        .map(|(index, observation)| (observation.observation_id(), index))
+        .collect::<BTreeMap<_, _>>();
     for result in results {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
-        let Some((index, observation)) = observations.iter().enumerate().rev().find(|(_, o)| {
-            result
-                .observation_ids()
-                .iter()
-                .any(|id| id == o.observation_id())
-        }) else {
+        let steps = result.observation_ids().iter();
+        let Some(&index) = steps.filter_map(|id| places.get(id.as_str())).max() else {
             return Err(ProcessingError::Evaluation);
         };
+        let observation = observations[index];
         let score = u64::from(result.risk_points().unwrap_or(0));
         let rule_id = safe_identifier("rule", result.detector().id(), budget)?;
         let context = if budget.keeps_detail() {
-            context(observations, index, &options.context, budget)?
+            budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    context(observations, index, &options.context, budget)
+                })
+            })?
         } else {
-            shortened += usize::from(options.context.before + options.context.after > 0);
-            Vec::new()
+            None
         };
+        if context.is_none() {
+            shortened += usize::from(options.context.before + options.context.after > 0);
+        }
+        let context = context.unwrap_or_default();
         let tool_name = match observation.body() {
             ObservationBody::Tool(tool) => tool
                 .name()

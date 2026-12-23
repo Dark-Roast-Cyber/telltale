@@ -536,9 +536,7 @@ the floors.
 A source can match more often than its retained items and compatibility text
 hold, such as a session of a few hundred downloads. Passing those bounds limits
 only what it shows: rules, scores, chains and which actions matched still come
-from every observation. A source within them is unchanged. Running out of room
-for process-chain results is different: it still
-[loses the whole source](#sources-that-still-fail).
+from every observation. A source within them is unchanged.
 
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
@@ -563,6 +561,17 @@ for process-chain results is different: it still
   more, further records have neither and count as
   `omissions().shortened_action_records`. They keep their coordinate, rules,
   score, destination facts and replay identity.
+- Process chains: once their results alone pass the bounds, about 350 for a
+  file of up to 1 MiB, 256 per MiB read (at most 16,384) keep their event and
+  action record. Every session keeps the most severe one. Then the first of
+  each rule and the correlations are kept by severity and score, a correlation
+  always with the detections it combines. Then each rule keeps more from both
+  ends. Repeats, scores and correlations are decided from all of them.
+  `omissions().process_events` counts the detections without an event, and
+  `VisibilityLimit::ProcessEventsOmitted` (`process_events_omitted`) marks the
+  scan. An event shows up to 64 further forms of the same match in its call,
+  and counts the rest with `evidence_omitted`. Past 65,536 matches per MiB
+  read, further calls are reported as not evaluated.
 - Evaluation work: every step of an evaluation is charged for the text it reads,
   and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
   scoring goes on with as much again. Excerpts, context and actions are given up
@@ -592,14 +601,6 @@ as a whole, with no findings or detections. Beside a source that the
 happens in these ways. Unless noted, the numbers are for a file of up to 1 MiB
 and grow with the bytes read, up to 64 MiB. They are measured examples, not
 guarantees: they depend on the commands and the rules.
-
-**Many process-chain results.** With process chains on, as in `telltale scan`,
-their results are never left out, and must fit 4,096 retained items and 4 MiB of
-text on their own, whatever the work budget. A match takes two items before
-repeats are suppressed, so more than 2,048 matches fail: 2,000 calls of `whoami`
-in an hour work and 2,100 fail. A result that is reported takes about a dozen: 80 sessions
-that each run `hostname` and `whoami` work and 90 fail, as do 400 calls of
-`whoami` hours apart, where 300 work.
 
 **Many long tool names.** Session activity keeps the distinct tool names of
 every session, within 4 MiB in all whatever the size of the source. 1,500 calls

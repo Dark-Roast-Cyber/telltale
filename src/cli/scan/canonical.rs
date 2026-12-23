@@ -46,6 +46,8 @@ pub(super) struct CanonicalProcessingResult {
     pub bounded: Vec<(String, BoundedUnit)>,
     /// Matches whose evidence no detection event shows.
     pub evidence_matches_omitted: usize,
+    /// Process-chain detections without an event.
+    pub process_events_omitted: usize,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
     /// The retired format code when the source was skipped as one: not a
     /// failure, not evaluated, and never progress or a baseline.
@@ -250,6 +252,7 @@ pub(super) fn process_canonical_source(
         result.quarantined.extend(next.quarantined);
         result.bounded.extend(next.bounded);
         result.evidence_matches_omitted += next.evidence_matches_omitted;
+        result.process_events_omitted += next.process_events_omitted;
         result.detection_matches.extend(next.detection_matches);
         result.accounting.extend(next.accounting);
         match next.failure {
@@ -383,6 +386,7 @@ impl CanonicalProcessingResult {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            process_events_omitted: 0,
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
@@ -399,9 +403,14 @@ fn adapt_result(
             events: {
                 let mut events = result.events;
                 // One scanner error per evaluated window: quarantine, the
-                // stronger condition, takes precedence over replaced values.
+                // stronger condition, takes precedence over process chains
+                // without an event, and those over replaced values.
                 if !result.quarantined.is_empty() {
                     events.push(telltale_core::canonical_runtime::quarantine_event(source));
+                } else if result.omissions.process_events > 0 {
+                    events.push(
+                        telltale_core::canonical_runtime::omitted_process_events_event(source),
+                    );
                 } else if !result.bounded.is_empty() {
                     events.push(telltale_core::canonical_runtime::bounded_values_event(
                         source,
@@ -420,6 +429,7 @@ fn adapt_result(
                 .map(|unit| (source.source_id.clone(), unit))
                 .collect(),
             evidence_matches_omitted: result.omissions.evidence_matches,
+            process_events_omitted: result.omissions.process_events,
             detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
@@ -443,6 +453,7 @@ fn adapt_result(
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            process_events_omitted: 0,
             detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,

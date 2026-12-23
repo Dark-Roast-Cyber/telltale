@@ -16,6 +16,12 @@ use super::Severity;
 /// all.
 pub(crate) const MAX_KEPT_MATCHES: usize = 1_024;
 pub(crate) const MAX_KEPT_SOURCE_MATCHES: usize = 65_536;
+/// Process-chain results a source over its bounds shows, per MiB read and in all.
+pub(crate) const MAX_KEPT_CHAINS: usize = 256;
+pub(crate) const MAX_KEPT_SOURCE_CHAINS: usize = 16_384;
+/// Process-chain matches such a source holds to decide its sessions, per MiB
+/// read: some 200 bytes each.
+pub(crate) const MAX_CHAIN_MATCHES: usize = 65_536;
 /// Action records a source over its bounds keeps.
 pub(crate) const MAX_KEPT_ACTIONS: usize = 65_536;
 /// Text of action excerpts and context such a source keeps, unless its scaled
@@ -183,6 +189,16 @@ pub(crate) fn fit(groups: &[&Group], limit: usize) -> Level {
             .fold(0usize, usize::saturating_add)
             <= limit
     })
+}
+
+/// The highest level at which no more than `limit` things of these levels are
+/// kept, or the lowest.
+pub(crate) fn fit_levels(mut levels: Vec<Level>, limit: usize) -> Level {
+    levels.sort_unstable();
+    match levels.get(limit) {
+        Some(over) => over.below().unwrap_or(Level::LOWEST),
+        None => levels.last().copied().unwrap_or(Level::LOWEST),
+    }
 }
 
 /// The highest level up to `top` that `fits`, or the lowest.

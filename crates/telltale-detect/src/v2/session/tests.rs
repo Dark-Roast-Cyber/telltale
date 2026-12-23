@@ -510,6 +510,7 @@ fn synthetic_never_match_rule(index: usize, field: &str) -> String {
 
 mod event3_projection;
 mod failure_bounds;
+mod limited_chains;
 mod limited_output;
 mod out_of_work;
 mod replay_order;

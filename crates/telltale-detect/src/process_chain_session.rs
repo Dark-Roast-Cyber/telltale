@@ -5,6 +5,7 @@
 //! suppress repeats and walk compiled correlations, then adapts the decisions.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use time::{Duration, OffsetDateTime};
@@ -50,11 +51,11 @@ impl ProcessChainOccurrenceId {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProcessChainSessionCandidate {
     pub(crate) occurrence_id: ProcessChainOccurrenceId,
-    pub(crate) rule_id: String,
-    pub(crate) category: String,
-    pub(crate) child: String,
-    pub(crate) dedupe_key: String,
-    pub(crate) entity: Option<String>,
+    pub(crate) rule_id: Arc<str>,
+    pub(crate) category: Arc<str>,
+    pub(crate) child: Arc<str>,
+    pub(crate) dedupe_key: Arc<str>,
+    pub(crate) entity: Option<Arc<str>>,
     pub(crate) occurred_at: Option<OffsetDateTime>,
 }
 
@@ -81,9 +82,9 @@ pub(crate) struct ProcessChainSessionSemantics {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct SuppressionKey {
-    rule_id: String,
-    entity: String,
-    dedupe_key: String,
+    rule_id: Arc<str>,
+    entity: Arc<str>,
+    dedupe_key: Arc<str>,
 }
 
 /// Apply repeat suppression between atomic occurrences, retain every private
@@ -139,7 +140,7 @@ fn suppress_repeats<E>(
             candidate
                 .rule_id
                 .len()
-                .saturating_add(candidate.entity.as_ref().map_or(0, String::len))
+                .saturating_add(candidate.entity.as_ref().map_or(0, |entity| entity.len()))
                 .saturating_add(candidate.dedupe_key.len()),
         )?;
         if let Some(&is_retained) = retained_occurrences.get(&candidate.occurrence_id) {
@@ -215,7 +216,9 @@ fn correlate_retained<E>(
 
     let mut decisions = Vec::new();
     for indexes in by_entity.values_mut() {
-        charge(indexes.len().saturating_mul(indexes.len()))?;
+        // Sorting compares each about as often as the count has bits.
+        let depth = usize::BITS - indexes.len().leading_zeros();
+        charge(indexes.len().saturating_mul(depth as usize))?;
         // `sort_by` is stable: equal occurred_at values retain caller order.
         indexes.sort_by(|left, right| {
             candidates[*left]
@@ -226,14 +229,10 @@ fn correlate_retained<E>(
 
     for indexes in by_entity.values() {
         let mut entity_risk = 0_u64;
+        let sequence = Sequence::new(indexes, candidates, charge)?;
         for (rule_index, rule) in rules.correlations().iter().enumerate() {
-            let sequences = find_sequences(
-                rule,
-                indexes,
-                candidates,
-                max_correlations_per_rule_entity,
-                charge,
-            )?;
+            let sequences =
+                find_sequences(rule, &sequence, max_correlations_per_rule_entity, charge)?;
             for candidate_indexes in sequences {
                 charge(candidate_indexes.len())?;
                 let risk_capped =
@@ -254,55 +253,104 @@ fn correlate_retained<E>(
     Ok(decisions)
 }
 
+/// One entity's candidates in time order. Candidates a step cannot tell apart
+/// share a kind, so that a rule is matched against few names.
+struct Sequence<'a> {
+    indexes: &'a [usize],
+    times: Vec<OffsetDateTime>,
+    kinds: Vec<&'a ProcessChainSessionCandidate>,
+    /// The kind at each position.
+    kind: Vec<usize>,
+}
+
+impl<'a> Sequence<'a> {
+    fn new<E>(
+        indexes: &'a [usize],
+        candidates: &'a [ProcessChainSessionCandidate],
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut known = BTreeMap::new();
+        let mut sequence = Self {
+            indexes,
+            times: Vec::with_capacity(indexes.len()),
+            kinds: Vec::new(),
+            kind: Vec::with_capacity(indexes.len()),
+        };
+        for index in indexes {
+            let candidate = &candidates[*index];
+            charge(names_len(candidate))?;
+            let names = (&candidate.category, &candidate.rule_id, &candidate.child);
+            sequence.kind.push(*known.entry(names).or_insert_with(|| {
+                sequence.kinds.push(candidate);
+                sequence.kinds.len() - 1
+            }));
+            // Only timed candidates are grouped by entity.
+            sequence
+                .times
+                .push(candidate.occurred_at.unwrap_or(OffsetDateTime::UNIX_EPOCH));
+        }
+        Ok(sequence)
+    }
+}
+
+fn names_len(candidate: &ProcessChainSessionCandidate) -> usize {
+    candidate
+        .category
+        .len()
+        .saturating_add(candidate.rule_id.len())
+        .saturating_add(candidate.child.len())
+}
+
+/// The first `limit` sequences, one per start: from each candidate on, every step
+/// takes the first match after the one before it, within the window of the start.
 fn find_sequences<E>(
     rule: &telltale_rules::process_chain::CompiledCorrelationRule,
-    indexes: &[usize],
-    candidates: &[ProcessChainSessionCandidate],
+    sequence: &Sequence<'_>,
     limit: usize,
     charge: &mut impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Vec<Vec<usize>>, E> {
-    let mut sequences = Vec::new();
     let window = Duration::seconds(rule.window_seconds as i64);
-
-    for start in 0..indexes.len() {
-        charge(1)?;
+    // Ascending positions of the matches of each step.
+    let mut steps = Vec::with_capacity(rule.steps.len());
+    for step in &rule.steps {
+        let mut matches = Vec::with_capacity(sequence.kinds.len());
+        for kind in &sequence.kinds {
+            charge(names_len(kind))?;
+            matches.push(step.matches(&kind.category, &kind.rule_id, &kind.child));
+        }
+        if !matches.contains(&true) {
+            return Ok(Vec::new());
+        }
+        charge(sequence.kind.len())?;
+        let positions = sequence.kind.iter().enumerate();
+        steps.push(
+            positions
+                .filter(|(_, kind)| matches[**kind])
+                .map(|(position, _)| position)
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut sequences = Vec::new();
+    for start in 0..sequence.indexes.len() {
         if sequences.len() >= limit {
             break;
         }
-        let anchor_index = indexes[start];
-        let Some(anchor) = candidates[anchor_index].occurred_at else {
-            continue;
-        };
-        let mut step = 0;
-        let mut matched = Vec::new();
-        for &candidate_index in &indexes[start..] {
+        let mut next = start;
+        let mut matched = Vec::with_capacity(steps.len());
+        for positions in &steps {
             charge(1)?;
-            let candidate = &candidates[candidate_index];
-            let Some(timestamp) = candidate.occurred_at else {
-                continue;
+            let after = positions.partition_point(|position| *position < next);
+            let Some(position) = positions.get(after) else {
+                // No later start finds one either.
+                return Ok(sequences);
             };
-            if timestamp - anchor > window {
+            if sequence.times[*position] - sequence.times[start] > window {
                 break;
             }
-            let Some(current) = rule.steps.get(step) else {
-                break;
-            };
-            charge(
-                candidate
-                    .category
-                    .len()
-                    .saturating_add(candidate.rule_id.len())
-                    .saturating_add(candidate.child.len()),
-            )?;
-            if current.matches(&candidate.category, &candidate.rule_id, &candidate.child) {
-                matched.push(candidate_index);
-                step += 1;
-                if step == rule.steps.len() {
-                    break;
-                }
-            }
+            matched.push(sequence.indexes[*position]);
+            next = position + 1;
         }
-        if step == rule.steps.len() {
+        if matched.len() == steps.len() {
             sequences.push(matched);
         }
     }

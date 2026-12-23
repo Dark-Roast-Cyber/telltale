@@ -19,6 +19,7 @@ use super::DetectionError;
 use super::RuleV1CompatibilityPlan;
 use super::control::{ControlProbe, ScanControl, ScanStop};
 use super::process_chain::{ProcessChainSessionEvaluation, evaluate_tool_process_chain_views};
+use super::retention::Level;
 use super::rule_v1::{
     RuleV1DetectorSessionEvaluation, RuleV1SessionEvaluation, evaluate_rule_v1_session_with_tokens,
 };
@@ -65,6 +66,9 @@ pub(crate) struct SourceBounds {
     pub(crate) compatibility_bytes: usize,
     /// Matches that keep their evidence once a source passes the bounds above.
     pub(crate) kept_matches: usize,
+    /// Process-chain results that are shown then, and matches held to decide them.
+    pub(crate) kept_chains: usize,
+    pub(crate) chain_matches: usize,
     /// Actions that keep their record then, and the text of their excerpts and
     /// context.
     pub(crate) kept_actions: usize,
@@ -84,6 +88,10 @@ impl SourceBounds {
             kept_matches: scale
                 .apply(super::retention::MAX_KEPT_MATCHES)
                 .min(super::retention::MAX_KEPT_SOURCE_MATCHES),
+            kept_chains: scale
+                .apply(super::retention::MAX_KEPT_CHAINS)
+                .min(super::retention::MAX_KEPT_SOURCE_CHAINS),
+            chain_matches: scale.apply(super::retention::MAX_CHAIN_MATCHES),
             kept_actions: super::retention::MAX_KEPT_ACTIONS,
             action_detail: super::retention::MAX_ACTION_DETAIL_BYTES.max(compatibility_bytes),
         }
@@ -237,6 +245,10 @@ pub(crate) struct RetentionBudget {
     /// and byte bounds to themselves.
     whole: (usize, usize),
     counts_whole: bool,
+    /// Whether process chains passed those bounds, so that what is shown of them
+    /// is selected instead.
+    chains_limited: bool,
+    chain_matches: usize,
     /// Bytes of action excerpts and context.
     detail: usize,
     account: Account,
@@ -284,6 +296,8 @@ impl RetentionBudget {
             accounts: false,
             whole: (0, 0),
             counts_whole: false,
+            chains_limited: false,
+            chain_matches: 0,
             detail: 0,
             account: Account::Report,
             scoring: 0,
@@ -330,13 +344,35 @@ impl RetentionBudget {
         (!past || self.limiting && weight <= most).then_some(past)
     }
 
-    /// Runs `work` whose results are never left out, such as process-chain
-    /// detections: together they fail past the bounds everything shares today.
+    /// Runs `work` that retains process chains, whole as long as together they
+    /// keep the bounds everything shares. Passing those fails, and a source that
+    /// limits its output is then [`Self::chains_limited`]: its chains are read
+    /// on, and selected at the end.
     pub(crate) fn whole<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = std::mem::replace(&mut self.counts_whole, true);
+        let outer = std::mem::replace(&mut self.counts_whole, !self.chains_limited);
         let result = work(self);
         self.counts_whole = outer;
         result
+    }
+
+    pub(crate) fn chains_limited(&self) -> bool {
+        self.chains_limited
+    }
+
+    /// Takes the process chains as a selection already.
+    pub(crate) fn limit_chains(&mut self) {
+        self.chains_limited = true;
+    }
+
+    /// Counts matches of process chains, or refuses them past what the source may
+    /// hold to decide its sessions.
+    pub(crate) fn count_chain_matches(&mut self, matches: usize) -> bool {
+        let total = self.chain_matches.saturating_add(matches);
+        let holds = total <= self.bounds.chain_matches || !self.limiting;
+        if holds {
+            self.chain_matches = total;
+        }
+        holds
     }
 
     /// What is retained so far, to count a second attempt from the same start.
@@ -380,6 +416,8 @@ impl RetentionBudget {
             accounts: false,
             whole: (0, 0),
             counts_whole: false,
+            chains_limited: false,
+            chain_matches: 0,
             detail: 0,
             account: Account::Report,
             scoring: 0,
@@ -529,6 +567,14 @@ impl RetentionBudget {
         }
     }
 
+    /// The level at which the process chains of these levels fit what a source
+    /// past its bounds shows of them, which is less when it ran out of work.
+    pub(crate) fn chain_level(&self, levels: impl Iterator<Item = Level>) -> Level {
+        let kept = self.bounds.kept_chains;
+        let kept = if self.is_exhausted() { kept / 4 } else { kept };
+        super::retention::fit_levels(levels.collect(), kept)
+    }
+
     /// Whether the source has used its work allowance.
     pub(crate) fn is_exhausted(&self) -> bool {
         self.work_bytes.load(Ordering::Relaxed) > self.bounds.work
@@ -553,6 +599,13 @@ impl RetentionBudget {
             if self.whole.0 > self.bounds.projection_items
                 || self.whole.1 > self.bounds.compatibility_bytes
             {
+                if self.limiting {
+                    // Nothing built of them is kept, so none of it counts.
+                    self.items = self.items.saturating_sub(self.whole.0 - items);
+                    self.bytes = self.bytes.saturating_sub(self.whole.1 - bytes);
+                    (self.whole, self.counts_whole) = ((0, 0), false);
+                    self.chains_limited = true;
+                }
                 return Err(ProcessingError::Bounds);
             }
         }
@@ -641,6 +694,10 @@ pub enum VisibilityLimit {
     /// evaluated, and every rule of every session keeps at least one
     /// ([`OutputOmissions::action_records`]).
     ActionRecordsOmitted,
+    /// More process chains matched than the source reports events of. All were
+    /// evaluated, and every session keeps the most severe
+    /// ([`OutputOmissions::process_events`]).
+    ProcessEventsOmitted,
 }
 impl VisibilityLimit {
     /// The limit's snake_case name.
@@ -653,6 +710,7 @@ impl VisibilityLimit {
             Self::Cancelled => "scan_cancelled",
             Self::DeadlineExceeded => "scan_deadline_exceeded",
             Self::ActionRecordsOmitted => "action_records_omitted",
+            Self::ProcessEventsOmitted => "process_events_omitted",
         }
     }
 }
@@ -669,6 +727,9 @@ pub struct OutputOmissions {
     pub evidence_matches: usize,
     /// Actions without a record.
     pub action_records: usize,
+    /// Process-chain detections without an event: repeats of a rule in a session
+    /// whose chains or other matches are shown.
+    pub process_events: usize,
     /// Action records without their excerpts and context. They keep their
     /// coordinates, rules, score, destination facts and identity.
     pub shortened_action_records: usize,
@@ -750,6 +811,8 @@ pub struct CanonicalSourceEvaluation {
     interruption: Option<ScanStop>,
     /// Whether projection may show less than its bounds hold.
     pub(crate) limits_output: bool,
+    /// Whether the process chains shown are a selection already.
+    pub(crate) chains_limited: bool,
     /// Whether projection has work of its own once the source ran out.
     pub(crate) shows_what_it_scored: bool,
     pub(crate) omissions: OutputOmissions,
@@ -997,13 +1060,15 @@ fn evaluate_source_inner<'a>(
             .collect::<Vec<_>>();
         let mut action_findings = Vec::new();
         let mut shortened = 0;
-        if let (Some(options), Some(processes)) = (detailed, processes.as_ref()) {
-            (action_findings, shortened) = super::actions::process_findings(
-                processes.detailed_results(),
-                observations,
-                options,
-                budget,
-            )?;
+        if let (Some(options), Some(processes)) = (detailed, processes.as_ref())
+            && !budget.chains_limited()
+        {
+            let results = processes.detailed_results();
+            match super::actions::process_findings(results, observations, options, budget) {
+                Ok(found) => (action_findings, shortened) = found,
+                Err(_) if budget.chains_limited() => {}
+                Err(error) => return Err(error),
+            }
         }
         let session_limits = [
             (
@@ -1155,6 +1220,49 @@ fn evaluate_source_inner<'a>(
         )?,
         None => None,
     };
+    let mut unread_chains = (0, 0);
+    if let Some((rules, config)) = process.filter(|_| budget.chains_limited()) {
+        let chains = || sessions.iter().filter_map(|s| s.processes.as_ref());
+        let levels = [
+            budget.chain_level(chains().flat_map(|chains| chains.levels())),
+            budget.chain_level(chains().flat_map(|chains| chains.detailed_levels())),
+        ];
+        let mut left = chains().map(|chains| chains.selected(levels)).sum();
+        // The actions of sessions read before the bounds were passed are built again.
+        omissions.shortened_action_records = 0;
+        for (session, observations) in sessions.iter_mut().zip(&groups) {
+            let Some(processes) = &mut session.processes else {
+                continue;
+            };
+            processes
+                .select(
+                    rules,
+                    observations,
+                    &config.context,
+                    levels,
+                    &mut left,
+                    &mut budget,
+                )
+                .map_err(|error| match error {
+                    DetectionError::InvalidBounds => ProcessingError::Bounds,
+                    _ => ProcessingError::Evaluation,
+                })?;
+            unread_chains.0 += processes.levels().count() - processes.results().len();
+            if let Some(options) = detailed {
+                let results = processes.detailed_results();
+                unread_chains.1 += processes.detailed_levels().count() - results.len();
+                let (findings, shortened) =
+                    super::actions::process_findings(results, observations, options, &mut budget)?;
+                session.action_findings = findings;
+                omissions.shortened_action_records += shortened;
+            }
+        }
+        omissions.process_events = unread_chains.0;
+        if omissions.process_events > 0 {
+            completion = EvaluationCompletion::VisibilityLimited;
+            visibility_limits.insert(VisibilityLimit::ProcessEventsOmitted);
+        }
+    }
     if budget.is_limited() {
         let matches = sessions
             .iter()
@@ -1174,7 +1282,7 @@ fn evaluate_source_inner<'a>(
             findings.append(&mut session.action_findings);
             session.action_findings = findings;
         }
-        omissions.action_records = retained.omitted + unread.unwrap_or_default();
+        omissions.action_records = retained.omitted + unread.unwrap_or_default() + unread_chains.1;
         omissions.shortened_action_records += retained.shortened;
         if omissions.action_records > 0 || unread.is_some() {
             completion = EvaluationCompletion::VisibilityLimited;
@@ -1212,6 +1320,7 @@ fn evaluate_source_inner<'a>(
         tokenized: budget.tokenized,
         interruption,
         limits_output: work.limits_output,
+        chains_limited: budget.chains_limited(),
         shows_what_it_scored: work.shows_what_it_scored(),
         omissions,
         unevaluated,

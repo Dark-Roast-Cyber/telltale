@@ -73,6 +73,13 @@ pub fn quarantine_event(source: &Source) -> Event {
     canonical_scanner_error(source, "canonical_units_quarantined")
 }
 
+/// Content-free `scanner_error` marking a source with more process-chain
+/// detections than it reports events of. All were evaluated; the count stays in
+/// the caller's local report.
+pub fn omitted_process_events_event(source: &Source) -> Event {
+    canonical_scanner_error(source, "canonical_process_events_omitted")
+}
+
 /// Content-free `scanner_error` marking a source that was evaluated with some
 /// over-bound tool values replaced. Coordinates stay in the caller's report.
 pub fn bounded_values_event(source: &Source) -> Event {
@@ -759,13 +766,17 @@ fn finish_batch_with_work(
         crate::session_records::link_actions(&batch, &mut projected.action_findings)
             .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
     }
+    let mut visibility_limits = evaluation.visibility_limits().clone();
+    if projected.omissions.process_events > 0 {
+        visibility_limits.insert(telltale_detect::v2::VisibilityLimit::ProcessEventsOmitted);
+    }
     Ok(SourceResult {
         action_findings: projected.action_findings,
         semantic_provenance: semantic_provenance(context, detailed),
         events: projected.events,
         occurrences: projected.occurrences,
         completion: projected.completion,
-        visibility_limits: evaluation.visibility_limits().iter().copied().collect(),
+        visibility_limits: visibility_limits.into_iter().collect(),
         progress: batch.progress,
         accounting: batch.accounting,
         baseline_replacement: activity.replacement,

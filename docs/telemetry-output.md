@@ -279,6 +279,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
+  `process_event_omitted_count` counts process-chain detections without an event,
+  because a source had more than it can retain. All were evaluated, and each
+  session shows the most severe. Such a window emits one `scanner_error` with
+  `error` evidence `canonical_process_events_omitted`, unless units of it were
+  quarantined.
   `evidence_match_omitted_count` counts rule matches whose evidence no session
   detection shows, because a source matched more often than it can retain or an
   event exceeded its size (see [busy sources](embedding.md#busy-sources)).

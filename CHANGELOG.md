@@ -40,11 +40,16 @@
   `evaluation_capacity_exceeded`. Scanning a source that runs out can take about
   twice as long. Telltale Hooks still refuses a call it cannot evaluate within
   the allowance.
-- Known limit, detection: a source can still be lost as a whole. In a file of up
-  to 1 MiB it happens when process-chain results alone fill the retained items
-  (more than about 2,000 matching calls, or 90 short sessions with three results
-  each). A source of any size is also lost when its distinct tool names
-  exceed 4 MiB. When a session holds more than it shows, the first download
+- Fixed, detection: a source with many process-chain matches no longer loses its
+  detections. More than about 2,000 calls of `whoami`, or 90 short sessions with
+  three results each, could fail a file of up to 1 MiB. All matches still decide
+  scores, repeats and correlations; the most severe chains of every session keep
+  their events, and the others are counted in
+  `source_processing.process_event_omitted_count`, in
+  `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
+  reported with a `canonical_process_events_omitted` scanner error.
+- Known limit, detection: a source can still be lost as a whole. A source of any
+  size is lost when its distinct tool names exceed 4 MiB. When a session holds more than it shows, the first download
   that is run is sure to be among the evidence, but neither the command that
   runs it nor a later such download is. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
