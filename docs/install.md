@@ -46,17 +46,22 @@ Windows).
 
 Releases after `v0.8.6` have two archives for each of `x86_64` and `aarch64`:
 
-| System | Archive | Needs |
+| Archive | Built for | Needs |
 | --- | --- | --- |
-| Most distributions: RHEL, AlmaLinux and Rocky 8 or newer, Ubuntu 20.04 or newer, Debian 11 or newer, Amazon Linux 2023, Fedora | `telltale-v<version>-<arch>-unknown-linux-gnu.tar.gz` | glibc 2.28 or newer and `libgcc_s.so.1` (package `libgcc` or `libgcc-s1`, normally installed) |
-| Alpine and other musl systems, or a glibc older than 2.28 | `telltale-v<version>-<arch>-unknown-linux-musl.tar.gz` | Nothing: the binary is static |
+| `telltale-v<version>-<arch>-unknown-linux-gnu.tar.gz` | Distributions with glibc 2.28 or newer | glibc and `libgcc_s.so.1` (package `libgcc` or `libgcc-s1`, normally installed) |
+| `telltale-v<version>-<arch>-unknown-linux-musl.tar.gz` | Alpine | No dynamic libc dependency |
 
-Use the `gnu` archive where it runs. The `musl` binary gives the same results
-but can scan more slowly: in local comparisons on 60 MB synthetic sessions it
+That is the compatibility target. The systems actually tested, all in
+containers, are listed under
+[Linux archive tests](platform-support.md#linux-archive-tests).
+
+Use the `gnu` archive where it runs. On the repository's synthetic session
+fixtures the two `x86_64` binaries reported the same detections. The `musl`
+binary can scan more slowly: in local comparisons on 60 MB synthetic sessions it
 used about 60% more CPU time on a Claude Code session of many small tool calls,
-and about the same on Codex sessions. `ldd --version` prints the system's glibc
-version. On Alpine the `gnu` binary fails with `not found`, although the file
-exists.
+and about the same on a Codex session of long outputs. `ldd --version` prints
+the system's glibc version. On Alpine the `gnu` binary fails with `not found`,
+although the file exists.
 
 `v0.8.6` and earlier have only the `gnu` archives. The `v0.8.6` ones need glibc
 2.34, and between 2.34 and 2.38 the loader prints a harmless
