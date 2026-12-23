@@ -58,6 +58,9 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_command: bool,
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
+    /// Whether a completed MCP call is also the only record of its request:
+    /// [`resolve_completed_duplicates`] found no call record with its id.
+    pub(crate) requested_by_item: bool,
     pub(crate) completed_search: bool,
     /// Whether the record is a `web.run` call: its own `namespace` and `name`
     /// are exactly `web` and `run`, and it has its own `call_id`, not only a
@@ -910,10 +913,12 @@ fn completed_record(
 }
 
 /// A completed MCP tool call (`McpToolCallItem`). A paginated rollout persists
-/// it, and it is the only record of a call a code-mode script makes. It maps
-/// to the call's reported result under the server-qualified name Codex gives
-/// MCP tools in hooks (`mcp__<server>__<tool>`), which is never read as a
-/// built-in tool. The result is the content; structured content stands in for
+/// it, and it is the only record of a call a code-mode script makes, which is
+/// why such an item is projected as the call's request too (see
+/// [`resolve_completed_duplicates`]). It maps to the call's reported result
+/// under the server-qualified name Codex gives MCP tools in hooks
+/// (`mcp__<server>__<tool>`), which is never read as a built-in tool. The
+/// result is the content; structured content stands in for
 /// empty content. A direct call's output carries the structured content in
 /// place of the content, so where content does not repeat it as JSON text it
 /// is kept, serialized, as the item's second result, unless the model's own
@@ -1217,7 +1222,32 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 /// gives a script's nested call the id `exec-` and a fresh UUID v4
 /// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
 /// call of the model shares.
+///
+/// A completed MCP call is a request as well when no call record anywhere in
+/// the source has its id in its session, so each call is requested exactly
+/// once. This looks past the item, unlike the decisions above: Codex never
+/// writes a call after its item, and a source that holds one must still not
+/// count the call twice.
 fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
+    let mut requested = records
+        .iter()
+        .filter(|record| record.quarantine.is_none())
+        .filter(|record| record.accounting_kind() == RecordKind::ToolCall)
+        .filter_map(|record| Some((record.effective_session_id.as_ref()?, record)))
+        .flat_map(|(owner, record)| {
+            let blocks = record
+                .blocks
+                .iter()
+                .flatten()
+                .filter_map(|block| match block {
+                    CodexContentBlock::ToolUse { id, .. } => id.as_ref(),
+                    _ => None,
+                });
+            blocks
+                .chain(&record.tool.call_id)
+                .map(|id| (owner.clone(), id.clone()))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let mut calls = std::collections::BTreeMap::<(String, String), PrecedingCall>::new();
     for record in records {
         if record.quarantine.is_some() {
@@ -1231,6 +1261,13 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
             .as_ref()
             .map(|c| (owner.clone(), c.item_id.clone()));
         let preceding = item.as_ref().and_then(|item| calls.get(item));
+        if record.tool.completed_mcp
+            && let Some(item) = &item
+            && requested.insert(item.clone())
+        {
+            record.tool.requested_by_item = true;
+            record.contribution_strings = argument_contributions(&record.tool);
+        }
         if record.envelope == CodexEnvelope::ResponseItem
             && record.discriminator.as_deref() == Some("function_call")
             && let Some(call) = record.tool.call_id.clone()
@@ -1246,6 +1283,19 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
             record.tool.structured_text = None;
         }
     }
+}
+
+/// The argument strings of a request read from its completed item. One with a
+/// control character other than white space is left out: accounting would
+/// reject the token holding it, and with it the item's result.
+fn argument_contributions(tool: &CodexToolFields) -> Vec<String> {
+    let mut strings = tool
+        .arguments
+        .as_ref()
+        .map(collect_string_values)
+        .unwrap_or_default();
+    strings.retain(|text| !text.chars().any(|c| c.is_control() && !c.is_whitespace()));
+    strings
 }
 
 /// A `function_call` seen earlier in the session under one call id.
@@ -1361,6 +1411,9 @@ impl CodexNativeRecord {
         }
         if self.session_metadata {
             return RecordKind::SessionMeta;
+        }
+        if self.tool.requested_by_item {
+            return RecordKind::ToolCall;
         }
         codex_accounting_kind(
             self.discriminator.as_deref(),

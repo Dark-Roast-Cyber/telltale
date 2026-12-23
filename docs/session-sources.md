@@ -492,8 +492,13 @@ Codex adapter notes:
   tools in hooks, and is never read as a built-in tool. It carries the
   reported arguments, the text content as the direct result (structured
   content when there is no content), `isError` and the terminal status. It is
-  the only record of an MCP call a code-mode script makes, and it is
-  evaluated as a result, not as a tool request. For a direct call, Codex
+  the only record of an MCP call a code-mode script makes. When no call record
+  in the rollout, before or after the item, has the item's id, the item is
+  the call's request as well: a requested Tool observation with that name and
+  call id and the arguments, also as JSON text as a direct call's are, and no
+  status or result. The call then counts as one tool call and one result. So
+  is a call that failed or that the user rejected, which Codex reports as
+  `failed`. For a direct call, Codex
   returns the structured content to the model in place of the content,
   unless a content item is encrypted
   ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
@@ -507,7 +512,7 @@ Codex adapter notes:
   outside escaped backslashes, is no repeat). Nor is there one when the model's own function call with
   the item's id appears earlier in the rollout; a script's nested call has
   an id of its own (`exec-` and a fresh UUID). As for a web search item, only
-  the records before the item decide.
+  the records before the item decide about this second result.
 - A completed `Extension` item of kind `web.search` is what Codex writes for a
   standalone web search, under the id of the `web.run` call that made it
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the

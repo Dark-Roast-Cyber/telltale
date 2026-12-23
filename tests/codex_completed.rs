@@ -1398,3 +1398,235 @@ fn a_script_mcp_calls_structured_content_is_read_from_its_item() {
         assert_eq!(token_findings(&scans[0]), (1, vec![30]), "{case}");
     }
 }
+
+/// Matches the arguments of any tool call; `chain-needle` appears nowhere else.
+const ARGUMENT_RULES: &str = r#"title: synthetic
+id: 0f6f0c7a-8f0b-4c55-9d0b-3c1a7f2b9e64
+name: synthetic.arguments
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.arguments|re: 'chain-needle'
+    condition: selection
+level: low
+telltale:
+    category: synthetic
+    score: 3
+    explanation: 'synthetic'
+    tags: [synthetic]
+---
+title: synthetic
+id: 6f3b1d52-52d4-4b0e-8a0a-0d5b9a3f7c18
+name: synthetic.mcp_name
+taxonomy: telltale
+logsource:
+    product: ai_agent
+    category: tool_activity
+detection:
+    selection:
+        - tool.name|re: '^mcp__synthetic__list_items$'
+    condition: selection
+level: low
+telltale:
+    category: synthetic
+    score: 5
+    explanation: 'synthetic'
+    tags: [synthetic]
+"#;
+
+/// The item of an MCP call whose arguments hold `chain-needle` and a secret.
+fn argued_item(id: &str, status: &str) -> Value {
+    let mut item = mcp_item("1 item", Value::Null);
+    let fields = &mut item["payload"]["item"];
+    fields["id"] = json!(id);
+    fields["arguments"] = json!({"query": "chain-needle api_key=SYNTHETIC-MCP-ARGUMENT"});
+    fields["status"] = json!(status);
+    if status == "failed" {
+        fields["result"] = Value::Null;
+        fields["error"] = json!({"message": "user rejected MCP tool call"});
+    }
+    item
+}
+
+fn argued_call(id: &str) -> Value {
+    json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"namespace":"mcp__synthetic","name":"list_items","arguments":"{\"query\":\"chain-needle api_key=SYNTHETIC-MCP-ARGUMENT\"}"}})
+}
+
+/// Each action finding as (rules, stage, score).
+fn actions(scan: &telltale_core::SourceScan) -> Vec<(Vec<String>, &'static str, u64)> {
+    scan.action_findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.rule_ids().to_vec(),
+                finding.stage().as_str(),
+                finding.promotion_score(),
+            )
+        })
+        .collect()
+}
+
+/// A code-mode script's MCP call has no record but its completed item, so the
+/// item is its request as well as its result: a rule sees the call's name and
+/// arguments as it sees a direct call's, in session events and as an action.
+/// A call the user rejected was requested too.
+#[test]
+fn a_script_mcp_calls_name_and_arguments_reach_action_rules() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(ARGUMENT_RULES)
+        .build()
+        .unwrap();
+    let script = json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.mcp__synthetic__list_items({query: term});"}});
+    let id = "exec-00000000-0000-4000-8000-000000000001";
+    for status in ["completed", "failed"] {
+        let temp = tempfile::tempdir().unwrap();
+        command_session(temp.path(), &[script.clone(), argued_item(id, status)]);
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
+        assert!(scans[0].failure().is_none() && scans[0].quarantined().is_empty());
+        let both = vec![
+            "synthetic.arguments".to_owned(),
+            "synthetic.mcp_name".to_owned(),
+        ];
+        assert_eq!(
+            actions(&scans[0]),
+            [(both, "requested", 8)],
+            "{status}: one action, on the request"
+        );
+        let events = detections(&scans[0]);
+        assert_eq!(events.len(), 1, "{status}");
+        assert_eq!(
+            events[0]["rule_ids"],
+            json!(["synthetic.arguments", "synthetic.mcp_name"])
+        );
+        assert_eq!(events[0]["risk_score"], 8, "{status}");
+        let rendered = format!(
+            "{}{:?}",
+            serde_json::to_string(&scans[0].events).unwrap(),
+            scans[0].action_findings
+        );
+        assert!(!rendered.contains("SYNTHETIC-MCP-ARGUMENT"), "{status}");
+        assert_eq!(
+            timeline_links(temp.path()),
+            [
+                ("tool_call".to_owned(), Some("exec".to_owned()), None),
+                (
+                    "tool_call".to_owned(),
+                    Some("mcp__synthetic__list_items".to_owned()),
+                    Some(2)
+                ),
+                (
+                    "tool_result".to_owned(),
+                    Some("mcp__synthetic__list_items".to_owned()),
+                    Some(1)
+                ),
+            ]
+        );
+    }
+}
+
+/// The model's own MCP call is its request, whichever side of the item it is
+/// on: scores, actions and activity count it once, as without the item.
+#[test]
+fn a_direct_mcp_call_is_requested_once_beside_its_item() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(ARGUMENT_RULES)
+        .build()
+        .unwrap();
+    let call = argued_call("call-id");
+    let item = argued_item("call-id", "completed");
+    let output = call_output(json!("Wall time: 0.1 seconds\nOutput:\n1 item"));
+    let scan = |values: &[Value]| {
+        let temp = tempfile::tempdir().unwrap();
+        command_session(temp.path(), values);
+        let source = Source {
+            client: ClientId::Codex,
+            source_id: "codex.sessions".into(),
+            kind: SourceKind::Jsonl,
+            path: temp.path().join("codex/sessions/synthetic.jsonl"),
+        };
+        let batch = acquire_source(
+            &source,
+            AcquisitionOptions::new(
+                telltale_schema::observation::ObservedAt::new("2026-12-23T12:00:00Z").unwrap(),
+            ),
+        )
+        .unwrap();
+        let counts = batch.accounting.sessions[0].counts.clone();
+        let scans = pipeline
+            .scan_root_detailed(
+                temp.path(),
+                &telltale_core::DetailedEvaluationOptions::default(),
+            )
+            .unwrap();
+        let arguments = detections(&scans[0])[0]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|evidence| evidence["field"] == "arguments")
+            .count();
+        (
+            actions(&scans[0]),
+            arguments,
+            counts.tool_calls,
+            counts.contributions.tool_calls,
+            counts.record_counts.tool_call,
+        )
+    };
+    let alone = scan(&[call.clone(), output.clone()]);
+    assert_eq!(alone.0.len(), 1);
+    assert_eq!((alone.1, alone.2, alone.4), (1, 1, 1));
+    for values in [
+        vec![call.clone(), item.clone()],
+        vec![call.clone(), item.clone(), output.clone()],
+        vec![call.clone(), output.clone(), item.clone()],
+        vec![item.clone(), call.clone(), output.clone()],
+    ] {
+        assert_eq!(scan(&values), alone);
+    }
+    // Without the call, the item is counted as the one request.
+    let script = scan(&[item]);
+    assert_eq!((script.1, script.2, script.4), (1, 1, 1));
+    assert_eq!(
+        script.3,
+        std::collections::BTreeMap::from([("mcp__synthetic__list_items".to_owned(), 1)])
+    );
+}
+
+/// Session records hold a script's MCP call as a call and its result, at the
+/// item's place in the rollout; every later record keeps its key.
+#[test]
+fn session_records_hold_a_script_mcp_call_and_its_result() {
+    use telltale_core::SessionRecordKind::{AssistantMessage, ToolCall, ToolResult};
+    let script = json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-exec","name":"exec","status":"completed","input":"await tools.mcp__synthetic__list_items({query: term});"}});
+    let done = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}});
+    let id = "exec-00000000-0000-4000-8000-000000000001";
+    let name = Some("mcp__synthetic__list_items".to_owned());
+    let (with, quarantined) =
+        search_records(&[script.clone(), argued_item(id, "completed"), done.clone()]);
+    assert_eq!(quarantined, 0);
+    assert_eq!(
+        with.iter()
+            .map(|(ordinal, kind, tool, _)| (*ordinal, *kind, tool.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0, ToolCall, Some("exec".to_owned())),
+            (1, ToolCall, name.clone()),
+            (2, ToolResult, name),
+            (3, AssistantMessage, None),
+        ]
+    );
+    let keys = with.iter().map(|record| &record.3);
+    assert_eq!(keys.collect::<std::collections::BTreeSet<_>>().len(), 4);
+    let (without, _) = search_records(&[script, done]);
+    assert_eq!((&with[0].3, &with[3].3), (&without[0].3, &without[1].3));
+}

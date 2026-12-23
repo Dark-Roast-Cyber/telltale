@@ -385,7 +385,7 @@ fn completed_command_text_round_trips_through_a_posix_shell() {
 }
 
 /// A completed MCP call as Codex 0.167 persists it in a paginated rollout.
-fn mcp_call(server: &str, tool: &str) -> Value {
+pub(super) fn mcp_call(server: &str, tool: &str) -> Value {
     let mut v = completed("McpToolCall", "call-mcp");
     v["payload"]["item"] = json!({
         "type": "McpToolCall",
@@ -405,6 +405,16 @@ fn mcp_call(server: &str, tool: &str) -> Value {
     v
 }
 
+/// The first result of a batch, past the request an item alone also is (see
+/// `mcp_requests`).
+fn returned(batch: &AcquisitionBatch) -> &telltale_schema::observation::CanonicalObservationV2 {
+    batch
+        .observations
+        .iter()
+        .find(|o| o.stage() == ObservationStage::ToolResultReturned)
+        .expect("a returned result")
+}
+
 #[test]
 fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
     use telltale_schema::observation::FactProvenance;
@@ -414,10 +424,9 @@ fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
         assert!(batch.quarantined.is_empty());
         assert!(batch.bounded.is_empty());
         let counts = &batch.accounting.sessions[0].counts.record_counts;
-        assert_eq!((counts.tool_call, counts.tool_result), (0, 1));
-        assert_eq!(batch.observations.len(), 1);
-        let o = &batch.observations[0];
-        assert_eq!(o.stage(), ObservationStage::ToolResultReturned);
+        assert_eq!((counts.tool_call, counts.tool_result), (1, 1));
+        assert_eq!(batch.observations.len(), 2);
+        let o = returned(&batch);
         assert_eq!(o.correlation().call_id().unwrap().value(), "call-mcp");
         let ObservationBody::Tool(t) = o.body() else {
             panic!("tool")
@@ -441,12 +450,17 @@ fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
 
         // A server's tool named like a built-in is never declared as one.
         let batch = acquire(source, &[meta(), mcp_call("srv", "exec_command")]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+        let ObservationBody::Tool(t) = returned(&batch).body() else {
             panic!("tool")
         };
         assert_eq!(t.name(), Some("mcp__srv__exec_command"));
         assert!(t.operation().is_none());
-        assert!(!batch.observations[0].facets().contains_key("command.text"));
+        assert!(
+            batch
+                .observations
+                .iter()
+                .all(|o| !o.facets().contains_key("command.text"))
+        );
     });
 }
 
@@ -460,7 +474,7 @@ fn completed_mcp_call_failures_errors_and_structured_only_results() {
         item["error"] = json!({"message": "synthetic failure"});
         item["arguments"] = Value::Null;
         let batch = acquire(source, &[meta(), failed]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+        let ObservationBody::Tool(t) = returned(&batch).body() else {
             panic!("tool")
         };
         assert_eq!(t.reported_status(), Some(ToolStatus::Failed));
@@ -481,7 +495,7 @@ fn completed_mcp_call_failures_errors_and_structured_only_results() {
         result["content"] = json!([]);
         result["isError"] = json!(true);
         let batch = acquire(source, &[meta(), structured]).unwrap();
-        let ObservationBody::Tool(t) = batch.observations[0].body() else {
+        let ObservationBody::Tool(t) = returned(&batch).body() else {
             panic!("tool")
         };
         assert_eq!(
@@ -509,7 +523,12 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
     let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{}"}});
     let results = |batch: &crate::acquisition::AcquisitionBatch| {
         let mcp = batch.observations.iter().filter_map(|o| match o.body() {
-            ObservationBody::Tool(t) if t.name() == Some("mcp__srv__tool") => Some(t),
+            ObservationBody::Tool(t)
+                if t.name() == Some("mcp__srv__tool")
+                    && o.stage() == ObservationStage::ToolResultReturned =>
+            {
+                Some(t)
+            }
             _ => None,
         });
         mcp.map(|t| (t.result().cloned(), t.arguments().is_some()))
@@ -629,7 +648,7 @@ fn completed_mcp_call_text_keeps_the_result_budget_and_is_replaced_past_it() {
         };
         let kept = acquire(source, &[meta(), with_text(57_939)]).unwrap();
         assert!(kept.quarantined.is_empty() && kept.bounded.is_empty());
-        let ObservationBody::Tool(t) = kept.observations[0].body() else {
+        let ObservationBody::Tool(t) = returned(&kept).body() else {
             panic!("tool")
         };
         assert_eq!(t.result(), Some(&JsonValue::string("x".repeat(57_939))));

@@ -225,6 +225,25 @@ fn project_record(
         ),
         Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
             let tool = &record.tool;
+            if tool.requested_by_item {
+                // The request shares the result's ordinal, as the stages of
+                // one call do, so the result keeps its identity.
+                let request = CodexToolFields {
+                    name: tool.name.clone(),
+                    arguments: tool.arguments.clone(),
+                    call_id: tool.call_id.clone(),
+                    requested_by_item: true,
+                    completed_mcp: true,
+                    ..CodexToolFields::default()
+                };
+                observations.push(fitted_tool_observation(
+                    record,
+                    options,
+                    &request,
+                    ObservationStage::ToolRequested,
+                    child_ordinal,
+                )?)?;
+            }
             let result = fitted_tool_observation(
                 record,
                 options,
@@ -605,6 +624,7 @@ fn tool_observation(
 
     let generic = record.discriminator.as_deref() == Some("tool");
     let hosted_search = record.discriminator.as_deref() == Some("web_search_call");
+    let requested = stage == ObservationStage::ToolRequested;
     let source_error =
         !hosted_search && (fields.error_present || fields.status.as_deref() == Some("error"));
     let has_result = fields.result_present || fields.error_present;
@@ -693,6 +713,19 @@ fn tool_observation(
             paths.push(("tool.searchable_arguments", FactProvenance::Parsed));
         }
     }
+    // A direct call's arguments are JSON text, which argument text rules read.
+    // An item holds them as a value, so its request carries that text as well.
+    if fields.requested_by_item
+        && requested
+        && !replaced_in(&body, BoundedTarget::Arguments)
+        && let Some(arguments) = &fields.arguments
+    {
+        let text = arguments.to_string();
+        body = with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?;
+        if body.searchable_arguments().is_some() {
+            paths.push(("tool.searchable_arguments", FactProvenance::Derived));
+        }
+    }
     if let Some(is_error) = fields.is_error {
         body = body.with_is_error(is_error);
         paths.push(("tool.is_error", FactProvenance::Reported));
@@ -702,7 +735,7 @@ fn tool_observation(
         paths.push(("tool.exit_code", FactProvenance::Reported));
     }
     if fields.completed_command
-        || fields.completed_mcp
+        || fields.completed_mcp && !requested
         || fields.completed_file_change && fields.status.is_some()
     {
         body = body.with_reported_status(match fields.status.as_deref() {

@@ -909,6 +909,7 @@ fn acquire_source_impl(
                     attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
+                    returned: false,
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
@@ -933,6 +934,7 @@ fn acquire_source_impl(
                     attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
+                    returned: record.tool.requested_by_item,
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
@@ -1007,6 +1009,7 @@ fn acquire_source_impl(
                     attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
+                    returned: false,
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),
@@ -1581,6 +1584,8 @@ struct RecordFacts<'a> {
     attestation: &'a Result<SessionMetadata, AcquisitionError>,
     source_sequence: u64,
     kind: RecordKind,
+    /// The record requests a tool and holds the call's result as well.
+    returned: bool,
     tool_names: Vec<Option<&'a str>>,
     timestamp: Option<&'a str>,
     texts: &'a [String],
@@ -1605,7 +1610,11 @@ fn acquire_records<R>(
         accounting.record(
             facts.session_id,
             facts.attestation,
-            &[facts.kind],
+            if facts.returned {
+                &[RecordKind::ToolCall, RecordKind::ToolResult]
+            } else {
+                std::slice::from_ref(&facts.kind)
+            },
             unit_tool_calls(facts.kind, &facts.tool_names),
         )?;
     }
