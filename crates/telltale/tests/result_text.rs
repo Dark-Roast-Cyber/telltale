@@ -34,7 +34,7 @@ telltale:
     tags: [synthetic]
 "#;
 
-fn text(value: &str) -> Value {
+fn text_block(value: &str) -> Value {
     json!({"type": "text", "text": value})
 }
 
@@ -246,7 +246,7 @@ fn synthetic() -> Pipeline {
 #[test]
 fn text_blocks_beside_an_image_are_read_as_an_all_text_result_is() {
     let pipeline = synthetic();
-    let texts = [text("first result-needle"), text("second")];
+    let texts = [text_block("first result-needle"), text_block("second")];
     let directory = tempfile::tempdir().unwrap();
     for (case, source) in sources(directory.path(), &json!(texts)) {
         let (evidence, actions) = findings(&scan(&pipeline, &source, case));
@@ -286,11 +286,11 @@ fn image_data_and_other_blocks_are_never_read_as_text() {
     let mut captioned = image();
     captioned["text"] = json!("result-needle");
     for blocks in [
-        json!([plain, text("clean")]),
-        json!([captioned, text("clean")]),
+        json!([plain, text_block("clean")]),
+        json!([captioned, text_block("clean")]),
         json!([plain]),
         json!([{"type": "resource", "resource": {"uri": "synthetic:a", "blob": "result-needle"}},
-            text("clean")]),
+            text_block("clean")]),
     ] {
         let directory = tempfile::tempdir().unwrap();
         for (case, source) in sources(directory.path(), &blocks) {
@@ -316,7 +316,7 @@ fn image_data_and_other_blocks_are_never_read_as_text() {
 #[test]
 fn a_token_beside_an_image_is_found_and_redacted() {
     let pipeline = Pipeline::builder().build().unwrap();
-    let blocks = json!([image(), text(&format!("synthetic {TOKEN}"))]);
+    let blocks = json!([image(), text_block(&format!("synthetic {TOKEN}"))]);
     let directory = tempfile::tempdir().unwrap();
     for (case, source) in sources(directory.path(), &blocks) {
         let scan = scan(&pipeline, &source, case);
@@ -329,6 +329,133 @@ fn a_token_beside_an_image_is_found_and_redacted() {
         );
         assert!(!output.contains(TOKEN), "{case}: token is redacted");
     }
+}
+
+/// A screenshot's data, past the structured string bound as a real one is.
+fn screenshot() -> Value {
+    json!({"type": "image", "data": "QUJD".repeat(4_000), "mimeType": "image/png"})
+}
+
+fn resource(text: &str) -> Value {
+    json!({"type": "resource", "resource": {"uri": "synthetic:page", "text": text}})
+}
+
+/// A long page beside a screenshot has the limit of direct result text: it is
+/// read whole, past and across the structured bound of 4,096 bytes.
+#[test]
+fn a_long_page_beside_an_image_is_read_whole_and_redacted() {
+    let bundled = Pipeline::builder().build().unwrap();
+    let synthetic = synthetic();
+    let page = |before: usize, text: &str, after: usize| {
+        format!("{} {text} {}", "x".repeat(before), "y".repeat(after))
+    };
+    for (place, before, after) in [
+        ("past the old cut", 6_000, 100),
+        ("across the old cut", 4_080, 5_000),
+        ("at the end of a full page", 58_000, 0),
+    ] {
+        let text = page(before, &format!("{TOKEN} result-needle"), after);
+        for (kind, blocks) in [
+            ("text", json!([text_block(&text), screenshot()])),
+            ("resource", json!([screenshot(), resource(&text)])),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            for (case, source) in sources(directory.path(), &blocks) {
+                let read = scan(&synthetic, &source, case);
+                let (evidence, actions) = findings(&read);
+                assert_eq!(
+                    (evidence.len(), actions),
+                    (held(case), 1),
+                    "{case}: {kind} {place}"
+                );
+                let found = scan(&bundled, &source, case);
+                let (evidence, actions) = findings(&found);
+                assert_eq!(
+                    (evidence.len(), actions),
+                    (held(case), 1),
+                    "{case}: token, {kind} {place}"
+                );
+                let output = format!(
+                    "{}{:?}",
+                    serde_json::to_string(&found.events).unwrap(),
+                    found.action_findings
+                );
+                assert!(!output.contains(TOKEN), "{case}: {kind} {place}");
+                assert!(!output.contains("QUJDQUJD"), "{case}: {kind} {place}");
+            }
+        }
+    }
+}
+
+/// All text blocks of a result share the one limit: past it the largest is
+/// replaced and reported, and the rest is read.
+#[test]
+fn text_blocks_past_their_shared_limit_are_replaced_and_reported() {
+    let pipeline = synthetic();
+    let small = format!("result-needle {}", "x".repeat(25_000));
+    let large = "y".repeat(45_000);
+    for (case, blocks, found) in [
+        (
+            "shared",
+            json!([text_block(&small), image(), text_block(&large)]),
+            true,
+        ),
+        (
+            "resource",
+            json!([resource(&large), image(), text_block(&small)]),
+            true,
+        ),
+        (
+            "one over",
+            json!([
+                image(),
+                text_block(&format!("result-needle {}", "x".repeat(65_536)))
+            ]),
+            false,
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        for (source_case, source) in sources(directory.path(), &blocks) {
+            let read = scan(&pipeline, &source, source_case);
+            let (evidence, actions) = findings(&read);
+            let expected = if found {
+                (held(source_case), 1)
+            } else {
+                (0, 0)
+            };
+            assert_eq!((evidence.len(), actions), expected, "{source_case}: {case}");
+            let [unit] = read.bounded_units() else {
+                panic!("{source_case}: {case}: {:?}", read.bounded_units())
+            };
+            assert_eq!(unit.target.as_str(), "result", "{source_case}: {case}");
+        }
+    }
+}
+
+/// Reading long pages does not use up a session's evaluation work.
+#[test]
+fn a_session_of_long_pages_beside_images_is_evaluated() {
+    let pipeline = Pipeline::builder().build().unwrap();
+    let page = "synthetic page text\n".repeat(2_800);
+    let lines = (0..64)
+        .map(|index| {
+            let last = if index == 63 { TOKEN } else { "end" };
+            json!({"type": "user", "uuid": format!("u{index}"), "sessionId": SESSION,
+                "timestamp": TIME, "message": {"role": "user", "content": [{
+                    "type": "tool_result", "tool_use_id": format!("call-{index}"),
+                    "content": [text_block(&format!("{page}{last}")), image()]}]}})
+        })
+        .collect::<Vec<_>>();
+    let directory = tempfile::tempdir().unwrap();
+    let source = jsonl(
+        directory.path(),
+        ClientId::Claude,
+        "claude.projects",
+        &lines,
+    );
+    let read = scan(&pipeline, &source, "claude");
+    assert!(read.bounded_units().is_empty());
+    assert_eq!(findings(&read).0.len(), 1);
 }
 
 /// One tool result with `response`, as current Qwen Code records it.

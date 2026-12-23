@@ -312,6 +312,53 @@ fn tool_control_lookup_does_not_visit_unrelated_large_result() {
     );
 }
 
+/// The text of a list's content blocks is charged as a string result is: not
+/// for a control lookup, and once for a result lookup.
+#[test]
+fn block_text_is_charged_once_and_only_to_result_lookups() {
+    use super::super::super::{SelectorId, SelectorRegistry};
+    let text = "x".repeat(58_000);
+    let blocks = serde_json::json!([
+        {"type": "text", "text": text},
+        {"type": "image", "data": "AAAA"},
+    ]);
+    let observation = CanonicalObservationV2::builder(
+        ObservationBody::Tool(
+            ToolObservation::new()
+                .with_name("bash")
+                .unwrap()
+                .with_result(JsonValue::try_from_source_tool_result(&blocks).unwrap()),
+        ),
+        ObservationStage::ToolResultReturned,
+        ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+        SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude",
+            "claude.projects",
+            Fidelity::PartialStructured,
+        )
+        .unwrap()
+        .with_native_id("synthetic-result")
+        .unwrap(),
+    )
+    .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+    .fact_metadata("tool.result", FactMetadata::reported().unwrap())
+    .build()
+    .unwrap();
+    let resolve = |selector, room| {
+        let mut budget = RetentionBudget::new();
+        budget.charge(MAX_EVALUATION_BYTE_VISITS - room).unwrap();
+        SelectorRegistry::new().try_resolve(selector, &observation, &mut budget)
+    };
+    for control in [SelectorId::CompatToolName, SelectorId::CompatUrl] {
+        assert!(resolve(control, 1024).is_ok(), "{}", control.as_str());
+    }
+    let result = SelectorId::CompatToolResult;
+    assert!(resolve(result, text.len()).is_err());
+    let read = resolve(result, text.len() + 1024).unwrap();
+    assert_eq!(read.value(), Some(&JsonValue::string(&text)));
+}
+
 #[test]
 fn default_rules_evaluate_a_store_of_realistic_large_tool_results() {
     let plan = crate::v2::bundled_plan();

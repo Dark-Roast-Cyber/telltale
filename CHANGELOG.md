@@ -12,6 +12,7 @@
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.
+  Up to 64 KiB of such text is read per result, as for other result text.
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.

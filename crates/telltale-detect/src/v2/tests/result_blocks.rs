@@ -107,7 +107,7 @@ fn a_result_without_a_text_block_has_no_text() {
 /// block may have held a match: one in the kept text counts, none does not.
 #[test]
 fn text_beside_a_replaced_text_block_is_partial() {
-    let over = "x".repeat(4_097);
+    let over = "x".repeat(65_537);
     let insufficient = MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility);
     let resource = json!({"type": "resource", "resource": {"uri": "synthetic:a", "text": over}});
     for (replaced, partial) in [(image(&over), false), (text(&over), true), (resource, true)] {
@@ -133,6 +133,10 @@ fn text_beside_a_replaced_text_block_is_partial() {
             SelectorPresence::UnavailableVisibility
         );
     }
+    // Text over the structured string bound is direct text: nothing replaced.
+    let long = call(json!([text(&"x".repeat(4_097)), image("AAAA")]));
+    assert!(!resolve("compat.v1.tool_result", &long).is_partial());
+    assert_eq!(token_rule(&long), MatchState::NoMatch);
     // With no text left there is nothing to read.
     assert_eq!(
         token_rule(&call(json!([image("AAAA"), text(&over)]))),

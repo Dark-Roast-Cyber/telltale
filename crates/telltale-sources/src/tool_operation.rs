@@ -403,12 +403,13 @@ pub(crate) fn with_searchable_text(
     }
 }
 
-/// The budget a tool result's direct text gets.
+/// The budget a tool result that is one string gets. The text of a list's
+/// content blocks is direct output text in every source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultText {
     /// A string result is direct output text ([`JsonValue::try_from_source_tool_result`]).
     Direct,
-    /// Every result keeps the structured bounds ([`JsonValue::try_from_source_value`]).
+    /// A string result keeps the structured bounds ([`JsonValue::try_from_source_value`]).
     Structured,
 }
 
@@ -463,16 +464,16 @@ pub(crate) fn with_source_result(
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
     let (value, replaced) = match text {
-        ResultText::Direct => bounded_or_strict(
-            JsonValue::try_from_source_tool_result(result),
-            bounds,
-            || JsonValue::try_from_source_tool_result_bounded(result),
-        ),
-        ResultText::Structured => {
+        ResultText::Structured if result.is_string() => {
             bounded_or_strict(JsonValue::try_from_source_value(result), bounds, || {
                 JsonValue::try_from_source_value_bounded(BoundedTarget::Result, result)
             })
         }
+        ResultText::Direct | ResultText::Structured => bounded_or_strict(
+            JsonValue::try_from_source_tool_result(result),
+            bounds,
+            || JsonValue::try_from_source_tool_result_bounded(result),
+        ),
     }
     .map_err(|error| error.with_bound_category(CanonicalFieldCategory::ToolResult))?;
     fitted(

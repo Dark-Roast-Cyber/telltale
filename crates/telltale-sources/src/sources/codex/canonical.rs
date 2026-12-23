@@ -1191,8 +1191,8 @@ fn value_to_json(
 
 /// Direct output text gets the tool-result text budget. Codex stores custom
 /// tool output as `[{"type":"input_text","text":...}]`; an all-text array is
-/// joined into one direct string, and any other shape keeps ordinary
-/// structured conversion.
+/// joined into one direct string. Any other list keeps its shape, with its
+/// blocks' text as direct text.
 fn with_tool_result(
     body: ToolObservation,
     result: &Value,

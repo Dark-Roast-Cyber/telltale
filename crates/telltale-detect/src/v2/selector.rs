@@ -323,6 +323,27 @@ impl SelectorRegistry {
                 selector.required_capability(),
             ));
         }
+        // The text of a list's blocks is direct text too: it is charged and
+        // copied once, without the image data or structure beside it.
+        if matches!(
+            selector,
+            SelectorId::CompatToolResult | SelectorId::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        ) && let ObservationBody::Tool(tool) = observation.body()
+            && tool.searchable_result().is_none()
+            && let Some(result @ JsonValue::Array(blocks)) = tool.result()
+        {
+            budget.charge(blocks.len().saturating_add(block_text_bytes(blocks)))?;
+            if let Some(text) = result_text(result) {
+                let resolution = field(
+                    selector,
+                    observation,
+                    "tool.result",
+                    JsonValue::String(text.into_owned()),
+                    selector.required_capability(),
+                );
+                return Ok(with_bounded_visibility(resolution, observation));
+            }
+        }
         // Closed scalar controls copy only their selected text and metadata,
         // not unrelated authored arguments. Structured facets keep the generic
         // conservative reservation; matcher passes still charge reached input.
@@ -386,6 +407,7 @@ impl SelectorRegistry {
             match observation.body() {
                 ObservationBody::Tool(tool) => match tool.result() {
                     Some(JsonValue::String(text)) => text.len(),
+                    Some(JsonValue::Array(blocks)) => block_text_bytes(blocks),
                     _ => 0,
                 },
                 _ => 0,
@@ -1300,37 +1322,24 @@ fn tool_text(
 /// embedded resource is read for its `text`, never its `blob`. A list with no
 /// text block has no text.
 ///
-/// Sources keep such a list as they reported it, within the structured value
-/// bounds, so this copies no more than those hold.
+/// All of a list's text together is within the direct text budget, so this
+/// copies no more than that.
 pub(crate) fn result_text(result: &JsonValue) -> Option<Cow<'_, str>> {
     let blocks = match result {
         JsonValue::String(text) => return Some(Cow::Borrowed(text)),
         JsonValue::Array(blocks) => blocks,
         _ => return None,
     };
-    let texts = blocks.iter().filter_map(block_text).collect::<Vec<_>>();
+    let texts = blocks
+        .iter()
+        .filter_map(JsonValue::content_block_text)
+        .collect::<Vec<_>>();
     (!texts.is_empty()).then(|| Cow::Owned(texts.join("\n")))
 }
 
-fn block_text(block: &JsonValue) -> Option<&str> {
-    let JsonValue::Object(block) = block else {
-        return None;
-    };
-    let holder = match block.get("type") {
-        Some(JsonValue::String(kind)) => match kind.as_str() {
-            "text" | "input_text" | "output_text" => block,
-            "resource" => match block.get("resource") {
-                Some(JsonValue::Object(resource)) => resource,
-                _ => return None,
-            },
-            _ => return None,
-        },
-        _ => return None,
-    };
-    match holder.get("text") {
-        Some(JsonValue::String(text)) => Some(text),
-        _ => None,
-    }
+fn block_text_bytes(blocks: &[JsonValue]) -> usize {
+    let texts = blocks.iter().filter_map(JsonValue::content_block_text);
+    texts.map(str::len).sum()
 }
 
 /// Whether a bound replaced text [`result_text`] would have read, or a value

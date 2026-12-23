@@ -1930,8 +1930,8 @@ fn validate_semantic_json_bounds(
             (ObservationBody::Message(_), "message.content", JsonValue::String(text)) => {
                 value::bounded_message_text_bytes(text)
             }
-            (ObservationBody::Tool(_), "tool.result", JsonValue::String(text)) => {
-                value::bounded_message_text_bytes(text)
+            (ObservationBody::Tool(_), "tool.result", value) => {
+                value::bounded_tool_result_bytes(value)
             }
             (ObservationBody::Tool(tool), "tool.arguments", value) => {
                 // A replaced declared text field is `null`, not a string.

@@ -193,8 +193,33 @@ fn claude_tool_result_bounds_replace_values_and_keep_valid_prefix() {
             Some(BoundDimension::StringBytes),
         ),
         (
-            "mixed-keeps-structured-bound",
+            "mixed-text-has-direct-bound",
             json!([{"type":"text","text":"x".repeat(4_097)},null]),
+            Some(JsonValue::array(vec![
+                JsonValue::object([
+                    ("type".to_owned(), JsonValue::string("text")),
+                    ("text".to_owned(), JsonValue::string("x".repeat(4_097))),
+                ])
+                .unwrap(),
+                JsonValue::Null,
+            ])),
+            None,
+        ),
+        (
+            "mixed-text-overflow",
+            json!([{"type":"text","text":"x".repeat(65_537)},null]),
+            None,
+            Some(BoundDimension::StringBytes),
+        ),
+        (
+            "mixed-total-overflow",
+            json!([{"type":"text","text":"x".repeat(65_536)},{"type":"text","text":"x"},null]),
+            None,
+            Some(BoundDimension::EncodedBytes),
+        ),
+        (
+            "mixed-other-text-keeps-structured-bound",
+            json!([{"type":"image","data":"x".repeat(4_097)},null]),
             None,
             Some(BoundDimension::StringBytes),
         ),
