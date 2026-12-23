@@ -11,7 +11,7 @@ fn required_output_failure_preserves_entire_state_then_success_installs_baseline
     fixture.scan(&fixture.sinks(), false, false, false).unwrap();
     let state = fixture.load();
     assert_eq!(
-        state.sqlite_ingestion_cursor_time_updated(&fixture.sources[1], "session_message"),
+        state.sqlite_ingestion_cursor_time_updated(&fixture.sources[1], "session_part"),
         Some(10)
     );
     assert_eq!(state.baseline_source_contributions.len(), 1);

@@ -27,8 +27,6 @@ pub struct SourceResult {
     pub action_findings: Vec<telltale_detect::v2::ActionFinding>,
     pub semantic_provenance: telltale_detect::v2::SemanticProvenance,
     pub progress: AcquisitionProgress,
-    /// See [`AcquisitionBatch::resume_stream`]; `None` when interrupted.
-    pub resume_stream: Option<&'static str>,
     pub completion: EvaluationCompletion,
     pub visibility_limits: Vec<telltale_detect::v2::VisibilityLimit>,
     pub accounting: SourceAccounting,
@@ -298,8 +296,14 @@ fn process_verified(
                 .map(telltale_schema::observation::CanonicalObservationV2::retained_byte_len)
                 .fold(0usize, usize::saturating_add)
         });
-        // The rows of this window, should even its smallest size not fit.
-        let units = window.map(|_| window_units(&batch.observations));
+        // A window that cannot shrink further is not read again when it does
+        // not fit: a second read could select a row the first one did not have.
+        let smallest = window
+            .filter(|&bytes| {
+                bytes <= 1 || previous_window.is_some_and(|previous| bytes >= previous)
+            })
+            .and(read)
+            .map(|_| without_rows(&batch));
         let work = match control {
             Some(control) => {
                 EvaluationWorkBudget::for_source(batch.source_scale).with_control(control.clone())
@@ -316,7 +320,7 @@ fn process_verified(
         }
         let over_capacity = over_capacity(&result, &work);
         // A genuine capacity failure of a window leads to another read: a
-        // smaller window or the quarantine re-read. Once control says stop,
+        // smaller window or the quarantine. Once control says stop,
         // read nothing more and report the stop; without a stop the failure
         // keeps its handling.
         if over_capacity && read.is_some() && window.is_some() {
@@ -343,23 +347,9 @@ fn process_verified(
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
-        // size bound, so one row cannot stop a forensic drain. The same
-        // selection is re-read and evaluated without them.
-        else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
-            let mut batch =
-                acquire_resumable(resolved, AcquisitionOptions::new(observed_at), bounds).map_err(
-                    |error| SourceFailure {
-                        stage: FailureStage::Acquisition,
-                        progress: AcquisitionProgress::None,
-                        acquisition: Some(error),
-                        processing: None,
-                    },
-                )?;
-            batch.observations.clear();
-            // Every row of the window is quarantined, including any whose
-            // values were replaced.
-            batch.bounded.clear();
-            batch.quarantined.extend(units);
+        // size bound, so one row cannot stop a forensic drain. The position
+        // passes exactly the rows that are quarantined.
+        else if let (true, Some(batch)) = (over_capacity, smallest) {
             return finish_batch_with_work(
                 source,
                 instance,
@@ -369,7 +359,7 @@ fn process_verified(
                 &EvaluationWorkBudget::default(),
             )
             .map(|mut result| {
-                result.window_bytes = bounds.window_bytes();
+                result.window_bytes = read.and_then(SourceRead::window_bytes);
                 result
             });
         } else {
@@ -424,7 +414,6 @@ fn stopped_without_findings(
         action_findings: Vec::new(),
         semantic_provenance: semantic_provenance(context, detailed),
         progress,
-        resume_stream: None,
         completion: EvaluationCompletion::VisibilityLimited,
         visibility_limits: vec![stop.visibility_limit()],
         accounting: SourceAccounting {
@@ -453,6 +442,23 @@ fn semantic_provenance(
             || context.rules.semantic_provenance(),
             |options| context.rules.semantic_provenance_with_options(options),
         ),
+    }
+}
+
+/// The batch with every row that has observations quarantined instead,
+/// including any whose values were replaced.
+fn without_rows(batch: &AcquisitionBatch) -> AcquisitionBatch {
+    let mut quarantined = batch.quarantined.clone();
+    quarantined.extend(window_units(&batch.observations));
+    AcquisitionBatch {
+        observations: Vec::new(),
+        progress: batch.progress,
+        accounting: batch.accounting.clone(),
+        quarantined,
+        bounded: Vec::new(),
+        message_overlap_from: batch.message_overlap_from,
+        source_scale: batch.source_scale,
+        transcript_positions: Default::default(),
     }
 }
 
@@ -713,7 +719,6 @@ fn finish_batch_with_work(
         completion: projected.completion,
         visibility_limits: evaluation.visibility_limits().iter().copied().collect(),
         progress: batch.progress,
-        resume_stream: batch.resume_stream,
         accounting: batch.accounting,
         baseline_replacement: activity.replacement,
         policy_accounting,

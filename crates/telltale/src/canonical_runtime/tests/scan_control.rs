@@ -35,7 +35,6 @@ fn disarm_before_reread() {
 
 fn batch(sessions: usize) -> AcquisitionBatch {
     AcquisitionBatch {
-        resume_stream: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
         message_overlap_from: None,
@@ -409,4 +408,67 @@ fn a_stop_after_a_genuine_capacity_failure_reads_nothing_more() {
         panic!("the removed store must be read again and fail");
     };
     assert_eq!(failure.stage, FailureStage::Acquisition);
+}
+
+/// A window that cannot be made smaller is quarantined as it was read. A
+/// message that takes its place in the store meanwhile is left to the next
+/// read, not passed unseen.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_store_that_changes_before_the_capacity_quarantine_loses_no_message() {
+    const TIME: i64 = 1_791_844_200_000;
+    let dir = tempdir().unwrap();
+    let source = over_capacity_store(dir.path());
+    let writer = rusqlite::Connection::open(&source.path).unwrap();
+    // One message alone costs more than the work budget.
+    let patch = format!(
+        "*** Begin Patch\n{}",
+        "+line of synthetic code here\n".repeat(2_000)
+    );
+    let calls = (0..60)
+        .map(|index| {
+            serde_json::json!({"type": "tool", "id": format!("call_{index}"), "name": "patch",
+                "executed": false, "time": {"created": TIME},
+                "state": {"status": "running", "input": {"patchText": patch}, "metadata": {}}})
+        })
+        .collect::<Vec<_>>();
+    writer
+        .execute_batch("delete from session_message where seq > 2")
+        .unwrap();
+    writer
+        .execute(
+            "update session_message set data = json_set(data, '$.content', json(?1)) where seq = 1",
+            [serde_json::Value::from(calls).to_string()],
+        )
+        .unwrap();
+    let ids = |result: &SourceResult| {
+        result
+            .quarantined
+            .iter()
+            .map(|unit| (unit.native_id.clone(), unit.code))
+            .collect::<Vec<_>>()
+    };
+    let dense = vec![("msg_00001".to_owned(), EVALUATION_CAPACITY_EXCEEDED)];
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&reads);
+    arm_before_reread(move || count.set(count.get() + 1));
+    let unchanged = read_window(&source, None).unwrap();
+    disarm_before_reread();
+    assert_eq!(ids(&unchanged), dense);
+    let last = reads.get();
+
+    let count = std::cell::Cell::new(0);
+    arm_before_reread(move || {
+        count.set(count.get() + 1);
+        if count.get() == last {
+            writer
+                .execute_batch("delete from session_message where seq = 1")
+                .unwrap();
+        }
+    });
+    let changed = read_window(&source, None).unwrap();
+    disarm_before_reread();
+    assert_eq!(ids(&changed), dense);
+    assert_eq!(changed.progress, unchanged.progress);
+    assert!(changed.progress.is_cut());
 }

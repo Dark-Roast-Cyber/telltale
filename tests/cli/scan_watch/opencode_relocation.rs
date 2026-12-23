@@ -736,7 +736,8 @@ fn opencode_relocation_channel_roots_do_not_follow_symlink_components() {
 
 /// OpenCode completes a tool call by updating its `session_part` row alone.
 /// Watch must wake for that commit and read the message again, although the
-/// message row and its time are unchanged and far behind the cursor.
+/// message row and its time are unchanged and far behind the saved cursor, and
+/// must then have nothing more to read.
 #[test]
 fn opencode_watch_reads_a_part_update_that_leaves_its_message_untouched() {
     let temp = tempdir().unwrap();
@@ -758,6 +759,24 @@ fn opencode_watch_reads_a_part_update_that_leaves_its_message_untouched() {
                    "state":{"status":"running","input":{"command":"ls"},"metadata":{}}}');"#,
         )
         .unwrap();
+    // The cursor is past the step before watch starts, so a read of that step
+    // can only come from its changed part.
+    let scan = || -> Value {
+        let output = relocated_opencode_command(&home, &work, "scan")
+            .env("OPENCODE_DB", &database)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let count = |summary: &Value, kind: &str| {
+        summary["source_processing"]["record_kind_counts"][kind].as_u64()
+    };
+    let first = scan();
+    assert_eq!(count(&first, "tool_call"), Some(1), "{first}");
+    assert_eq!(count(&first, "tool_result"), Some(0));
+    let second = scan();
+    assert_eq!(count(&second, "tool_call"), Some(0), "{second}");
     let mut command = relocated_opencode_command(&home, &work, "watch");
     command
         .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
@@ -787,14 +806,25 @@ fn opencode_watch_reads_a_part_update_that_leaves_its_message_untouched() {
             )
             .unwrap();
         // A scan woken before SQLite publishes the commit still reads the old
-        // snapshot; the one after it reads the result.
+        // snapshot, in which the step is behind the cursor; the one after it
+        // reads the result.
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             let summary = receive.recv_timeout(left).expect("the result is read");
-            if summary["source_processing"]["record_kind_counts"]["tool_result"] == 1 {
+            if count(&summary, "tool_call") == Some(1) {
+                assert_eq!(count(&summary, "tool_result"), Some(1), "{summary}");
                 break;
             }
+            assert_eq!(count(&summary, "tool_call"), Some(0), "{summary}");
+        }
+        // One commit can wake watch once more for its second file. Then an
+        // unchanged store is not scanned again.
+        let mut further = 0;
+        while let Ok(summary) = receive.recv_timeout(Duration::from_secs(3)) {
+            assert_eq!(summary["emitted_count"], 0, "{summary}");
+            further += 1;
+            assert!(further < 3, "watch goes on scanning an unchanged store");
         }
     }));
     let _ = child.kill();

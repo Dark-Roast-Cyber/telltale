@@ -124,7 +124,7 @@ telltale:
         .expect("sqlite cursors");
     assert_eq!(cursors.len(), 1);
     let cursor = cursors.values().next().expect("cursor");
-    assert_eq!(cursor["table"], "session_message");
+    assert_eq!(cursor["table"], "session_part");
     assert_eq!(cursor["last_time_updated"], 1_775_000_001_000_i64);
     // SQLite acquisition is explicitly partial-source coverage, so it must not
     // install complete-source baseline contributions, even on successful scans.

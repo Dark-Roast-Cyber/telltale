@@ -15,14 +15,21 @@
   after the older messages. A part
   that cannot be read is listed in `source_processing.quarantined_units` and
   marks the source as partial, and so does a finished OpenCode message that
-  says it ran tools but holds no tool call. The cursor and resume token of such
-  a store are now named `session_part`. See the
+  says it ran tools but holds no tool call. The cursor and resume token of every
+  OpenCode store are now named `session_part`. See the
   [0.9.0 migration guide](docs/migrations/0.9.0.md#opencode-message-parts-are-read).
 - Added: while a session store still has older messages to read, `scan` and
   `watch` say that its newer activity is not evaluated yet, with the
   `source_backlog_unfinished` summary warning and a line on stderr.
   `telltale status` lists it in `attention_reasons` until the backlog is read.
   Exit statuses and events do not change.
+- Fixed, sources: an OpenCode tool call whose creation time holds a line break
+  or is over 4 KiB no longer fails its whole store. The time is left out and the
+  call is evaluated. A read of more than 4,096 sessions is split into windows
+  instead of failing.
+- Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
+  message that takes its place in the store at that moment is no longer passed
+  without being evaluated or reported.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

@@ -617,7 +617,8 @@ fn run_scan_with_recorder(
             config.execution.dry_run,
             config.backfill,
             result
-                .resume_stream
+                .progress
+                .stream()
                 .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream)),
         ) {
             Some((table, last_time_updated, true)) => state.observe_sqlite_ingestion_drain(
@@ -2111,6 +2112,11 @@ pub(crate) fn run_status(
             let mut status =
                 status_json("unavailable", None, 0, log_path, state_path, durable_health);
             status["detection_count"] = serde_json::Value::Null;
+            // The scanner state is known without the journal.
+            if backlog_unfinished(state_path) {
+                status["attention_required"] = true.into();
+                status["attention_reasons"] = serde_json::json!([BACKLOG_UNFINISHED]);
+            }
             status["journal_status"] = serde_json::json!({
                 "availability": "unavailable",
                 "reason": reason,
@@ -2121,6 +2127,10 @@ pub(crate) fn run_status(
     };
     println!("{}", serde_json::to_string(&status)?);
     Ok(())
+}
+
+fn backlog_unfinished(state_path: &Path) -> bool {
+    ScanState::load_snapshot(state_path).is_ok_and(|state| state.has_unfinished_backlog())
 }
 
 fn journal_status_json(
@@ -2162,7 +2172,7 @@ fn journal_status_json(
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }
-    if ScanState::load_snapshot(state_path).is_ok_and(|state| state.has_unfinished_backlog()) {
+    if backlog_unfinished(state_path) {
         native_alert_reasons.insert(BACKLOG_UNFINISHED);
     }
     status["attention_required"] = if !native_alert_reasons.is_empty() {

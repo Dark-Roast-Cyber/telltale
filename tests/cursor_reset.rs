@@ -120,7 +120,7 @@ telltale:
             .as_array()
             .unwrap()
             .iter()
-            .find(|cursor| cursor["table"] == "session_message")
+            .find(|cursor| cursor["table"] == "session_part")
             .unwrap()
             .clone()
     }
@@ -173,7 +173,7 @@ fn cursor_key(cursor: &Value) -> String {
 #[test]
 fn cursor_reset_quiet_store_retains_dedup_and_changes_only_exact_selection() {
     {
-        let table = "session_message";
+        let table = "session_part";
         let h = Harness::new();
         h.insert("old", 0, T0 - 1_200_000);
         h.insert("recent", 1, T0);
@@ -385,7 +385,7 @@ fn cursor_reset_bare_relative_state_path_commits_and_acknowledges() {
         .args(["cursor", "reset", "--state-path", "state.json"])
         .arg("--source-instance-id")
         .arg(selected["source_instance_id"].as_str().unwrap())
-        .args(["--table", "session_message", "--expect-cursor"])
+        .args(["--table", "session_part", "--expect-cursor"])
         .arg(selected["cursor_digest"].as_str().unwrap())
         .arg("--accept-history-gap")
         .output()

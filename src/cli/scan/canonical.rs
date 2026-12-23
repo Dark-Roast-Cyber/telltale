@@ -28,8 +28,6 @@ pub(super) struct CanonicalProcessingResult {
     pub events: Vec<Event>,
     pub status: SourceProcessingStatus,
     pub progress: AcquisitionProgress,
-    /// The cursor stream `progress` advances.
-    pub resume_stream: Option<&'static str>,
     pub completion: Option<EvaluationCompletion>,
     pub failure: Option<SourceFailure>,
     /// One accounting per evaluated window, oldest first; empty on failure
@@ -85,7 +83,7 @@ impl CanonicalProcessingResult {
         if !should_stage_sqlite_ingestion_cursors(dry_run, backfill) {
             return None;
         }
-        let stream = self.resume_stream?;
+        let stream = self.progress.stream()?;
         let draining = self.progress.is_cut();
         let completed_window = self.progress.is_window() && !draining;
         let high_water = self
@@ -184,6 +182,10 @@ pub(super) fn process_canonical_source(
     // are released together with the final position, so output gating is
     // unchanged; a later window that fails keeps the earlier windows and
     // their position, and reports the failure.
+    let mut quarantined = ReportedUnits::default();
+    quarantined.add(&result.quarantined, 0, quarantine_key);
+    let mut bounded = ReportedUnits::default();
+    bounded.add(&result.bounded, 0, bounded_key);
     let mut windows = 1;
     let mut fitted = 0;
     while let (Some(options), true, Some(high_water), None) = (
@@ -240,21 +242,23 @@ pub(super) fn process_canonical_source(
         // still one excluded unit and needs no second scanner error.
         let next = next.map(|mut next| {
             next.quarantined
-                .retain(|unit| !result.quarantined.iter().any(|(_, seen)| seen == unit));
+                .retain(|unit| !quarantined.contains(&result.quarantined, unit, quarantine_key));
             // Likewise a re-read row with replaced values.
             next.bounded
-                .retain(|unit| !result.bounded.iter().any(|(_, seen)| seen == unit));
+                .retain(|unit| !bounded.contains(&result.bounded, unit, bounded_key));
             next
         });
         let next = adapt_result(source, next);
         result.events.extend(next.events);
+        let earlier = (result.quarantined.len(), result.bounded.len());
         result.quarantined.extend(next.quarantined);
+        quarantined.add(&result.quarantined, earlier.0, quarantine_key);
         result.bounded.extend(next.bounded);
+        bounded.add(&result.bounded, earlier.1, bounded_key);
         result.accounting.extend(next.accounting);
         match next.failure {
             None => {
                 result.progress = next.progress;
-                result.resume_stream = next.resume_stream;
                 result.completion = match (result.completion, next.completion) {
                     (
                         Some(EvaluationCompletion::Complete),
@@ -282,6 +286,41 @@ pub(super) fn process_canonical_source(
         result.baseline_replacement = BaselineReplacement::NoReplacement;
     }
     result
+}
+
+/// The units a scan already reported, found by a hash of their coordinates: a
+/// long drain can report many, and each window is compared with all of them.
+#[derive(Default)]
+struct ReportedUnits(std::collections::HashMap<u64, Vec<usize>>);
+
+impl ReportedUnits {
+    /// Remember `units` from index `from` on.
+    fn add<T>(&mut self, units: &[(String, T)], from: usize, key: fn(&T) -> u64) {
+        for (index, (_, unit)) in units.iter().enumerate().skip(from) {
+            self.0.entry(key(unit)).or_default().push(index);
+        }
+    }
+
+    fn contains<T: PartialEq>(&self, units: &[(String, T)], unit: &T, key: fn(&T) -> u64) -> bool {
+        self.0
+            .get(&key(unit))
+            .is_some_and(|places| places.iter().any(|&place| units[place].1 == *unit))
+    }
+}
+
+fn quarantine_key(unit: &QuarantinedUnit) -> u64 {
+    unit_key(&unit.native_id, unit.source_sequence, unit.code)
+}
+
+fn bounded_key(unit: &BoundedUnit) -> u64 {
+    unit_key(&unit.native_id, unit.source_sequence, "")
+}
+
+fn unit_key(native_id: &str, sequence: u64, code: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (native_id, sequence, code).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Cut windows drained by one routine scan; the rest continue
@@ -375,7 +414,6 @@ impl CanonicalProcessingResult {
             events: Vec::new(),
             status: SourceProcessingStatus::Failed,
             progress: AcquisitionProgress::None,
-            resume_stream: None,
             completion: None,
             failure: None,
             accounting: Vec::new(),
@@ -420,7 +458,6 @@ fn adapt_result(
                 .collect(),
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
-            resume_stream: result.resume_stream,
             completion: Some(result.completion),
             failure: None,
             accounting: vec![result.accounting],
@@ -433,7 +470,6 @@ fn adapt_result(
             events: vec![error.event(source)],
             status: SourceProcessingStatus::Failed,
             progress: error.progress,
-            resume_stream: None,
             completion: None,
             failure: Some(error),
             accounting: Vec::new(),

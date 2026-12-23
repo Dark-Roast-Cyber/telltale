@@ -4,9 +4,9 @@
 
 use super::*;
 use crate::acquisition::{ResumePosition, SourceRead, acquire_resumable, resume_descriptor};
-use crate::sources::opencode::session_part;
+use crate::sources::opencode::session_part::{self, Late};
 
-const PART_SCHEMA: &str = "
+const PART_TABLE: &str = "
 CREATE TABLE `session_part` (
   `message_id` text NOT NULL, `session_id` text NOT NULL, `ordinal` integer NOT NULL,
   `type` text NOT NULL, `call_id` text, `time_created` integer NOT NULL,
@@ -15,14 +15,17 @@ CREATE TABLE `session_part` (
   CONSTRAINT `fk_session_part_message_id_session_message_id_fk` FOREIGN KEY (`message_id`) REFERENCES `session_message`(`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_session_part_session_id_session_v2_id_fk` FOREIGN KEY (`session_id`) REFERENCES `session_v2`(`id`) ON DELETE CASCADE
 );
-CREATE INDEX `session_message_session_type_seq_idx` ON `session_message` (`session_id`,`type`,`seq`);
 CREATE INDEX `session_part_session_message_idx` ON `session_part` (`session_id`,`message_id`,`ordinal`);
 ";
+const MESSAGE_INDEX: &str = "CREATE INDEX `session_message_session_type_seq_idx` ON `session_message` (`session_id`,`type`,`seq`)";
 const MINUTE: i64 = 60_000;
+
+mod containment;
 
 fn store() -> Store {
     let store = Store::v2();
-    store.connection.execute_batch(PART_SCHEMA).unwrap();
+    store.connection.execute_batch(PART_TABLE).unwrap();
+    store.connection.execute(MESSAGE_INDEX, []).unwrap();
     store
 }
 
@@ -207,7 +210,7 @@ fn a_part_updated_after_the_cursor_passed_its_message_is_read_again() {
             window_complete: true
         }
     );
-    assert_eq!(first.resume_stream, Some("session_part"));
+    assert_eq!(first.progress.stream(), Some("session_part"));
     let position = at("session_part", T0 + HOUR);
     let resumed = store.resume(&[position]);
     assert_eq!(messages(&store.read(resumed).unwrap()), ["msg_new"]);
@@ -252,7 +255,7 @@ fn a_finished_step_is_read_again_by_its_message_row() {
     assert_eq!(ended.progress.high_water(), Some(T0 + 3 * HOUR));
     store.call_message("msg_next", 3, T0 + 4 * HOUR, T0 + 5 * HOUR);
     assert_eq!(
-        session_part::late_messages(&store.connection)
+        session_part::late_messages(&store.connection, Late::From(T0 + 4 * HOUR), 10)
             .unwrap()
             .into_values()
             .collect::<Vec<_>>(),
@@ -278,7 +281,7 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
     // Tied with msg_a by its own time, and with msg_d by its part's.
     store.call_message("msg_e", 5, T0 + 40, T0 + 1);
     store.call_message_in("ses_f", "msg_f", 6, T0 + 12, T0 + 41);
-    let late = session_part::late_messages(&store.connection).unwrap();
+    let late = session_part::late_messages(&store.connection, Late::From(i64::MIN), 10).unwrap();
     assert_eq!(late.len(), 3);
     let expected = [
         ("msg_b", T0 + 20),
@@ -369,7 +372,7 @@ fn a_position_that_never_read_parts_catches_up_only_on_messages_with_parts() {
         seen.extend(messages(&batch));
         windows += 1;
         assert!(windows < 20);
-        assert_eq!(batch.resume_stream, Some("session_part"));
+        assert_eq!(batch.progress.stream(), Some("session_part"));
         if !batch.progress.is_cut() {
             break;
         }
@@ -428,13 +431,13 @@ fn an_older_reader_that_ran_in_between_loses_no_parts() {
 }
 
 #[test]
-fn a_store_without_the_part_table_keeps_its_own_stream() {
+fn a_store_without_the_part_table_advances_the_same_stream() {
     let store = Store::v2();
     store.message("msg", 1, T0, user("hello", T0));
     let batch = store
         .read(store.resume(&[at("session_message", T0)]))
         .unwrap();
-    assert_eq!(batch.resume_stream, Some("session_message"));
+    assert_eq!(batch.progress.stream(), Some("session_part"));
     assert_eq!(messages(&batch), ["msg"]);
 }
 
@@ -533,6 +536,8 @@ fn an_incomplete_or_shadowed_part_table_is_an_unsupported_schema() {
     for ddl in [
         "create table session_part (message_id text, session_id text, type text, time_updated integer, data text)",
         "create view session_part as select 1 as message_id",
+        "create table session_part (message_id text, session_id text, ordinal integer, type text, time_updated integer, data text)",
+        "create table session_part (message_id text, session_id text, ordinal integer, type text, time_updated integer, data text, primary key (ordinal, message_id))",
         "create table SESSION_PART (message_id text)",
     ] {
         let store = Store::v2();
@@ -602,7 +607,7 @@ fn part_queries_use_the_primary_key() {
     };
     for (sql, steps) in session_part::queries() {
         for step in steps {
-            assert!(plan(sql).contains(step), "{sql}\n{}", plan(sql));
+            assert!(plan(&sql).contains(step), "{sql}\n{}", plan(&sql));
         }
     }
     store
@@ -610,8 +615,16 @@ fn part_queries_use_the_primary_key() {
         .execute("drop index session_message_session_type_seq_idx", [])
         .unwrap();
     for (sql, _) in session_part::queries() {
-        let plan = plan(sql);
-        assert!(!plan.contains("SCAN p"), "{sql}\n{plan}");
-        assert!(!plan.contains("SCAN session_part"), "{sql}\n{plan}");
+        let plan = plan(&sql);
+        // A walk of the table reads the last few rows, one of an index no row.
+        let bounded = sql.contains("from session_part order by rowid desc limit");
+        for step in plan.lines().filter(|step| step.starts_with("SCAN ")) {
+            assert!(
+                !(step.contains("session_part") || step == "SCAN p")
+                    || step.contains("USING COVERING INDEX")
+                    || bounded,
+                "{sql}\n{plan}"
+            );
+        }
     }
 }

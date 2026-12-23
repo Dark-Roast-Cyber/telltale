@@ -1108,7 +1108,8 @@ plus one code for each kind of operational alert recorded after it
 `operational_alert` for any other type). `source_backlog_unfinished` comes from
 the scanner state instead: a session store still has older messages to read, so
 its newer activity is not evaluated yet. It clears when a scan with that state
-finishes the backlog. `telltale cursor list` shows which stored cursor is
+finishes the backlog, and is reported without a readable journal too.
+`telltale cursor list` shows which stored cursor is
 draining; if its store no longer exists, reset that cursor.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`

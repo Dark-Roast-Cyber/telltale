@@ -12,11 +12,11 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
-    CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, CorrelationId,
-    CorrelationIds, FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue,
-    MessageObservation, MessageRole, ObservationBody, ObservationBuilder, ObservationError,
-    ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp,
-    ToolObservation, ToolStatus,
+    CanonicalBoundContext, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
+    CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
+    IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
+    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
+    SourceTimestamp, ToolObservation, ToolStatus,
 };
 
 use crate::tool_operation::{
@@ -25,9 +25,9 @@ use crate::tool_operation::{
 };
 
 use super::session_message::{
-    OpenCodeAssistantContent, OpenCodeAssistantTool, OpenCodeSessionMessageBody,
-    OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
-    SHELL_TOOL_NAME,
+    OpenCodeAssistantContent, OpenCodeAssistantEntry, OpenCodeAssistantTool,
+    OpenCodeSessionMessageBody, OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus,
+    OpenCodeToolStatus, SHELL_TOOL_NAME,
 };
 use crate::acquisition::{CanonicalError, mapping};
 
@@ -40,12 +40,31 @@ const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 /// failures (missing identity, malformed or unknown variants) still fail the
 /// whole source.
 pub(crate) enum RowProjection {
-    /// The mapped observations, and a quarantine code for each kind of entry
-    /// that was left out of them.
-    Mapped(Vec<CanonicalObservationV2>, BTreeSet<&'static str>),
+    /// The mapped observations, and what was left out of them.
+    Mapped(Vec<CanonicalObservationV2>, Vec<LeftOut>),
     Quarantined(ObservationError),
-    /// The row's `data` cell was too large to read at all.
-    OversizedCell,
+}
+
+/// Something of a row that is not among its observations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct LeftOut {
+    /// The entry, or `u32::MAX` for one without a place.
+    pub(crate) child: u32,
+    pub(crate) code: &'static str,
+    pub(crate) bound: Option<CanonicalBoundContext>,
+}
+
+/// One report for each kind of entry a row was left without.
+pub(crate) fn left_out_kinds(
+    left_out: &[LeftOut],
+) -> Vec<(&'static str, Option<CanonicalBoundContext>)> {
+    let mut kinds = Vec::new();
+    for left in left_out {
+        if !kinds.contains(&(left.code, left.bound)) {
+            kinds.push((left.code, left.bound));
+        }
+    }
+    kinds
 }
 
 /// Projects rows one at a time so each row is admitted or quarantined whole.
@@ -86,7 +105,7 @@ impl<'a> SessionMessageProjector<'a> {
             observed_at: self.observed_at,
         };
         let mut observations = Vec::new();
-        let mut unread = BTreeSet::new();
+        let mut left_out = Vec::new();
         // Every entry is still checked after a value failure, so quarantine can
         // never hide a malformed or unknown entry later in the same row.
         let mut oversized = None;
@@ -109,42 +128,19 @@ impl<'a> SessionMessageProjector<'a> {
                     )
                 })?;
                 for entry in content {
-                    let mapped = observations.len();
-                    let result = match &entry.content {
-                        OpenCodeAssistantContent::Text(text) => admit(context.message(
-                            MessageRole::Assistant,
-                            text.as_deref(),
-                            entry.child,
-                            &mut observations,
-                        )),
-                        OpenCodeAssistantContent::Reasoning => Ok(()),
-                        OpenCodeAssistantContent::Tool(tool) => {
-                            admit(context.tool(tool, entry.child, &mut observations))
-                        }
-                        OpenCodeAssistantContent::Unsupported => Err(mapping(
-                            "unknown_content_variant",
-                            "OpenCode assistant content variant is not supported",
-                        )),
-                        OpenCodeAssistantContent::Unread(code) => {
-                            unread.insert(*code);
-                            Ok(())
-                        }
-                    };
-                    match result {
-                        // A part is a row of its own: it is left out alone.
-                        Err(error) if entry.part => {
-                            observations.truncate(mapped);
-                            unread.insert(error.code());
-                        }
-                        result => result?,
-                    }
+                    let result = context.entry(entry, &mut observations, &mut left_out);
+                    admit(result)?;
                 }
             }
             OpenCodeSessionMessageBody::Shell(shell) => {
                 admit(context.shell(shell, &mut observations))?;
             }
             OpenCodeSessionMessageBody::Auxiliary(_) => {}
-            OpenCodeSessionMessageBody::Oversized(_) => return Ok(RowProjection::OversizedCell),
+            OpenCodeSessionMessageBody::Oversized(_) => left_out.push(LeftOut {
+                child: u32::MAX,
+                code: "oversized_native_cell",
+                bound: None,
+            }),
             OpenCodeSessionMessageBody::Unsupported => {
                 return Err(mapping(
                     "unknown_message_variant",
@@ -152,9 +148,23 @@ impl<'a> SessionMessageProjector<'a> {
                 ));
             }
         }
+        // Parts beside a message do not share its failure.
+        if record.split
+            && let Some(error) = oversized.take()
+        {
+            observations.clear();
+            left_out.push(LeftOut {
+                child: 0,
+                code: error.code(),
+                bound: error.bound_context(),
+            });
+        }
+        for entry in &record.beside {
+            context.entry(entry, &mut observations, &mut left_out)?;
+        }
         Ok(match oversized {
             Some(error) => RowProjection::Quarantined(error),
-            None => RowProjection::Mapped(observations, unread),
+            None => RowProjection::Mapped(observations, left_out),
         })
     }
 }
@@ -175,6 +185,54 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Maps one content entry. One of a message that has parts is left out
+    /// alone when it cannot be mapped; any other fails with its row.
+    fn entry(
+        &self,
+        entry: &OpenCodeAssistantEntry,
+        observations: &mut Vec<CanonicalObservationV2>,
+        left_out: &mut Vec<LeftOut>,
+    ) -> Result<(), CanonicalError> {
+        let mapped = observations.len();
+        let result = match &entry.content {
+            OpenCodeAssistantContent::Text(text) => self.message(
+                MessageRole::Assistant,
+                text.as_deref(),
+                entry.child,
+                observations,
+            ),
+            OpenCodeAssistantContent::Reasoning => Ok(()),
+            OpenCodeAssistantContent::Tool(tool) => self.tool(tool, entry.child, observations),
+            OpenCodeAssistantContent::Unsupported => Err(mapping(
+                "unknown_content_variant",
+                "OpenCode assistant content variant is not supported",
+            )),
+            OpenCodeAssistantContent::Unread(code) => {
+                left_out.push(LeftOut {
+                    child: entry.child,
+                    code,
+                    bound: None,
+                });
+                Ok(())
+            }
+        };
+        match result {
+            Err(error) if entry.alone => {
+                observations.truncate(mapped);
+                left_out.push(LeftOut {
+                    child: entry.child,
+                    code: error.code(),
+                    bound: match &error {
+                        CanonicalError::Observation(error) => error.bound_context(),
+                        CanonicalError::Mapping { .. } => None,
+                    },
+                });
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     fn message(
         &self,
         role: MessageRole,

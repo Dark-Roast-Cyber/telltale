@@ -2,19 +2,24 @@
 //! positions resume, how a position is written in a resume token, and what
 //! each progress variant means for them.
 //!
-//! An OpenCode v2 store has one of two streams. `session_message` is the
-//! position of a store without a `session_part` table, by the messages'
-//! `time_updated`. `session_part` is the position of a store with one, by the
-//! newest `time_updated` of a message and its parts, so a part updated after
-//! its message moves the message ahead of the position and is read again.
+//! Every read of an OpenCode v2 store advances the `session_part` stream: the
+//! newest `time_updated` of a message and its parts, so a part updated after its
+//! message moves the message ahead of the position and is read again. The name
+//! says who wrote the position, a reader that knows parts, and not whether the
+//! store has any. A position therefore stays valid when the `session_part`
+//! table appears or disappears. OpenCode creates the table empty, and moving a
+//! message's content into it refreshes the message's own `time_updated`
+//! (v2.6.6 `packages/core/src/session/projector.ts`, `prepareAssistantParts`),
+//! so nothing behind a position gains content that was not read.
 //!
-//! A `session_message` position does not prove that parts were read: releases
-//! that did not know the table read such messages as empty and moved past
-//! them. Resuming one in a store with parts therefore starts at the
-//! earliest message, and below the position's overlap selects only messages that
-//! have parts; the rest was read then and is not repeated. The position's
-//! checkpoint carries over, so the `session_part` position that follows, cut
-//! or complete, keeps both rules without further state.
+//! `session_message` is the stream of releases that did not know the table.
+//! They read messages with parts as empty and moved past them, so their
+//! position does not prove that parts were read, and no read advances it any
+//! more. Resuming one in a store with parts starts at the earliest message, and
+//! below the position's overlap selects only messages that have parts; the
+//! rest was read then and is not repeated. The position's checkpoint carries
+//! over, so the `session_part` position that follows, cut or complete, keeps
+//! both rules without further state.
 //!
 //! The `part` stream belonged to the retired legacy `message`/`part` store:
 //! its stored positions and tokens still decode, so existing state stays
@@ -29,9 +34,9 @@ use crate::acquisition::{
 
 /// Retired legacy `message`/`part` store: a part `time_updated` high-water.
 const PART: &str = "part";
-/// OpenCode v2 `session_v2`/`session_message` store, read in bounded windows.
+/// OpenCode v2 store as read by releases that did not know `session_part`.
 const SESSION_MESSAGE: &str = "session_message";
-/// The same store once it has a `session_part` table.
+/// OpenCode v2 store read with its parts, if it has any.
 const SESSION_PART: &str = "session_part";
 
 pub(crate) const DESCRIPTOR: ResumeDescriptor = ResumeDescriptor::new(
@@ -56,12 +61,6 @@ const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
 /// Cut tokens carry both the monotone checkpoint and the raw continuation.
 /// Older readers reject this coordinate rather than skip unfinished overlap.
 const SESSION_MESSAGE_WINDOW_COORDINATE: &str = "session_message_window:";
-
-/// The stream a read of a store with or without parts advances.
-#[cfg(feature = "opencode-sqlite")]
-pub(crate) const fn windowed_stream(parts: bool) -> &'static str {
-    if parts { SESSION_PART } else { SESSION_MESSAGE }
-}
 
 fn bootstrap() -> SourceRead {
     SourceRead::new(OpenCodeSqliteReadOptions::default())
@@ -103,6 +102,7 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
         options,
         parts_only_below: Some(checkpoint.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS)),
         finds_unread_parts: parts.is_none(),
+        continues: false,
     }
 }
 
@@ -169,13 +169,12 @@ fn decode(text: &str) -> Option<ResumePosition> {
 /// What OpenCode progress means to a caller that schedules reads.
 impl AcquisitionProgress {
     /// The cursor stream of this coordinate space; `None` for a source without
-    /// resumable progress. An OpenCode store with parts resumes under
-    /// [`AcquisitionBatch::resume_stream`](crate::acquisition::AcquisitionBatch::resume_stream).
+    /// resumable progress. Store a position under this name.
     pub fn stream(self) -> Option<&'static str> {
         match self {
             Self::None => None,
             Self::OpenCodeSqlite { .. } => Some(PART),
-            Self::OpenCodeSessionMessages { .. } => Some(SESSION_MESSAGE),
+            Self::OpenCodeSessionMessages { .. } => Some(SESSION_PART),
         }
     }
 
@@ -234,6 +233,7 @@ impl SourceRead {
             options: self.options.continue_session_messages_after(cut),
             // The first window already started at the earliest message.
             finds_unread_parts: false,
+            continues: true,
             ..self
         }
     }

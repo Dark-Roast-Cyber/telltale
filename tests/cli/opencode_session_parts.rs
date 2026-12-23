@@ -60,6 +60,13 @@ impl Harness {
         command
     }
 
+    /// Leaves the state as a release that did not read parts writes it.
+    fn rename_cursors(&self, from: &str, to: &str) {
+        let state = fs::read_to_string(&self.state).unwrap();
+        assert!(state.contains(from), "{state}");
+        fs::write(&self.state, state.replace(from, to)).unwrap();
+    }
+
     fn status(&self) -> Value {
         let output = self.telltale("status").output().unwrap();
         serde_json::from_slice(&output.stdout).unwrap()
@@ -266,9 +273,10 @@ fn messages_an_earlier_release_read_as_empty_are_read_once_after_the_upgrade() {
         serde_json::json!({"type": "user", "text": "next", "time": {"created": T0}}),
     );
     // Without the table the reader has no parts to look for, which is what
-    // the earlier release saw.
+    // the earlier release saw; it kept its position under another name.
     h.successful();
     assert_eq!(detections(&h.events(), "synthetic.v2.command"), 1);
+    h.rename_cursors("session_part", "session_message");
     assert_eq!(
         h.cursors(),
         BTreeMap::from([("session_message".to_owned(), T0 + 3 * HOUR)])
@@ -400,6 +408,32 @@ fn an_unfinished_catch_up_is_visible_until_the_newest_activity_is_read() {
     assert!(has(&status["attention_reasons"]), "{status}");
     let watch = h.watch_initial_scan();
     assert!(watch.contains(LINE), "{watch}");
+    // A retry that fails before it evaluates a window has no window to count,
+    // so the warning alone says that the backlog is not finished.
+    let retried: Value = serde_json::from_slice(&h.scan().stdout).unwrap();
+    let processing = &retried["source_processing"];
+    assert_eq!(processing["incomplete_window_source_count"], 0);
+    assert_eq!(processing["parse_error_source_count"], 1);
+    assert!(has(&retried["diagnostic_warnings"]), "{retried}");
+    // Durable status without a journal still knows the state.
+    let (_outbox, outbox, _) = crate::sinks::blocked_outbox_fixture();
+    let without_journal = || -> Value {
+        let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+            .args(["status", "--log-path"])
+            .arg(h.temp.path().join("absent.jsonl"))
+            .arg("--state-path")
+            .arg(&h.state)
+            .arg("--outbox-path")
+            .arg(&outbox)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let status = without_journal();
+    assert_eq!(status["status"], "unavailable");
+    assert_eq!(status["attention_required"], true, "{status}");
+    assert_eq!(status["attention_reasons"], serde_json::json!([CODE]));
 
     set_type("assistant");
     let finished = h.scan();
@@ -411,6 +445,7 @@ fn an_unfinished_catch_up_is_visible_until_the_newest_activity_is_read() {
     assert!(!has(&summary["diagnostic_warnings"]), "{summary}");
     assert!(!String::from_utf8(finished.stderr).unwrap().contains(LINE));
     assert!(!has(&h.status()["attention_reasons"]));
+    assert_eq!(without_journal()["attention_required"], Value::Null);
 }
 
 #[test]

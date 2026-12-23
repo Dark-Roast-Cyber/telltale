@@ -73,42 +73,38 @@ fn opencode_v2_cut_windows_issue_monotone_drain_tokens() {
         kind: SourceKind::Sqlite,
         path: std::path::PathBuf::from("/synthetic/opencode.db"),
     };
-    const STREAM: Option<&str> = Some("session_message");
     let progress = |high_water, window_complete| AcquisitionProgress::OpenCodeSessionMessages {
         message_max_time_updated: Some(high_water),
         window_complete,
     };
-    let cut = resume_token(&source, progress(5, false), STREAM, None).unwrap();
+    let cut = resume_token(&source, progress(5, false), None).unwrap();
     assert!(
         cut.as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message_window:5:5:")
+            .starts_with("resume:v1:opencode.sqlite:session_part_window:5:5:")
     );
     assert_eq!(ResumeToken::parse(cut.as_str()).unwrap(), cut);
     // A cut window that began inside the overlap never moves the position back.
     let resumed = resume_token(
         &source,
         progress(5, false),
-        STREAM,
         Some(ResumeCoordinate::SessionMessage.at(9)),
     )
     .unwrap();
-    assert!(resumed.as_str().contains(":session_message_window:9:5:"));
+    assert!(resumed.as_str().contains(":session_part_window:9:5:"));
     // A complete window returns to the overlapping resume form.
     let done = resume_token(
         &source,
         progress(12, true),
-        STREAM,
         Some(ResumeCoordinate::SessionMessageDrain.at(9)),
     )
     .unwrap();
-    assert!(done.as_str().contains(":session_message:12:"));
+    assert!(done.as_str().contains(":session_part:12:"));
     // Drain tokens never resume the legacy part schema.
     let legacy = resume_token(
         &source,
         AcquisitionProgress::OpenCodeSqlite {
             part_max_time_updated: Some(3),
         },
-        Some("part"),
         Some(ResumeCoordinate::SessionMessageDrain.at(9)),
     )
     .unwrap();
@@ -192,7 +188,7 @@ fn opencode_v2_signed_native_cuts_round_trip_and_resume_bounded_windows() {
     let first = scan(Some(&prior));
     assert!(first.action_findings.is_empty());
     let cut = ResumeToken::parse(first.resume_token().unwrap().as_str()).unwrap();
-    assert_eq!(cut.coordinate(), ResumeCoordinate::SessionMessageWindow(-2));
+    assert_eq!(cut.coordinate(), ResumeCoordinate::SessionPartWindow(-2));
     assert_eq!(cut.high_water(), 0);
     let old = ResumeToken::parse(&format!(
         "{RESUME_TOKEN_PREFIX}{SESSION_MESSAGE_DRAIN_COORDINATE}0:{}",
@@ -267,7 +263,7 @@ fn opencode_v2_resume_drains_one_window_strictly_then_restores_overlap() {
         ResumeToken::parse(result.resume_token().unwrap().as_str()).unwrap()
     };
     let bootstrap = scan(None);
-    assert_eq!(bootstrap.coordinate(), ResumeCoordinate::SessionMessage);
+    assert_eq!(bootstrap.coordinate(), ResumeCoordinate::SessionPart);
     assert_eq!(bootstrap.high_water(), 1);
 
     let transaction = conn.transaction().unwrap();
@@ -285,18 +281,18 @@ fn opencode_v2_resume_drains_one_window_strictly_then_restores_overlap() {
     let cut = scan(Some(&bootstrap));
     assert_eq!(
         cut.coordinate(),
-        ResumeCoordinate::SessionMessageWindow(25_000)
+        ResumeCoordinate::SessionPartWindow(25_000)
     );
     assert_eq!(cut.high_water(), 25_000);
     let complete = scan(Some(&cut));
-    assert_eq!(complete.coordinate(), ResumeCoordinate::SessionMessage);
+    assert_eq!(complete.coordinate(), ResumeCoordinate::SessionPart);
     assert_eq!(complete.high_water(), 25_002);
     // All rows are inside the ten-minute overlap: a complete token re-reads
     // enough to cut again, whereas the drain token above selected only two.
     let overlapping = scan(Some(&complete));
     assert_eq!(
         overlapping.coordinate(),
-        ResumeCoordinate::SessionMessageWindow(25_000)
+        ResumeCoordinate::SessionPartWindow(25_000)
     );
     assert_eq!(overlapping.high_water(), complete.high_water());
 }

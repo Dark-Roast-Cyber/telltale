@@ -1610,10 +1610,10 @@ source, return `None`.
   findings; restore it with `ResumeToken::parse`, which rejects unknown versions
   and malformed text with `ResumeTokenError`.
 - A token names its coordinate: OpenCode stores issue
-  `resume:v1:opencode.sqlite:session_message:` tokens. After a
+  `resume:v1:opencode.sqlite:session_part:` tokens. After a
   window that was cut (`resume_token()` from a scan whose v2 window did not
   hold the whole selection), they issue
-  `resume:v1:opencode.sqlite:session_message_window:<checkpoint>:<cut>:<binding>`.
+  `resume:v1:opencode.sqlite:session_part_window:<checkpoint>:<cut>:<binding>`.
   Those continue strictly after the raw cut without the overlap, even when the
   cut is below the prior monotone checkpoint. Regression checks still use the
   checkpoint, not the cut. Persisting each token and scanning again drains a
@@ -1622,7 +1622,7 @@ source, return `None`.
   overlap because they do not retain a trustworthy raw cut. Older readers
   reject the new coordinate. A `part` token from a release that read older
   `message`/`part` stores still parses but is not applied: the scan reads the
-  bootstrap selection and returns a `session_message` token. A store without
+  bootstrap selection and returns a `session_part` token. A store without
   the complete v2 schema fails as `UnsupportedSourceSchema`
   (`unsupported_source_schema`) without a token; keep the prior token and scan
   again once the store's schema is complete. An older `message`/`part` store
@@ -1633,11 +1633,12 @@ source, return `None`.
   scan. A host that reports it as a coverage limitation rather than an error
   matches the variant; nothing in the store was read beyond its schema
   catalog.
-- A store with a `session_part` table issues `session_part:` and
-  `session_part_window:` tokens of the same form. A `session_message` token for
-  such a store still resumes: the scan starts at the store's earliest message,
-  reads only messages with parts below the checkpoint's overlap, and keeps the
-  checkpoint. These are the messages earlier releases read as empty. Scan again
+- Earlier releases issued `session_message:` and `session_message_window:`
+  tokens of the same form, and did not read message parts. Such a token still
+  resumes. If the store has a `session_part` table, the scan starts at the
+  store's earliest message, reads only messages with parts below the
+  checkpoint's overlap, and keeps the checkpoint. These are the messages earlier
+  releases read as empty. Scan again
   with each returned token until it is no longer a window token. See
   [message parts](opencode-live-ingestion.md#message-parts).
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the

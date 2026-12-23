@@ -428,7 +428,7 @@ fn opencode_rows(
 ) -> Result<StoreWindow, AcquisitionError> {
     use crate::sources::opencode::session_message::{SessionTranscript, read_session_transcript};
     use crate::sources::opencode::session_message_canonical::{
-        RowProjection, SessionMessageProjector,
+        RowProjection, SessionMessageProjector, left_out_kinds,
     };
 
     let rows = match read_session_transcript(
@@ -459,8 +459,12 @@ fn opencode_rows(
             bound,
         };
         match projector.row(record).map_err(super::map_canonical_error)? {
-            RowProjection::Mapped(observations, unread) => {
-                quarantined.extend(unread.into_iter().map(|code| unit(code, None)));
+            RowProjection::Mapped(observations, left_out) => {
+                quarantined.extend(
+                    left_out_kinds(&left_out)
+                        .into_iter()
+                        .map(|(code, bound)| unit(code, bound)),
+                );
                 let positions = opencode_row_positions(record.seq, &observations)
                     .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
                 entries.extend(store_entries(positions, observations));
@@ -468,7 +472,6 @@ fn opencode_rows(
             RowProjection::Quarantined(error) => {
                 quarantined.push(unit(error.code(), error.bound_context()));
             }
-            RowProjection::OversizedCell => quarantined.push(unit("oversized_native_cell", None)),
         }
     }
     let more = rows.more.then(|| rows.records.last().map(|last| last.seq));

@@ -54,7 +54,7 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_bind_to_their_source() {
     assert!(
         token
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message:2000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_part:2000000:")
     );
     assert_eq!(ResumeToken::parse(token.as_str()).unwrap(), token);
 
@@ -66,7 +66,7 @@ fn opencode_v2_resume_tokens_name_their_coordinate_and_bind_to_their_source() {
     let next = resumed.resume_token().cloned().unwrap();
     assert!(
         next.as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message:9000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_part:9000000:")
     );
     assert_eq!(scan(Some(&next)).resume_token(), Some(&next));
 
@@ -282,7 +282,7 @@ fn opencode_resume_against_an_older_store_fails_typed_and_recovers_by_bootstrap(
     assert!(
         rebaselined
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message:2000:")
+            .starts_with("resume:v1:opencode.sqlite:session_part:2000:")
     );
 }
 
@@ -324,7 +324,7 @@ fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappea
     assert!(
         token
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message:9000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_part:9000000:")
     );
 
     // The store disappears: a typed failure, no token, nothing created.
@@ -358,7 +358,7 @@ fn opencode_resume_survives_wal_commits_and_fails_closed_when_the_store_disappea
             .resume_token()
             .unwrap()
             .as_str()
-            .starts_with("resume:v1:opencode.sqlite:session_message:2000000:")
+            .starts_with("resume:v1:opencode.sqlite:session_part:2000000:")
     );
 }
 #[cfg(unix)]
@@ -415,10 +415,11 @@ fn an_opencode_token_from_before_part_rows_catches_up_and_moves_streams() {
         assert!(scan.failure().is_none());
         scan
     };
-    // Without the table, a read is what the earlier release did.
-    let before = scan(None);
-    assert!(before.action_findings.is_empty());
-    let token = before.resume_token().cloned().unwrap();
+    let token = test_token(
+        resume_binding(&source),
+        ResumeCoordinate::SessionMessage,
+        9_000_000,
+    );
 
     conn.execute_batch(
         r#"CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
@@ -451,7 +452,6 @@ fn a_cut_catch_up_token_keeps_the_checkpoint_it_started_from() {
         kind: SourceKind::Sqlite,
         path: "/synthetic/opencode.db".into(),
     };
-    let stream = Some("session_part");
     let position = RESUMABLE_SOURCES[0].decode("session_message:9000000");
     let progress = |max_time_updated, window_complete| {
         telltale_sources::acquisition::AcquisitionProgress::OpenCodeSessionMessages {
@@ -459,14 +459,8 @@ fn a_cut_catch_up_token_keeps_the_checkpoint_it_started_from() {
             window_complete,
         }
     };
-    let cut = resume_token(&source, progress(1_000, false), stream, position).unwrap();
+    let cut = resume_token(&source, progress(1_000, false), position).unwrap();
     assert!(cut.as_str().contains(":session_part_window:9000000:1000:"));
-    let done = resume_token(
-        &source,
-        progress(9_500_000, true),
-        stream,
-        Some(cut.position),
-    )
-    .unwrap();
+    let done = resume_token(&source, progress(9_500_000, true), Some(cut.position)).unwrap();
     assert!(done.as_str().contains(":session_part:9500000:"));
 }

@@ -212,7 +212,7 @@ fn opencode_bootstrap_and_resumed_scans_link_the_request_of_every_stage() {
     // is as valid as the others, is not read again. A call updated in place
     // keeps its record, and a new row joins.
     let token = bootstrap.resume_token().unwrap().as_str().to_owned();
-    let position = format!("resume:v1:opencode.sqlite:session_message:{}:", T0 + 3);
+    let position = format!("resume:v1:opencode.sqlite:session_part:{}:", T0 + 3);
     assert!(token.starts_with(&position));
     let settled_twin = [settled("c3", "echo needle twin")];
     store.assistant("ses_a", 900, T0 + HOUR, &settled_twin);
@@ -417,7 +417,7 @@ fn a_scan_that_retries_a_smaller_window_keeps_its_row_budget() {
         store.connection.execute_batch("commit").unwrap();
         let found = resume(&store, &token);
         let cut = found.resume_token().unwrap().as_str().to_owned();
-        assert!(cut.contains(":session_message_window:"), "a smaller window");
+        assert!(cut.contains(":session_part_window:"), "a smaller window");
         assert_eq!(!unlinked(&found, "ses_a"), linked, "{rows}");
     }
 }

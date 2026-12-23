@@ -584,11 +584,10 @@ impl std::error::Error for ResumeTokenError {}
 fn resume_token(
     source: &Source,
     progress: telltale_sources::acquisition::AcquisitionProgress,
-    stream: Option<&'static str>,
     resumed_from: Option<ResumePosition>,
 ) -> Option<ResumeToken> {
     let descriptor = resume_descriptor(source)?;
-    let stream = stream?;
+    let stream = progress.stream()?;
     let high_water = progress.high_water();
     let continue_after = if progress.is_cut() {
         Some(high_water?)
@@ -854,7 +853,7 @@ impl SourceScan {
                 resume_token: if result.interruption.is_some() {
                     unchanged_resume_token(&source, resumed_from)
                 } else {
-                    resume_token(&source, result.progress, result.resume_stream, resumed_from)
+                    resume_token(&source, result.progress, resumed_from)
                 },
                 interruption: result.interruption,
                 source,

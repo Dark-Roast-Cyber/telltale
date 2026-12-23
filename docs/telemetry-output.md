@@ -230,7 +230,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   source count when a backlog was drained in several windows.
   `incomplete_window_source_count` counts sources whose last evaluated window
   was still cut when the scan stopped draining; the next scan continues the
-  backlog. A `--history all` scan adds `"history": "all"`.
+  backlog. It is 0 for a source that failed before a window was evaluated, so it
+  does not show that a backlog is finished: the `source_backlog_unfinished`
+  warning below does. A `--history all` scan adds `"history": "all"`.
   `quarantined_unit_count` counts native units excluded for an oversized or
   invalid value or for exceeding evaluation capacity, once each even when an
   overlapping window re-reads them, and `quarantined_units` lists up to 1,000
@@ -247,7 +249,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary) or
   `evaluation_capacity_exceeded`. An OpenCode message with parts that cannot be
-  read is listed once per reason, under the codes in
+  read or evaluated is listed once per reason, under the codes in
   [message parts](opencode-live-ingestion.md#message-parts), and its other parts
   are evaluated. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
@@ -386,9 +388,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   `basis=source_processing`) reports that a selected source has an unfinished
   backlog: it is read oldest first, and its newer activity has not been
   evaluated yet. That is a source counted in `incomplete_window_source_count`,
-  or one whose saved backlog this scan failed to continue. `scan` and `watch` also print it as a warning on
-  stderr, `telltale status` lists it in `attention_reasons` until a scan
-  finishes the backlog, and it does not change the exit status.
+  or one whose saved backlog this scan failed to continue. Without
+  source failures, its absence is the signal that every selected source was read
+  up to its newest activity. `scan`
+  and `watch` also print it as a warning on stderr, `telltale status` lists it in
+  `attention_reasons` until a scan finishes the backlog, and it does not change
+  the exit status.
   Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,

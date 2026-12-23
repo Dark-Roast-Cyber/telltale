@@ -12,6 +12,7 @@ use crate::source_read::{SourceReadError, limit_error};
 use crate::sources::sqlite_session::commit_with;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
+use telltale_schema::observation::LOCAL_MAX_STRING_BYTES;
 use telltale_schema::source::Source;
 
 #[cfg(test)]
@@ -216,7 +217,11 @@ fn sqlite_value_to_json(value: rusqlite::types::ValueRef<'_>) -> Value {
 pub(super) fn source_time_field(value: Option<&Value>, object_key: &str) -> Option<String> {
     let value = value?;
     match value {
-        Value::String(value) => Some(value.clone()),
+        // A time that accounting could not hold is no time. It is optional, so
+        // leaving it out costs nothing else of the row.
+        Value::String(value) => (value.len() <= LOCAL_MAX_STRING_BYTES
+            && !value.chars().any(char::is_control))
+        .then(|| value.clone()),
         Value::Number(_) => value.as_i64().and_then(unix_millis_timestamp),
         Value::Object(values) => values
             .get(object_key)

@@ -187,7 +187,6 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
         &source,
         &instance,
         AcquisitionBatch {
-            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
