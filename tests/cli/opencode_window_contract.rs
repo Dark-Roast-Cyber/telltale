@@ -198,8 +198,10 @@ telltale:
             .unwrap()
             .clone()
     };
-    assert_eq!(fingerprints(&first_state).len(), 2);
-    assert_eq!(fingerprints(&second_state).len(), 4);
+    // An activity has one identity; a detection has what it shows and every
+    // match behind it.
+    assert_eq!(fingerprints(&first_state).len(), 3);
+    assert_eq!(fingerprints(&second_state).len(), 6);
     assert!(
         fingerprints(&first_state)
             .iter()
