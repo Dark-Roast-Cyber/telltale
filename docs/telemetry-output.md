@@ -294,7 +294,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   in `scanner_error_count`. An event that only leaves out evidence to fit 1 MiB
   keeps every anchor and is identified by what it shows and how much it leaves
   out: a changed match it does not show is not reported, and it has no such
-  notice.
+  notice. Should the same detection later pass one of the bounds above, it may
+  be reported once more.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL

@@ -61,7 +61,7 @@ pub struct ProjectedSource {
 
 /// Every match behind one detection event, for telling whether they changed
 /// since an earlier scan when either event shows only some of them.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct DetectionMatches {
     /// The [`Event::event_id`] of the detection.

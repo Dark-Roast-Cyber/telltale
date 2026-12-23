@@ -36,9 +36,10 @@
   controlled scans at 2,000 matching uploads or 3,000 matching downloads in a
   session. Embedding hosts can
   [fall back to `scan_sessions`](docs/embedding.md#session-only-scans), which
-  the last case does not reach. When a session holds more than it shows, only
-  the first download that is run is sure to be among the evidence, not later
-  ones. See
+  the last case does not reach. A source of any size is also lost when its
+  distinct tool names exceed 4 MiB. When a session holds more than it shows,
+  the first download that is run is sure to be among the evidence, but neither
+  the command that runs it nor a later such download is. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
