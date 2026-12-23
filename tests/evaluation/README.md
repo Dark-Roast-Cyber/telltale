@@ -54,6 +54,69 @@ because no manifest case exercises them; the coverage gate applies to core-only.
 The CLI canonical-efficacy test runs each fixture under both profiles with a
 cleared environment and an explicit community setting.
 
+## Scenario sets
+
+A scenario set measures how often ordinary sessions reach security review, on
+every source, without writing native fixtures by hand. Each
+`scenarios/<set>.jsonl` holds neutral scenarios, one JSON object per line: what
+was asked, said, run and returned in one session, a label and the reason for it.
+A scenario names no rule and no expected score. Sets are reported separately and
+never combined with each other or with the manifest cases above.
+
+For every scenario the evaluation:
+
+1. renders the turns into the native store of its source, including the two
+   SQLite stores, in the record shapes that `tests/upstream_formats` and the
+   session-store fixtures pin (`tests/evaluation_corpus/scenario/render.rs`).
+   Commands are data and are never run;
+2. acquires that store through canonical acquisition and fails if any record is
+   quarantined or cut;
+3. proves visibility: one literal probe rule per field of each turn runs through
+   the same compiled-rule evaluation as the bundled rules, and a field no probe
+   finds fails the test unless `KNOWN_INVISIBLE` in
+   `tests/evaluation_corpus/scenario_sets.rs` lists it for that source;
+4. scores the session under the default profile and records any case whose
+   core-only score differs.
+
+Text a turn repeats elsewhere in its scenario counts as visible. The renderer's
+own scenarios, `renderer-scenarios.jsonl`, repeat nothing, cover every turn kind
+and outcome, and are rendered to all ten sources. They are no efficacy set.
+
+`scenarios/<set>.report.v1.json` is the tracked result: TP/FP/TN/FN in total and
+per disposition, source and category, the benign review rate, the benign rate at
+or above medium and recall with 95% Wilson intervals, the contributions behind the false positives, the fields
+detection could not see, and each case's score and rules. A rate with no cases
+has a zero denominator and a null value; a set without malicious cases says
+nothing about recall. To accept a reviewed change, copy the generated report:
+
+```sh
+cargo test --test evaluation_corpus scenario_sets
+cp target/evaluation/dev.report.v1.json tests/evaluation/scenarios/
+```
+
+| Set | Use |
+| --- | --- |
+| `dev` | Tuning. 200 benign sessions, 20 per source, and no malicious ones: it measures false escalations only. Rules may be changed because of what it shows. |
+| Any held-out set | Measurement only. Never read its cases or its report's cases to choose a rule change. |
+
+[Label governance](#label-governance) applies: a label changes only for a reason
+found in the story.
+
+### Limits
+
+- A harness's own framing of a result (line numbers, exit-code lines) is rendered
+  only where a pinned case shows it, so framing effects are under-represented.
+- Pi has no fetch tool and Codex and OpenClaw have no search tool here; the
+  renderer runs `curl`, `rg` or `grep` instead, as those agents do. Codex also
+  reads files with `cat`. Such a turn scores as the shell command it is.
+- Session rules do not search the text a call writes, the pattern of a native
+  search tool or, outside Codex, the arguments of an MCP call. They also do not
+  search Copilot's failed-call messages or any Qwen Code tool result, which
+  v0.25.1 stores as an object. An attack told only in those fields cannot be
+  caught on those sources. `KNOWN_INVISIBLE` has the exact list per source.
+- The scenarios are invented. Their rate is a tuning signal, not a production
+  false-positive rate.
+
 ## Label governance
 
 A contributor MUST NOT change an efficacy expected label solely to make a failing detector result pass.
