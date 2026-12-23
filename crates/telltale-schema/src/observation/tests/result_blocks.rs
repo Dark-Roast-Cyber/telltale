@@ -216,3 +216,78 @@ fn the_source_length_of_block_text_has_the_bound_too() {
         at("/0/text", StringBytes)
     );
 }
+
+/// A list replaced whole keeps text from both of its ends, in order, each text
+/// whole, within the room the values leave.
+#[test]
+fn a_list_replaced_whole_keeps_text_from_both_ends() {
+    let kept = |value: &Value, room: usize| {
+        let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(value).unwrap();
+        let tool = ToolObservation::new()
+            .with_arguments(JsonValue::string("x".repeat(98)))
+            .with_result(converted)
+            .with_bounded_values(replaced)
+            .with_result_text_of(value, room)
+            .unwrap();
+        assert_eq!(tool.result(), Some(&JsonValue::Null));
+        assert_eq!(tool.bounded_values().len(), 1);
+        match tool.result_or_text() {
+            Some(JsonValue::String(text)) => {
+                assert!(text.len() <= TOOL_RESULT_MAX_TEXT_BYTES);
+                assert!(104 + tool.result_or_text().unwrap().encoded_byte_len().unwrap() <= room);
+                text.split('\n').map(str::to_owned).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        }
+    };
+    let named =
+        |name: &str, bytes: usize| json!({"type": "text", "text": format!("{name:x<bytes$}")});
+    let names = |texts: &[String]| {
+        let names = texts
+            .iter()
+            .map(|text| text.trim_end_matches('x').to_owned());
+        names.collect::<Vec<_>>()
+    };
+
+    // All of it where it fits.
+    let short = (0..100).map(|index| named(&format!("{index}."), 5));
+    let short = Value::Array(short.collect());
+    let texts = kept(&short, 65_536);
+    assert_eq!(texts.len(), 100);
+    assert_eq!((&*texts[0], &*texts[99]), ("0.xxx", "99.xx"));
+
+    // Half from the start and the rest from the end, the middle left out.
+    let long = (0..100).map(|index| named(&format!("{index}."), 2_000));
+    let long = Value::Array(long.collect());
+    let names_kept = names(&kept(&long, 65_536));
+    assert_eq!(names_kept.len(), 32);
+    assert_eq!((&*names_kept[0], &*names_kept[15]), ("0.", "15."));
+    assert_eq!((&*names_kept[16], &*names_kept[31]), ("84.", "99."));
+
+    // One long text costs its own place, not the others'.
+    let mut one = vec![image(10); 70];
+    one[0] = named("first.", 60_000);
+    one[1] = named("second.", 10);
+    one[69] = named("last.", 10);
+    assert_eq!(
+        names(&kept(&json!(one), 65_536)),
+        ["first.", "second.", "last."]
+    );
+    one[0] = text(65_537);
+    assert_eq!(names(&kept(&json!(one), 65_536)), ["second.", "last."]);
+
+    // More than the cap on replacements, and a room that is almost gone.
+    let mut capped = vec![image(5_000); 17];
+    capped.insert(9, named("caption.", 20));
+    assert_eq!(names(&kept(&json!(capped), 65_536)), ["caption."]);
+    for room in [0, 104, 106, 114, 125] {
+        assert_eq!(kept(&json!(capped), room), [""; 0], "{room}");
+    }
+    assert_eq!(kept(&json!(capped), 126).len(), 1);
+
+    // Text that escapes to more than its own length counts as encoded.
+    let quotes = vec![json!({"type": "text", "text": "\"".repeat(1_000)}); 70];
+    assert_eq!(kept(&json!(quotes), 65_536).len(), 32);
+    // A list with no text keeps none.
+    assert_eq!(kept(&json!(vec![image(10); 70]), 65_536), [""; 0]);
+}

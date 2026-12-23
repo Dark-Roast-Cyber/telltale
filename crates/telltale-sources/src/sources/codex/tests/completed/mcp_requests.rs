@@ -239,7 +239,8 @@ fn request_arguments_past_their_bounds_or_unusable_for_activity_keep_the_item() 
         };
         assert!(t.arguments().is_some());
 
-        // A replaced value is in neither view, and reported once for the item.
+        // A replaced value is in neither view and hides no other; it is
+        // reported once for the item.
         let batch = with(json!({"a": "x".repeat(4_097), "b": "kept"}));
         assert_eq!(
             bounded_units(&batch),
@@ -253,7 +254,7 @@ fn request_arguments_past_their_bounds_or_unusable_for_activity_keep_the_item() 
         let ObservationBody::Tool(t) = batch.observations[0].body() else {
             panic!("tool")
         };
-        assert_eq!(t.searchable_arguments(), None);
+        assert_eq!(t.searchable_arguments(), Some(r#"{"b":"kept"}"#));
         assert_eq!(stages(&batch).len(), 2);
 
         // Activity cannot count a host with a control character; the item is
@@ -669,6 +670,8 @@ fn more_hosts_or_longer_words_than_the_counts_hold_cost_no_request() {
             .iter()
             .filter(|o| o.stage() == ObservationStage::ToolRequested);
         assert_eq!(requests.count(), 4_201);
+        let (_, text) = requested(&batch).pop().unwrap();
+        assert!(text.contains("kept"));
         assert_eq!(batch.bounded.len(), 1);
     });
 }

@@ -353,6 +353,7 @@ fn rewrite_tool<R: ContentRewriter>(
         argument_text,
         bounded_values,
         operands,
+        result_text,
     } = tool;
     let new_arguments = arguments
         .as_ref()
@@ -380,6 +381,10 @@ fn rewrite_tool<R: ContentRewriter>(
         .as_ref()
         .map(|value| rewrite_json(value, TokenFamily::ToolArguments, rewriter).map(Box::new))
         .transpose()?;
+    let result_text = result_text
+        .as_ref()
+        .map(|value| rewrite_json(value, TokenFamily::ToolResult, rewriter).map(Box::new))
+        .transpose()?;
     let operation = operation
         .as_ref()
         .map(|operation| rewrite_operation(operation, rewriter))
@@ -399,6 +404,7 @@ fn rewrite_tool<R: ContentRewriter>(
         argument_text: Box::new(argument_text),
         bounded_values,
         operands,
+        result_text,
     })
 }
 
@@ -696,6 +702,7 @@ fn withhold_family(
                 &mut tool.result,
                 &mut tool.bounded_values,
             );
+            tool.result_text = None;
             omit_searchable(
                 BoundedTarget::SearchableResult,
                 raw.searchable_result.as_deref(),

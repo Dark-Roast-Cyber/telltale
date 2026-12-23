@@ -139,10 +139,6 @@ fn text_that_is_not_read_is_never_a_clean_result() {
     check(
         &[
             ("17 long texts", siblings(17, &long_text)),
-            ("20 screenshots", siblings(20, &screenshot())),
-            ("block 65", siblings(64, &image())),
-            ("block 66", siblings(65, &text_block("clean"))),
-            ("block 200", siblings(199, &image())),
             (
                 "long text",
                 beside(text_block(&format!("{HIDDEN} {}", "x".repeat(65_537)))),
@@ -322,4 +318,56 @@ fn a_command_of_many_quotes_is_found_or_partial() {
         let source = source(ClientId::Codex, "codex.sessions", SourceKind::Jsonl, path);
         assert_eq!(read(&pipeline, &source), expected);
     }
+}
+
+/// A list with too many blocks, or too many that are too large, still has its
+/// text read, wherever in the list it is and whatever fills the other end.
+#[test]
+fn text_of_a_list_with_too_many_blocks_is_found() {
+    let hidden = text_block(HIDDEN);
+    let filler = text_block(&"x".repeat(2_000));
+    let list = |count: usize, block: &Value, place: usize| {
+        let mut blocks = vec![block.clone(); count];
+        blocks.insert(place, hidden.clone());
+        json!(blocks)
+    };
+    check(
+        &[
+            ("20 screenshots", list(20, &screenshot(), 20)),
+            ("block 65", list(64, &image(), 64)),
+            ("block 66", list(65, &text_block("clean"), 65)),
+            ("block 200", list(199, &image(), 199)),
+            ("first of long texts", list(100, &filler, 0)),
+            ("last of long texts", list(100, &filler, 100)),
+            (
+                "last of long texts and an image",
+                json!(
+                    [
+                        vec![image()],
+                        vec![filler.clone(); 100],
+                        vec![hidden.clone()]
+                    ]
+                    .concat()
+                ),
+            ),
+            (
+                "after a long text",
+                json!(
+                    [
+                        vec![text_block(&"x".repeat(60_000))],
+                        vec![image(); 70],
+                        vec![hidden.clone()]
+                    ]
+                    .concat()
+                ),
+            ),
+        ],
+        |_, (found, _)| found,
+    );
+    // As long as the texts around it, it can be left out, which is no miss.
+    let mut middle = vec![filler; 100];
+    middle[50] = text_block(&format!("{HIDDEN} {}", "x".repeat(2_000)));
+    check(&[("middle", json!(middle))], |_, read| {
+        read == (false, true)
+    });
 }

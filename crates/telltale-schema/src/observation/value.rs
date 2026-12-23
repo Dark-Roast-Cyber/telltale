@@ -1278,6 +1278,43 @@ pub(crate) fn operands_of(
     }
 }
 
+/// Text of a list's content blocks for a result that is replaced whole, joined
+/// by newlines as text rules read a list, within the direct text bound and
+/// `room` encoded bytes. See
+/// [`ToolObservation::with_result_text_of`](super::ToolObservation::with_result_text_of)
+/// for which texts are kept.
+pub(crate) fn block_text_of(source: &serde_json::Value, room: usize) -> Option<JsonValue> {
+    let blocks = source.as_array()?;
+    let mut kept = BTreeMap::<usize, String>::new();
+    // Each text's quotes stand for the encoded newline or the string's own.
+    let mut room = room;
+    let mut bytes = TOOL_RESULT_MAX_TEXT_BYTES;
+    let half = (room / 2, bytes / 2);
+    let mut keep = |order: &mut dyn Iterator<Item = usize>, left_room: usize, left_bytes: usize| {
+        for index in order {
+            let Some(text) = JsonValue::source_content_block_text(&blocks[index]) else {
+                continue;
+            };
+            let share = bytes.saturating_sub(left_bytes);
+            if text.is_empty() || text.len() >= share || kept.contains_key(&index) {
+                continue;
+            }
+            let text = nfc(text);
+            let encoded = escaped_string_bytes(&text);
+            if text.len() < share && encoded <= room.saturating_sub(left_room) {
+                bytes -= text.len() + 1;
+                room -= encoded;
+                kept.insert(index, text);
+            }
+        }
+    };
+    // Half is left to the texts from the end.
+    keep(&mut (0..blocks.len()), half.0, half.1);
+    keep(&mut (0..blocks.len()).rev(), 0, 0);
+    let texts = kept.into_values().collect::<Vec<_>>();
+    (!texts.is_empty()).then(|| JsonValue::String(texts.join("\n")))
+}
+
 /// [`operands`] of converted arguments that are about to be replaced whole. A
 /// member that holds one of the recorded `entries` was not seen whole.
 fn operands_left(

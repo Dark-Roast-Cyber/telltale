@@ -568,6 +568,29 @@ pub(crate) fn with_source_result(
     text: ResultText,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
+    with_result_of(body, result, result, text, bounds)
+}
+
+/// [`with_source_result`] for a result that may be a list of texts alone, which
+/// a source joins into one string (`joined`): direct text. One that is replaced
+/// whole still leaves the text of `blocks`.
+pub(crate) fn with_joined_result(
+    body: ToolObservation,
+    joined: Option<&serde_json::Value>,
+    blocks: &serde_json::Value,
+    bounds: ValueBounds,
+) -> Result<ToolObservation, ObservationError> {
+    let result = joined.unwrap_or(blocks);
+    with_result_of(body, result, blocks, ResultText::Direct, bounds)
+}
+
+fn with_result_of(
+    body: ToolObservation,
+    result: &serde_json::Value,
+    blocks: &serde_json::Value,
+    text: ResultText,
+    bounds: ValueBounds,
+) -> Result<ToolObservation, ObservationError> {
     let (value, replaced) = match text {
         ResultText::Structured if result.is_string() => {
             bounded_or_strict(JsonValue::try_from_source_value(result), bounds, || {
@@ -581,10 +604,17 @@ pub(crate) fn with_source_result(
         ),
     }
     .map_err(|error| error.with_bound_category(CanonicalFieldCategory::ToolResult))?;
-    fitted(
+    let body = fitted(
         body.with_result(value).with_bounded_values(replaced),
         bounds,
-    )
+    )?;
+    // The text goes last: it takes only the room the values leave.
+    let room = match bounds {
+        ValueBounds::Replace | ValueBounds::OmitText => SEMANTIC_MAX_TOTAL_BYTES,
+        ValueBounds::FitTo(room) => room,
+        ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => return Ok(body),
+    };
+    body.with_result_text_of(blocks, room)
 }
 
 /// The strict conversion decides every value it admits, so an in-bound call

@@ -481,6 +481,12 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   members are `null` in `tool.arguments`, as before, but the call keeps the
   members that name its command, paths and URLs and its declared text
   (`with_operands_of`, `arguments_or_operands`), and rules read those. A
+  result replaced whole that is a list of content blocks is `null` in
+  `tool.result` too, and the call keeps text of its blocks
+  (`with_result_text_of`, `result_or_text`), which rules and session records
+  read. At most 64 KiB of text is kept, less where the observation has less
+  room: half from the start of the list and the rest from its end, each block's
+  text whole or not at all. A rule that finds nothing in it is not evaluated. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept

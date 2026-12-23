@@ -18,7 +18,7 @@ use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapp
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
-    with_searchable_text, with_source_arguments, with_source_result,
+    with_joined_result, with_searchable_text, with_source_arguments, with_source_result,
 };
 
 use super::native::{
@@ -787,19 +787,19 @@ fn tool_observation(
     }
     // A direct call's arguments are JSON text, which argument text rules read.
     // An item and a local shell call hold them as a value, so such a request
-    // carries that text as well. A shell call's is of the members it keeps, so
-    // no other value hides its command.
+    // carries that text as well: of the members it keeps, so no value hides
+    // the others.
     let text = match &fields.arguments {
-        Some(arguments) if fields.requested_by_item && requested => {
-            (!replaced_in(&body, BoundedTarget::Arguments)).then(|| arguments.to_string())
-        }
-        Some(Value::Object(action)) if local_shell => {
-            let kept = action
+        Some(Value::Object(members)) if fields.requested_by_item && requested || local_shell => {
+            let kept = members
                 .iter()
                 .filter(|(key, _)| !body.bounded_member(BoundedTarget::Arguments, key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<serde_json::Map<_, _>>();
-            (!kept.is_empty()).then(|| Value::Object(kept).to_string())
+            (members.is_empty() || !kept.is_empty()).then(|| Value::Object(kept).to_string())
+        }
+        Some(arguments) if fields.requested_by_item && requested => {
+            (!replaced_in(&body, BoundedTarget::Arguments)).then(|| arguments.to_string())
         }
         _ => None,
     };
@@ -1260,12 +1260,7 @@ fn with_tool_result(
     bounds: ValueBounds,
 ) -> Result<ToolObservation, CanonicalError> {
     let joined = joined_text_result(result);
-    Ok(with_source_result(
-        body,
-        joined.as_ref().unwrap_or(result),
-        ResultText::Direct,
-        bounds,
-    )?)
+    Ok(with_joined_result(body, joined.as_ref(), result, bounds)?)
 }
 
 fn joined_text_result(result: &Value) -> Option<Value> {

@@ -19,8 +19,8 @@ use telltale_schema::observation::{
 };
 
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_source_arguments,
-    with_source_result,
+    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_joined_result,
+    with_source_arguments, with_source_result,
 };
 
 use super::session_message::{
@@ -280,7 +280,8 @@ impl Context<'_> {
                         metadata.push(("tool.arguments", FactProvenance::Reported));
                     }
                     if outcome && let Some(result) = &tool.result {
-                        body = with_tool_result(body, result, bounds)?;
+                        let blocks = tool.result_texts.as_deref().unwrap_or(result);
+                        body = with_joined_result(body, Some(result), blocks, bounds)?;
                         metadata.push(("tool.result", FactProvenance::Reported));
                     }
                     let settlement = tool.shell_settlement.as_ref().filter(|_| outcome);
@@ -452,7 +453,8 @@ impl Context<'_> {
                     ];
                     if outcome {
                         if let Some(output) = &shell.output {
-                            body = with_tool_result(body, &Value::String(output.clone()), bounds)?;
+                            let output = Value::String(output.clone());
+                            body = with_source_result(body, &output, ResultText::Direct, bounds)?;
                             metadata.push(("tool.result", FactProvenance::Reported));
                         }
                         if let Some(exit) = shell.exit {
@@ -550,14 +552,6 @@ fn arguments(
         value,
         bounds,
     )?)
-}
-
-fn with_tool_result(
-    body: ToolObservation,
-    value: &Value,
-    bounds: ValueBounds,
-) -> Result<ToolObservation, CanonicalError> {
-    Ok(with_source_result(body, value, ResultText::Direct, bounds)?)
 }
 
 /// Clear command and file-path arguments become Parsed facets; they never

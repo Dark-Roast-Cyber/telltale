@@ -1377,7 +1377,9 @@ fn read_view(
             if observation.stage() == ObservationStage::ToolResultReturned {
                 let text = tool.result().and_then(string).or(tool.searchable_result());
                 let text = text.map(Cow::Borrowed);
-                if let Some(text) = text.or_else(|| super::selector::result_text(tool.result()?)) {
+                if let Some(text) =
+                    text.or_else(|| super::selector::result_text(tool.result_or_text()?))
+                {
                     out.put("tool_result", text.into_owned());
                 }
                 return Ok(out);

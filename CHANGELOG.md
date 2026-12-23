@@ -8,7 +8,8 @@
 
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
-  a call now also counts as a tool call in activity and MCP usage.
+  a call now also counts as a tool call in activity and MCP usage. An
+  argument over 4 KiB is left out of what rules read and hides no other.
 - Fixed, sources: a Codex rollout that uses one call id for several calls no
   longer hides any of them. A request under the id with another tool, server
   or arguments is read as well, and results are then linked to none of them. A
@@ -35,6 +36,10 @@
   Up to 64 KiB of such text is read per result, as for other result text. Where
   a part may hold text that was not read, a rule that finds nothing is reported
   as not evaluated instead of as a miss.
+- Fixed, sources: a tool result of more than 64 blocks, with more than 16
+  oversized blocks, or of several texts over 64 KiB together no longer hides all
+  of its text from rules. Up to 64 KiB is read, half from the start and the rest
+  from the end. The result is still reported as partly read.
 - Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
   result with a value over 4 KiB is read. Before, it failed the whole Qwen or
   OpenClaw session, or left out the Codex record.

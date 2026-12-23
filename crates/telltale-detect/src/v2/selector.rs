@@ -323,6 +323,25 @@ impl SelectorRegistry {
                 selector.required_capability(),
             ));
         }
+        // So is the text kept of a list replaced whole, but it is a part.
+        if matches!(
+            selector,
+            SelectorId::CompatToolResult | SelectorId::GovernedFacet(governed::TOOL_RESULT_TEXT)
+        ) && let ObservationBody::Tool(tool) = observation.body()
+            && tool.searchable_result().is_none()
+            && let Some(JsonValue::Null) = tool.result()
+            && let Some(JsonValue::String(text)) = tool.result_or_text()
+        {
+            budget.charge(text.len())?;
+            let resolution = field(
+                selector,
+                observation,
+                "tool.result",
+                JsonValue::String(text.clone()),
+                selector.required_capability(),
+            );
+            return Ok(with_bounded_visibility(resolution, observation));
+        }
         // The text of a list's blocks is direct text too: it is charged and
         // copied once, without the image data or structure beside it.
         if matches!(
@@ -405,7 +424,7 @@ impl SelectorRegistry {
                 | SelectorId::CompatWrittenPath
         ) {
             match observation.body() {
-                ObservationBody::Tool(tool) => match tool.result() {
+                ObservationBody::Tool(tool) => match tool.result_or_text() {
                     Some(JsonValue::String(text)) => text.len(),
                     Some(JsonValue::Array(blocks)) => block_text_bytes(blocks),
                     _ => 0,
@@ -900,8 +919,13 @@ fn with_bounded_visibility(
                 | SelectorId::CompatArguments
                 | SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_TEXT)
         );
+    // The text kept of a result replaced whole is a part of it.
+    let kept = target == BoundedTarget::Result
+        && !whole
+        && tool.searchable_result().is_none()
+        && tool.result() != tool.result_or_text();
     match resolution.presence {
-        SelectorPresence::Present if list || derived => resolution.partial = true,
+        SelectorPresence::Present if list || derived || kept => resolution.partial = true,
         SelectorPresence::Present if !whole => {}
         SelectorPresence::Present | SelectorPresence::Absent => {
             resolution.presence = SelectorPresence::UnavailableVisibility;
@@ -946,7 +970,7 @@ fn typed_body_value(
                 .searchable_result()
                 .map(|value| ("tool.searchable_result", JsonValue::string(value)))
                 .or_else(|| {
-                    let text = result_text(body.result()?)?;
+                    let text = result_text(body.result_or_text()?)?;
                     Some(("tool.result", JsonValue::string(text)))
                 }),
             _ => None,
@@ -1322,7 +1346,7 @@ fn tool_text(
                     "tool.searchable_result",
                     body.searchable_result(),
                     "tool.result",
-                    body.result(),
+                    body.result_or_text(),
                 )
             };
             if let Some(value) = search {

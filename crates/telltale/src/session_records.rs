@@ -735,8 +735,9 @@ fn record_parts(
                         tool_name,
                         match tool.searchable_result() {
                             Some(text) => text.to_owned(),
+                            // Of a list replaced whole, the text kept.
                             None => tool
-                                .result()
+                                .result_or_text()
                                 .map(result_text)
                                 .transpose()?
                                 .unwrap_or_default(),

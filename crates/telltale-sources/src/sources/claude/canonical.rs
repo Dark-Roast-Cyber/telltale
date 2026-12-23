@@ -15,8 +15,7 @@ use telltale_schema::observation::CanonicalFieldCategory;
 
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::tool_operation::{
-    ResultText, ToolSpec, ValueBounds, build_fitted, declare, table, with_source_arguments,
-    with_source_result,
+    ToolSpec, ValueBounds, build_fitted, declare, table, with_joined_result, with_source_arguments,
 };
 use telltale_schema::observation::BoundedTarget;
 
@@ -528,12 +527,7 @@ fn tool_body(
             let mut paths = Vec::new();
             if let Some(content) = content {
                 let joined = joined_text_result(content);
-                body = with_source_result(
-                    body,
-                    joined.as_ref().unwrap_or(content),
-                    ResultText::Direct,
-                    bounds,
-                )?;
+                body = with_joined_result(body, joined.as_ref(), content, bounds)?;
                 paths.push((
                     "tool.result",
                     if joined.is_some() {

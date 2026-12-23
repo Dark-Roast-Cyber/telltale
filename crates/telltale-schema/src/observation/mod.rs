@@ -1997,6 +1997,15 @@ fn validate_semantic_json_bounds(
             .map_err(|error| error.with_bound_category(category))?;
         sizes.push((category, operands.encoded_byte_len()?));
     }
+    // The same holds of the text kept of a result replaced whole.
+    if let ObservationBody::Tool(tool) = body
+        && let Some(text) = tool.result_text()
+    {
+        let category = CanonicalFieldCategory::ToolResult;
+        value::bounded_tool_result_bytes(text)
+            .map_err(|error| error.with_bound_category(category))?;
+        sizes.push((category, text.encoded_byte_len()?));
+    }
     for (name, facet) in facets {
         // A command that is an authored-text argument keeps that budget here,
         // so detection sees the whole command it was parsed from.
