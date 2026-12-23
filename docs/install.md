@@ -52,10 +52,11 @@ Releases after `v0.8.6` have two archives for each of `x86_64` and `aarch64`:
 | Alpine and other musl systems, or a glibc older than 2.28 | `telltale-v<version>-<arch>-unknown-linux-musl.tar.gz` | Nothing: the binary is static |
 
 Use the `gnu` archive where it runs. The `musl` binary gives the same results
-but can scan more slowly: in one local comparison it used 2 to 8% more CPU time
-on synthetic Codex sessions and about 65% more on a Claude Code session of many
-small tool calls. `ldd --version` prints the system's glibc version. On Alpine
-the `gnu` binary fails with `not found`, although the file exists.
+but can scan more slowly: in local comparisons on 60 MB synthetic sessions it
+used about 60% more CPU time on a Claude Code session of many small tool calls,
+and about the same on Codex sessions. `ldd --version` prints the system's glibc
+version. On Alpine the `gnu` binary fails with `not found`, although the file
+exists.
 
 `v0.8.6` and earlier have only the `gnu` archives. The `v0.8.6` ones need glibc
 2.34, and between 2.34 and 2.38 the loader prints a harmless
