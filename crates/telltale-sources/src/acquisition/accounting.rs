@@ -2,7 +2,7 @@
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet},
     fmt,
 };
 
@@ -136,38 +136,33 @@ pub(crate) fn session_identity<'a>(
     Ok(selected.map(str::to_owned))
 }
 
-/// Quarantine code of a unit whose session [`shadowed_sessions`] names.
+/// Quarantine code of a unit whose session [`ambiguous_sessions`] names.
 pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity";
 
-/// Of the session ids one source stores, those reported as the same session as
-/// another of them: a reported id is normalized, so ids that differ only in
-/// normalization cannot be told apart downstream. One id of each such group
-/// keeps the session and is not returned: the one stored as it is reported,
-/// which no other spelling can displace, or else the lowest by its bytes. An id
-/// that cannot be reported is not judged here; accounting refuses it.
-pub(super) fn shadowed_sessions<'a>(
+/// Of the session ids one source stores, those that cannot be reported as
+/// their own session: a reported id is normalized, so ids that differ only in
+/// normalization cannot be told apart downstream. In each such group the id
+/// stored exactly as it is reported keeps the session, and no other spelling
+/// can displace it. Without one, nothing shows which id is the real one, and
+/// every id of the group is named. An id that cannot be reported is not judged
+/// here; accounting refuses it.
+pub(super) fn ambiguous_sessions<'a>(
     stored: impl IntoIterator<Item = Option<&'a str>>,
 ) -> BTreeSet<&'a str> {
-    let stored = stored.into_iter().flatten().collect::<BTreeSet<_>>();
-    let mut owners = BTreeMap::<String, &str>::new();
-    let mut shadowed = BTreeSet::new();
-    for id in stored {
-        let Ok(reported) = CorrelationId::source_reported(id) else {
-            continue;
-        };
-        match owners.entry(reported.value().to_owned()) {
-            Entry::Vacant(owner) => {
-                owner.insert(id);
-            }
-            Entry::Occupied(mut owner) if owner.key() == id => {
-                shadowed.insert(owner.insert(id));
-            }
-            Entry::Occupied(_) => {
-                shadowed.insert(id);
-            }
+    let mut groups = BTreeMap::<String, Vec<&str>>::new();
+    for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
+        if let Ok(reported) = CorrelationId::source_reported(id) {
+            groups
+                .entry(reported.value().to_owned())
+                .or_default()
+                .push(id);
         }
     }
-    shadowed
+    groups
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .flat_map(|(reported, ids)| ids.into_iter().filter(move |id| *id != reported))
+        .collect()
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.

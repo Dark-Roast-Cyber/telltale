@@ -41,6 +41,26 @@ fn records_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
         assert_eq!(batch.accounting.unscoped.native_units, 1, "{source_id}");
         assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
         assert_eq!(batch.observations.len(), 2, "{source_id}");
+
+        // None is stored as reported, so none is evaluated.
+        let ambiguous = ["\u{212b}\u{327}", "A\u{30a}\u{327}"];
+        for sessions in [ambiguous, [ambiguous[1], ambiguous[0]]] {
+            let records = [sessions[0], "other", sessions[1]].map(|session| {
+                format!(
+                    "{{\"type\":\"user\",\"session_id\":\"{session}\",\"content\":\"synthetic\"}}\n"
+                )
+            });
+            std::fs::write(&source.path, records.concat()).unwrap();
+            let batch = acquire_source(&source, options()).unwrap();
+            let quarantined = batch
+                .quarantined
+                .iter()
+                .map(|unit| unit.session_id.as_deref().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(quarantined, sessions, "{source_id}");
+            assert_eq!(batch.accounting.sessions.len(), 1, "{source_id}");
+            assert_eq!(batch.observations.len(), 1, "{source_id}");
+        }
     }
 }
 

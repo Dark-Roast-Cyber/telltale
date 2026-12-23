@@ -206,9 +206,9 @@ fn oversized_cells_are_quarantined_without_being_read() {
 }
 
 /// Two stored session ids that are equal once normalized are one reported
-/// session, so the rows of only one of them are evaluated. The session stored
-/// under the reported id wins; without one, the id lowest by its bytes. Every
-/// other session of the store is untouched, whatever the row order.
+/// session, so only the rows of the one stored under the reported id are
+/// evaluated. Every other session of the store is untouched, whatever the row
+/// order.
 #[test]
 fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
     const COMPOSED: &str = "ses_caf\u{e9}";
@@ -219,12 +219,7 @@ fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
         (DECOMPOSED, COMPOSED, [COMPOSED, DECOMPOSED]),
         // A singleton that normalizes to ASCII cannot displace an ASCII id.
         (KELVIN, "ses_K", [KELVIN, "ses_K"]),
-        // Neither is stored as reported.
-        (
-            "ses_\u{212b}\u{327}",
-            "ses_A\u{30a}\u{327}",
-            ["ses_\u{212b}\u{327}", "ses_A\u{30a}\u{327}"],
-        ),
+        (KELVIN, "ses_K", ["ses_K", KELVIN]),
     ] {
         let store = Store::v2();
         store.message("msg_other", 1, T0 + 1, user("unrelated", T0));
@@ -296,5 +291,92 @@ fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
         assert_eq!(accounting.sessions.len(), 2);
         assert_eq!(accounting.unscoped.native_units, 2);
         assert!(accounting.unscoped.contributions.tool_calls.is_empty());
+    }
+}
+
+/// The ids and codes a batch quarantined, and the ids it evaluated.
+fn outcome(batch: &AcquisitionBatch) -> (Vec<(&str, &str)>, Vec<String>) {
+    let quarantined = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.native_id.as_str(), unit.code))
+        .collect();
+    let mut evaluated = shape(batch)
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect::<Vec<_>>();
+    evaluated.dedup();
+    (quarantined, evaluated)
+}
+
+/// Without a session stored under the reported id, nothing tells which of the
+/// others is the real one: none is evaluated.
+#[test]
+fn no_session_is_evaluated_when_none_is_stored_under_the_reported_id() {
+    let ids = ["ses_\u{212b}\u{327}", "ses_A\u{30a}\u{327}"];
+    for rows in [ids, [ids[1], ids[0]]] {
+        let store = Store::v2();
+        store.message("msg_other", 1, T0 + 1, user("unrelated", T0));
+        for (index, session) in rows.into_iter().enumerate() {
+            store.session(session);
+            let id = if session == ids[0] { "first" } else { "second" };
+            store.message_in(session, id, 1, T0 + 2 + index as i64, user("text", T0));
+        }
+        let batch = store.acquire_default();
+        let (mut quarantined, evaluated) = outcome(&batch);
+        quarantined.sort_unstable();
+        assert_eq!(
+            quarantined,
+            [
+                ("first", "ambiguous_session_identity"),
+                ("second", "ambiguous_session_identity"),
+            ]
+        );
+        assert_eq!(evaluated, ["msg_other"]);
+        assert_eq!(batch.accounting.sessions.len(), 1);
+        assert_eq!(batch.accounting.unscoped.native_units, 2);
+    }
+}
+
+/// A window holds some of a store's rows, but the choice is the store's: a
+/// session outside the window still decides it. A session that is alone keeps
+/// its id, however it is spelled.
+#[test]
+fn a_session_outside_the_window_decides_an_ambiguous_id() {
+    const COMPOSED: &str = "ses_caf\u{e9}\u{327}";
+    let exact = telltale_schema::observation::CorrelationId::source_reported(COMPOSED)
+        .unwrap()
+        .value()
+        .to_owned();
+    let others = [COMPOSED, "ses_cafe\u{301}\u{327}"];
+    assert!(!others.contains(&exact.as_str()));
+    let ambiguous = "ambiguous_session_identity";
+    // (stored before the window, stored in it, evaluated from it)
+    for (outside, inside, evaluated) in [
+        (Some(exact.as_str()), others[0], false),
+        (Some(others[1]), others[0], false),
+        (Some(others[0]), exact.as_str(), true),
+        (Some("ses_unrelated"), others[0], true),
+        (None, others[0], true),
+    ] {
+        let store = Store::v2();
+        if let Some(outside) = outside {
+            store.session(outside);
+            store.message_in(outside, "outside", 1, T0 + 1, user("text", T0));
+        }
+        store.session(inside);
+        store.message_in(inside, "inside", 1, T0 + 100, user("text", T0));
+        let batch = store
+            .acquire(OpenCodeSqliteReadOptions {
+                message_min_time_updated: Some(T0 + 50),
+                ..Default::default()
+            })
+            .unwrap();
+        let expected = if evaluated {
+            (vec![], vec!["inside".to_owned()])
+        } else {
+            (vec![("inside", ambiguous)], vec![])
+        };
+        assert_eq!(outcome(&batch), expected, "{outside:?} {inside:?}");
     }
 }

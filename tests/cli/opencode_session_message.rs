@@ -1850,6 +1850,49 @@ fn opencode_v2_session_ids_equal_once_normalized_do_not_hide_other_sessions() {
     only_the_colliding_session_is_unevaluated(&summary, &h.events());
 }
 
+/// A session scanned while it was alone is quarantined once another one is
+/// stored under the id both are reported by, and that one is evaluated from its
+/// first scan, although neither scan's window holds both sessions.
+#[test]
+fn opencode_v2_a_later_session_stored_under_the_reported_id_is_evaluated() {
+    const HOUR: i64 = 3_600_000;
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    let [(colliding, _), (owner, _), _] = IDS_EQUAL_ONCE_NORMALIZED;
+    let row = |id: &str, session: &str, seq: i64, updated: i64| {
+        let command = "echo synthetic-v2-command-marker";
+        let state = serde_json::json!({"status":"running", "metadata":{}});
+        let call = assistant(bash(&format!("call_{id}"), command, state));
+        message(&writer, id, session, seq, updated, call);
+    };
+    session(&writer, colliding);
+    row("first", colliding, 0, T0);
+    let summary = h.successful();
+    assert_eq!(
+        summary["source_processing"]["quarantined_units"],
+        serde_json::json!([])
+    );
+    assert_eq!(detections(&h.events(), "synthetic.v2.command"), 1);
+
+    session(&writer, owner);
+    row("second", owner, 0, T0 + 1000 * HOUR);
+    let summary = h.successful();
+    assert_eq!(
+        summary["source_processing"]["failures"],
+        serde_json::json!([])
+    );
+    assert_eq!(detections(&h.events(), "synthetic.v2.command"), 2);
+
+    row("third", colliding, 1, T0 + 2000 * HOUR);
+    let summary = h.successful();
+    let units = &summary["source_processing"]["quarantined_units"];
+    assert_eq!(units.as_array().unwrap().len(), 1, "{units}");
+    assert_eq!(units[0]["native_id"], "third");
+    assert_eq!(units[0]["code"], "ambiguous_session_identity");
+    assert_eq!(detections(&h.events(), "synthetic.v2.command"), 2);
+}
+
 /// The OpenClaw agent store holds session ids the same way.
 #[test]
 fn openclaw_store_session_ids_equal_once_normalized_do_not_hide_other_sessions() {

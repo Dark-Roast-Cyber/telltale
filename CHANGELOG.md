@@ -7,9 +7,10 @@
 ## Unreleased
 
 - Fixed, sources: two session IDs in one store or file that differ only in
-  Unicode normalization no longer fail the whole source. One of them is
-  evaluated with every other session; the other one's records are quarantined
-  as `ambiguous_session_identity` and the scan is reported as partial.
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.
