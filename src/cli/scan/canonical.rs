@@ -143,6 +143,8 @@ pub(super) fn process_canonical_source(
             context,
         )
     };
+    #[cfg(test)]
+    let sqlite = sqlite.map(tests::interleaving::first_read);
     let first = process_window(sqlite);
     let mut window_bytes = first.as_ref().ok().and_then(|result| result.window_bytes);
     let mut overlap_from = first
@@ -194,9 +196,11 @@ pub(super) fn process_canonical_source(
         result.progress.high_water(),
         &result.failure,
     ) {
-        if !processing.history && windows >= MAX_DRAIN_WINDOWS_PER_SCAN {
+        if !processing.history && windows >= drain_window_limit() {
             break;
         }
+        #[cfg(test)]
+        tests::interleaving::between_windows();
         windows += 1;
         // A history pass can take long; report progress, never content.
         if processing.history && windows % HISTORY_PROGRESS_WINDOWS == 0 {
@@ -326,6 +330,13 @@ fn unit_key(native_id: &str, sequence: u64, code: &str) -> u64 {
 /// Cut windows drained by one routine scan; the rest continue
 /// next scan. History mode drains without this limit.
 const MAX_DRAIN_WINDOWS_PER_SCAN: usize = 64;
+
+fn drain_window_limit() -> usize {
+    #[cfg(test)]
+    return tests::interleaving::window_limit();
+    #[cfg(not(test))]
+    MAX_DRAIN_WINDOWS_PER_SCAN
+}
 
 /// Windows between history progress lines on stderr.
 const HISTORY_PROGRESS_WINDOWS: usize = 50;
