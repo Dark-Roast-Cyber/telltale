@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- Fixed, sources: long shell commands, patches, file text and agent prompts in
+  Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
+  they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
+  did not see it and full transcripts showed nothing. New detections can appear
+  on existing sessions.
+- Fixed, sources: one tool argument over 4 KiB no longer makes a whole Qwen or
+  OpenClaw JSONL session unreadable.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

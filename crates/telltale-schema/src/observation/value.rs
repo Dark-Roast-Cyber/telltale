@@ -1,6 +1,7 @@
 //! Bounded structured values and text for observations, and the limits they are
 //! validated against.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use unicode_normalization::UnicodeNormalization;
@@ -767,22 +768,50 @@ pub(crate) fn bounded_tool_arguments_bytes(
     Ok(bytes)
 }
 
+/// Argument keys that hold a call's command, in the order adapters read them.
+const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
+
 /// The command a tool's arguments carry as authored text: its declared
-/// `command` member, or the whole arguments when they may be one authored
-/// string and that string is the command.
+/// `command` or `cmd` member, or, when the whole arguments may be one authored
+/// string, that member of the object the string encodes (an argv array joined
+/// by spaces, as adapters join it), or else the string itself. An encoded
+/// object is decoded only past the structured string bound, where the command
+/// needs the direct-text budget; the text is already bounded.
 pub(crate) fn authored_command<'a>(
     declared: &ArgumentText,
     arguments: &'a JsonValue,
-) -> Option<&'a str> {
-    if !declared.keys.iter().any(|key| key == "command") {
-        return None;
-    }
+) -> Option<Cow<'a, str>> {
+    let mut keys = COMMAND_KEYS
+        .iter()
+        .filter(|key| declared.keys.iter().any(|declared| declared == *key))
+        .peekable();
+    keys.peek()?;
     match arguments {
-        JsonValue::String(text) if declared.whole => Some(text),
-        JsonValue::Object(members) => match members.get("command") {
-            Some(JsonValue::String(text)) => Some(text),
+        JsonValue::String(text) if declared.whole => {
+            if text.len() > LOCAL_MAX_STRING_BYTES
+                && text.trim_start().starts_with('{')
+                && let Ok(members) =
+                    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
+            {
+                // Compared with a facet, which holds normalized text.
+                return keys
+                    .find_map(|key| match members.get(*key)? {
+                        serde_json::Value::String(command) => Some(nfc(command)),
+                        serde_json::Value::Array(argv) => Some(nfc(&argv
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" "))),
+                        _ => None,
+                    })
+                    .map(Cow::Owned);
+            }
+            Some(Cow::Borrowed(text))
+        }
+        JsonValue::Object(members) => keys.find_map(|key| match members.get(*key) {
+            Some(JsonValue::String(text)) => Some(Cow::Borrowed(text.as_str())),
             _ => None,
-        },
+        }),
         _ => None,
     }
 }
@@ -791,8 +820,8 @@ pub(crate) fn authored_command<'a>(
 /// arguments: the keys whose string values are authored text (commands, file
 /// bodies, patches, prompts, messages) and get the direct-text budget instead
 /// of the structured string bound; whether the whole argument may be one
-/// authored string; and whether a declared key that holds anything but a
-/// string makes the arguments invalid. Tool names and keys are harness data
+/// authored string; and which declared keys make the arguments invalid when
+/// they hold anything but a string. Tool names and keys are harness data
 /// and come from the source adapter, never from this crate. Like the declared
 /// operation, the declaration is no semantic field: it changes which bound a
 /// value is checked against, never the value.
@@ -800,7 +829,7 @@ pub(crate) fn authored_command<'a>(
 pub struct ArgumentText {
     keys: Vec<String>,
     whole: bool,
-    strict: bool,
+    strict: Vec<String>,
 }
 
 impl ArgumentText {
@@ -822,10 +851,20 @@ impl ArgumentText {
         self.whole = true;
         self
     }
-    /// A declared key present with a value that is not a string is invalid.
+    /// Every key declared so far is invalid with a value that is not a string.
     pub fn with_strict(mut self) -> Self {
-        self.strict = true;
+        self.strict.clone_from(&self.keys);
         self
+    }
+    /// [`Self::with_key`], and only this key is invalid with a value that is
+    /// not a string.
+    pub fn with_strict_key(self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        let mut declared = self.with_key(key.clone());
+        if !key.is_empty() && !declared.strict.contains(&key) {
+            declared.strict.push(key);
+        }
+        declared
     }
     pub fn keys(&self) -> &[String] {
         &self.keys
@@ -833,14 +872,19 @@ impl ArgumentText {
     pub fn whole(&self) -> bool {
         self.whole
     }
+    /// Whether any declared key is strict.
     pub fn strict(&self) -> bool {
-        self.strict
+        !self.strict.is_empty()
+    }
+    /// The declared keys that must hold a string.
+    pub fn strict_keys(&self) -> &[String] {
+        &self.strict
     }
     /// The declaration without strictness, for arguments in which a bounded
     /// conversion may have replaced a declared text field by `null`.
     pub(crate) fn lenient(&self) -> Self {
         Self {
-            strict: false,
+            strict: Vec::new(),
             ..self.clone()
         }
     }
@@ -848,7 +892,7 @@ impl ArgumentText {
 
 /// The declared authored-text fields present as strings in these arguments,
 /// or `None` when none apply. A non-string field keeps ordinary conversion
-/// unless the declaration is strict.
+/// unless the key is strict.
 fn authored_text_fields<'a, 'k>(
     declared: &'k ArgumentText,
     field_text: impl Fn(&str) -> Option<Option<&'a str>>,
@@ -857,7 +901,7 @@ fn authored_text_fields<'a, 'k>(
     for field in &declared.keys {
         match field_text(field) {
             Some(Some(_)) => present.push(field.as_str()),
-            Some(None) if declared.strict => {
+            Some(None) if declared.strict.contains(field) => {
                 return Err(ObservationError::new(ValidationCode::InvalidBody));
             }
             _ => {}

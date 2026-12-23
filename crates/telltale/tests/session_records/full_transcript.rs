@@ -326,7 +326,7 @@ fn values_the_source_read_left_out_mark_the_record_truncated() {
 /// A tool argument longer than the source read keeps for that client is
 /// replaced before redaction; the record says so rather than looking whole.
 #[test]
-fn long_tool_arguments_are_whole_or_marked() {
+fn long_commands_are_whole_for_every_identity() {
     for case in cases() {
         let (from, to) = ("echo synthetic".to_owned(), long_text(case.id));
         let root = tempfile::tempdir().unwrap();
@@ -341,18 +341,13 @@ fn long_tool_arguments_are_whole_or_marked() {
             .iter()
             .find(|r| r.kind() == SessionRecordKind::ToolCall)
             .unwrap_or_else(|| panic!("{}: tool call", case.id));
-        let whole = call.text().contains("closing synthetic words");
         assert!(
-            whole != call.truncated(),
-            "{}: whole={whole} truncated={}",
-            case.id,
-            call.truncated()
+            call.text().contains("closing synthetic words"),
+            "{}: command cut",
+            case.id
         );
+        assert!(!call.truncated(), "{}: truncated", case.id);
         assert!(!call.text().contains(SECRET_TAIL), "{}: secret", case.id);
-        // These adapters declare the command as authored text.
-        if matches!(case.client, ClientId::Claude | ClientId::Pi) {
-            assert!(whole, "{}: command cut", case.id);
-        }
     }
 }
 

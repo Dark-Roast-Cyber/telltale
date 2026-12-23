@@ -1255,12 +1255,14 @@ JSONL read.
 
 `truncated()` is also true when the source read itself left part of a value
 out: a tool argument or result over a bound of that client's source read is
-replaced before redaction. A tool argument string over 4 KiB is kept whole
-only where the client's tool table declares it as authored text (the shell
-command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects` and `copilot.session_events` it is replaced
-and the call is marked. A message or tool result over 64 KiB of text is not
-returned at all; it is counted in `quarantined_units()`.
+replaced before redaction. A tool argument string over 4 KiB is kept whole,
+up to 64 KiB for the call, where the client's tool table declares it as
+authored text: shell commands, patches, written and replaced file text,
+notebook and script source, and prompts and messages to other agents. Any
+other argument string over 4 KiB is replaced, also text nested inside an
+argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
+replaced. A replaced value marks the record. A message over 64 KiB of text is
+not returned at all; it is counted in `quarantined_units()`.
 
 Each read of a JSONL or log source parses it whole, as above; a cursor only
 decides which records are returned and redacted. Polling an unchanged or

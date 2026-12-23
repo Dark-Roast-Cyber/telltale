@@ -164,51 +164,132 @@ fn pi_declares_its_authored_text_arguments() {
 #[test]
 fn codex_declares_its_authored_text_arguments() {
     let expected: &[TextRow] = &[
+        ("shell", &["command"], true, false),
+        ("shell_command", &["command"], true, false),
+        ("exec_command", &["cmd"], true, false),
         ("apply_patch", &[], true, false),
         ("exec", &[], true, false),
+        ("multi_tool_use.parallel", &[], true, false),
+        ("spawn_agent", &[], true, false),
+        ("write_stdin", &[], true, false),
+        ("send_input", &[], true, false),
+        ("send_message", &[], true, false),
+        ("followup_task", &[], true, false),
     ];
     assert_eq!(text_rows(codex::tools::TOOLS), expected);
 }
 
-/// Copilot, Qwen and OpenClaw convert their own records with the structured
-/// bounds and declare no text; their hook journals read shared spellings.
 #[test]
-fn copilot_qwen_and_openclaw_declare_no_authored_text() {
-    for table in [
-        copilot::tools::TOOLS,
-        qwen::tools::TOOLS,
-        openclaw::tools::TOOLS,
-    ] {
-        assert!(text_rows(table).is_empty());
-    }
+fn copilot_declares_its_authored_text_arguments() {
+    const FILE: &[&str] = &["file_text", "new_str", "old_str"];
+    let expected: &[TextRow] = &[
+        ("bash", &["command"], false, false),
+        ("Bash", &["command"], false, false),
+        ("create", FILE, false, false),
+        ("Write", FILE, false, false),
+        ("edit", FILE, false, false),
+        ("Edit", FILE, true, false),
+        ("apply_patch", &[], true, false),
+        ("task", &["prompt"], false, false),
+        ("Agent", &["prompt"], false, false),
+    ];
+    assert_eq!(text_rows(copilot::tools::TOOLS), expected);
 }
 
-/// The move from one shared list into the adapters keeps every name's
-/// declaration wherever the name is read, including a hook journal read
-/// with a table that has no row for it. The message tools are new.
+#[test]
+fn openclaw_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("bash", &["command", "cmd"], false, false),
+        ("exec", &["command"], false, false),
+        ("write", &["content"], false, false),
+        ("edit", &["oldText", "newText"], false, false),
+        ("apply_patch", &["input"], false, false),
+    ];
+    assert_eq!(text_rows(openclaw::tools::TOOLS), expected);
+}
+
+#[test]
+fn qwen_declares_its_authored_text_arguments() {
+    let expected: &[TextRow] = &[
+        ("run_shell_command", &["command"], false, false),
+        ("monitor", &["command"], false, false),
+        ("write_file", &["content"], false, false),
+        ("edit", &["old_string", "new_string"], false, false),
+        ("notebook_edit", &["new_source"], false, false),
+        ("agent", &["prompt"], false, false),
+        ("send_message", &["message"], false, false),
+        ("create_sub_session", &["prompt"], false, false),
+        ("workflow", &["script"], false, false),
+        ("replace", &["old_string", "new_string"], false, false),
+        ("task", &["prompt"], false, false),
+        ("exec", &["source"], false, false),
+    ];
+    assert_eq!(text_rows(qwen::tools::TOOLS), expected);
+}
+
+/// One harness's strict key does not make another harness's key of the same
+/// tool name strict: a malformed `input` stays an ordinary value.
+#[test]
+fn strictness_stays_with_the_row_that_declares_it() {
+    let declared = argument_text(openclaw::tools::TOOLS, Some("apply_patch"));
+    assert_eq!(declared.strict_keys(), ["patchText"]);
+    let convert = |arguments| JsonValue::try_from_source_tool_arguments(&declared, &arguments);
+    assert!(convert(serde_json::json!({"input": ["*** Begin Patch"]})).is_ok());
+    assert!(convert(serde_json::json!({"patchText": ["*** Begin Patch"]})).is_err());
+}
+
+/// A name's declaration joins every adapter's row of that name, wherever the
+/// name is read, including a hook journal read with a table that has no row
+/// for it. No name loses a key the one former shared list gave it.
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
-        ("apply_patch", &["patchText"], true, true),
+        ("apply_patch", &["patchText", "input"], true, true),
         ("patch", &["patchText"], false, false),
         ("shell", &["command"], true, false),
-        ("bash", &["command"], false, false),
+        ("bash", &["command", "cmd"], false, false),
         ("powershell", &["command"], false, false),
         ("write", &["content"], false, false),
         (
             "edit",
-            &["oldString", "newString", "oldText", "newText"],
+            &[
+                "oldString",
+                "newString",
+                "oldText",
+                "newText",
+                "old_string",
+                "new_string",
+                "file_text",
+                "new_str",
+                "old_str",
+            ],
             false,
             false,
         ),
         ("execute", &["code"], false, false),
         ("subagent", &["prompt"], false, false),
         ("task", &["prompt"], false, false),
-        ("exec", &[], true, false),
+        ("exec", &["command", "source"], true, false),
         ("Bash", &["command"], false, false),
         ("PowerShell", &["command"], false, false),
-        ("Write", &["content"], false, false),
-        ("Edit", &["old_string", "new_string"], false, false),
+        (
+            "Write",
+            &["content", "file_text", "new_str", "old_str"],
+            false,
+            false,
+        ),
+        (
+            "Edit",
+            &[
+                "old_string",
+                "new_string",
+                "file_text",
+                "new_str",
+                "old_str",
+            ],
+            true,
+            false,
+        ),
         ("NotebookEdit", &["new_source"], false, false),
         ("Task", &["prompt"], false, false),
         ("Agent", &["prompt"], false, false),

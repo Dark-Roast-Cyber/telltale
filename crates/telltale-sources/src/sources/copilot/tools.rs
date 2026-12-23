@@ -9,10 +9,16 @@ use crate::tool_operation::ToolSpec;
 /// it replaces.
 const AUTHORED: &[&str] = &["file_text", "new_str"];
 const REPLACED: &[&str] = &["old_str"];
+/// Both kinds keep the direct-text budget.
+const FILE_TEXT: &[&str] = &["file_text", "new_str", "old_str"];
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
-    ToolSpec::new("bash", Shell).commands(&["command"]),
-    ToolSpec::new("Bash", Shell).commands(&["command"]),
+    ToolSpec::new("bash", Shell)
+        .commands(&["command"])
+        .text(&["command"]),
+    ToolSpec::new("Bash", Shell)
+        .commands(&["command"])
+        .text(&["command"]),
     ToolSpec::new("view", FileRead).read(&["path"]),
     ToolSpec::new("Read", FileRead).read(&["path"]),
     // Searches by pattern like `grep`, with the same arguments and an optional
@@ -24,25 +30,32 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("create", FileWrite)
         .written(&["path"])
         .authored(AUTHORED)
-        .replaced(REPLACED),
+        .replaced(REPLACED)
+        .text(FILE_TEXT),
     ToolSpec::new("Write", FileWrite)
         .written(&["path"])
         .authored(AUTHORED)
-        .replaced(REPLACED),
+        .replaced(REPLACED)
+        .text(FILE_TEXT),
     // `Edit` takes the file keys or, from some clients, a bare patch.
     ToolSpec::new("edit", FileWrite)
         .written(&["path"])
         .authored(AUTHORED)
-        .replaced(REPLACED),
+        .replaced(REPLACED)
+        .text(FILE_TEXT),
     ToolSpec::new("Edit", FileWrite)
         .written(&["path"])
         .authored(AUTHORED)
         .replaced(REPLACED)
-        .patch(&[]),
+        .text(FILE_TEXT)
+        .patch(&[])
+        .whole_text(),
     // The patch is the whole argument text.
-    ToolSpec::new("apply_patch", FileWrite).patch(&[]),
+    ToolSpec::new("apply_patch", FileWrite)
+        .patch(&[])
+        .whole_text(),
     ToolSpec::new("web_fetch", Web).urls(&["url"]),
     ToolSpec::new("WebFetch", Web).urls(&["url"]),
-    ToolSpec::new("task", Delegate),
-    ToolSpec::new("Agent", Delegate),
+    ToolSpec::new("task", Delegate).text(&["prompt"]),
+    ToolSpec::new("Agent", Delegate).text(&["prompt"]),
 ];

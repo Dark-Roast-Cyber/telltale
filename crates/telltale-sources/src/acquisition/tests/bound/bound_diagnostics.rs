@@ -88,7 +88,8 @@ fn qwen_acquisition_preserves_assembled_message_bound_context() {
 fn qwen_conversion_sites_report_field_category_and_dimension() {
     let directory = tempfile::tempdir().unwrap();
     // Direct message text uses the 65_536 budget. Nested conversion uses the
-    // ordinary 4_096 string bound and must keep that dimension.
+    // ordinary 4_096 string bound and must keep that dimension. `read_file`
+    // declares no authored text, so its arguments keep that bound.
     let over_text = format!("{}private-suffix", "x".repeat(65_537 - 14));
     let over_structured = format!("{}private-suffix", "x".repeat(4_097 - 14));
     let object_members = Value::Object(
@@ -115,9 +116,9 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             "qwen.projects",
             SourceKind::Jsonl,
             qwen(
-                json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","name":"exec","input":over_structured.clone()}]}),
+                json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","name":"read_file","input":over_structured.clone()}]}),
             ),
-            CanonicalFieldCategory::MessageContentParts,
+            CanonicalFieldCategory::ToolArguments,
             BoundDimension::StringBytes,
         ),
         (
@@ -128,7 +129,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             qwen(
                 json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"text","text":"ok"},{"type":"tool_result","content":over_structured.clone()}]}),
             ),
-            CanonicalFieldCategory::MessageContentParts,
+            CanonicalFieldCategory::ToolResult,
             BoundDimension::StringBytes,
         ),
         (
@@ -137,7 +138,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             "qwen.projects",
             SourceKind::Jsonl,
             qwen(
-                json!({"type":"tool_call","sessionId":"synthetic","tool_name":"exec","arguments":over_structured.clone()}),
+                json!({"type":"tool_call","sessionId":"synthetic","tool_name":"read_file","arguments":over_structured.clone()}),
             ),
             CanonicalFieldCategory::ToolArguments,
             BoundDimension::StringBytes,
@@ -173,8 +174,9 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             path: directory.path().join("synthetic-conversion.log"),
         };
         std::fs::write(&source.path, &input).unwrap();
-        // A tool call's own over-bound value is replaced and recorded; the
-        // call is admitted. Message content keeps the source-level failure.
+        // A tool call's over-bound value is replaced and recorded wherever the
+        // record carries the call; the call and its message are admitted.
+        // Message text keeps the source-level failure.
         if matches!(
             category,
             CanonicalFieldCategory::ToolArguments | CanonicalFieldCategory::ToolResult

@@ -308,14 +308,17 @@ pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentT
         .flatten()
         .filter(|spec| spec.name == name)
     {
+        // Strictness is the row's own: another harness's tool of this name
+        // may give one of its keys another type.
         for key in spec.text {
-            declared = declared.with_key(*key);
+            declared = if spec.strict_text {
+                declared.with_strict_key(*key)
+            } else {
+                declared.with_key(*key)
+            };
         }
         if spec.whole_text {
             declared = declared.with_whole();
-        }
-        if spec.strict_text {
-            declared = declared.with_strict();
         }
     }
     declared
@@ -421,17 +424,7 @@ pub(crate) fn with_source_arguments(
     arguments: &serde_json::Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    with_declared_arguments(argument_text(table, name), body, arguments, bounds)
-}
-
-/// Convert a call's native arguments under `declared` (no declaration keeps
-/// every argument on the structured bounds). See [`bounded_or_strict`].
-pub(crate) fn with_declared_arguments(
-    declared: ArgumentText,
-    body: ToolObservation,
-    arguments: &serde_json::Value,
-    bounds: ValueBounds,
-) -> Result<ToolObservation, ObservationError> {
+    let declared = argument_text(table, name);
     let (value, replaced) = bounded_or_strict(
         JsonValue::try_from_source_tool_arguments(&declared, arguments),
         bounds,

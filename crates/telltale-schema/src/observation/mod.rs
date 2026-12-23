@@ -1987,7 +1987,7 @@ fn validate_semantic_json_bounds(
                 .and_then(|arguments| value::authored_command(tool.argument_text(), arguments)),
             _ => None,
         };
-        let bytes = match (command, facet.value()) {
+        let bytes = match (&command, facet.value()) {
             (Some(_), JsonValue::String(text)) => value::bounded_message_text_bytes(text),
             _ => bounded_semantic_value_bytes(facet.value()),
         }
@@ -1998,8 +1998,8 @@ fn validate_semantic_json_bounds(
         // so the observation's aggregate counts it once. Retained bytes still
         // count both copies.
         let repeated = matches!(
-            (command, facet.value()),
-            (Some(command), JsonValue::String(text)) if command == text
+            (&command, facet.value()),
+            (Some(command), JsonValue::String(text)) if command.as_ref() == text.as_str()
         );
         sizes.push((category, if repeated { 0 } else { encoded }));
         retained = retained

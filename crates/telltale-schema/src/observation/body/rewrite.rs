@@ -457,14 +457,16 @@ fn rewrite_argument_text<R: ContentRewriter>(
     {
         return declared.clone();
     }
-    let mut text = keys
-        .into_iter()
-        .fold(ArgumentText::new(), |text, key| text.with_key(key));
+    let mut text = ArgumentText::new();
+    for (key, declared_key) in keys.into_iter().zip(declared.keys()) {
+        text = if declared.strict_keys().contains(declared_key) {
+            text.with_strict_key(key)
+        } else {
+            text.with_key(key)
+        };
+    }
     if declared.whole() {
         text = text.with_whole();
-    }
-    if declared.strict() {
-        text = text.with_strict();
     }
     text
 }

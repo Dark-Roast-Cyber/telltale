@@ -780,6 +780,8 @@ mod declared_role_scan;
 mod export;
 #[path = "cli/investigate_transcript.rs"]
 mod investigate_transcript;
+#[path = "cli/long_tool_arguments.rs"]
+mod long_tool_arguments;
 #[path = "cli/migration.rs"]
 mod migration;
 
