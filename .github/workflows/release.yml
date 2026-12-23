@@ -231,17 +231,28 @@ jobs:
           archive="telltale-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
           tar czf "$archive" -C "$bundle_dir" -T "$RUNNER_TEMP/telltale-members"
           tar -tzf "$archive"
-      - name: Verify staged Linux binary needs at most glibc 2.28 or is static musl
+      # Checks the bytes in the archive that is attested next. This job can sign
+      # attestations, so the binary runs only in a container with no network and
+      # read-only mounts, never on the runner. Only attest and upload follow.
+      - name: Check the packaged Linux binary
         if: runner.os == 'Linux'
-        run: python3 scripts/verify-linux-runtime "${{ matrix.target }}" "$RUNNER_TEMP/telltale-bundle/telltale"
-      - name: Native staged binary --version smoke (unix)
-        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          packaged="$RUNNER_TEMP/telltale-packaged"
+          rm -rf "$packaged"
+          mkdir "$packaged"
+          tar -xzf "telltale-${{ github.ref_name }}-${{ matrix.target }}.tar.gz" -C "$packaged" telltale
+          python3 scripts/verify-linux-runtime "${{ matrix.target }}" "$packaged/telltale"
+          scripts/build-linux-release --smoke "${{ matrix.target }}" "$packaged/telltale"
+      - name: Native staged binary --version smoke (macos)
+        if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
           runner="${RUNNER_OS}:$(uname -m)"
           case "${{ matrix.target }}:${runner}" in
-            x86_64-unknown-linux-*:Linux:x86_64|aarch64-unknown-linux-*:Linux:aarch64|aarch64-unknown-linux-*:Linux:arm64|x86_64-apple-darwin:macOS:x86_64|aarch64-apple-darwin:macOS:arm64|aarch64-apple-darwin:macOS:aarch64)
+            x86_64-apple-darwin:macOS:x86_64|aarch64-apple-darwin:macOS:arm64|aarch64-apple-darwin:macOS:aarch64)
               "$RUNNER_TEMP/telltale-bundle/telltale" --version
               ;;
             *)

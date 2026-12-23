@@ -1808,7 +1808,7 @@ fn assert_release_preflight_gates(workflow: &serde_yaml::Value) {
     for (marker, condition, shell) in [
         (
             "telltale-bundle/telltale\" --version",
-            "matrix.archive == 'tar.gz'",
+            "runner.os == 'macOS'",
             "bash",
         ),
         ("telltale-bundle/$binary", "matrix.archive == 'zip'", "pwsh"),
@@ -2456,6 +2456,10 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
         "README.md\n.github/workflows/ci.yml\n",
         ".github/workflows/release.yml\n",
         "rust-toolchain.toml\n",
+        ".cargo/config.toml\n",
+        "Cargo.toml\n",
+        "build.rs\n",
+        "src/main.rs\ncrates/telltale-detect/Cargo.toml\n",
         "scripts/build-linux-release\n",
         "scripts/verify-linux-runtime\n",
     ] {
@@ -2468,6 +2472,8 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
     for changed in [
         "crates/telltale-cli/README.md\n",
         "tests/embedding-consumer/Cargo.lock\n",
+        "tests/embedding-consumer/Cargo.toml\n",
+        "src/main.rs\ncrates/telltale-detect/src/lib.rs\n",
         ".github/workflows/release-native-verify.yml\n",
         "docs-old/notes.md\n",
         "src/docs/README.md\n",
@@ -3908,53 +3914,137 @@ fn release_native_verify_lists_each_pins_own_targets() {
     let output = list(Path::new("scripts"), "v0.8.6");
     assert_eq!(parse(&output), rows(&before_musl));
 
-    // A later pin with every target is accepted and listed in full.
-    let mut pin: Value =
-        serde_json::from_slice(&fs::read("scripts/release-native-verify-0.8.6.json").unwrap())
-            .unwrap();
-    for arch in ["x86_64", "aarch64"] {
-        let mut target = pin["targets"][format!("{arch}-unknown-linux-gnu")].clone();
-        target["archive"] = format!("telltale-v0.8.6-{arch}-unknown-linux-musl.tar.gz").into();
-        pin["targets"][format!("{arch}-unknown-linux-musl")] = target;
-    }
+    // v0.5.0-rc.7 also predates the aarch64 Linux archive.
+    let rc7 = before_musl
+        .iter()
+        .copied()
+        .filter(|(target, _)| *target != "aarch64-unknown-linux-gnu")
+        .collect::<Vec<_>>();
+    let output = list(Path::new("scripts"), "v0.5.0-rc.7");
+    assert_eq!(parse(&output), rows(&rc7));
+
+    // Later releases also publish musl archives.
+    let all = RELEASE_TARGETS.map(|(target, _)| target);
     let temp = tempdir().unwrap();
     fs::write(
         temp.path().join("release-native-verify-test.json"),
-        pin.to_string(),
+        native_pin_as("0.9.0", &all).to_string(),
     )
     .unwrap();
-    assert_eq!(parse(&list(temp.path(), "v0.8.6")), rows(&RELEASE_TARGETS));
+    assert_eq!(parse(&list(temp.path(), "v0.9.0")), rows(&RELEASE_TARGETS));
 
     let output = list(Path::new("scripts"), "v0.0.0");
     assert!(!output.status.success());
     assert!(native_output(&output).contains("found 0"));
-}
 
-#[test]
-fn release_native_pins_after_0_8_6_cover_every_target() {
+    // Every checked-in pin lists what its release published.
+    let mut pins = 0;
     for entry in fs::read_dir("scripts").unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
-        if !(name.starts_with("release-native-verify-") && name.ends_with(".json")) {
-            continue;
+        if name.starts_with("release-native-verify-") && name.ends_with(".json") {
+            let pin: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            parse(&list(
+                Path::new("scripts"),
+                pin["release_tag"].as_str().unwrap(),
+            ));
+            pins += 1;
         }
-        let pin: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let version = pin["package_version"].as_str().unwrap();
-        let release = version
-            .split('-')
-            .next()
-            .unwrap()
-            .split('.')
-            .map(|part| part.parse::<u64>().unwrap())
-            .collect::<Vec<_>>();
-        if release <= vec![0, 8, 6] {
-            continue;
+    }
+    assert!(pins >= 22, "found only {pins} pins");
+}
+
+/// The v0.8.6 pin rewritten as `version` with the given targets.
+#[cfg(unix)]
+fn native_pin_as(version: &str, targets: &[&str]) -> Value {
+    let mut pin: Value =
+        serde_json::from_slice(&fs::read("scripts/release-native-verify-0.8.6.json").unwrap())
+            .unwrap();
+    let published = pin["targets"].take();
+    pin["targets"] = targets
+        .iter()
+        .map(|target| {
+            // The musl archives share the glibc runners and platforms.
+            let mut entry = published[target.replace("-musl", "-gnu")].clone();
+            let extension = if target.contains("windows") {
+                "zip"
+            } else {
+                "tar.gz"
+            };
+            entry["archive"] = format!("telltale-v{version}-{target}.{extension}").into();
+            ((*target).to_owned(), entry)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    pin["release_tag"] = format!("v{version}").into();
+    pin["package_version"] = version.into();
+    pin["version_prefix"] = format!(
+        "telltale {version} ({}",
+        &pin["source_sha"].as_str().unwrap()[..12]
+    )
+    .into();
+    pin
+}
+
+#[cfg(unix)]
+#[test]
+fn release_native_pins_must_list_exactly_the_published_targets() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("release-native-verify-test.json");
+    let run = |version: &str, targets: &[&str], mode: &[&str]| {
+        fs::write(&path, native_pin_as(version, targets).to_string()).unwrap();
+        Command::new("python3")
+            .arg("scripts/release-native-verify")
+            .args(mode)
+            .arg("--pins-dir")
+            .arg(temp.path())
+            .args(["--release-tag", &format!("v{version}")])
+            .output()
+            .expect("validate native pin")
+    };
+    let select = ["--select-pin", "--target", "x86_64-apple-darwin"];
+    let list = ["--list-targets"];
+    let all = RELEASE_TARGETS.map(|(target, _)| target).to_vec();
+    let without = |targets: &[&'static str], dropped: &str| {
+        targets
+            .iter()
+            .copied()
+            .filter(|target| !target.ends_with(dropped))
+            .collect::<Vec<_>>()
+    };
+    let before_musl = without(&all, "-musl");
+    let before_arm_linux = without(&before_musl, "aarch64-unknown-linux-gnu");
+    for (version, published) in [
+        ("0.5.0-rc.7", &before_arm_linux),
+        ("0.6.0-rc.1", &before_musl),
+        ("0.8.6", &before_musl),
+        ("0.8.7", &all),
+        ("0.9.0-rc.1", &all),
+        ("0.9.0", &all),
+        ("1.0.0", &all),
+    ] {
+        for mode in [&select[..], &list[..]] {
+            let output = run(version, published, mode);
+            assert!(
+                output.status.success(),
+                "{version}: {}",
+                native_output(&output)
+            );
+            // Dropping any platform fails, also when another one is selected.
+            for dropped in published {
+                let output = run(version, &without(published, dropped), mode);
+                assert!(
+                    !output.status.success()
+                        && native_output(&output).contains(&format!("missing=['{dropped}']")),
+                    "{version} without {dropped}: {}",
+                    native_output(&output)
+                );
+            }
         }
-        let pinned = pin["targets"].as_object().unwrap().keys();
-        assert!(
-            pinned.eq(RELEASE_TARGETS.iter().map(|(target, _)| target)),
-            "{name} must pin every published target"
-        );
+        if published.len() < all.len() {
+            let output = run(version, &all, &list);
+            assert!(!output.status.success(), "{version} accepted extra targets");
+        }
     }
 }
 
@@ -3963,14 +4053,14 @@ fn linux_archives_are_built_and_checked_by_the_same_scripts_in_ci_and_release() 
     let release = workflow_yaml(".github/workflows/release.yml");
     let steps = workflow_steps(&release, "build");
     let checkout = workflow_step_index(steps, "uses", "actions/checkout");
-    let build = workflow_step_index(steps, "run", "scripts/build-linux-release");
-    let stage = workflow_step_index(steps, "run", "--members");
-    let verify = workflow_step_index(steps, "run", "scripts/verify-linux-runtime");
+    let build = workflow_step_index(steps, "run", "scripts/build-linux-release \"");
+    let package = workflow_step_index(steps, "run", "--members");
+    let check = workflow_step_index(steps, "run", "scripts/verify-linux-runtime");
     let attest = workflow_step_index(steps, "uses", "actions/attest");
-    assert!(build < stage && stage < verify && verify < attest);
+    assert!(build < package && package < check && check < attest);
     // The build container can read .git, so no token may be stored there.
     assert_eq!(steps[checkout]["with"]["persist-credentials"], false);
-    for index in [build, verify] {
+    for index in [build, check] {
         assert_not_ignored(&steps[index]);
         assert_eq!(steps[index]["if"], "runner.os == 'Linux'");
     }
@@ -3978,19 +4068,40 @@ fn linux_archives_are_built_and_checked_by_the_same_scripts_in_ci_and_release() 
         workflow_run(steps, build),
         "scripts/build-linux-release \"${{ matrix.target }}\""
     );
-    // The staged binary, the one that ships, is what gets checked.
-    assert!(workflow_run(steps, verify).contains("$RUNNER_TEMP/telltale-bundle/telltale"));
-    assert!(workflow_run(steps, stage).contains("target_dir=target/linux-release"));
+    assert!(workflow_run(steps, package).contains("target_dir=target/linux-release"));
+    // The binary checked and run is the one inside the archive.
+    let positions = [
+        "tar -xzf \"telltale-${{ github.ref_name }}-${{ matrix.target }}.tar.gz\" -C \"$packaged\" telltale",
+        "scripts/verify-linux-runtime \"${{ matrix.target }}\" \"$packaged/telltale\"",
+        "scripts/build-linux-release --smoke \"${{ matrix.target }}\" \"$packaged/telltale\"",
+    ]
+    .map(|command| {
+        workflow_run(steps, check)
+            .find(command)
+            .unwrap_or_else(|| panic!("missing {command}"))
+    });
+    assert!(positions.is_sorted());
+    // No other step runs for Linux between packaging and attestation, so
+    // nothing can change the archive and the runner never runs the binary.
+    for (index, step) in steps.iter().enumerate().take(attest).skip(package + 1) {
+        let condition = step["if"].as_str().unwrap_or_default();
+        assert!(
+            index == check
+                || ["runner.os == 'macOS'", "matrix.archive == 'zip'"].contains(&condition),
+            "step {index} runs for Linux after packaging: {condition:?}"
+        );
+    }
     // Objects cached from a runner build could need a newer glibc.
     let cache = workflow_step_index(steps, "uses", "actions/cache");
     assert_eq!(steps[cache]["if"], "runner.os != 'Linux'");
 
     let ci = workflow_yaml(".github/workflows/ci.yml");
     let ci_steps = workflow_steps(&ci, "linux-release");
-    let ci_build = workflow_step_index(ci_steps, "run", "scripts/build-linux-release");
+    let ci_build = workflow_step_index(ci_steps, "run", "scripts/build-linux-release \"");
     assert_eq!(workflow_run(ci_steps, ci_build), workflow_run(steps, build));
     let ci_verify = workflow_step_index(ci_steps, "run", "scripts/verify-linux-runtime");
-    for index in [ci_build, ci_verify] {
+    let ci_smoke = workflow_step_index(ci_steps, "run", "scripts/build-linux-release --smoke");
+    for index in [ci_build, ci_verify, ci_smoke] {
         assert_default_success_gate(&ci_steps[index]);
     }
     let linux = |workflow: &serde_yaml::Value, job: &str| {
@@ -4027,11 +4138,11 @@ fn linux_archives_are_built_and_checked_by_the_same_scripts_in_ci_and_release() 
 
 #[cfg(unix)]
 #[test]
-fn linux_runtime_check_rejects_new_glibc_and_dynamic_musl() {
+fn linux_release_scripts_fail_closed() {
     let output = Command::new("python3")
-        .arg("tests/verify_linux_runtime_test.py")
+        .arg("tests/linux_release_scripts_test.py")
         .output()
-        .expect("Linux runtime check tests");
+        .expect("Linux release script tests");
     assert!(output.status.success(), "{}", native_output(&output));
 }
 
@@ -4539,7 +4650,11 @@ fn release_native_verify_script_rejects_malformed_pin_and_target_mismatches() {
         .remove(target);
     let output = run_native_verify_pin_probe(&absent, target, runner);
     assert!(!output.status.success());
-    assert!(native_output(&output).contains("Target is not present"));
+    assert!(
+        native_output(&output).contains("does not list exactly the published targets"),
+        "{}",
+        native_output(&output)
+    );
 }
 
 #[cfg(unix)]

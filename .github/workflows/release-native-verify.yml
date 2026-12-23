@@ -11,7 +11,8 @@ on:
 permissions: {}
 
 jobs:
-  # The pin lists what the release published; musl archives start after v0.8.6.
+  # The pin must list exactly what the release published (published_targets in
+  # scripts/release-native-verify), so no platform is dropped silently.
   targets:
     name: Select pinned targets
     runs-on: ubuntu-latest

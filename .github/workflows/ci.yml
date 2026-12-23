@@ -57,8 +57,8 @@ jobs:
                 reason="documentation-only change"
               fi
               # What decides whether the Linux release archives still build and
-              # run on their oldest system.
-              if printf '%s\n' "$changed" | grep -E '^(\.github/workflows/(ci|release)\.yml|scripts/(build-linux-release|verify-linux-runtime)|rust-toolchain\.toml|Cargo\.lock)$' >/dev/null; then
+              # run on their oldest system. Source changes alone do not.
+              if printf '%s\n' "$changed" | grep -E '^(\.github/workflows/(ci|release)\.yml|scripts/(build-linux-release|verify-linux-runtime)|rust-toolchain\.toml|\.cargo/config\.toml|Cargo\.lock|(crates/[^/]+/)?(Cargo\.toml|build\.rs))$' >/dev/null; then
                 linux_release=true
               fi
             fi
@@ -256,7 +256,9 @@ jobs:
         run: make --silent semver-self-test
 
   # The release workflow's Linux build, so a broken image, toolchain or
-  # dependency shows up before a tag. It uploads nothing.
+  # dependency shows up before a tag. It uploads nothing. The scope job skips
+  # it for most pull requests. A skipped matrix never creates its per-target
+  # checks, so it is not a required check and must not be made one.
   linux-release:
     name: Linux release build (${{ matrix.target }})
     needs: scope
@@ -285,6 +287,8 @@ jobs:
         run: scripts/build-linux-release "${{ matrix.target }}"
       - name: Verify the binary needs at most glibc 2.28 or is static musl
         run: python3 scripts/verify-linux-runtime "${{ matrix.target }}" "target/linux-release/${{ matrix.target }}/release/telltale"
+      - name: Run the binary on its oldest supported system
+        run: scripts/build-linux-release --smoke "${{ matrix.target }}" "target/linux-release/${{ matrix.target }}/release/telltale"
 
   windows:
     name: Windows (x86_64-pc-windows-msvc)
