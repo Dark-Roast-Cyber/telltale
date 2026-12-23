@@ -68,6 +68,30 @@ impl Store {
     /// The same with `settings` as the configuration's one settings file, or
     /// without a configuration.
     fn scan_with(&self, settings: Option<(&str, &str)>) -> Scanned {
+        let log = self.root.join("events.jsonl");
+        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+        let output = self.run(settings);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .skip(seen)
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        for event in &events {
+            assert!(event_schema_validator().is_valid(event), "{event}");
+        }
+        Scanned {
+            summary: serde_json::from_slice(&output.stdout).unwrap(),
+            events,
+        }
+    }
+
+    fn write(&self) {
         let rows: String = self
             .commands
             .iter()
@@ -92,8 +116,11 @@ impl Store {
             rows,
         )
         .unwrap();
+    }
+
+    fn run(&self, settings: Option<(&str, &str)>) -> std::process::Output {
+        self.write();
         let log = self.root.join("events.jsonl");
-        let seen = fs::read_to_string(&log).map_or(0, |text| text.lines().count());
         let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
         match settings {
             None => command.args(["scan", "--no-local-config"]),
@@ -107,7 +134,7 @@ impl Store {
                     .arg(self.root.join("config"))
             }
         };
-        let output = command
+        command
             .env_clear()
             .env("HOME", &self.root)
             .args([
@@ -124,25 +151,7 @@ impl Store {
             .arg("--state-path")
             .arg(self.root.join("state.json"))
             .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let events = fs::read_to_string(&log)
             .unwrap()
-            .lines()
-            .skip(seen)
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        for event in &events {
-            assert!(event_schema_validator().is_valid(event), "{event}");
-        }
-        Scanned {
-            summary: serde_json::from_slice(&output.stdout).unwrap(),
-            events,
-        }
     }
 }
 
@@ -299,4 +308,28 @@ fn a_routine_rule_growing_past_the_limit_is_noted_once() {
     store.commands.push(install(1_200));
     let again = store.scan();
     assert!(again.detections().is_empty() && again.notices().is_empty());
+}
+
+#[test]
+fn an_interrupted_scan_of_a_limited_session_is_reported_once_when_it_completes() {
+    let mut store = Store::new((0..1_200).map(upload));
+    // The scan evaluates the session and cannot write what it found.
+    let log = store.root.join("events.jsonl");
+    fs::create_dir(&log).unwrap();
+    assert!(!store.run(None).status.success());
+    fs::remove_dir(&log).unwrap();
+
+    let first = store.scan();
+    assert_eq!(first.detections().len(), 1);
+    assert!(first.omitted_matches() > 0);
+    assert!(store.scan().detections().is_empty());
+
+    // The same for a match no event shows.
+    store.commands[600] = upload(9_001);
+    fs::rename(&log, store.root.join("kept.jsonl")).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(!store.run(None).status.success());
+    fs::remove_dir(&log).unwrap();
+    assert_eq!(store.scan().detections().len(), 1);
+    assert!(store.scan().detections().is_empty());
 }

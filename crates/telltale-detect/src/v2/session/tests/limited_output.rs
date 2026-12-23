@@ -301,3 +301,32 @@ fn action_records_past_their_limits_are_shortened_then_omitted() {
         .collect::<Vec<_>>();
     assert_eq!(kept, (0..25).chain(575..600).collect::<Vec<_>>());
 }
+
+/// A limited event uses its room and never passes the limit, which the durable
+/// outbox enforces, whatever the size of its evidence.
+#[test]
+fn a_limited_event_stays_within_its_limit() {
+    const COUNT: usize = 2_200;
+    let mut before = usize::MAX;
+    for pairs in [10, 35] {
+        // Quotes double in JSON, so the matches kept at most do not fit.
+        let text = format!(
+            "needle {}{}",
+            "\"\" ".repeat(pairs),
+            "plain words ".repeat(30)
+        );
+        let observations = dense_needles(COUNT, &text);
+        let projected = project(&observations, &plan(0), 2 << 20, true).unwrap();
+        let [event] = projected.events.as_slice() else {
+            panic!("{pairs}: one event");
+        };
+        let json = serde_json::to_vec(event).unwrap();
+        Event3Record::from_json(&json).unwrap();
+        let room = EVENT3_MAX_INPUT_BYTES.checked_sub(json.len()).unwrap();
+        assert!(room < 32 * 1024, "{pairs}: {room}");
+        let shown = shown(event, &observations).len();
+        assert_eq!(projected.omissions.evidence_matches, COUNT - shown);
+        assert!(shown < before, "{pairs}: {shown}");
+        before = shown;
+    }
+}

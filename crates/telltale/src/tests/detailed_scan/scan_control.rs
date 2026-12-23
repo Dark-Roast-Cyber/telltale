@@ -416,3 +416,58 @@ fn an_unstopped_capacity_failure_matches_the_detailed_scan() {
     assert!(sessions.resume_token().is_none());
     assert_eq!(sessions.interruption(), None);
 }
+
+/// A limited session is reported whole or not at all: a stopped scan does not
+/// report it, and the scan that completes reports it as one never stopped does.
+#[test]
+fn a_stopped_scan_of_a_limited_session_leaves_it_to_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::builder().build().unwrap();
+    let options = DetailedEvaluationOptions::default();
+    let rows = (0..1_100)
+        .map(|index| {
+            let command = format!("curl -s https://api.example.com/v{index} -o out{index}.json");
+            let mut row = call(&format!("call-{index}"), "2026-09-17T00:00:00Z", &command);
+            row["sessionId"] = "session".into();
+            format!("{row}\n")
+        })
+        .collect::<String>();
+    let source = Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: root.path().join("limited.jsonl"),
+    };
+    std::fs::write(&source.path, rows).unwrap();
+    let (rules, process) = pipeline.compile_semantics(Some(&options)).unwrap();
+    let scan = |control: Option<&ScanControl>| {
+        let observed_at =
+            telltale_schema::observation::ObservedAt::new(current_rfc3339().unwrap()).unwrap();
+        let result = pipeline.process_one(
+            &source,
+            observed_at,
+            Some(&options),
+            None,
+            (rules, process),
+            control,
+        );
+        SourceScan::from_result(source.clone(), result, None)
+    };
+    let shown = |scan: &SourceScan| {
+        let detections = scan
+            .events
+            .iter()
+            .filter(|event| event.event_type == "detection")
+            .map(|event| serde_json::to_string(&event.evidence).unwrap())
+            .collect::<Vec<_>>();
+        (detections, scan.action_findings.clone(), scan.omissions())
+    };
+    let whole = shown(&scan(None));
+    assert_eq!((whole.0.len(), whole.1.len()), (1, 1_100));
+    assert!(whole.2.evidence_matches > 0);
+    let stopped = scan(Some(&cancelled()));
+    assert_interrupted(&stopped, ScanStop::Cancelled);
+    assert!(stopped.events.is_empty() && stopped.action_findings.is_empty());
+    assert!(stopped.omissions().is_empty());
+    assert_eq!(shown(&scan(Some(&ScanControl::new()))), whole);
+}
