@@ -10,8 +10,10 @@
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage.
 - Fixed, sources: a Codex rollout that uses one call id for several calls no
-  longer hides any of them. Each different tool, server or argument under the
-  id is read as its own request, and results are then linked to none of them.
+  longer hides any of them. A request under the id with another tool, server
+  or arguments is read as well, and results are then linked to none of them. A
+  completed search or command that is not the one its call asked for is read
+  and no longer shown as that call's result.
 - Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
   its output is linked to it. Before, the call was quarantined. One in an
   unexpected place in the rollout, or of another thread, still is.

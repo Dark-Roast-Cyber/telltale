@@ -250,6 +250,58 @@ fn completed_tool_bounds_missing_values_and_separate_stages() {
     });
 }
 
+/// A completed command under the id of a call that asked for another one is no
+/// result of that call.
+#[test]
+fn an_item_of_another_command_has_no_call_id() {
+    let encoding = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+    let setup = "case \":${PATH-}:\" in *:/opt/bin:*) export PATH ;; esac; ";
+    let call = |name: &str, arguments: Value| {
+        json!({"type":"response_item","payload":{"type":"function_call",
+            "call_id":"call-a","name":name,"arguments":arguments.to_string()}})
+    };
+    let text = |command: &str| call("exec_command", json!({"cmd": command}));
+    let shell = |argv: &[&str]| call("shell", json!({"command": argv}));
+    let local = |argv: &[&str]| {
+        json!({"type":"response_item","payload":{"type":"local_shell_call",
+            "call_id":"call-a","status":"completed",
+            "action":{"type":"exec","command":argv}}})
+    };
+    each(|source| {
+        for (call, argv, linked) in [
+            (text("ls -l"), &["/bin/zsh", "-lc", "ls -l"][..], true),
+            (text("ls -l"), &["/bin/sh", "-c", "ls -l", ""], true),
+            (text("ls -l"), &["ls", "-l"], true),
+            (
+                text("ls"),
+                &["pwsh", "-Command", &format!("{encoding}ls")],
+                true,
+            ),
+            (text("ls"), &["bash", "-lc", &format!("{setup}ls")], true),
+            (shell(&["bash", "-lc", "ls"]), &["bash", "-lc", "ls"], true),
+            (local(&["ls"]), &["ls"], true),
+            (text("ls"), &["bash", "-lc", "rm -rf /x"], false),
+            (text("ls"), &["bash", "-lc", "rm -rf /x; ls"], false),
+            (text("ls"), &["bash", "-lc", "rm -rf /x", "ls"], false),
+            (shell(&["bash", "-lc", "ls"]), &["bash", "-lc", "id"], false),
+            (local(&["ls"]), &["id"], false),
+            (call("list_items", json!({})), &["ls"], false),
+        ] {
+            let mut item = completed("CommandExecution", "call-a");
+            item["payload"]["item"]["command"] = json!(argv);
+            item["payload"]["item"]["status"] = json!("completed");
+            let batch = acquire(source, &[meta(), call.clone(), item.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(batch.observations.len(), 2, "{call} {argv:?}");
+            let id = batch.observations[1].correlation().call_id();
+            assert_eq!(id.is_some(), linked, "{call} {argv:?}");
+            // Only a call before the item decides.
+            let batch = acquire(source, &[meta(), item, call]).unwrap();
+            assert!(batch.observations[0].correlation().call_id().is_some());
+        }
+    });
+}
+
 #[test]
 fn completed_command_text_is_a_derived_shell_quoted_argv_view() {
     use telltale_schema::observation::FactProvenance;

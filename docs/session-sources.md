@@ -510,9 +510,15 @@ Codex adapter notes:
   status or result, also for a call that failed or that the user rejected,
   which Codex reports as `failed`. The call then counts as one tool call and
   one result. The same call means the same id, server, tool and arguments, as
-  Codex names and parses them: another call under an id already used is a
-  request of its own, and the timeline links nothing under an id with several
-  calls. A repeated item of one call adds no request. For a direct call, Codex
+  Codex names them, also where it ends a name with a hash or cuts it, and
+  parses them
+  ([arguments](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/mcp_tool_call.rs#L146-L167)).
+  An item that agrees with a call under its id only in the arguments, or only
+  in the tool, is a request of its own that counts with that call: a hook can
+  replace a call's arguments before it runs, and only the item then holds what
+  ran. An item that agrees in neither is another call. The timeline links
+  nothing under an id with several requests. A repeated item of one call adds
+  no request. For a direct call, Codex
   returns the structured content to the model in place of the content,
   unless a content item is encrypted
   ([models](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/protocol/src/models.rs#L2414-L2449)),
@@ -532,9 +538,9 @@ Codex adapter notes:
   ([tool](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L135-L192)). It is handled by what the
   same rollout holds:
   - When the model's own `web.run` function call with that call id appears
-    earlier in the rollout and its arguments hold every query, address and
-    pattern of the item's action, the item repeats it: the call is the
-    request, and the call's own output, when the rollout holds it, is its result. The item
+    earlier in the rollout and the item's action is what Codex reports of it
+    ([action](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L219-L264)),
+    the item repeats it: the call is the request, and the call's own output, when the rollout holds it, is its result. The item
     is checked and counted as a native record but not projected, and it is
     not quarantined. Codex writes the call before the tool runs
     ([dispatch](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/stream_events_utils.rs#L346-L357)), so the call
@@ -542,6 +548,9 @@ Codex adapter notes:
     call's own `call_id` and the item's own `id`; the output does not matter.
     Appending to a rollout therefore never changes an earlier item's
     decision, and an item whose call appears only after it stays projected.
+    A call has one item. A further item under its id, or one of another
+    search, is projected as below but reports no call id. So does a completed
+    command under the id of a call that asked for another one.
   - Otherwise the item is the only record of the search. This is the case for
     a search a code-mode script makes: `web.run` is also a nested script tool
     ([exposure](https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/ext/web-search/src/tool.rs#L80-L82),

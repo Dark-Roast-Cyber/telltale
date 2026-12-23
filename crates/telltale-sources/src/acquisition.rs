@@ -934,7 +934,7 @@ fn acquire_source_impl(
                     attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
-                    returned: record.tool.requested_by_item,
+                    returned: record.tool.requested_by_item && !record.tool.counted_with_call,
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.timestamp.as_deref(),
                     texts: record.contribution_strings(),

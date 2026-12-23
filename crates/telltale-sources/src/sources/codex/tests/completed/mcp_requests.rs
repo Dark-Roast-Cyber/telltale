@@ -360,10 +360,13 @@ fn a_reused_id_never_hides_another_calls_request() {
                     vec![("read", text("first")), (name, text(query))],
                 ),
             ] {
+                // An item that agrees with the only call in part is counted
+                // with it, and still read.
+                let calls = values.len().min(4) as u64 - 2;
                 let batch = acquire(source, &values).unwrap();
                 assert_eq!(requested(&batch), expected, "{case}");
                 let counts = &batch.accounting.sessions[0].counts;
-                assert_eq!(counts.tool_calls, 2, "{case}");
+                assert_eq!(counts.tool_calls, calls, "{case}");
             }
 
             // The structured content of an item that is not the call's own is
@@ -415,28 +418,170 @@ fn a_call_is_its_items_however_codex_names_the_tool() {
                 );
             }
         }
-        // Members in another order, at any depth.
-        let mut ordered = item("srv", "read", "");
-        ordered["payload"]["item"]["arguments"] = json!({"a": [{"b": 1, "c": 2.0}], "d": "é"});
-        let call = named_call(
-            Some("mcp__srv"),
-            "read",
-            r#"{ "d": "\u00e9", "a": [{"c": 2.0, "b": 1}] }"#,
-        );
-        let batch = acquire(source, &[meta(), call, ordered]).unwrap();
-        assert_eq!(requested(&batch).len(), 1);
-        // No arguments, in each form.
-        for (arguments, reported) in [
-            ("", Value::Null),
-            ("{}", json!({})),
-            ("{}", Value::Null),
-            ("", json!({})),
+    });
+}
+
+/// Codex parses the JSON text of the model's call once and writes that value
+/// into the item (`core/src/mcp_tool_call.rs` at the pinned commit), so the two
+/// hold the same arguments in different forms. Each is one call. Every other
+/// step works on a copy: the item has no added defaults or resolved paths.
+#[test]
+fn a_call_is_its_items_in_every_form_codex_gives_the_arguments() {
+    // What Codex writes for a call: the text parsed and written out.
+    let written = |text: &str| match text.trim() {
+        "" => Value::Null,
+        text => serde_json::from_str::<Value>(text).unwrap(),
+    };
+    let mut twice = Vec::new();
+    each(|source| {
+        for (form, text) in [
+            ("text against a value", r#"{"query":"first"}"#),
+            ("white space", "\n{ \"query\" :\t\"first\" }\n"),
+            (
+                "member order at any depth",
+                r#"{"d":"e","a":[{"c":2,"b":1}]}"#,
+            ),
+            ("escapes", r#"{"query":"\u00e9\/\ud83d\ude00\u000a"}"#),
+            ("a repeated member", r#"{"query":"x","query":"first"}"#),
+            ("no text", ""),
+            ("white space alone", " \n"),
+            ("null", "null"),
+            ("an empty object", "{}"),
+            ("number forms", r#"{"a":1e2,"b":1.0,"c":-0,"d":1E-7}"#),
+            ("a large integer", r#"{"a":123456789012345678901234567890}"#),
+            ("JSON text in a string", r#""{\"query\":\"first\"}""#),
+            ("a string", r#""first""#),
+            ("a list", r#"["first",{"b":1,"a":2}]"#),
         ] {
+            let call = named_call(Some("mcp__srv"), "read", text);
             let mut item = item("srv", "read", "");
+            item["payload"]["item"]["arguments"] = written(text);
+            for values in [
+                vec![meta(), call.clone(), item.clone()],
+                vec![meta(), item.clone(), call.clone()],
+            ] {
+                let batch = acquire(source, &values).unwrap();
+                assert!(batch.quarantined.is_empty(), "{form}");
+                let counts = &batch.accounting.sessions[0].counts;
+                if (requested(&batch).len(), counts.tool_calls) != (1, 1) {
+                    twice.push(form);
+                }
+            }
+        }
+        // The same members in the other order, as a build that sorts or one
+        // that keeps their order writes them.
+        let call = named_call(Some("mcp__srv"), "read", r#"{"b":1,"a":{"d":1,"c":2}}"#);
+        let mut item = item("srv", "read", "");
+        item["payload"]["item"]["arguments"] = json!({"a": {"c": 2, "d": 1}, "b": 1});
+        let batch = acquire(source, &[meta(), call, item]).unwrap();
+        assert_eq!(requested(&batch).len(), 1);
+        // Long decimals whose last digit differs between ways to read them.
+        for (text, reported) in [
+            ("115.11878519507135685", "115.11878519507137"),
+            ("93.64186456452835979", "93.64186456452835"),
+            ("-99.13070335763664328", "-99.13070335763665"),
+        ] {
+            let mut item = self::item("srv", "read", "");
+            item["payload"]["item"]["arguments"] =
+                serde_json::from_str(&format!("{{\"a\":[{reported}]}}")).unwrap();
+            let call = named_call(Some("mcp__srv"), "read", &format!("{{\"a\":[{text}]}}"));
+            let batch = acquire(source, &[meta(), call, item]).unwrap();
+            assert_eq!(requested(&batch).len(), 1, "{text}");
+        }
+        // No arguments, reported in the other form.
+        for (arguments, reported) in [("{}", Value::Null), ("", json!({}))] {
+            let mut item = self::item("srv", "read", "");
             item["payload"]["item"]["arguments"] = reported;
             let call = named_call(Some("mcp__srv"), "read", arguments);
             let batch = acquire(source, &[meta(), call, item]).unwrap();
             assert_eq!(requested(&batch).len(), 1, "{arguments:?}");
+        }
+    });
+    assert!(twice.is_empty(), "read as two calls: {twice:?}");
+}
+
+/// A hook may replace an MCP call's arguments before it runs (`updated_input`
+/// in `core/src/tools/registry.rs` at the pinned commit). Nothing in the
+/// rollout tells that from another call under the id, and what ran is only in
+/// the item, so both are read, as one call.
+#[test]
+fn arguments_a_hook_replaced_are_read_beside_the_models_own() {
+    each(|source| {
+        let asked = json!({"query": "asked"}).to_string();
+        let call = named_call(Some("mcp__srv"), "read", &asked);
+        let ran = item("srv", "read", "ran");
+        for values in [
+            vec![meta(), call.clone(), ran.clone()],
+            vec![meta(), ran.clone(), call.clone()],
+            vec![meta(), call.clone(), ran.clone(), ran.clone()],
+        ] {
+            let batch = acquire(source, &values).unwrap();
+            let mut read = requested(&batch);
+            read.sort();
+            assert_eq!(
+                read,
+                [
+                    ("mcp__srv__read", json!({"query": "ran"}).to_string()),
+                    ("read", asked.clone()),
+                ]
+            );
+            let counts = &batch.accounting.sessions[0].counts;
+            assert_eq!((counts.tool_calls, counts.record_counts.tool_call), (1, 1));
+            assert_eq!(counts.contributions.tool_calls.len(), 1);
+        }
+    });
+}
+
+/// Codex ends a name with a hash to make it unique or to cut it to 128 bytes.
+#[test]
+fn a_hashed_or_cut_name_is_its_tools() {
+    each(|source| {
+        let text = json!({"query": "first"}).to_string();
+        let long = "read_".repeat(40);
+        let server = "s".repeat(140);
+        let hash = "_0123456789ab";
+        let cut = |namespace: &str| {
+            let room = 128 - 2 - hash.len() - namespace.len();
+            format!("{}{hash}", &long[..room])
+        };
+        let hashed = format!("read{hash}");
+        for (namespace, name, server, tool) in [
+            ("mcp__srv".to_owned(), hashed.clone(), "srv", "read"),
+            (format!("mcp__srv{hash}"), "read".to_owned(), "srv", "read"),
+            (format!("mcp__srv{hash}__"), hashed.clone(), "srv", "read"),
+            ("mcp__srv".to_owned(), cut("mcp__srv"), "srv", &long),
+            ("srv".to_owned(), cut("srv"), "srv", &long),
+            (
+                format!("mcp__{}", &server[..108]),
+                hash.to_owned(),
+                &server,
+                "read",
+            ),
+            (
+                "mcp__codex_apps__mail".to_owned(),
+                format!("_search{hash}"),
+                "codex_apps",
+                "mail_search",
+            ),
+        ] {
+            let call = named_call(Some(&namespace), &name, &text);
+            let batch = acquire(source, &[meta(), call, item(server, tool, "first")]).unwrap();
+            assert_eq!(requested(&batch), [(&*name, text.clone())], "{namespace}");
+        }
+        // The start of another tool's name is cut only at the limit, and other
+        // endings are no hash. Such a name is read too, as one call.
+        for name in [
+            format!("rea{hash}"),
+            "read_0123456789xy".to_owned(),
+            "n".repeat(2_000),
+        ] {
+            let call = named_call(Some("mcp__srv"), &name, &text);
+            let batch = acquire(source, &[meta(), call, item("srv", "read", "first")]).unwrap();
+            assert_eq!(
+                requested(&batch),
+                [(&*name, text.clone()), ("mcp__srv__read", text.clone())]
+            );
+            assert_eq!(batch.accounting.sessions[0].counts.tool_calls, 1);
         }
     });
 }

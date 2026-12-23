@@ -2,6 +2,7 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
+use super::same_call::{argument_contributions, resolve_completed_duplicates};
 use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use serde_json::Value;
 use std::ops::Range;
@@ -61,15 +62,18 @@ pub(crate) struct CodexToolFields {
     /// The raw server and tool name of a completed MCP call.
     pub(crate) mcp_tool: Option<(String, String)>,
     /// Whether a completed MCP call is also the only record of its request:
-    /// [`resolve_completed_duplicates`] found no record of the same call.
+    /// [`super::same_call`] found no record of the same call.
     pub(crate) requested_by_item: bool,
+    /// Whether that request is counted with a call record it may be of: they
+    /// agree in the tool or in the arguments, not in both.
+    pub(crate) counted_with_call: bool,
     pub(crate) completed_search: bool,
     /// Whether the record is a `web.run` call: its own `namespace` and `name`
     /// are exactly `web` and `run`, and it has its own `call_id`, not only a
     /// `tool_use_id`.
     pub(crate) web_run_call: bool,
     /// A completed MCP call's serialized structured content beside content:
-    /// its second result, unless [`resolve_completed_duplicates`] finds the
+    /// its second result, unless [`super::same_call`] finds the
     /// call's own record or a block still read in the content repeats it.
     pub(crate) structured_text: Option<String>,
     /// The content blocks whose text repeats the structured content as JSON.
@@ -983,14 +987,14 @@ fn completed_record(
 /// A completed MCP tool call (`McpToolCallItem`). A paginated rollout persists
 /// it, and it is the only record of a call a code-mode script makes, which is
 /// why such an item is projected as the call's request too (see
-/// [`resolve_completed_duplicates`]). It maps to the call's reported result
+/// [`super::same_call`]). It maps to the call's reported result
 /// under the server-qualified name Codex gives MCP tools in hooks
 /// (`mcp__<server>__<tool>`), which is never read as a built-in tool. The
 /// result is the content; structured content stands in for
 /// empty content. A direct call's output carries the structured content in
 /// place of the content, so where content does not repeat it as JSON text it
 /// is kept, serialized, as the item's second result, unless the model's own
-/// call precedes the item (see [`resolve_completed_duplicates`]).
+/// call precedes the item (see [`super::same_call`]).
 fn completed_mcp_tool_call(
     item: &Value,
     item_id: &str,
@@ -1079,7 +1083,7 @@ fn repeats_structured(text: &str, structured: &Value, serialized: &str) -> bool 
 /// Codex also completes it for a search that failed, so it maps to a returned
 /// result with no success claim. Only the action and the results are read;
 /// the display `query` repeats the action. An action of another kind
-/// quarantines the item by itself. See [`resolve_completed_duplicates`] for an
+/// quarantines the item by itself. See [`super::same_call`] for an
 /// item whose call is also in the source.
 fn completed_web_search(
     item: &Value,
@@ -1275,274 +1279,6 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
     Ok(())
 }
 
-/// A completed standalone search that follows its `web.run` call in the
-/// same session repeats that call: the call record is the request and the
-/// call's output record, when there is one, is its result. Such an item has
-/// been checked like any other and is counted but not projected. Codex writes
-/// the model's call before the tool runs, so the call precedes its item. Only
-/// records before the item decide, matched by the call's own `call_id` and the
-/// item's own `id`: appending to the rollout never changes an earlier item's
-/// decision, and an item whose call appears only after it stays projected. So
-/// does an item that searched for something the call does not hold, since the
-/// id alone does not make it that call's. A search made from a code-mode
-/// script has no call record (its item id is the script's own nested call id),
-/// and its item stays the only record of the search.
-///
-/// The same rule decides a completed MCP call's structured content: the
-/// output of a preceding call of the model carries it, so the item does not;
-/// a script's call has no other record, so its item does. Codex gives a
-/// script's nested call the id `exec-` and a fresh UUID v4
-/// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
-/// call of the model shares.
-///
-/// A completed MCP call is a request as well unless a call record of the same
-/// call is in its session, so each call is requested exactly once. This looks
-/// past the item, unlike the decisions above: Codex never writes a call after
-/// its item, and a source that holds one must still not count the call twice.
-/// An id alone does not say it is the same call, since whoever writes the call
-/// chooses it: the tool, its server and the arguments must agree as well (see
-/// [`CallRecord::is_of`]), each call record stands for one call, and an item
-/// that agrees with none is a request of its own. So is the first of several
-/// items that agree with each other.
-fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
-    let mut calls = item_call_records(records);
-    let mut requested = std::collections::BTreeSet::new();
-    let mut web_runs = std::collections::BTreeMap::<_, Vec<Vec<String>>>::new();
-    for (index, record) in records.iter_mut().enumerate() {
-        if record.quarantine.is_some() {
-            continue;
-        }
-        let Some(owner) = record.effective_session_id.clone() else {
-            continue;
-        };
-        let item = record
-            .completed
-            .as_ref()
-            .map(|c| (owner.clone(), c.item_id.clone()));
-        if let (Some(item), Some((server, tool))) = (&item, record.tool.mcp_tool.clone()) {
-            let arguments = call_arguments(record.tool.arguments.as_ref());
-            let key = (item.0.clone(), item.1.clone(), arguments);
-            let call = calls.get_mut(&key).and_then(|open| {
-                let at = open
-                    .iter()
-                    .take(COMPARED_CALL_RECORDS)
-                    .position(|call| call.is_of(&server, &tool))?;
-                open.remove(at)
-            });
-            if requested.insert((key, server, tool)) && call.is_none() {
-                record.tool.requested_by_item = true;
-                record.contribution_strings = argument_contributions(&record.tool);
-            }
-            if call.is_some_and(|call| call.function && call.index < index) {
-                record.tool.structured_text = None;
-            }
-        } else if record.tool.web_run_call
-            && record.envelope == CodexEnvelope::ResponseItem
-            && record.discriminator.as_deref() == Some("function_call")
-            && let Some(call) = record.tool.call_id.clone()
-        {
-            let calls = web_runs.entry((owner, call)).or_default();
-            if calls.len() < COMPARED_CALL_RECORDS {
-                calls.push(argument_strings(record.tool.arguments.as_ref()));
-            }
-        } else if record.tool.completed_search
-            && let Some(calls) = item.and_then(|item| web_runs.get(&item))
-            && let searched = searched_strings(record.tool.arguments.as_ref())
-            && calls
-                .iter()
-                .any(|call| searched.iter().all(|text| call.contains(text)))
-        {
-            record.auxiliary = true;
-            record.tool = CodexToolFields::default();
-        }
-    }
-}
-
-/// Session, call id and arguments ([`call_arguments`]) of a call.
-type CallKey = (String, String, String);
-
-/// How many call records an item is compared with. Past it the item counts as
-/// another call, which is read twice, never missed.
-const COMPARED_CALL_RECORDS: usize = 16;
-
-/// A call record that a completed MCP item may be the result of.
-struct CallRecord {
-    namespace: Option<String>,
-    name: String,
-    index: usize,
-    /// A `function_call`, whose output carries the item's structured content.
-    function: bool,
-}
-
-/// Every string in a call's arguments, which may be JSON text.
-fn argument_strings(arguments: Option<&Value>) -> Vec<String> {
-    match arguments {
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .map(|value| collect_string_values(&value))
-            .unwrap_or_default(),
-        Some(value) => collect_string_values(value),
-        None => Vec::new(),
-    }
-}
-
-/// The queries, addresses and patterns of a completed search's action.
-fn searched_strings(action: Option<&Value>) -> Vec<String> {
-    let members = action.and_then(Value::as_object).into_iter().flatten();
-    members
-        .filter(|(key, _)| *key != "type")
-        .flat_map(|(_, value)| collect_string_values(value))
-        .collect()
-}
-
-/// The call records whose session and id a completed MCP item has.
-fn item_call_records(
-    records: &[CodexNativeRecord],
-) -> std::collections::BTreeMap<CallKey, std::collections::VecDeque<CallRecord>> {
-    let items = records
-        .iter()
-        .filter(|record| record.quarantine.is_none() && record.tool.completed_mcp)
-        .filter_map(|record| {
-            let item = record.completed.as_ref()?;
-            Some((record.effective_session_id.as_deref()?, &*item.item_id))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut calls = std::collections::BTreeMap::<_, std::collections::VecDeque<_>>::new();
-    for (index, record) in records.iter().enumerate() {
-        let Some(owner) = record.effective_session_id.as_deref().filter(|_| {
-            record.quarantine.is_none() && record.accounting_kind() == RecordKind::ToolCall
-        }) else {
-            continue;
-        };
-        let blocks = record
-            .blocks
-            .iter()
-            .flatten()
-            .filter_map(|block| match block {
-                CodexContentBlock::ToolUse {
-                    id, name, input, ..
-                } => Some((id.as_ref()?, None, name.as_ref()?, input.as_ref())),
-                _ => None,
-            });
-        let own = record.tool.call_id.as_ref().zip(record.tool.name.as_ref());
-        let own = own.map(|(id, name)| {
-            let namespace = record.tool.namespace.clone();
-            (id, namespace, name, record.tool.arguments.as_ref())
-        });
-        for (id, namespace, name, arguments) in blocks.chain(own) {
-            if items.contains(&(owner, id.as_str())) {
-                let key = (owner.to_owned(), id.clone(), call_arguments(arguments));
-                calls.entry(key).or_default().push_back(CallRecord {
-                    namespace,
-                    name: name.clone(),
-                    index,
-                    function: record.envelope == CodexEnvelope::ResponseItem
-                        && record.discriminator.as_deref() == Some("function_call"),
-                });
-            }
-        }
-    }
-    calls
-}
-
-/// A call's arguments as one text to compare: Codex parses the JSON text of
-/// the model's call into the value its item reports, and an empty text, no
-/// value and an empty object are all no arguments. Object members are in key
-/// order, whichever order a map of this build keeps.
-fn call_arguments(arguments: Option<&Value>) -> String {
-    fn write(value: &Value, text: &mut String) {
-        match value {
-            Value::Object(members) => {
-                text.push('{');
-                let members = members.iter().collect::<std::collections::BTreeMap<_, _>>();
-                for (key, value) in members {
-                    text.push_str(&Value::from(key.as_str()).to_string());
-                    text.push(':');
-                    write(value, text);
-                    text.push(',');
-                }
-                text.push('}');
-            }
-            Value::Array(items) => {
-                text.push('[');
-                for item in items {
-                    write(item, text);
-                    text.push(',');
-                }
-                text.push(']');
-            }
-            _ => text.push_str(&value.to_string()),
-        }
-    }
-    let mut text = String::new();
-    match arguments {
-        None | Some(Value::Null) => {}
-        Some(Value::String(json)) => match serde_json::from_str::<Value>(json) {
-            Ok(value) => write(&value, &mut text),
-            Err(_) => text.push_str(json.trim()),
-        },
-        Some(value) => write(value, &mut text),
-    }
-    if matches!(text.as_str(), "null" | "{}") {
-        text.clear();
-    }
-    text
-}
-
-impl CallRecord {
-    /// Whether the record names `tool` of `server`, whose raw names an item
-    /// holds, as Codex names them to the model (`codex-mcp/src/tools.rs` and
-    /// `codex-mcp/src/codex_apps.rs` at the pinned commit): a namespace of the
-    /// server and then the tool, every other character than a letter, digit or
-    /// `_` replaced by `_`. Connector tools of the `codex_apps` server have the
-    /// connector's name moved from the tool into the namespace. A record with
-    /// no namespace may name the tool alone; it states no server. A name Codex
-    /// had to shorten or make unique by a hash is not recognized, so that call
-    /// is read twice.
-    fn is_of(&self, server: &str, tool: &str) -> bool {
-        fn plain(name: &str) -> String {
-            let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-            name.chars().map(plain).collect()
-        }
-        fn joined(namespace: &str, name: &str) -> String {
-            let (namespace, name) = (plain(namespace), plain(name));
-            let namespace = namespace.trim_end_matches('_');
-            format!("{namespace}__{}", name.trim_start_matches('_'))
-        }
-        fn letters(name: &str) -> String {
-            let letters = name.chars().filter(char::is_ascii_alphanumeric);
-            letters.map(|c| c.to_ascii_lowercase()).collect()
-        }
-        let called = match &self.namespace {
-            Some(namespace) => joined(namespace, &self.name),
-            None if plain(&self.name) == plain(tool) => return true,
-            None => plain(&self.name),
-        };
-        let called = called.strip_prefix("mcp__").unwrap_or(&called);
-        if called == joined(server, tool) {
-            return true;
-        }
-        server == "codex_apps"
-            && called.strip_prefix("codex_apps__").is_some_and(|called| {
-                let tool = letters(tool);
-                !tool.is_empty() && (letters(called) == tool || letters(&self.name) == tool)
-            })
-    }
-}
-
-/// The argument strings of a request whose arguments are a value, not JSON
-/// text: one read from its completed item, or a local shell call. One with a
-/// control character other than white space is left out: accounting would
-/// reject the token holding it, and with it the item's result.
-fn argument_contributions(tool: &CodexToolFields) -> Vec<String> {
-    let mut strings = tool
-        .arguments
-        .as_ref()
-        .map(collect_string_values)
-        .unwrap_or_default();
-    strings.retain(|text| !text.chars().any(|c| c.is_control() && !c.is_whitespace()));
-    strings
-}
-
 /// Legacy events have no shared IDs. Pair only an adjacent, ordered per-text
 /// fanout with one raw response, never equal text elsewhere in the session.
 /// The canonical owner must validate the raw response before suppressing events.
@@ -1650,7 +1386,7 @@ impl CodexNativeRecord {
         if self.session_metadata {
             return RecordKind::SessionMeta;
         }
-        if self.tool.requested_by_item {
+        if self.tool.requested_by_item && !self.tool.counted_with_call {
             return RecordKind::ToolCall;
         }
         codex_accounting_kind(
