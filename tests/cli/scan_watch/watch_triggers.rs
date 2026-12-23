@@ -4,7 +4,6 @@ use super::*;
 
 #[test]
 fn watch_scans_changed_source_and_exits_after_iterations() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     copy_dir_recursive(
@@ -142,7 +141,6 @@ fn watch_scans_changed_source_and_exits_after_iterations() {
 
 #[test]
 fn watch_skips_no_op_state_save() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     let session_dir = root.join("codex/sessions/2026/04");
@@ -237,7 +235,6 @@ fn watch_skips_no_op_state_save() {
 #[cfg(unix)]
 #[test]
 fn watch_exits_cleanly_on_sigterm() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     copy_dir_recursive(
@@ -295,7 +292,6 @@ fn watch_exits_cleanly_on_sigterm() {
 
 #[test]
 fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     let sessions = root.join("codex/sessions/2026/04");
@@ -351,7 +347,6 @@ fn watch_initial_scan_reports_readiness_and_does_not_consume_iterations() {
 
 #[test]
 fn watch_without_initial_scan_says_existing_sessions_wait_for_changes() {
-    let _watch_guard = watch_process_guard();
     let temp = tempdir().expect("tempdir");
     let root = temp.path().join("stores");
     fs::create_dir_all(root.join("codex/sessions")).expect("codex sessions dir");

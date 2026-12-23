@@ -262,7 +262,6 @@ fn opencode_relocation_discovery_is_exact_additive_and_root_isolated() {
 #[test]
 fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_watch() {
     use std::io::BufRead;
-    let _guard = watch_process_guard();
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let home = root.join("home");
@@ -427,7 +426,6 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
 #[test]
 fn opencode_relocation_watch_reads_a_commit_published_after_its_scan() {
     use std::io::BufRead;
-    let _guard = watch_process_guard();
     wal_sync_gate::register();
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -529,7 +527,6 @@ fn opencode_relocation_watch_reads_a_commit_published_after_its_scan() {
 #[test]
 fn opencode_relocation_watch_observes_new_wal_sidecars() {
     use std::io::BufRead;
-    let _guard = watch_process_guard();
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let home = root.join("home");
@@ -634,7 +631,6 @@ fn opencode_relocation_watch_observes_new_wal_sidecars() {
 #[cfg(target_os = "linux")]
 #[test]
 fn opencode_relocation_watch_skips_linked_default_database() {
-    let _guard = watch_process_guard();
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let home = root.join("home");
