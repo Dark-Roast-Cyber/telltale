@@ -9,12 +9,25 @@
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage.
+- Fixed, sources: a Codex rollout that uses one call id for several calls no
+  longer hides any of them. Each different tool, server or argument under the
+  id is read as its own request, and results are then linked to none of them.
 - Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
-  its output is linked to it. Before, the call was quarantined.
+  its output is linked to it. Before, the call was quarantined. One in an
+  unexpected place in the rollout, or of another thread, still is.
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.
-  Up to 64 KiB of such text is read per result, as for other result text.
+  Up to 64 KiB of such text is read per result, as for other result text. Where
+  a part may hold text that was not read, a rule that finds nothing is reported
+  as not evaluated instead of as a miss.
+- Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
+  result with a value over 4 KiB is read. Before, it failed the whole Qwen or
+  OpenClaw session, or left out the Codex record.
+- Changed, sources: a Claude record that holds both a tool call and a tool
+  result no longer counts paths and hosts in the returned text as activity of
+  the call. Claude Code writes the two in separate records, so usual sessions
+  count as before.
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.

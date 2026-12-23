@@ -185,7 +185,10 @@ detection:
 
 `tool.result` is the result's text. A result that is a list of parts reads as
 its text parts in order, joined by newlines, up to 64 KiB in all; an image or
-other non-text part is never read as text. `tool.command` and `tool.arguments` are read at every tool
+other non-text part is never read as text. Structured output, a part of a kind
+Telltale does not know, or one replaced for its size, may hold text it did not read: a rule that
+matches the text beside it still matches, and one that does not is reported as
+not evaluated for that call rather than as a miss. `tool.command` and `tool.arguments` are read at every tool
 stage, results included. A field the source did not record does not match. When a source
 cannot show a kind of evidence at all, the rule is reported as not evaluated
 for that source rather than as a miss; [agent capability

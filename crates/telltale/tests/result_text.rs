@@ -556,3 +556,8 @@ fn qwen_results_and_failed_copilot_calls_are_read_and_redacted() {
         }
     }
 }
+
+#[path = "result_text/credential_shapes.rs"]
+mod credential_shapes;
+#[path = "result_text/unread_blocks.rs"]
+mod unread_blocks;
