@@ -31,12 +31,19 @@
   times the work it takes. Three uploads that carried one lost a file all of its
   detections, one lost it in `Pipeline::scan_sources_detailed`, and Telltale
   Hooks did not evaluate such a call, so a command it denies was not denied.
+- Fixed, detection: a source that runs out of evaluation work no longer loses its
+  detections. `Pipeline::scan_sources_detailed` lost a session with a few
+  thousand matching uploads or downloads. Such a source now keeps its rules,
+  scores and chains and shows fewer action records. One that needs more than
+  twice its allowance is reported as partial: findings so far are kept, and each
+  call or message not evaluated is listed as quarantined with
+  `evaluation_capacity_exceeded`. Scanning a source that runs out can take about
+  twice as long. Telltale Hooks still refuses a call it cannot evaluate within
+  the allowance.
 - Known limit, detection: a source can still be lost as a whole. In a file of up
   to 1 MiB it happens when process-chain results alone fill the retained items
   (more than about 2,000 matching calls, or 90 short sessions with three results
-  each), and in `Pipeline::scan_sources_detailed` and the resuming and
-  controlled scans when a session has several thousand matching uploads or
-  downloads. A source of any size is also lost when its distinct tool names
+  each). A source of any size is also lost when its distinct tool names
   exceed 4 MiB. When a session holds more than it shows, the first download
   that is run is sure to be among the evidence, but neither the command that
   runs it nor a later such download is. See

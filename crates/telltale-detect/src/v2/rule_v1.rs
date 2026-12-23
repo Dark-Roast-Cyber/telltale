@@ -26,7 +26,7 @@ use super::matcher::{MAX_PATTERN_BYTES, MatchState};
 use super::observation_match::{CompiledObservationMatchDetector, ObservationOutcome, RuleContent};
 use super::retention::{self, Group, Level, Weight};
 use super::selector::SelectorPresence;
-use super::session::RetentionBudget;
+use super::session::{Account, RetentionBudget};
 use super::types::{
     DetectorIdentity, DetectorKind, EvaluationStatus, FindingMetadata, NonEvaluationReason,
     Severity,
@@ -351,6 +351,7 @@ impl RuleV1DetectorSessionEvaluation {
         level: Level,
         observations: &[&CanonicalObservationV2],
         hashes: &mut BTreeMap<(usize, super::SelectorId), Option<String>>,
+        left: &mut usize,
         budget: &mut RetentionBudget,
     ) -> Result<(), super::session::ProcessingError> {
         if self.unheld.is_empty() && self.group.keeps_all(level) {
@@ -358,7 +359,6 @@ impl RuleV1DetectorSessionEvaluation {
         }
         let mut digest = Sha256::new();
         for item in &self.projection {
-            budget.charge(item.observation_id.len())?;
             evidence_digest(
                 &mut digest,
                 &item.evidence.field,
@@ -374,39 +374,46 @@ impl RuleV1DetectorSessionEvaluation {
             let observation = observations
                 .get(unheld.occurrence)
                 .ok_or(super::session::ProcessingError::Evaluation)?;
-            let keeps = self.group.keeps(level, place);
             for selector in unheld.selectors() {
-                let key = (unheld.occurrence, selector);
-                let hash = match hashes.entry(key) {
+                let hash = match hashes.entry((unheld.occurrence, selector)) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                        read_evidence(selector, observation, budget, |value, budget| {
-                            budget.charge(value.len())?;
-                            Ok(evidence_hash(value))
-                        })?,
-                    ),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        // Without work left to read the matched text, the
+                        // observation and the field identify the match.
+                        let hash = budget.on(Account::Detail, |budget| {
+                            budget.within(usize::MAX, |budget| {
+                                read_evidence(selector, observation, budget, |value, budget| {
+                                    budget.charge(value.len())?;
+                                    Ok(evidence_hash(value))
+                                })
+                            })
+                        })?;
+                        entry.insert(hash.unwrap_or_else(|| Some(String::new())))
+                    }
                 };
-                let field = evidence_field(selector);
                 let Some(hash) = hash else {
                     continue;
                 };
-                budget.charge(observation.observation_id().len())?;
+                let field = evidence_field(selector);
                 evidence_digest(&mut digest, field, hash, observation.observation_id());
-                if !keeps {
-                    continue;
-                }
-                let Some(material) = evidence_material(selector, observation, budget)? else {
-                    continue;
-                };
-                self.projection.push(RuleV1MatchEvidence::retained(
+            }
+            if !self.group.keeps(level, place) {
+                continue;
+            }
+            // Half of what is left, as actions need the rest.
+            let shown = budget.reporting(1, 2 * (*left).max(1), |budget| {
+                let at = (unheld.occurrence, place);
+                evidence_of(
                     &self.detector_id,
                     observation,
-                    (unheld.occurrence, place),
-                    field,
-                    &material,
+                    at,
+                    unheld,
                     budget,
-                )?);
-            }
+                    &mut Material::new(),
+                )
+            })?;
+            *left = left.saturating_sub(1);
+            self.projection.extend(shown.unwrap_or_default());
         }
         self.digest = Some(hex::encode(digest.finalize()));
         Ok(())
@@ -549,9 +556,16 @@ pub(crate) struct RuleV1SessionEvaluation {
     compatibility_contributions: Vec<RiskContribution>,
     compatibility_score: u64,
     compatibility_metadata: RuleV1CompatibilityMetadata,
+    /// The observations some rule did not read, or whose links were not read,
+    /// because the source ran out of work.
+    unevaluated: Vec<usize>,
 }
 
 impl RuleV1SessionEvaluation {
+    pub(crate) fn unevaluated(&self) -> &[usize] {
+        &self.unevaluated
+    }
+
     #[cfg(test)]
     pub(crate) fn projection(&self) -> impl Iterator<Item = &RuleV1MatchEvidence> {
         self.detectors
@@ -570,17 +584,39 @@ impl RuleV1SessionEvaluation {
     }
 
     /// Keeps the evidence of every rule's matches at `level` and no other.
-    /// `observations` are the ones this session was evaluated from.
+    /// `observations` are the ones this session was evaluated from, and `left`
+    /// counts the matches the source still has to show.
     pub(crate) fn retain(
         &mut self,
         level: Level,
         observations: &[&CanonicalObservationV2],
+        left: &mut usize,
         budget: &mut RetentionBudget,
     ) -> Result<(), super::session::ProcessingError> {
         let mut hashes = BTreeMap::new();
+        self.detectors.iter_mut().try_for_each(|detector| {
+            detector.retain(level, observations, &mut hashes, left, budget)
+        })
+    }
+
+    /// The observations behind the matches kept at `level`, or behind all.
+    pub(crate) fn occurrences(&self, level: Option<Level>) -> BTreeSet<usize> {
         self.detectors
-            .iter_mut()
-            .try_for_each(|detector| detector.retain(level, observations, &mut hashes, budget))
+            .iter()
+            .flat_map(|detector| {
+                let first = detector.group.matches - detector.unheld.len();
+                let held = detector
+                    .projection
+                    .iter()
+                    .map(|item| (item.place, item.occurrence));
+                let unheld = detector.unheld.iter().map(|unheld| unheld.occurrence);
+                held.chain((first..).zip(unheld))
+                    .filter(move |(place, _)| {
+                        level.is_none_or(|level| detector.group.keeps(level, *place))
+                    })
+                    .map(|(_, occurrence)| occurrence)
+            })
+            .collect()
     }
     pub(crate) fn triggered_modifier_ids(&self) -> &[String] {
         &self.triggered_modifier_ids
@@ -637,21 +673,39 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
     budget: &mut RetentionBudget,
     tokens: Option<&super::tokenization::SourceTokens<'_>>,
 ) -> Result<RuleV1SessionEvaluation, RuleV1SessionError> {
-    let mut detectors = Vec::with_capacity(plan.detectors.len());
-    let mut evidence_material = BTreeMap::new();
+    let mut unevaluated = Vec::new();
+    let mut readings = plan
+        .detectors
+        .iter()
+        .map(|detector| DetectorReading::new(detector, budget))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Every rule reads an observation before any reads the next, so a source
+    // that runs out of work loses observations and never a rule.
+    for (occurrence, observation) in observations.iter().enumerate() {
+        let mut material = BTreeMap::new();
+        let mut read = 0;
+        let scored = budget
+            .observation(|budget| {
+                for reading in &mut readings {
+                    reading.read(occurrence, observation, budget, &mut material, tokens)?;
+                    read += 1;
+                }
+                Ok(())
+            })
+            .map_err(|_| RuleV1SessionError::Bounds)?;
+        if scored.is_none() {
+            readings[read..]
+                .iter_mut()
+                .for_each(DetectorReading::not_read);
+            unevaluated.push(occurrence);
+        }
+    }
+    let mut detectors = Vec::with_capacity(readings.len());
     let mut matched_atomic_rule_ids = BTreeSet::new();
     // The observations each matched rule matched, for linked modifiers.
     let mut occurrences = BTreeMap::new();
-    for detector in &plan.detectors {
-        let mut matched = Vec::new();
-        let aggregate = aggregate_detector_session(
-            detector,
-            observations,
-            budget,
-            &mut evidence_material,
-            &mut matched,
-            tokens,
-        )?;
+    for reading in readings {
+        let (aggregate, matched) = reading.finish();
         if aggregate.outcome == RuleV1DetectorOutcome::Match {
             retain_text(budget, &aggregate.detector_id)?;
             matched_atomic_rule_ids.insert(aggregate.detector_id.clone());
@@ -677,28 +731,43 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
     // does for action findings. A modifier with a declared link needs its steps
     // within that link; one without keeps co-occurrence anywhere in the session.
     let triggered = plan.export.triggered_modifiers(&selected);
-    let steps = if triggered
+    let mut linking = |read: &mut dyn FnMut(&mut RetentionBudget) -> Linked| {
+        let linked = budget
+            .linking(read)
+            .map_err(|_| RuleV1SessionError::Bounds)?;
+        // A link that was not read is not claimed.
+        if linked.is_none() && unevaluated.is_empty() {
+            unevaluated.extend(observations.len().checked_sub(1));
+        }
+        Ok::<_, RuleV1SessionError>(linked.flatten())
+    };
+    let mut steps = super::modifier_link::Steps::new();
+    if triggered
         .iter()
         .any(|modifier| modifier.link.is_some() && !super::actions::linked_modifier(modifier))
     {
-        super::modifier_link::session_steps(&plan.export, &occurrences, observations, budget)
-            .map_err(|_| RuleV1SessionError::Bounds)?
-    } else {
-        super::modifier_link::Steps::new()
-    };
+        linking(&mut |budget| {
+            steps = super::modifier_link::session_steps(
+                &plan.export,
+                &occurrences,
+                observations,
+                budget,
+            )?;
+            Ok(None)
+        })?;
+    }
     let mut withheld = BTreeSet::new();
     // The observations behind each linked modifier, whose evidence shows why it
     // applies. One without a link has any match of each of its rules.
     let mut chain = BTreeMap::<usize, Weight>::new();
     for modifier in triggered {
         let linked = if super::actions::linked_modifier(modifier) {
-            super::actions::download_execution_linked(observations, budget)
+            linking(&mut |budget| super::actions::download_execution_linked(observations, budget))?
         } else if let Some(link) = &modifier.link {
-            super::modifier_link::linked_in_session(modifier, link, &steps)
+            linking(&mut |_| super::modifier_link::linked_in_session(modifier, link, &steps))?
         } else {
-            Ok(Some(Vec::new()))
-        }
-        .map_err(|_| RuleV1SessionError::Bounds)?;
+            Some(Vec::new())
+        };
         match linked {
             Some(support) => {
                 let weight = Weight::of_chain(modifier.score);
@@ -799,91 +868,163 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         compatibility_contributions,
         compatibility_score,
         compatibility_metadata,
+        unevaluated,
     })
 }
 
-fn aggregate_detector_session(
-    detector: &CompiledObservationMatchDetector,
-    observations: &[&CanonicalObservationV2],
-    budget: &mut RetentionBudget,
-    evidence_material_cache: &mut BTreeMap<(usize, super::SelectorId), (String, String)>,
-    matched: &mut Vec<usize>,
-    tokens: Option<&super::tokenization::SourceTokens<'_>>,
-) -> Result<RuleV1DetectorSessionEvaluation, RuleV1SessionError> {
-    retain_text(budget, detector.detector().id())?;
-    let mut aggregate = RuleV1DetectorSessionEvaluation {
-        detector_id: detector.detector().id().to_owned(),
-        ..RuleV1DetectorSessionEvaluation::default()
-    };
-    for (occurrence, observation) in observations.iter().enumerate() {
-        let typed = tokens.and_then(|t| t.session_matcher(detector.detector().id(), observation));
-        let withheld = tokens.is_some_and(|t| t.message_withheld(observation));
-        let outcome = detector
-            .try_evaluate_with(observation, budget, typed, withheld)
-            .map_err(|_| RuleV1SessionError::Bounds)?;
-        if outcome.status == EvaluationStatus::EvaluatedMatch {
-            budget.charge(1).map_err(|_| RuleV1SessionError::Bounds)?;
-            matched.push(occurrence);
-        }
-        // Shell credit is score-once session context, not a per-action finding.
-        // Retain its first matching observation only, but evaluate and count all
-        // later observations so failures and other detectors remain visible.
-        let retain_projection =
-            detector.detector().id() != "execution.shell" || aggregate.evaluated_match_count == 0;
-        if outcome.status == EvaluationStatus::EvaluatedMatch && retain_projection {
-            let paths = &outcome.paths;
-            let place = aggregate.group.matches;
-            aggregate.group.matches += 1;
-            aggregate.group.width = aggregate.group.width.max(paths.len());
-            aggregate.evidence_count += paths.len();
-            // Past a bound the source shows only the matches selected once all
-            // of them are known.
-            if budget.is_limited() {
-                aggregate.unheld.push(Unheld::new(occurrence, paths)?);
-            } else {
-                for path in paths {
-                    let selector =
-                        super::SelectorId::parse(path).map_err(|_| RuleV1SessionError::Bounds)?;
-                    budget
-                        .charge(path.len())
-                        .map_err(|_| RuleV1SessionError::Bounds)?;
-                    let material = match evidence_material_cache.entry((occurrence, selector)) {
-                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            let Some(material) = evidence_material(selector, observation, budget)
-                                .map_err(|_| RuleV1SessionError::Bounds)?
-                            else {
-                                aggregate.evidence_count -= 1;
-                                continue;
-                            };
-                            // Cache only bounded sanitized material, never raw text.
-                            // Cache capacity and each rule's projection are charged
-                            // independently before retention. It lives for one session.
-                            budget
-                                .consume(1, 8 + path.len() + material.0.len() + 64)
-                                .map_err(|_| RuleV1SessionError::Bounds)?;
-                            entry.insert(material)
-                        }
-                    };
-                    aggregate.projection.push(
-                        RuleV1MatchEvidence::retained(
-                            &aggregate.detector_id,
-                            observation,
-                            (occurrence, place),
-                            evidence_field(selector),
-                            material,
-                            budget,
-                        )
-                        .map_err(|_| RuleV1SessionError::Bounds)?,
-                    );
-                }
-            }
-        }
-        add_outcome(&mut aggregate, outcome);
+/// The observations that link a modifier's steps, if any do.
+type Linked = Result<Option<Vec<usize>>, super::session::ProcessingError>;
+
+/// One rule's reading of a session, observation by observation.
+struct DetectorReading<'a> {
+    detector: &'a CompiledObservationMatchDetector,
+    aggregate: RuleV1DetectorSessionEvaluation,
+    /// The observations it matched.
+    matched: Vec<usize>,
+}
+
+/// The sanitized text and hash of each field some rule matched in one
+/// observation. Never raw text.
+type Material = BTreeMap<super::SelectorId, (String, String)>;
+
+impl<'a> DetectorReading<'a> {
+    fn new(
+        detector: &'a CompiledObservationMatchDetector,
+        budget: &mut RetentionBudget,
+    ) -> Result<Self, RuleV1SessionError> {
+        retain_text(budget, detector.detector().id())?;
+        Ok(Self {
+            detector,
+            aggregate: RuleV1DetectorSessionEvaluation {
+                detector_id: detector.detector().id().to_owned(),
+                ..RuleV1DetectorSessionEvaluation::default()
+            },
+            matched: Vec::new(),
+        })
     }
-    aggregate.matched_selector_paths.sort();
-    aggregate.matched_selector_paths.dedup();
-    Ok(aggregate)
+
+    /// Reads the next observation. A failure leaves this reading as it was.
+    fn read(
+        &mut self,
+        occurrence: usize,
+        observation: &CanonicalObservationV2,
+        budget: &mut RetentionBudget,
+        material: &mut Material,
+        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+    ) -> Result<(), super::session::ProcessingError> {
+        let id = self.detector.detector().id();
+        let typed = tokens.and_then(|t| t.session_matcher(id, observation));
+        let withheld = tokens.is_some_and(|t| t.message_withheld(observation));
+        let outcome = self
+            .detector
+            .try_evaluate_with(observation, budget, typed, withheld)?;
+        if outcome.status == EvaluationStatus::EvaluatedMatch {
+            budget.charge(1)?;
+            // Shell credit is score-once session context, not a per-action
+            // finding. Retain its first matching observation only, but evaluate
+            // and count all later observations so failures and other detectors
+            // remain visible.
+            if id != "execution.shell" || self.aggregate.evaluated_match_count == 0 {
+                self.show(occurrence, observation, &outcome.paths, budget, material)?;
+            }
+            self.matched.push(occurrence);
+        }
+        add_outcome(&mut self.aggregate, outcome);
+        Ok(())
+    }
+
+    /// Retains a match's evidence. Past a bound the source shows only the
+    /// matches selected once all of them are known.
+    fn show(
+        &mut self,
+        occurrence: usize,
+        observation: &CanonicalObservationV2,
+        paths: &[String],
+        budget: &mut RetentionBudget,
+        material: &mut Material,
+    ) -> Result<(), super::session::ProcessingError> {
+        let place = self.aggregate.group.matches;
+        let unheld =
+            Unheld::new(occurrence, paths).map_err(|_| super::session::ProcessingError::Bounds)?;
+        let shown = if budget.is_limited() {
+            None
+        } else {
+            let shown = budget.on(Account::Detail, |budget| {
+                budget.within(usize::MAX, |budget| {
+                    evidence_of(
+                        &self.aggregate.detector_id,
+                        observation,
+                        (occurrence, place),
+                        unheld,
+                        budget,
+                        material,
+                    )
+                })
+            })?;
+            if shown.is_none() {
+                budget.limit_output();
+            }
+            shown
+        };
+        self.aggregate.group.matches += 1;
+        self.aggregate.group.width = self.aggregate.group.width.max(paths.len());
+        self.aggregate.evidence_count += shown.as_ref().map_or(paths.len(), Vec::len);
+        match shown {
+            Some(shown) => self.aggregate.projection.extend(shown),
+            None => self.aggregate.unheld.push(unheld),
+        }
+        Ok(())
+    }
+
+    /// Counts an observation this rule did not read.
+    fn not_read(&mut self) {
+        self.aggregate.not_evaluated_count += 1;
+        self.aggregate.outcome =
+            max_outcome(self.aggregate.outcome, RuleV1DetectorOutcome::Indeterminate);
+    }
+
+    fn finish(mut self) -> (RuleV1DetectorSessionEvaluation, Vec<usize>) {
+        self.aggregate.matched_selector_paths.sort();
+        self.aggregate.matched_selector_paths.dedup();
+        (self.aggregate, self.matched)
+    }
+}
+
+/// The evidence of one match: an item for each field it names that has text.
+fn evidence_of(
+    rule_id: &str,
+    observation: &CanonicalObservationV2,
+    at: (usize, usize),
+    matched: Unheld,
+    budget: &mut RetentionBudget,
+    material: &mut Material,
+) -> Result<Vec<RuleV1MatchEvidence>, super::session::ProcessingError> {
+    let mut items = Vec::new();
+    for selector in matched.selectors() {
+        let path = selector.as_str();
+        budget.charge(path.len())?;
+        let material = match material.entry(selector) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let Some(material) = evidence_material(selector, observation, budget)? else {
+                    continue;
+                };
+                // Its capacity and each rule's projection are charged
+                // independently before retention.
+                budget.consume(1, 8 + path.len() + material.0.len() + 64)?;
+                entry.insert(material)
+            }
+        };
+        items.push(RuleV1MatchEvidence::retained(
+            rule_id,
+            observation,
+            at,
+            evidence_field(selector),
+            material,
+            budget,
+        )?);
+    }
+    Ok(items)
 }
 
 fn add_outcome(aggregate: &mut RuleV1DetectorSessionEvaluation, outcome: ObservationOutcome) {

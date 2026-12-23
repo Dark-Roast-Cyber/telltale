@@ -2801,6 +2801,7 @@ pub(crate) fn evaluate(
 ) -> Result<(Vec<ActionFinding>, BTreeMap<String, usize>), ProcessingError> {
     let mut evaluated = ActionEvaluator::new(export, compiled, options, None)?.evaluate(
         observations,
+        None,
         budget,
         None,
     )?;
@@ -2862,10 +2863,33 @@ impl Candidate<'_> {
 
 /// One session's actions. `findings` are the records of the first candidates:
 /// all of them, unless the source passed a bound.
+#[derive(Default)]
 pub(crate) struct SessionActions<'a> {
     findings: Vec<ActionFinding>,
     candidates: Vec<Candidate<'a>>,
     pub(crate) replay_counts: BTreeMap<String, usize>,
+    /// How many observations were read before the source ran out of work.
+    pub(crate) read: usize,
+}
+impl SessionActions<'_> {
+    /// Adds the actions among later observations.
+    pub(crate) fn extend(&mut self, later: Self) {
+        let read = self.read;
+        self.candidates
+            .extend(later.candidates.into_iter().filter(|c| c.index >= read));
+    }
+
+    /// How many of these ascending observations are actions.
+    pub(crate) fn count_in(&self, observations: &[usize]) -> usize {
+        observations
+            .iter()
+            .filter(|at| {
+                self.candidates
+                    .binary_search_by_key(*at, |candidate| candidate.index)
+                    .is_ok()
+            })
+            .count()
+    }
 }
 
 /// A source's action records, by session.
@@ -2947,17 +2971,24 @@ impl<'a> ActionEvaluator<'a> {
         // The records that would be the last to go are the first with excerpts.
         unbuilt.sort_unstable();
         let mut built = BTreeMap::new();
-        for (_, session, at) in unbuilt {
+        let left = unbuilt.len();
+        for (done, (_, session, at)) in unbuilt.into_iter().enumerate() {
             let (observations, actions) = &sessions[session];
             let candidate = &actions.candidates[at];
             let observation = observations[candidate.index];
-            let view = view(observation, budget)?;
-            let identity = replay(observation, &view, budget)?;
-            retained.shortened += usize::from(!budget.keeps_detail());
-            built.insert(
-                (session, at),
-                self.record(candidate, observations, &view, identity, budget)?,
-            );
+            let detailed = budget.keeps_detail();
+            let record = budget.reporting(1, left - done, |budget| {
+                let view = view(observation, budget)?;
+                let identity = replay(observation, &view, budget)?;
+                self.record(candidate, observations, &view, identity, budget)
+            })?;
+            match record {
+                Some(record) => {
+                    retained.shortened += usize::from(!detailed);
+                    built.insert((session, at), record);
+                }
+                None => retained.omitted += 1,
+            }
         }
         for (session, ((_, actions), selected)) in sessions.into_iter().zip(selected).enumerate() {
             let mut findings = actions
@@ -2974,12 +3005,33 @@ impl<'a> ActionEvaluator<'a> {
         Ok(retained)
     }
 
+    /// The actions of a session, or of those `selected` of its observations. A
+    /// source that runs out of work keeps the actions found until then.
     pub(crate) fn evaluate(
         &self,
         observations: &[&CanonicalObservationV2],
+        selected: Option<&BTreeSet<usize>>,
         budget: &mut RetentionBudget,
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
     ) -> Result<SessionActions<'a>, ProcessingError> {
+        let mut actions = SessionActions::default();
+        let whole = budget.within(usize::MAX, |budget| {
+            self.read(observations, selected, budget, tokens, &mut actions)
+        })?;
+        if whole.is_none() {
+            budget.limit_output();
+        }
+        Ok(actions)
+    }
+
+    fn read(
+        &self,
+        observations: &[&CanonicalObservationV2],
+        selected: Option<&BTreeSet<usize>>,
+        budget: &mut RetentionBudget,
+        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+        actions: &mut SessionActions<'a>,
+    ) -> Result<(), ProcessingError> {
         let export = self.export;
         let action_rules = self.rules;
         let compiled = &action_rules.rules;
@@ -2988,9 +3040,14 @@ impl<'a> ActionEvaluator<'a> {
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
         let mut identities = Vec::with_capacity(observations.len());
-        let mut counts = BTreeMap::new();
         let mut work_bytes = 0usize;
-        for observation in observations {
+        let skips = |index: &usize| selected.is_some_and(|selected| !selected.contains(index));
+        for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                identities.push(None);
+                views.push(None);
+                continue;
+            }
             let extracted = view(observation, budget)?;
             // The bound counts the call as it reads without its declaration.
             let counted = extracted
@@ -3006,7 +3063,10 @@ impl<'a> ActionEvaluator<'a> {
             }
             let identity = replay(observation, &extracted, budget)?;
             if let Some(identity) = &identity {
-                *counts.entry(identity.clone()).or_insert(0usize) += 1;
+                *actions
+                    .replay_counts
+                    .entry(identity.clone())
+                    .or_insert(0usize) += 1;
             }
             identities.push(identity);
             views.push(held.then_some(extracted));
@@ -3022,9 +3082,11 @@ impl<'a> ActionEvaluator<'a> {
         let mut history: VecDeque<ActionStep> = VecDeque::new();
         let mut remaining_sequence_work = 1_000_000usize;
         let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        let mut findings = Vec::new();
-        let mut candidates = Vec::new();
         for (index, observation) in observations.iter().enumerate() {
+            if skips(&index) {
+                continue;
+            }
+            actions.read = index;
             let read;
             let view = match &views[index] {
                 Some(view) => view,
@@ -3333,19 +3395,26 @@ impl<'a> ActionEvaluator<'a> {
                 completed,
                 link,
             };
+            actions.candidates.push(candidate);
+            // Its record may still run out of work; the call is read by then.
+            actions.read = index + 1;
             // Past a bound the source builds only the records selected once every
             // session is evaluated.
-            if !budget.is_limited() {
+            if !budget.is_limited()
+                && let Some(candidate) = actions.candidates.last()
+            {
                 let identity = identities[index].take();
-                findings.push(self.record(&candidate, observations, view, identity, budget)?);
+                actions.findings.push(self.record(
+                    candidate,
+                    observations,
+                    view,
+                    identity,
+                    budget,
+                )?);
             }
-            candidates.push(candidate);
         }
-        Ok(SessionActions {
-            findings,
-            candidates,
-            replay_counts: counts,
-        })
+        actions.read = observations.len();
+        Ok(())
     }
 
     /// Builds one action's record. Its replay identity is kept only while no

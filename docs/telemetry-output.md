@@ -249,7 +249,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form) or
-  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  `evaluation_capacity_exceeded`, which any source also reports for calls and
+  messages it had no evaluation work left for. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and

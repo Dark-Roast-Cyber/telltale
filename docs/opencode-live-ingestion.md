@@ -74,9 +74,11 @@ so a large backlog is read a window at a time. A v2 selection is evaluated in
   scan keep the size that fit, and it doubles again after four windows fit.
   The first whole timestamp group may exceed the reduced target, but never
   the unchanged production read or retained-semantics budgets: it is the
-  smallest window the cursor can represent. If that window still exceeds
-  evaluation capacity, its mapped rows are quarantined as
-  `evaluation_capacity_exceeded`, so one dense row or tied group cannot stop a drain;
+  smallest window the cursor can represent. That window may spend as much work
+  again on scoring and [shows less](embedding.md#busy-sources). Its rows that
+  even this leaves unread, or read by only some rules, are quarantined as
+  `evaluation_capacity_exceeded`, and the others are reported, so one dense row
+  or tied group cannot stop a drain;
 - `source_processing.evaluated_window_count` counts the windows. A source
   still cut after 64 windows is counted in `incomplete_window_source_count`;
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`
@@ -112,7 +114,7 @@ never by content, while the rest is evaluated: a row over the 64 KB text
 budgets, a request input over a contribution bound, a requested tool name the
 canonical body cannot hold (`invalid_body`), a stored payload over
 the 8 MiB read cell limit (`oversized_native_cell`), which is never loaded,
-and rows that exceed evaluation capacity even alone
+and rows that exceed evaluation capacity even in the smallest window
 (`evaluation_capacity_exceeded`). When session IDs anywhere in the store are
 equal once Unicode-normalized, they would all be reported as one session. Only
 the session stored under the normalized ID is evaluated; the rows of the others

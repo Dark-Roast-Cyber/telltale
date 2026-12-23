@@ -543,7 +543,7 @@ fn source_level(
         .iter()
         .flat_map(|session| session.rules.groups())
         .collect::<Vec<_>>();
-    retention::fit(&groups, budget.bounds.kept_matches)
+    retention::fit(&groups, budget.kept_matches())
 }
 
 /// All-or-nothing projection. Optional metadata is caller-attested compatibility
@@ -576,9 +576,13 @@ pub fn project_event3(
     }
     let mut metadata_index = BTreeMap::new();
     let mut metadata_values = BTreeSet::new();
-    let mut budget =
-        super::session::RetentionBudget::with_work(evaluation.work_bytes.clone(), evaluation.scale);
+    let mut budget = super::session::RetentionBudget::within_bounds(
+        evaluation.work_bytes.clone(),
+        evaluation.bounds,
+    );
     budget.tokenized = evaluation.tokenized;
+    // What a source without work left reports is built on work of its own.
+    budget.accounts = evaluation.shows_what_it_scored;
     for metadata in context.sessions {
         super::session::RetentionBudget::validate_text(metadata.session_id.value())?;
         for value in [metadata.agent, metadata.model, metadata.provider]

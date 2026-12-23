@@ -319,7 +319,14 @@ fn process_verified(
                 .fold(0usize, usize::saturating_add)
         });
         // The rows of this window, should even its smallest size not fit.
-        let units = window.map(|_| window_units(&batch.observations));
+        let units = window.map(|_| {
+            window_units(
+                batch
+                    .observations
+                    .iter()
+                    .filter(|observation| observation.source().native_id().is_some()),
+            )
+        });
         let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
         if let Some(control) = control {
             work = work.with_control(control.clone());
@@ -480,17 +487,18 @@ fn semantic_provenance(
     }
 }
 
-/// Coordinates of each native unit with observations in a window.
-fn window_units(
-    observations: &[telltale_schema::observation::CanonicalObservationV2],
+/// Coordinates of each native unit among `observations`. One without a native
+/// ID is known by its place in the source.
+fn window_units<'a>(
+    observations: impl Iterator<Item = &'a telltale_schema::observation::CanonicalObservationV2>,
 ) -> Vec<QuarantinedUnit> {
     let mut seen = std::collections::BTreeSet::new();
     observations
-        .iter()
         .filter_map(|observation| {
             let source = observation.source();
-            let native_id = source.native_id()?;
-            seen.insert(native_id).then(|| QuarantinedUnit {
+            let native_id = source.native_id().unwrap_or_default();
+            let place = source.source_sequence().filter(|_| native_id.is_empty());
+            seen.insert((native_id, place)).then(|| QuarantinedUnit {
                 session_id: observation.session_id().map(|id| id.value().to_owned()),
                 native_id: native_id.to_owned(),
                 source_sequence: source.source_sequence().unwrap_or_default(),
@@ -502,7 +510,8 @@ fn window_units(
 }
 
 /// Quarantine code for rows whose smallest window still exceeds evaluation
-/// work or retained projection capacity.
+/// work or retained projection capacity, and for units a source ran out of
+/// work for. Findings can still show such a unit when some rules read it.
 pub const EVALUATION_CAPACITY_EXCEEDED: &str = "evaluation_capacity_exceeded";
 
 /// Source-atomic composition after acquisition by this module.
@@ -600,6 +609,23 @@ fn finish_batch_with_work(
                 .any(|session| session.session_id() == Some(&attestation.session_id))
         });
     }
+    if !evaluation.unevaluated().is_empty() {
+        // The rest of the source was evaluated. These units are reported like
+        // rows no window holds, and what is left establishes no baseline.
+        batch.accounting.coverage =
+            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        let unevaluated = evaluation
+            .unevaluated()
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        batch.quarantined.extend(window_units(
+            batch
+                .observations
+                .iter()
+                .filter(|observation| unevaluated.contains(observation.observation_id())),
+        ));
+    }
     let sessions = batch
         .accounting
         .sessions
@@ -637,8 +663,8 @@ fn finish_batch_with_work(
     )
     .map_err(|error| fail(error, FailureStage::Activity))?;
     // Diagnostic-only comparison over the same acquisition. No second source read,
-    // no legacy record conversion. Work exhaustion still discards the source;
-    // other comparison failures remain diagnostic-only.
+    // no legacy record conversion. Its failures remain diagnostic-only, except
+    // that work exhaustion leads to a smaller window where one can be read.
     // The diagnostic comparison shares the work allowance but not scan
     // control: a stop there must not mark a finished evaluation, and after a
     // stop there is no complete evaluation to compare.
@@ -647,6 +673,10 @@ fn finish_batch_with_work(
         .pre_policy_rules
         .filter(|_| interruption.is_none())
         .map(|rules| {
+            // Nothing is left to compare with, or only a part of the source.
+            if work.is_exhausted() || !evaluation.unevaluated().is_empty() {
+                return Err(ProcessingError::Bounds);
+            }
             let input = CanonicalSourceInput {
                 client: source.client,
                 source_id: &source.source_id,
@@ -673,7 +703,7 @@ fn finish_batch_with_work(
                 _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
         });
-    if work.is_exhausted() {
+    if work.is_exhausted() && !work.shows_what_it_scored() {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {

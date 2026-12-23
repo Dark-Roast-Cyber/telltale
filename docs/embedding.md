@@ -457,7 +457,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
-  [evaluation capacity](#source-size). Only OpenCode returns progress covering
+  [evaluation capacity](#source-size), and any source does for observations it
+  had [no work left to evaluate](#busy-sources): those were scored in part or
+  not at all, and are listed by session and source sequence, without a native ID
+  where the source has none. Only OpenCode returns progress covering
   quarantined units; other units in its selected window were evaluated. Claude
   quarantine does not add a progress or resume mechanism.
 - `bounded_units()` lists native units a successful scan evaluated with an
@@ -533,9 +536,9 @@ the floors.
 A source can match more often than its retained items and compatibility text
 hold, such as a session of a few hundred downloads. Passing those bounds limits
 only what it shows: rules, scores, chains and which actions matched still come
-from every observation. A source within them is unchanged. Running out of
-evaluation work, or of room for process-chain results, is different: either
-still [loses the whole source](#sources-that-still-fail).
+from every observation. A source within them is unchanged. Running out of room
+for process-chain results is different: it still
+[loses the whole source](#sources-that-still-fail).
 
 - Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
   evidence and timeline anchor. A match counts every field it matched in, two
@@ -560,8 +563,26 @@ still [loses the whole source](#sources-that-still-fail).
   more, further records have neither and count as
   `omissions().shortened_action_records`. They keep their coordinate, rules,
   score, destination facts and replay identity.
+- Evaluation work: every step of an evaluation is charged for the text it reads,
+  and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
+  scoring goes on with as much again. Excerpts, context and actions are given up
+  first: actions are then read only for the calls chosen as above, and the others
+  that a rule matched are counted as omitted records. No finding keeps a replay
+  identity, because a call that was not read could repeat it.
+- Observations not evaluated: when scoring needs still more, the source is
+  partial instead of lost. What was scored is reported, a score can then be lower
+  than the whole session would give, and linked chains may be missing. Each
+  observation that some rule did not read is listed in `quarantined()` with the
+  code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
+  observations with costly text cannot use up what the others need: together they
+  get at most half of the second allowance. An observation within 8 million
+  units, which plain text of 256 KiB is, never counts as costly.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
+
+A source that runs out can take a little over twice the processor time of its
+allowance. Telltale Hooks does not use the second allowance: a call whose
+evaluation runs out is retried with less history and then in pieces, as before.
 
 ### Sources that still fail
 
@@ -571,23 +592,6 @@ as a whole, with no findings or detections. Beside a source that the
 happens in these ways. Unless noted, the numbers are for a file of up to 1 MiB
 and grow with the bytes read, up to 64 MiB. They are measured examples, not
 guarantees: they depend on the commands and the rules.
-
-**Text that is costly to redact.** Redaction charges a long unbroken word, such
-as an encoded payload or a chain of hyphenated words, for up to the square of
-its length. A few such words in matching text use up the evaluation work
-budget of even a small file: `telltale scan` lost an 8 KB file with
-two matching messages that each held one hyphenated word of 4 KB, and a file
-with three uploads that each sent one unbroken word of 3.9 KB.
-
-**Many matches.** Every match costs work too. `scan_sources_detailed`,
-`scan_source_detailed_resuming` and the controlled scans reach the budget
-first, because they also redact an excerpt for every matching action. For one
-session:
-
-| Commands in the session | `scan_sources_detailed` | `scan_sessions` |
-|---|---|---|
-| Uploads (`curl -X POST -d @file`) | works at 1,500, fails at 2,000 | works at 4,000 |
-| Downloads (`curl -o file`) | works at 2,000, fails at 3,000 | works at 4,000 |
 
 **Many process-chain results.** With process chains on, as in `telltale scan`,
 their results are never left out, and must fit 4,096 retained items and 4 MiB of
@@ -606,11 +610,10 @@ left after the limits above exceeds the source's bounds by 256 MiB.
 
 ### Session-only scans
 
-Action evaluation spends the same evaluation work budget as the session
-projection, but more of it: redacting each action's evidence excerpt charges a
-conservative model that can approach the square of a long quoted or escaped
-run's length. So a source can fail a detailed scan while its session Event 3
-fits.
+A detailed scan retains more than the session projection and spends more of the
+same evaluation work budget, so a source can still fail it while its session
+Event 3 fits. Running out of work is not such a failure: the detailed scan then
+[shows less](#busy-sources).
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is

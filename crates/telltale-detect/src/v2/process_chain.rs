@@ -17,6 +17,7 @@ use telltale_schema::observation::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::classification::finding_kind_for_detection_class;
+use super::session::ProcessingError;
 use super::{
     Confidence, CorrelationScope, DetectionError, DetectorIdentity, DetectorKind, DetectorResult,
     EvaluationStatus, FindingKind, FindingMetadata, Severity,
@@ -62,10 +63,15 @@ fn evaluate_tool_process_chain_matches(
     budget: &mut super::session::RetentionBudget,
 ) -> Result<Vec<ProcessChainWorkingMatch>, DetectionError> {
     let mut matches = Vec::new();
+    let commands = command_candidates(observation);
+    if commands.is_empty() {
+        // Nothing of it is read.
+        return Ok(matches);
+    }
     budget
         .charge(observation.retained_byte_len().saturating_mul(4))
         .map_err(|_| DetectionError::InvalidBounds)?;
-    for command in command_candidates(observation) {
+    for command in commands {
         budget
             .charge(command.len().saturating_mul(64))
             .map_err(|_| DetectionError::InvalidBounds)?;
@@ -123,7 +129,7 @@ fn normalize_atomic_results<'a>(
 /// Private session result retained by the caller-defined evaluator. Repeat
 /// counts belong to the Event3 projection rather than the common
 /// DetectorResult/Signal/Finding types.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct ProcessChainSessionEvaluation {
     results: Vec<DetectorResult>,
     detailed_results: Option<Vec<DetectorResult>>,
@@ -132,11 +138,17 @@ pub(crate) struct ProcessChainSessionEvaluation {
     suppressed_count: usize,
     pub(crate) projection:
         BTreeMap<super::event3::ProcessResultKey, super::event3::ProcessProjection>,
+    /// The observations not read, or whose chains were not, because the source
+    /// ran out of work.
+    unevaluated: Vec<usize>,
 }
 
 impl ProcessChainSessionEvaluation {
     pub(crate) fn results(&self) -> &[DetectorResult] {
         &self.results
+    }
+    pub(crate) fn unevaluated(&self) -> &[usize] {
+        &self.unevaluated
     }
     pub(crate) fn detailed_results(&self) -> &[DetectorResult] {
         self.detailed_results.as_deref().unwrap_or(&self.results)
@@ -185,14 +197,24 @@ pub(crate) fn evaluate_tool_process_chain_views(
     detailed: bool,
 ) -> Result<ProcessChainSessionEvaluation, DetectionError> {
     let mut matches = Vec::new();
+    let mut unevaluated = Vec::new();
     for (observation_index, observation) in observations.iter().enumerate() {
-        matches.extend(evaluate_tool_process_chain_matches(
-            rules,
-            observation,
-            context,
-            observation_index,
-            budget,
-        )?);
+        let found = budget
+            .observation(|budget| {
+                evaluate_tool_process_chain_matches(
+                    rules,
+                    observation,
+                    context,
+                    observation_index,
+                    budget,
+                )
+                .map_err(processing_error)
+            })
+            .map_err(detection_error)?;
+        match found {
+            Some(found) => matches.extend(found),
+            None => unevaluated.push(observation_index),
+        }
         if matches.len() > budget.bounds.projection_items {
             return Err(DetectionError::InvalidBounds);
         }
@@ -207,7 +229,20 @@ pub(crate) fn evaluate_tool_process_chain_views(
         (None, None) => std::cmp::Ordering::Equal,
     });
 
-    let mut output = finish_process_matches(rules, &matches, observations, config, budget)?;
+    let mut finish = |matches: &[ProcessChainWorkingMatch]| {
+        let finished = budget
+            .linking(|budget| {
+                finish_process_matches(rules, matches, observations, config, budget)
+                    .map_err(processing_error)
+            })
+            .map_err(detection_error)?;
+        // Chains that were not read are not claimed.
+        if finished.is_none() {
+            unevaluated.extend(matches.iter().map(|matched| matched.observation_index));
+        }
+        Ok::<_, DetectionError>(finished.unwrap_or_default())
+    };
+    let mut output = finish(&matches)?;
     if detailed
         && observations.iter().any(|o| {
             o.source().ingestion_mode() == telltale_schema::observation::IngestionMode::Import
@@ -220,10 +255,24 @@ pub(crate) fn evaluate_tool_process_chain_views(
                     != telltale_schema::observation::IngestionMode::Import
             })
             .collect::<Vec<_>>();
-        output.detailed_results =
-            Some(finish_process_matches(rules, &filtered, observations, config, budget)?.results);
+        output.detailed_results = Some(finish(&filtered)?.results);
     }
+    output.unevaluated = unevaluated;
     Ok(output)
+}
+
+fn processing_error(error: DetectionError) -> ProcessingError {
+    match error {
+        DetectionError::InvalidBounds => ProcessingError::Bounds,
+        _ => ProcessingError::Evaluation,
+    }
+}
+
+fn detection_error(error: ProcessingError) -> DetectionError {
+    match error {
+        ProcessingError::Bounds => DetectionError::InvalidBounds,
+        _ => DetectionError::RuntimeEvaluation,
+    }
 }
 
 fn finish_process_matches(
@@ -370,6 +419,7 @@ fn finish_process_matches(
         #[cfg(test)]
         suppressed_count: semantics.suppression.suppressed_count,
         projection,
+        unevaluated: Vec::new(),
     })
 }
 

@@ -129,7 +129,7 @@ impl Group {
         self.kept(level) == self.matches
     }
 
-    fn kept(&self, level: Level) -> usize {
+    pub(crate) fn kept(&self, level: Level) -> usize {
         let ends = level.ends();
         if 2 * ends >= self.matches {
             return self.matches;

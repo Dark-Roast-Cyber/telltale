@@ -314,13 +314,12 @@ fn a_stop_counts_shortened_records_of_finished_sessions_only() {
     options.context.before = 1;
     let instance = CorrelationId::source_reported("synthetic-source").expect("instance");
     // Every session passes the item bound, and no text is left for context.
-    let shorten = |bounds: &mut session::SourceBounds| {
-        bounds.projection_items = 64;
-        bounds.action_detail = 0;
-    };
+    let mut bounds = session::SourceBounds::new(Default::default());
+    bounds.projection_items = 64;
+    bounds.action_detail = 0;
     let run = |at: u32| {
         let mut work = EvaluationWorkBudget::tripping_at(at).limiting_output();
-        work.set_bounds = Some(shorten);
+        work.set_bounds = Some(bounds);
         session::evaluate_source_with_options_and_work_budget(
             CanonicalSourceInput {
                 client: ClientId::Claude,

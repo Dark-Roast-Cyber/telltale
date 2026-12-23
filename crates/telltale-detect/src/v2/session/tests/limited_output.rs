@@ -315,7 +315,9 @@ fn action_records_past_their_limits_are_shortened_then_omitted() {
         budget.bounds.projection_items = items;
         budget.bounds.kept_actions = kept;
         budget.bounds.action_detail = detail;
-        let actions = evaluator.evaluate(&sessions, &mut budget, None).unwrap();
+        let actions = evaluator
+            .evaluate(&sessions, None, &mut budget, None)
+            .unwrap();
         evaluator
             .finish(vec![(sessions.as_slice(), actions)], &mut budget)
             .unwrap()

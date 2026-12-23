@@ -80,6 +80,18 @@ impl Harness {
         }
     }
 
+    /// Adds rules that each read every tool result and match none, so that long
+    /// results cost more evaluation work.
+    fn read_results_often(&self) {
+        let rules = (0..200).map(|index| {
+            format!(
+                "---\ntitle: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.no{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.result|re: NEVER-MATCH\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"
+            )
+        });
+        let rules = std::iter::once(format!("{}\n", RULES.trim_end())).chain(rules);
+        fs::write(&self.rules, rules.collect::<String>()).unwrap();
+    }
+
     fn scan(&self) -> std::process::Output {
         self.scan_with(&[])
     }
@@ -1402,23 +1414,22 @@ fn opencode_v2_capacity_quarantines_timestamp_group_and_drains_history() {
     writer.execute_batch(SESSION_SCHEMA).unwrap();
     session(&writer, "ses_tied");
     let rows = 60;
-    // More evaluation work than one window may spend.
-    let patch = format!(
-        "*** Begin Patch\n{}",
-        "+line of synthetic code here\n".repeat(2_000)
-    );
+    // More evaluation work than the smallest window may spend in all.
+    harness.read_results_often();
+    let long = "text ".repeat(10_000);
     let tx = writer.unchecked_transaction().unwrap();
     for seq in 0..=rows + 1 {
         let tied = (1..=rows).contains(&seq);
-        let mut tool = bash(
+        let (command, result) = if tied {
+            ("true", long.as_str())
+        } else {
+            ("printf synthetic-v2-command-marker", "ok")
+        };
+        let tool = bash(
             &format!("call_{seq}"),
-            "printf synthetic-v2-command-marker",
-            serde_json::json!({"status": "completed", "content": [{"type": "text", "text": "ok"}]}),
+            command,
+            serde_json::json!({"status": "completed", "content": [{"type": "text", "text": result}]}),
         );
-        if tied {
-            tool["name"] = serde_json::json!("patch");
-            tool["state"]["input"] = serde_json::json!({"patchText": patch});
-        }
         message(
             &tx,
             &format!("msg_{seq:05}"),
@@ -1468,17 +1479,20 @@ fn opencode_v2_capacity_quarantines_timestamp_group_and_drains_history() {
             processing["incomplete_window_source_count"], 0,
             "{processing}"
         );
-        assert_eq!(processing["quarantined_unit_count"], rows, "{processing}");
+        // Some of the tied rows are evaluated, and each of the others is named.
+        let left = processing["quarantined_unit_count"].as_i64().unwrap();
+        assert!(left > 0 && left < rows, "{processing}");
         assert!(
             processing["evaluated_window_count"].as_u64().unwrap() >= 3,
             "{processing}"
         );
         let units = processing["quarantined_units"].as_array().unwrap();
-        assert!(
-            units
-                .iter()
-                .all(|unit| unit["code"] == "evaluation_capacity_exceeded")
-        );
+        assert!(units.iter().all(|unit| {
+            let id = unit["native_id"].as_str().unwrap();
+            unit["code"] == "evaluation_capacity_exceeded"
+                && id != "msg_00000"
+                && id != format!("msg_{:05}", rows + 1)
+        }));
         let events = fs::read_to_string(log)
             .unwrap()
             .lines()
@@ -1688,23 +1702,18 @@ fn opencode_v2_history_requires_once_and_an_explicit_log_path() {
 #[test]
 fn opencode_v2_row_over_evaluation_capacity_is_quarantined() {
     let harness = Harness::new();
+    harness.read_results_often();
     let writer = Connection::open(&harness.database).unwrap();
     writer.execute_batch(SESSION_SCHEMA).unwrap();
     session(&writer, "ses_dense");
-    let patch = format!(
-        "*** Begin Patch\n{}",
-        "+line of synthetic code here\n".repeat(2_000)
-    );
+    let long = "text ".repeat(10_000);
     let entries = (0..60)
         .map(|index| {
-            let mut tool = bash(
+            bash(
                 &format!("call_dense_{index}"),
                 "true",
-                serde_json::json!({"status": "completed", "content": [{"type": "text", "text": "ok"}]}),
-            );
-            tool["name"] = serde_json::json!("patch");
-            tool["state"]["input"] = serde_json::json!({"patchText": patch});
-            tool
+                serde_json::json!({"status": "completed", "content": [{"type": "text", "text": long}]}),
+            )
         })
         .collect::<Vec<_>>();
     message(
@@ -1739,8 +1748,10 @@ fn opencode_v2_row_over_evaluation_capacity_is_quarantined() {
             "opencode",
             "--no-local-config",
             "--install-inventory-disabled",
-            "--root",
+            "--rules",
         ])
+        .arg(&harness.rules)
+        .arg("--root")
         .arg(&harness.root)
         .arg("--log-path")
         .arg(&harness.log)
