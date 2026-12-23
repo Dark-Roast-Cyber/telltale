@@ -177,3 +177,159 @@ fn a_local_shell_call_over_a_bound_keeps_the_call_and_its_result() {
         }
     });
 }
+
+fn requested(batch: &AcquisitionBatch) -> Vec<Option<&JsonValue>> {
+    let requests = batch
+        .observations
+        .iter()
+        .filter(|o| o.stage() == ObservationStage::ToolRequested);
+    requests
+        .map(|o| o.facets().get("command.text").map(|facet| facet.value()))
+        .collect()
+}
+
+/// A shell call is always read as its own request, whatever else has its id.
+#[test]
+fn a_reused_id_never_hides_a_local_shell_call() {
+    each(|source| {
+        let function = json!({"type":"response_item","payload":{"type":"function_call",
+            "call_id":"call-a","name":"shell","arguments":"{\"command\":\"first\"}"}});
+        let mut mcp = completed("McpToolCall", "call-a");
+        mcp["payload"]["item"] = json!({"type":"McpToolCall","id":"call-a","server":"srv",
+            "tool":"read","arguments":{"path":"/synthetic"},"status":"completed",
+            "result":{"content":[{"type":"text","text":"ok"}]}});
+        let shell = |word: &str| shell_call(json!([word]));
+        let (first, second) = (JsonValue::string("first"), JsonValue::string("second"));
+        for (values, expected) in [
+            (
+                vec![function.clone(), shell("second")],
+                vec![Some(&first), Some(&second)],
+            ),
+            (
+                vec![shell("second"), function.clone()],
+                vec![Some(&second), Some(&first)],
+            ),
+            (
+                vec![shell("first"), shell("second")],
+                vec![Some(&first), Some(&second)],
+            ),
+            (vec![shell("first"), mcp.clone()], vec![Some(&first), None]),
+            (vec![mcp, shell("first")], vec![None, Some(&first)]),
+        ] {
+            let values = [vec![meta()], values, vec![output()]].concat();
+            let batch = acquire(source, &values).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(requested(&batch), expected);
+            assert_eq!(batch.accounting.sessions[0].counts.tool_calls, 2);
+        }
+    });
+}
+
+/// The record is Codex's only as a direct response item of the file's own
+/// thread. Any other is quarantined by itself, is no activity of the session
+/// and leaves the rest of the rollout read.
+#[test]
+fn a_local_shell_call_misplaced_or_of_another_thread_is_quarantined_alone() {
+    each(|source| {
+        let call = shell_call(json!(["ls"]));
+        let payload = call["payload"].clone();
+        let with = |at: &str, thread: Value| {
+            let mut call = call.clone();
+            call.pointer_mut(at).unwrap()["thread_id"] = thread;
+            call
+        };
+        for (case, value, code) in [
+            (
+                "event",
+                json!({"type":"event_msg","payload":payload}),
+                "unknown_discriminator",
+            ),
+            ("bare", payload.clone(), "unknown_discriminator"),
+            (
+                "nested",
+                json!({"type":"response_item","payload":{"type":"response_item","payload":payload}}),
+                "unknown_discriminator",
+            ),
+            (
+                "nested event",
+                json!({"type":"event_msg","payload":{"payload":payload}}),
+                "unknown_discriminator",
+            ),
+            (
+                "thread",
+                with("/payload", json!("another")),
+                "foreign_thread_item",
+            ),
+            (
+                "outer thread",
+                with("", json!("another")),
+                "foreign_thread_item",
+            ),
+            (
+                "blank thread",
+                with("/payload", json!(" ")),
+                "foreign_thread_item",
+            ),
+            (
+                "no string",
+                with("/payload", json!(7)),
+                "foreign_thread_item",
+            ),
+        ] {
+            let batch = acquire(source, &[meta(), value, output()]).unwrap();
+            let [unit] = &batch.quarantined[..] else {
+                panic!("{case}: {:?}", batch.quarantined)
+            };
+            assert_eq!(unit.code, code, "{case}");
+            assert_eq!(unit.source_sequence, 1, "{case}");
+            assert_eq!(batch.observations.len(), 1, "{case}: the output alone");
+            let counts = &batch.accounting.sessions[0].counts;
+            assert!(counts.contributions.tool_calls.is_empty(), "{case}");
+        }
+        let own = acquire(source, &[meta(), with("/payload", json!("child"))]).unwrap();
+        assert!(own.quarantined.is_empty());
+        assert_eq!(own.observations.len(), 1);
+    });
+}
+
+/// A value over its bound beside the command hides neither the command nor the
+/// other values; one in the command hides the command alone.
+#[test]
+fn a_replaced_value_beside_the_command_leaves_the_command_read() {
+    each(|source| {
+        let with = |key: &str, value: Value| {
+            let mut call = shell_call(json!(["cat", "synthetic file"]));
+            call["payload"]["action"][key] = value;
+            acquire(source, &[meta(), call]).unwrap()
+        };
+        let mut members = serde_json::Map::new();
+        for index in 0..33 {
+            members.insert(format!("SYNTHETIC_{index}"), json!("1"));
+        }
+        for (key, value) in [
+            ("env", Value::Object(members)),
+            ("env", json!({"SYNTHETIC": "x".repeat(4_097)})),
+            ("user", json!("x".repeat(4_097))),
+        ] {
+            let batch = with(key, value);
+            assert_eq!(batch.bounded.len(), 1, "{key}: still reported");
+            let command = JsonValue::string("cat 'synthetic file'");
+            assert_eq!(requested(&batch), [Some(&command)], "{key}");
+            let (_, tool, _) = tools(&batch)[0];
+            let text = tool.searchable_arguments().unwrap();
+            assert!(
+                text.contains(r#""command":["cat","synthetic file"]"#),
+                "{key}"
+            );
+            assert!(
+                text.contains("/synthetic") && !text.contains("SYNTHETIC"),
+                "{key}"
+            );
+        }
+        let batch = with("command", json!(["cat", "x".repeat(4_097)]));
+        assert_eq!(requested(&batch), [None]);
+        let (_, tool, _) = tools(&batch)[0];
+        let text = tool.searchable_arguments().unwrap();
+        assert!(!text.contains("cat") && text.contains("/synthetic"));
+    });
+}

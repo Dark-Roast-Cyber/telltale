@@ -6,7 +6,7 @@ use telltale_schema::observation::{CanonicalObservationV2, FactProvenance};
 
 fn call(kind: &str, id: &str) -> Value {
     json!({"type":"response_item","payload":{"type":kind,"call_id":id,"name":"list_items",
-        "arguments":"{}","input":"{}"}})
+        "arguments":"{\"query\":\"synthetic\"}","input":"{\"query\":\"synthetic\"}"}})
 }
 
 fn output(id: &str) -> Value {
@@ -264,5 +264,198 @@ fn request_arguments_past_their_bounds_or_unusable_for_activity_keep_the_item() 
         let contributions = &batch.accounting.sessions[0].counts.contributions;
         assert!(contributions.network_hosts.is_empty());
         assert_eq!(contributions.path_classes.len(), 1);
+    });
+}
+
+/// The arguments, as JSON text, of each request a batch holds.
+fn requested(batch: &AcquisitionBatch) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    for observation in &batch.observations {
+        if let ObservationBody::Tool(tool) = observation.body()
+            && observation.stage() == REQUESTED
+        {
+            let arguments = match (tool.searchable_arguments(), tool.arguments()) {
+                (Some(text), _) => text.to_owned(),
+                (None, Some(JsonValue::String(text))) => text.clone(),
+                (None, _) => String::new(),
+            };
+            found.push((tool.name().unwrap(), arguments));
+        }
+    }
+    found
+}
+
+fn item(server: &str, tool: &str, query: &str) -> Value {
+    let mut item = mcp_call(server, tool);
+    item["payload"]["item"]["arguments"] = json!({"query": query});
+    item
+}
+
+fn named_call(namespace: Option<&str>, name: &str, arguments: &str) -> Value {
+    let mut call = json!({"type":"response_item","payload":{"type":"function_call",
+        "call_id":"call-mcp","name":name,"arguments":arguments}});
+    if let Some(namespace) = namespace {
+        call["payload"]["namespace"] = json!(namespace);
+    }
+    call
+}
+
+/// An id says which call a record is of only together with the call: another
+/// tool, server or argument under the id is another call, and is read too.
+#[test]
+fn a_reused_id_never_hides_another_calls_request() {
+    each(|source| {
+        let first = item("srv", "read", "first");
+        let text = |query: &str| json!({"query": query}).to_string();
+        for (case, second, name, query) in [
+            (
+                "tool",
+                item("srv", "write", "first"),
+                "mcp__srv__write",
+                "first",
+            ),
+            (
+                "server",
+                item("other", "read", "first"),
+                "mcp__other__read",
+                "first",
+            ),
+            (
+                "arguments",
+                item("srv", "read", "second"),
+                "mcp__srv__read",
+                "second",
+            ),
+        ] {
+            // Two items.
+            let batch = acquire(source, &[meta(), first.clone(), second.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(
+                requested(&batch),
+                [("mcp__srv__read", text("first")), (name, text(query))],
+                "{case}"
+            );
+            assert_eq!(batch.observations.len(), 4, "{case}: both results are kept");
+            let counts = &batch.accounting.sessions[0].counts;
+            assert_eq!(counts.tool_calls, 2, "{case}");
+
+            // The model's own call, its item, and another call's item, with
+            // the call on either side.
+            let call = named_call(Some("mcp__srv"), "read", &text("first"));
+            for (values, expected) in [
+                (
+                    vec![meta(), call.clone(), first.clone(), second.clone()],
+                    vec![("read", text("first")), (name, text(query))],
+                ),
+                (
+                    vec![meta(), call.clone(), second.clone(), first.clone()],
+                    vec![("read", text("first")), (name, text(query))],
+                ),
+                (
+                    vec![meta(), second.clone(), first.clone(), call.clone()],
+                    vec![(name, text(query)), ("read", text("first"))],
+                ),
+                (
+                    vec![meta(), call.clone(), second.clone()],
+                    vec![("read", text("first")), (name, text(query))],
+                ),
+            ] {
+                let batch = acquire(source, &values).unwrap();
+                assert_eq!(requested(&batch), expected, "{case}");
+                let counts = &batch.accounting.sessions[0].counts;
+                assert_eq!(counts.tool_calls, 2, "{case}");
+            }
+
+            // The structured content of an item that is not the call's own is
+            // in no other record.
+            let batch = acquire(source, &[meta(), call, second]).unwrap();
+            let results = batch.observations.iter().filter(|o| o.stage() == RETURNED);
+            assert_eq!(results.count(), 1, "{case}: content repeats it");
+        }
+    });
+}
+
+/// A call and its item name the tool in Codex's two ways, and are one call.
+#[test]
+fn a_call_is_its_items_however_codex_names_the_tool() {
+    each(|source| {
+        let text = json!({"query": "first"}).to_string();
+        for (namespace, name, server, tool) in [
+            (Some("mcp__srv"), "read", "srv", "read"),
+            (Some("mcp__srv__"), "read", "srv", "read"),
+            (Some("srv"), "read", "srv", "read"),
+            (None, "mcp__srv__read", "srv", "read"),
+            (None, "read", "srv", "read"),
+            (Some("mcp__my_srv"), "read_it", "my-srv", "read.it"),
+            (
+                Some("mcp__codex_apps__mail"),
+                "_search",
+                "codex_apps",
+                "mail_search",
+            ),
+            (
+                Some("mcp__codex_apps__mail"),
+                "search",
+                "codex_apps",
+                "search",
+            ),
+        ] {
+            let call = named_call(namespace, name, &text);
+            let item = item(server, tool, "first");
+            for values in [
+                vec![meta(), call.clone(), item.clone()],
+                vec![meta(), item.clone(), call.clone()],
+                vec![meta(), call.clone(), item.clone(), item.clone()],
+            ] {
+                let batch = acquire(source, &values).unwrap();
+                assert_eq!(
+                    requested(&batch),
+                    [(name, text.clone())],
+                    "{namespace:?} {name}"
+                );
+            }
+        }
+        // Members in another order, at any depth.
+        let mut ordered = item("srv", "read", "");
+        ordered["payload"]["item"]["arguments"] = json!({"a": [{"b": 1, "c": 2.0}], "d": "é"});
+        let call = named_call(
+            Some("mcp__srv"),
+            "read",
+            r#"{ "d": "\u00e9", "a": [{"c": 2.0, "b": 1}] }"#,
+        );
+        let batch = acquire(source, &[meta(), call, ordered]).unwrap();
+        assert_eq!(requested(&batch).len(), 1);
+        // No arguments, in each form.
+        for (arguments, reported) in [
+            ("", Value::Null),
+            ("{}", json!({})),
+            ("{}", Value::Null),
+            ("", json!({})),
+        ] {
+            let mut item = item("srv", "read", "");
+            item["payload"]["item"]["arguments"] = reported;
+            let call = named_call(Some("mcp__srv"), "read", arguments);
+            let batch = acquire(source, &[meta(), call, item]).unwrap();
+            assert_eq!(requested(&batch).len(), 1, "{arguments:?}");
+        }
+    });
+}
+
+/// Reuse of one id costs no more than as many ids.
+#[test]
+fn many_calls_under_one_id_are_all_read() {
+    each(|source| {
+        let mut values = vec![meta()];
+        for index in 0..400 {
+            let query = format!("query {index}");
+            values.push(named_call(
+                Some("mcp__srv"),
+                "read",
+                &json!({"query": query}).to_string(),
+            ));
+            values.push(item("srv", "write", &query));
+        }
+        let batch = acquire(source, &values).unwrap();
+        assert_eq!(requested(&batch).len(), 800);
     });
 }

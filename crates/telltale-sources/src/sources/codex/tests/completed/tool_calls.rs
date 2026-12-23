@@ -520,7 +520,7 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
         v
     };
     let text = |text: &str| json!([{"type": "text", "text": text}]);
-    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{}"}});
+    let call = |id: &str| json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"tool","arguments":"{\"query\":\"synthetic\"}"}});
     let results = |batch: &crate::acquisition::AcquisitionBatch| {
         let mcp = batch.observations.iter().filter_map(|o| match o.body() {
             ObservationBody::Tool(t)
@@ -707,6 +707,68 @@ fn completed_mcp_call_of_another_shape_fails_the_source_without_content() {
                 .err()
                 .expect("malformed completed MCP call fails the source");
             assert!(!format!("{error:?} {error}").contains("PRIVATE"));
+        }
+    });
+}
+
+/// Structured content is a second result unless a block the first result still
+/// holds repeats it: any block with text, an embedded resource's included, and
+/// as built, not as reported.
+#[test]
+fn completed_mcp_call_structured_content_repeated_in_any_read_block_is_one_result() {
+    let structured = json!({"items": ["synthetic"]});
+    let repeat = structured.to_string();
+    let image = json!({"type": "image", "data": "AAAA", "mimeType": "image/png"});
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let resource =
+        |text: &str| json!({"type": "resource", "resource": {"uri": "synthetic:a", "text": text}});
+    // A repeat over the bound: JSON that parses to the same value.
+    let padded = format!("{repeat}{}", " ".repeat(65_536));
+    each(|source| {
+        for (case, content, results) in [
+            ("resource", json!([image, resource(&repeat)]), 1),
+            ("resource alone", json!([resource(&repeat)]), 1),
+            ("other text", json!([image, resource("1 item")]), 2),
+            (
+                "text after a replaced repeat",
+                json!([text(&padded), image, text(&repeat)]),
+                1,
+            ),
+            (
+                "resource after a replaced repeat",
+                json!([resource(&padded), text(&repeat)]),
+                1,
+            ),
+            ("replaced text", json!([text(&padded), image]), 2),
+            (
+                "replaced resource",
+                json!([resource(&padded), text("1 item")]),
+                2,
+            ),
+            (
+                "replaced by the shared bound",
+                json!([
+                    text(&format!("{repeat}{}", " ".repeat(40_000))),
+                    image,
+                    text(&"x".repeat(30_000))
+                ]),
+                2,
+            ),
+            (
+                "in a block that is no text",
+                json!([{"type": "future", "text": repeat}, text("1 item")]),
+                2,
+            ),
+        ] {
+            let mut item = mcp_call("srv", "tool");
+            item["payload"]["item"]["result"] =
+                json!({"content": content, "structuredContent": structured});
+            let batch = acquire(source, &[meta(), item]).unwrap();
+            let returned = batch
+                .observations
+                .iter()
+                .filter(|o| o.stage() == ObservationStage::ToolResultReturned);
+            assert_eq!(returned.count(), results, "{case}");
         }
     });
 }

@@ -419,7 +419,7 @@ fn web_run(call: &str, namespace: Option<&str>, name: &str) -> [Value; 2] {
 
 fn item_only() -> Value {
     web_search(
-        json!({"type":"search","query":"ITEM-ONLY query"}),
+        json!({"type":"search","query":"synthetic"}),
         json!([{"title":"ITEM-ONLY title"}]),
     )
 }
@@ -588,7 +588,7 @@ fn a_search_item_without_its_web_run_call_stays_the_only_record_of_the_search() 
         );
         let t = tool(&batch, 1);
         assert_eq!(t.name(), Some("web_search"));
-        assert_eq!(t.searchable_arguments(), Some("query ITEM-ONLY query "));
+        assert_eq!(t.searchable_arguments(), Some("query synthetic "));
         assert_eq!(t.searchable_result(), Some("title ITEM-ONLY title "));
 
         // Another call's id, or another tool under the same id, is no match.
@@ -642,5 +642,35 @@ fn a_search_item_without_its_web_run_call_stays_the_only_record_of_the_search() 
                 .collect::<Vec<_>>(),
             [("call-search", "unknown_discriminator")]
         );
+    });
+}
+
+/// Another search under the call's id is read, whichever part of it differs.
+#[test]
+fn a_reused_id_never_hides_another_search() {
+    each(|source| {
+        let [call, output] = web_run("call-search", Some("web"), "run");
+        for (action, hidden) in [
+            (json!({"type":"search","query":"synthetic"}), true),
+            (json!({"type":"search","queries":["synthetic"]}), true),
+            (json!({"type":"search","query":"another"}), false),
+            (
+                json!({"type":"search","queries":["synthetic","another"]}),
+                false,
+            ),
+            (
+                json!({"type":"openPage","url":"https://another.invalid"}),
+                false,
+            ),
+        ] {
+            let item = web_search(action.clone(), json!([]));
+            let batch = acquire(source, &[meta(), call.clone(), item, output.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty());
+            let kept = batch
+                .observations
+                .iter()
+                .filter(|o| tool_name(o) == Some("web_search"));
+            assert_eq!(kept.count(), usize::from(!hidden), "{action}");
+        }
     });
 }

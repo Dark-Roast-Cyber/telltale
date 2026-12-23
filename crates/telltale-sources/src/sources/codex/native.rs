@@ -58,8 +58,10 @@ pub(crate) struct CodexToolFields {
     pub(crate) completed_command: bool,
     pub(crate) completed_file_change: bool,
     pub(crate) completed_mcp: bool,
+    /// The raw server and tool name of a completed MCP call.
+    pub(crate) mcp_tool: Option<(String, String)>,
     /// Whether a completed MCP call is also the only record of its request:
-    /// [`resolve_completed_duplicates`] found no call record with its id.
+    /// [`resolve_completed_duplicates`] found no record of the same call.
     pub(crate) requested_by_item: bool,
     pub(crate) completed_search: bool,
     /// Whether the record is a `web.run` call: its own `namespace` and `name`
@@ -70,8 +72,8 @@ pub(crate) struct CodexToolFields {
     /// its second result, unless [`resolve_completed_duplicates`] finds the
     /// call's own record or a block still read in the content repeats it.
     pub(crate) structured_text: Option<String>,
-    /// The first text content block that repeats the structured content as JSON.
-    pub(crate) structured_repeated: Option<usize>,
+    /// The content blocks whose text repeats the structured content as JSON.
+    pub(crate) structured_repeated: Vec<usize>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -221,21 +223,15 @@ pub(crate) fn extract_codex_native_records_with_limits(
         let web_search = [&value, record_value]
             .into_iter()
             .any(|value| codex_discriminator(value) == Some("web_search_call"));
+        let local_shell = !auxiliary
+            && [&value, record_value]
+                .into_iter()
+                .any(|value| codex_discriminator(value) == Some("local_shell_call"));
         for (selected, kind, wrapper) in [
             (legacy_message, "agent_message", "event_msg"),
             (web_search, "web_search_call", "response_item"),
         ] {
-            if selected
-                && (value.get("type").and_then(Value::as_str) != Some(wrapper)
-                    || value
-                        .get("payload")
-                        .and_then(|p| p.get("type"))
-                        .and_then(Value::as_str)
-                        != Some(kind)
-                    || value
-                        .get("payload")
-                        .is_some_and(|p| p.get("payload").is_some()))
-            {
+            if selected && !has_direct_wrapper(&value, kind, wrapper) {
                 return Err(drift("Codex activity requires its exact direct wrapper"));
             }
         }
@@ -312,16 +308,37 @@ pub(crate) fn extract_codex_native_records_with_limits(
             .get(&effective_session_id)
             .copied()
             .unwrap_or(false);
-        if response_message || legacy_message || web_search {
-            for envelope in [&value, semantic_value] {
-                if let Some(thread) = envelope.get("thread_id")
-                    && (thread.as_str().is_none_or(|id| id.trim().is_empty())
-                        || effective_session_id
-                            .as_deref()
-                            .is_some_and(|owner| thread.as_str() != Some(owner)))
-                {
-                    return Err(drift("Codex raw response has conflicting thread ownership"));
-                }
+        let other_thread =
+            names_other_thread([&value, semantic_value], effective_session_id.as_deref());
+        if (response_message || legacy_message || web_search) && other_thread {
+            return Err(drift("Codex raw response has conflicting thread ownership"));
+        }
+        // The same checks, but a call that fails them is left out by itself:
+        // it is no evidence or activity of this thread.
+        if local_shell {
+            let direct = has_direct_wrapper(&value, "local_shell_call", "response_item");
+            let code = match (direct, other_thread) {
+                (false, _) => Some("unknown_discriminator"),
+                (true, true) => Some("foreign_thread_item"),
+                (true, false) => None,
+            };
+            if code.is_some() {
+                records.push(CodexNativeRecord {
+                    quarantine: code,
+                    ..foreign_record(
+                        source,
+                        source_sequence,
+                        inherited_session_id.clone(),
+                        inherited_root_id.clone(),
+                        paginated,
+                        None,
+                        semantic_value
+                            .get("call_id")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                    )
+                });
+                continue;
             }
         }
         let response_turn_id = if response_message {
@@ -347,7 +364,6 @@ pub(crate) fn extract_codex_native_records_with_limits(
                 .flatten()
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
-        let local_shell = !auxiliary && discriminator.as_deref() == Some("local_shell_call");
         let (tool, quarantine) = if web_search {
             web_search_fields(semantic_value).map_err(drift)?
         } else if local_shell {
@@ -455,6 +471,25 @@ fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, &'static 
                 && !v.chars().any(char::is_control)
         })
         .ok_or("Codex source coordinates must be nonempty bounded strings")
+}
+
+/// Whether `value` is a `kind` record directly in a `wrapper` envelope.
+fn has_direct_wrapper(value: &Value, kind: &str, wrapper: &str) -> bool {
+    let is = |value: &Value, kind: &str| value.get("type").and_then(Value::as_str) == Some(kind);
+    let payload = value.get("payload");
+    is(value, wrapper) && payload.is_some_and(|p| is(p, kind) && p.get("payload").is_none())
+}
+
+/// Whether an envelope names a thread other than `owner`, or none that is a
+/// thread id.
+fn names_other_thread(envelopes: [&Value; 2], owner: Option<&str>) -> bool {
+    envelopes
+        .iter()
+        .filter_map(|envelope| envelope.get("thread_id"))
+        .any(|thread| match thread.as_str() {
+            Some(thread) if !thread.trim().is_empty() => owner.is_some_and(|owner| thread != owner),
+            _ => true,
+        })
 }
 
 fn optional_string(value: &Value, key: &str) -> Result<Option<String>, &'static str> {
@@ -964,6 +999,7 @@ fn completed_mcp_tool_call(
     let invalid = "Codex completed MCP tool call field has invalid type";
     let server = required_string(item, "server").map_err(|_| invalid)?;
     let name = required_string(item, "tool").map_err(|_| invalid)?;
+    tool.mcp_tool = Some((server.to_owned(), name.to_owned()));
     tool.status = match item.get("status").and_then(Value::as_str) {
         Some(status @ ("completed" | "failed")) => Some(status.to_owned()),
         _ => return Err("Codex completed MCP tool call status is unsupported or nonterminal"),
@@ -991,15 +1027,16 @@ fn completed_mcp_tool_call(
             _ => Value::Array(content.clone()),
         });
         let serialized = structured.map(Value::to_string);
-        tool.structured_repeated = match (structured, serialized.as_deref()) {
-            (Some(structured), Some(serialized)) => content
-                .iter()
-                .map(|block| block.get("text").and_then(Value::as_str))
-                .position(|text| {
-                    text.is_some_and(|text| repeats_structured(text, structured, serialized))
-                }),
-            _ => None,
-        };
+        if let (Some(structured), Some(serialized)) = (structured, &serialized) {
+            let repeats = |block: &Value| {
+                telltale_schema::observation::JsonValue::source_content_block_text(block)
+                    .is_some_and(|text| repeats_structured(text, structured, serialized))
+            };
+            let blocks = content.iter().enumerate();
+            tool.structured_repeated = blocks
+                .filter_map(|(index, block)| repeats(block).then_some(index))
+                .collect();
+        }
         tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;
     }
@@ -1245,46 +1282,33 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 /// the model's call before the tool runs, so the call precedes its item. Only
 /// records before the item decide, matched by the call's own `call_id` and the
 /// item's own `id`: appending to the rollout never changes an earlier item's
-/// decision, and an item whose call appears only after it stays projected. A
-/// search made from a code-mode script has no call record (its item id is the
-/// script's own nested call id), and its item stays the only record of the
-/// search.
+/// decision, and an item whose call appears only after it stays projected. So
+/// does an item that searched for something the call does not hold, since the
+/// id alone does not make it that call's. A search made from a code-mode
+/// script has no call record (its item id is the script's own nested call id),
+/// and its item stays the only record of the search.
 ///
 /// The same rule decides a completed MCP call's structured content: the
 /// output of a preceding call of the model carries it, so the item does not;
-/// a script's call has no other record, so its item does. Any earlier
-/// function call with the item's id counts, whatever its name or turn: Codex
-/// gives a script's nested call the id `exec-` and a fresh UUID v4
+/// a script's call has no other record, so its item does. Codex gives a
+/// script's nested call the id `exec-` and a fresh UUID v4
 /// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
 /// call of the model shares.
 ///
-/// A completed MCP call is a request as well when no call record anywhere in
-/// the source has its id in its session, so each call is requested exactly
-/// once. This looks past the item, unlike the decisions above: Codex never
-/// writes a call after its item, and a source that holds one must still not
-/// count the call twice.
+/// A completed MCP call is a request as well unless a call record of the same
+/// call is in its session, so each call is requested exactly once. This looks
+/// past the item, unlike the decisions above: Codex never writes a call after
+/// its item, and a source that holds one must still not count the call twice.
+/// An id alone does not say it is the same call, since whoever writes the call
+/// chooses it: the tool, its server and the arguments must agree as well (see
+/// [`CallRecord::is_of`]), each call record stands for one call, and an item
+/// that agrees with none is a request of its own. So is the first of several
+/// items that agree with each other.
 fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
-    let mut requested = records
-        .iter()
-        .filter(|record| record.quarantine.is_none())
-        .filter(|record| record.accounting_kind() == RecordKind::ToolCall)
-        .filter_map(|record| Some((record.effective_session_id.as_ref()?, record)))
-        .flat_map(|(owner, record)| {
-            let blocks = record
-                .blocks
-                .iter()
-                .flatten()
-                .filter_map(|block| match block {
-                    CodexContentBlock::ToolUse { id, .. } => id.as_ref(),
-                    _ => None,
-                });
-            blocks
-                .chain(&record.tool.call_id)
-                .map(|id| (owner.clone(), id.clone()))
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut calls = std::collections::BTreeMap::<(String, String), PrecedingCall>::new();
-    for record in records {
+    let mut calls = item_call_records(records);
+    let mut requested = std::collections::BTreeSet::new();
+    let mut web_runs = std::collections::BTreeMap::<_, Vec<Vec<String>>>::new();
+    for (index, record) in records.iter_mut().enumerate() {
         if record.quarantine.is_some() {
             continue;
         }
@@ -1295,28 +1319,213 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
             .completed
             .as_ref()
             .map(|c| (owner.clone(), c.item_id.clone()));
-        let preceding = item.as_ref().and_then(|item| calls.get(item));
-        if record.tool.completed_mcp
-            && let Some(item) = &item
-            && requested.insert(item.clone())
-        {
-            record.tool.requested_by_item = true;
-            record.contribution_strings = argument_contributions(&record.tool);
-        }
-        if record.envelope == CodexEnvelope::ResponseItem
+        if let (Some(item), Some((server, tool))) = (&item, record.tool.mcp_tool.clone()) {
+            let arguments = call_arguments(record.tool.arguments.as_ref());
+            let key = (item.0.clone(), item.1.clone(), arguments);
+            let call = calls.get_mut(&key).and_then(|open| {
+                let at = open
+                    .iter()
+                    .take(COMPARED_CALL_RECORDS)
+                    .position(|call| call.is_of(&server, &tool))?;
+                open.remove(at)
+            });
+            if requested.insert((key, server, tool)) && call.is_none() {
+                record.tool.requested_by_item = true;
+                record.contribution_strings = argument_contributions(&record.tool);
+            }
+            if call.is_some_and(|call| call.function && call.index < index) {
+                record.tool.structured_text = None;
+            }
+        } else if record.tool.web_run_call
+            && record.envelope == CodexEnvelope::ResponseItem
             && record.discriminator.as_deref() == Some("function_call")
             && let Some(call) = record.tool.call_id.clone()
         {
-            let call = calls.entry((owner, call)).or_default();
-            if record.tool.web_run_call {
-                call.web_run = true;
+            let calls = web_runs.entry((owner, call)).or_default();
+            if calls.len() < COMPARED_CALL_RECORDS {
+                calls.push(argument_strings(record.tool.arguments.as_ref()));
             }
-        } else if record.tool.completed_search && preceding.is_some_and(|call| call.web_run) {
+        } else if record.tool.completed_search
+            && let Some(calls) = item.and_then(|item| web_runs.get(&item))
+            && let searched = searched_strings(record.tool.arguments.as_ref())
+            && calls
+                .iter()
+                .any(|call| searched.iter().all(|text| call.contains(text)))
+        {
             record.auxiliary = true;
             record.tool = CodexToolFields::default();
-        } else if preceding.is_some() {
-            record.tool.structured_text = None;
         }
+    }
+}
+
+/// Session, call id and arguments ([`call_arguments`]) of a call.
+type CallKey = (String, String, String);
+
+/// How many call records an item is compared with. Past it the item counts as
+/// another call, which is read twice, never missed.
+const COMPARED_CALL_RECORDS: usize = 16;
+
+/// A call record that a completed MCP item may be the result of.
+struct CallRecord {
+    namespace: Option<String>,
+    name: String,
+    index: usize,
+    /// A `function_call`, whose output carries the item's structured content.
+    function: bool,
+}
+
+/// Every string in a call's arguments, which may be JSON text.
+fn argument_strings(arguments: Option<&Value>) -> Vec<String> {
+    match arguments {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .map(|value| collect_string_values(&value))
+            .unwrap_or_default(),
+        Some(value) => collect_string_values(value),
+        None => Vec::new(),
+    }
+}
+
+/// The queries, addresses and patterns of a completed search's action.
+fn searched_strings(action: Option<&Value>) -> Vec<String> {
+    let members = action.and_then(Value::as_object).into_iter().flatten();
+    members
+        .filter(|(key, _)| *key != "type")
+        .flat_map(|(_, value)| collect_string_values(value))
+        .collect()
+}
+
+/// The call records whose session and id a completed MCP item has.
+fn item_call_records(
+    records: &[CodexNativeRecord],
+) -> std::collections::BTreeMap<CallKey, std::collections::VecDeque<CallRecord>> {
+    let items = records
+        .iter()
+        .filter(|record| record.quarantine.is_none() && record.tool.completed_mcp)
+        .filter_map(|record| {
+            let item = record.completed.as_ref()?;
+            Some((record.effective_session_id.as_deref()?, &*item.item_id))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut calls = std::collections::BTreeMap::<_, std::collections::VecDeque<_>>::new();
+    for (index, record) in records.iter().enumerate() {
+        let Some(owner) = record.effective_session_id.as_deref().filter(|_| {
+            record.quarantine.is_none() && record.accounting_kind() == RecordKind::ToolCall
+        }) else {
+            continue;
+        };
+        let blocks = record
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|block| match block {
+                CodexContentBlock::ToolUse {
+                    id, name, input, ..
+                } => Some((id.as_ref()?, None, name.as_ref()?, input.as_ref())),
+                _ => None,
+            });
+        let own = record.tool.call_id.as_ref().zip(record.tool.name.as_ref());
+        let own = own.map(|(id, name)| {
+            let namespace = record.tool.namespace.clone();
+            (id, namespace, name, record.tool.arguments.as_ref())
+        });
+        for (id, namespace, name, arguments) in blocks.chain(own) {
+            if items.contains(&(owner, id.as_str())) {
+                let key = (owner.to_owned(), id.clone(), call_arguments(arguments));
+                calls.entry(key).or_default().push_back(CallRecord {
+                    namespace,
+                    name: name.clone(),
+                    index,
+                    function: record.envelope == CodexEnvelope::ResponseItem
+                        && record.discriminator.as_deref() == Some("function_call"),
+                });
+            }
+        }
+    }
+    calls
+}
+
+/// A call's arguments as one text to compare: Codex parses the JSON text of
+/// the model's call into the value its item reports, and an empty text, no
+/// value and an empty object are all no arguments. Object members are in key
+/// order, whichever order a map of this build keeps.
+fn call_arguments(arguments: Option<&Value>) -> String {
+    fn write(value: &Value, text: &mut String) {
+        match value {
+            Value::Object(members) => {
+                text.push('{');
+                let members = members.iter().collect::<std::collections::BTreeMap<_, _>>();
+                for (key, value) in members {
+                    text.push_str(&Value::from(key.as_str()).to_string());
+                    text.push(':');
+                    write(value, text);
+                    text.push(',');
+                }
+                text.push('}');
+            }
+            Value::Array(items) => {
+                text.push('[');
+                for item in items {
+                    write(item, text);
+                    text.push(',');
+                }
+                text.push(']');
+            }
+            _ => text.push_str(&value.to_string()),
+        }
+    }
+    let mut text = String::new();
+    match arguments {
+        None | Some(Value::Null) => {}
+        Some(Value::String(json)) => match serde_json::from_str::<Value>(json) {
+            Ok(value) => write(&value, &mut text),
+            Err(_) => text.push_str(json.trim()),
+        },
+        Some(value) => write(value, &mut text),
+    }
+    if matches!(text.as_str(), "null" | "{}") {
+        text.clear();
+    }
+    text
+}
+
+impl CallRecord {
+    /// Whether the record names `tool` of `server`, whose raw names an item
+    /// holds, as Codex names them to the model (`codex-mcp/src/tools.rs` and
+    /// `codex-mcp/src/codex_apps.rs` at the pinned commit): a namespace of the
+    /// server and then the tool, every other character than a letter, digit or
+    /// `_` replaced by `_`. Connector tools of the `codex_apps` server have the
+    /// connector's name moved from the tool into the namespace. A record with
+    /// no namespace may name the tool alone; it states no server. A name Codex
+    /// had to shorten or make unique by a hash is not recognized, so that call
+    /// is read twice.
+    fn is_of(&self, server: &str, tool: &str) -> bool {
+        fn plain(name: &str) -> String {
+            let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+            name.chars().map(plain).collect()
+        }
+        fn joined(namespace: &str, name: &str) -> String {
+            let (namespace, name) = (plain(namespace), plain(name));
+            let namespace = namespace.trim_end_matches('_');
+            format!("{namespace}__{}", name.trim_start_matches('_'))
+        }
+        fn letters(name: &str) -> String {
+            let letters = name.chars().filter(char::is_ascii_alphanumeric);
+            letters.map(|c| c.to_ascii_lowercase()).collect()
+        }
+        let called = match &self.namespace {
+            Some(namespace) => joined(namespace, &self.name),
+            None if plain(&self.name) == plain(tool) => return true,
+            None => plain(&self.name),
+        };
+        let called = called.strip_prefix("mcp__").unwrap_or(&called);
+        if called == joined(server, tool) {
+            return true;
+        }
+        server == "codex_apps"
+            && called.strip_prefix("codex_apps__").is_some_and(|called| {
+                let tool = letters(tool);
+                !tool.is_empty() && (letters(called) == tool || letters(&self.name) == tool)
+            })
     }
 }
 
@@ -1332,13 +1541,6 @@ fn argument_contributions(tool: &CodexToolFields) -> Vec<String> {
         .unwrap_or_default();
     strings.retain(|text| !text.chars().any(|c| c.is_control() && !c.is_whitespace()));
     strings
-}
-
-/// A `function_call` seen earlier in the session under one call id.
-#[derive(Debug, Default)]
-struct PrecedingCall {
-    /// Whether any call with this id was `web.run`.
-    web_run: bool,
 }
 
 /// Legacy events have no shared IDs. Pair only an adjacent, ordered per-text

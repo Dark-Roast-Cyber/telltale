@@ -17,8 +17,8 @@ use telltale_schema::observation::BoundedTarget;
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in, with_searchable_text, with_source_arguments,
-    with_source_result,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
+    with_searchable_text, with_source_arguments, with_source_result,
 };
 
 use super::native::{
@@ -266,7 +266,8 @@ fn project_record(
             )?;
             let repeated = tool
                 .structured_repeated
-                .is_some_and(|block| reads_result_block(&result, block));
+                .iter()
+                .any(|block| reads_result_block(&result, *block));
             observations.push(result)?;
             child_ordinal += 1;
 
@@ -649,12 +650,9 @@ fn reads_result_block(observation: &CanonicalObservationV2, block: usize) -> boo
     };
     match tool.result() {
         Some(JsonValue::String(_)) => true,
-        Some(JsonValue::Array(blocks)) => matches!(
-            blocks.get(block),
-            Some(JsonValue::Object(block))
-                if matches!(block.get("type"), Some(JsonValue::String(kind)) if kind == "text")
-                    && matches!(block.get("text"), Some(JsonValue::String(_)))
-        ),
+        Some(JsonValue::Array(blocks)) => blocks
+            .get(block)
+            .is_some_and(|block| block.content_block_text().is_some()),
         _ => false,
     }
 }
@@ -768,13 +766,23 @@ fn tool_observation(
     }
     // A direct call's arguments are JSON text, which argument text rules read.
     // An item and a local shell call hold them as a value, so such a request
-    // carries that text as well.
-    if (fields.requested_by_item || local_shell)
-        && requested
-        && !replaced_in(&body, BoundedTarget::Arguments)
-        && let Some(arguments) = &fields.arguments
-    {
-        let text = arguments.to_string();
+    // carries that text as well. A shell call's is of the members it keeps, so
+    // no other value hides its command.
+    let text = match &fields.arguments {
+        Some(arguments) if fields.requested_by_item && requested => {
+            (!replaced_in(&body, BoundedTarget::Arguments)).then(|| arguments.to_string())
+        }
+        Some(Value::Object(action)) if local_shell => {
+            let kept = action
+                .iter()
+                .filter(|(key, _)| !body.bounded_member(BoundedTarget::Arguments, key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<serde_json::Map<_, _>>();
+            (!kept.is_empty()).then(|| Value::Object(kept).to_string())
+        }
+        _ => None,
+    };
+    if let Some(text) = text {
         body = with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?;
         if body.searchable_arguments().is_some() {
             paths.push(("tool.searchable_arguments", FactProvenance::Derived));
@@ -838,10 +846,11 @@ fn tool_observation(
     let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
     let admitted_keys = ["command", "cmd"].map(|key| (key, admitted(key)));
     let path_admitted = admitted("file_path");
-    let arguments_whole = !body
-        .bounded_values()
-        .iter()
-        .any(|value| value.target() == BoundedTarget::Arguments);
+    let argv_whole = if local_shell {
+        admitted("command")
+    } else {
+        !replaced_in(&body, BoundedTarget::Arguments)
+    };
     let mut builder = common_builder(
         record,
         options,
@@ -924,7 +933,7 @@ fn tool_observation(
             fields.completed_command.then_some(arguments)
         }
     });
-    let derived = if !has_command && arguments_whole {
+    let derived = if !has_command && argv_whole {
         argv.and_then(shell_quoted_argv).and_then(|text| {
             builder
                 .clone()
