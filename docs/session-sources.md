@@ -714,6 +714,10 @@ Qwen adapter notes:
   `parts[].text` is message text, `functionCall` and `functionResponse` parts
   are a tool request and result correlated on their `id`, and `thought` and
   media parts are dropped. `type: system` records are counted, not projected.
+- In `qwen.projects` and the older OpenClaw JSONL transcripts, a record whose
+  own values exceed a canonical bound, such as a message over 256 KiB, is
+  quarantined by itself. The rest of the session is evaluated and coverage is
+  reported as partial. An unknown record shape still fails the source.
 
 Pi adapter notes:
 

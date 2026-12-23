@@ -167,6 +167,55 @@ fn a_download_at_the_end_of_a_long_command_is_detected() {
     }
 }
 
+/// A message over the message bound is left out by itself: a download before
+/// it, after it or on both sides is detected, and the source is partial.
+#[test]
+fn an_oversized_message_does_not_hide_the_calls_around_it() {
+    let huge = "synthetic log line, all well.\n".repeat(12_000);
+    let qwen_message = serde_json::json!({"uuid": "u1", "parentUuid": null, "sessionId": "long",
+        "timestamp": "2026-11-20T10:00:01Z", "type": "user",
+        "message": {"role": "user", "parts": [{"text": huge}]}});
+    let openclaw_message = serde_json::json!({"type": "user", "sessionId": "long",
+        "timestamp": "2026-11-20T10:00:01Z", "content": huge});
+    let openclaw_call = |_: u32, text: &str| {
+        serde_json::json!({"type": "tool_call", "sessionId": "long",
+            "timestamp": "2026-11-20T10:00:01Z", "name": "exec", "input": {"command": text}})
+    };
+    type Call<'a> = &'a dyn Fn(u32, &str) -> Value;
+    let clients: [(&str, &str, &Value, Call); 2] = [
+        ("qwen", QWEN_STORE, &qwen_message, &qwen_call),
+        (
+            "openclaw",
+            "openclaw/agents/long/session.jsonl",
+            &openclaw_message,
+            &openclaw_call,
+        ),
+    ];
+    for (client, relative, message, call) in clients {
+        for (before, after) in [
+            (DOWNLOAD, "echo done"),
+            ("echo start", DOWNLOAD),
+            (DOWNLOAD, DOWNLOAD),
+        ] {
+            let lines = [call(1, before), message.clone(), call(2, after)];
+            let (rules, processing) = scan(client, relative, &lines);
+            assert!(
+                rules.contains("chain.download_then_execute"),
+                "{client}: {rules:?} {processing}"
+            );
+            assert_eq!(processing["parse_error_source_count"], 0, "{processing}");
+            assert_eq!(
+                processing["selected_source_coverage"], "partial",
+                "{processing}"
+            );
+            let units = processing["quarantined_units"].as_array().unwrap();
+            assert_eq!(units.len(), 1, "{processing}");
+            assert_eq!(units[0]["code"], "unbounded_value");
+            assert_eq!(units[0]["source_sequence"], 1);
+        }
+    }
+}
+
 /// An argument over every bound is replaced and counted, and the rest of the
 /// session is still read.
 #[test]

@@ -412,6 +412,25 @@ fn a_long_message_is_returned_whole_for_every_identity() {
 /// A message longer than the source read keeps (256 KiB of text) is left out
 /// of the read and counted, never returned cut.
 #[test]
+fn an_oversized_message_leaves_every_other_record() {
+    let huge = Value::from("synthetic words ".repeat(17_000)).to_string();
+    for case in cases() {
+        let prompt = Value::from(format!("deploy with token {}", secret())).to_string();
+        let root = tempfile::tempdir().unwrap();
+        let path = write(
+            root.path(),
+            case.relative,
+            &case.body.replace(&prompt, &huge),
+        );
+        let source = source(case.client, case.source_id, case.kind, path);
+        let page = read(&source, &full(None)).unwrap_or_else(|code| panic!("{}: {code}", case.id));
+        assert_eq!(page.quarantined_units(), 1, "{}", case.id);
+        // The prompt is each case's first record.
+        assert_eq!(kinds(&page), case.expected[1..], "{}", case.id);
+    }
+}
+
+#[test]
 fn messages_over_the_source_read_bound_are_counted_not_returned() {
     let root = tempfile::tempdir().unwrap();
     let path = write(

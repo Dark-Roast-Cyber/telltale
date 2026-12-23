@@ -44,7 +44,8 @@ fn openclaw_qwen_acquisition_preserves_coordinates_and_evidence_strength() {
             &super::super::extract_envelope_records(adapter, &source).unwrap(),
             &super::super::EnvelopeCanonicalOptions::new(adapter, options().observed_at),
         )
-        .unwrap();
+        .unwrap()
+        .observations;
         assert_eq!(batch.progress, AcquisitionProgress::None);
         assert_eq!(batch.observations.len(), 4);
         assert_eq!(

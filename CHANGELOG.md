@@ -20,11 +20,12 @@
   a cursor saved on one reports `session_record_cursor_changed`.
 - Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
   scanned and returned in transcripts for every client. Before, they were left
-  out whole, and in Qwen and OpenClaw JSONL sessions one of them left out the
-  whole session. New detections can appear. Ordinals after such a message move
+  out whole. New detections can appear. Ordinals after such a message move
   up, so a cursor saved past one reports `session_record_cursor_changed`.
-- Fixed, sources: one tool argument over 4 KiB no longer makes a whole Qwen or
-  OpenClaw JSONL session unreadable.
+- Fixed, sources: one oversized message, or one tool argument over 4 KiB, no
+  longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
+  left out and counted, the source is reported as partial, and the rest is
+  scanned.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

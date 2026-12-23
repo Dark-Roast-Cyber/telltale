@@ -978,41 +978,25 @@ fn acquire_source_impl(
                     .iter()
                     .map(|record| (record.source_sequence, record.injected)),
             );
-            for record in &records {
-                accounting.record(
-                    record.session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
-            let observations = project_envelope_records(
+            let canonical = EnvelopeCanonicalOptions::new(adapter, options.observed_at)
+                .with_scale(source_scale);
+            acquire_records(
                 &records,
-                &EnvelopeCanonicalOptions::new(adapter, options.observed_at)
-                    .with_scale(source_scale),
-            )
-            .map_err(map_canonical_error)?;
-            bounded = bounded_units(&observations);
-            let mut excluded = std::collections::BTreeMap::new();
-            for record in &records {
-                let unit = NativeUnit {
+                |record| RecordFacts {
                     session_id: record.session_id.as_deref(),
-                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.source_timestamp.as_deref(),
                     texts: record.contribution_strings(),
-                    replaced: bounded
-                        .iter()
-                        .any(|unit| unit.source_sequence == record.source_sequence),
-                };
-                account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)?;
-            }
-            // A quarantined record is not evaluated, so none of its values is
-            // reported as replaced.
-            bounded.retain(|unit| !excluded.contains_key(&unit.source_sequence));
-            without_excluded(observations, &excluded)
+                },
+                |record| record.native_id.clone().unwrap_or_default(),
+                || project_envelope_records(&records, &canonical),
+                &mut accounting,
+                &mut quarantined,
+                &mut bounded,
+            )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::Pi | ClientId::OpenClaw => {

@@ -9,7 +9,7 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_source_arguments,
@@ -54,15 +54,30 @@ impl EnvelopeCanonicalOptions {
     }
 }
 
+/// Map each record on its own. A record whose own values exceed a canonical
+/// bound, such as an oversized message, is quarantined so one record cannot
+/// blind the whole session. Unknown shapes, integrity failures and the
+/// source-wide retained budget still fail the source.
 pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
+) -> Result<RecordProjection, CanonicalError> {
+    let mut projector = RecordProjector::new(options.scale, quarantine_code);
     for record in records {
-        project_record(record, options, &mut observations)?;
+        projector.record(record.source_sequence, |unit| {
+            project_record(record, options, unit)
+        })?;
     }
-    Ok(observations.finish())
+    Ok(projector.finish())
+}
+
+fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
+    match error {
+        CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
+            Some("unbounded_value")
+        }
+        _ => None,
+    }
 }
 
 fn project_record(

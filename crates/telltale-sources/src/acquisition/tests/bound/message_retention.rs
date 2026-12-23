@@ -44,13 +44,12 @@ fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
                             .iter()
                             .any(|part| part.value() == &JsonValue::string(&text))
                 );
-            } else if matches!(client, ClientId::Claude | ClientId::Codex) {
-                // Claude and Codex quarantine the oversized record by itself.
+            } else {
+                // Every client quarantines the oversized record by itself.
                 let batch = result.unwrap();
                 assert!(batch.observations.is_empty());
+                assert_eq!(batch.quarantined.len(), 1);
                 assert_eq!(batch.quarantined[0].code, "unbounded_value");
-            } else {
-                assert_eq!(result.err().unwrap().code(), "unbounded_value");
             }
         }
     }

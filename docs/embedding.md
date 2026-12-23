@@ -454,7 +454,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `QuarantinedUnit` coordinates (session, native ID, source sequence, code and,
   when the bound reports one, bound context) without content. A unit is
   excluded for an unsupported shape or an oversized or invalid value of its own.
-  Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
+  Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
   evaluation work or projection capacity. Only OpenCode returns progress covering
@@ -1160,10 +1160,11 @@ is known not to be the user's:
 Where the harness's field says the user wrote a message, its text is not
 considered, so a typed look-alike is not labelled. Treat `TextForm` as a hint:
 fold such a record or show it apart, but do not drop it. `None` means only that
-the store gives no evidence. In particular, a prompt that another agent wrote in
-a Claude subagent transcript, and any message in `opencode.sqlite`,
-`pi.sessions` and `openclaw.agents`, has no label. Detection does not read the
-label: rules see injected text like any other user message.
+the store gives no evidence. Any message in `opencode.sqlite`, `pi.sessions` and
+`openclaw.agents` has no label. Neither has the prompt in a Claude subagent
+transcript, which the parent agent usually wrote: do not present the user
+messages of such a transcript as the human user's words. Detection does not read
+the label: rules see injected text like any other user message.
 
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
@@ -1283,8 +1284,8 @@ argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced. A replaced value marks the record. A message over 256 KiB is not
 returned at all; it is counted in `quarantined_units()`. The bound is on the
 message as JSON text, where a line break or a quote takes two bytes. Rules read
-messages under the same bound. In `qwen.projects` and `openclaw.agents` such a
-message fails the read of the whole session as `unbounded_value`.
+messages under the same bound; the session's other records are still evaluated
+and returned.
 
 Each read of a JSONL or log source parses it whole, as above; a cursor only
 decides which records are returned and redacted. Polling an unchanged or
