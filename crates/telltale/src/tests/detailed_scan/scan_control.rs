@@ -385,11 +385,25 @@ fn an_unstopped_capacity_failure_matches_the_detailed_scan() {
     let root = tempfile::tempdir().unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     let options = DetailedEvaluationOptions::default();
-    // Enough sessions that their action findings exceed projection capacity.
-    let source = [many_sessions(root.path(), 1_500, 0)];
+    // Actions whose long words cost more redaction than the work budget covers.
+    let command = format!("bash -c 'echo {}'", "word-".repeat(800));
+    let rows = (0..12)
+        .map(|index| {
+            let mut row = call(&format!("call-{index}"), "2026-09-17T00:00:00Z", &command);
+            row["sessionId"] = "session".into();
+            format!("{row}\n")
+        })
+        .collect::<String>();
+    let source = [Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: root.path().join("costly.jsonl"),
+    }];
+    std::fs::write(&source[0].path, rows).unwrap();
     let detailed = pipeline.scan_sources_detailed(&source, &options).unwrap();
     let failure = detailed[0].failure().expect("over capacity");
-    assert!(failure.capacity_exceeded());
+    assert!(failure.capacity_exceeded(), "{failure:?}");
     let controlled = pipeline
         .scan_sources_controlled(&source, &options, &ScanControl::new())
         .unwrap();

@@ -22,6 +22,8 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            evidence_matches_omitted: 0,
+            limited_evidence: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,
         };
@@ -59,6 +61,8 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: entries.clone(),
+        evidence_matches_omitted: 0,
+        limited_evidence: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -120,6 +124,8 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        evidence_matches_omitted: 0,
+        limited_evidence: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -411,6 +417,8 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        evidence_matches_omitted: 0,
+        limited_evidence: Vec::new(),
         unsupported_format: None,
         retired_after_current_read: None,
     }])

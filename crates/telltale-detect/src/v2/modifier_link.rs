@@ -263,19 +263,20 @@ pub(super) fn support(
     Ok(None)
 }
 
-/// Whether any observation in the session completes `modifier`'s link.
+/// The observations that first complete `modifier`'s link in the session.
 pub(super) fn linked_in_session(
     modifier: &RuleV1CompatibilityModifier,
     link: &ModifierLink,
     steps: &Steps,
-) -> Result<bool, ProcessingError> {
+) -> Result<Option<Vec<usize>>, ProcessingError> {
     let mut remaining_work = 1_000_000usize;
     for &end in steps.keys() {
-        if support(modifier, link, steps, end, |_| true, &mut remaining_work)?.is_some() {
-            return Ok(true);
+        let linked = support(modifier, link, steps, end, |_| true, &mut remaining_work)?;
+        if linked.is_some() {
+            return Ok(linked);
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(test)]

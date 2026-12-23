@@ -21,7 +21,9 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
+use telltale_detect::v2::LimitedEvidence;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
+use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
@@ -150,6 +152,18 @@ impl ScanState {
         event: &Event,
         routine_evidence_rules: &BTreeSet<String>,
     ) -> bool {
+        self.should_emit_limited(source_fingerprint, event, routine_evidence_rules, None)
+    }
+
+    /// [`Self::should_emit`] for a detection that may show only some of its
+    /// matches; `limited` then identifies all of them.
+    pub(crate) fn should_emit_limited(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        limited: Option<&LimitedEvidence>,
+    ) -> bool {
         // Summaries must not re-emit when only evidence or event time changed.
         // Activities and other non-detection events still hash every evidence
         // item through `detection_fingerprint`, except that canonical process
@@ -160,8 +174,12 @@ impl ScanState {
             return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
         if event.event_type == "detection" {
-            let posture =
-                detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
+            let posture = detection_emission_fingerprint(
+                event,
+                &source_fingerprint,
+                routine_evidence_rules,
+                limited,
+            );
             return self.should_emit_posture(
                 source_fingerprint,
                 event,
@@ -1245,16 +1263,38 @@ fn process_correlation_emission_fingerprint(
 /// Only evidence explicitly classified as routine low-severity activity is
 /// omitted. Unknown rules and unattributed evidence stay visible rather than
 /// inheriting an aggregate event severity. Activities keep [`detection_fingerprint`].
+///
+/// A detection that lost evidence which is not routine is identified by all of
+/// its matches instead of by the ones it shows: a new match emits it again
+/// whether shown or not, and showing others does not.
 fn detection_emission_fingerprint(
     event: &Event,
     source_fingerprint: &str,
     routine_evidence_rules: &BTreeSet<String>,
+    limited: Option<&LimitedEvidence>,
 ) -> String {
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
+    let limited = limited.filter(|_| {
+        event.evidence.iter().any(|evidence| {
+            evidence.field == EVIDENCE_OMITTED_FIELD
+                && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
+        })
+    });
     for evidence in &event.evidence {
-        if detection_evidence_reemits(evidence, routine_evidence_rules) {
+        let identified = limited.is_some_and(|limited| {
+            let rule_id = evidence.rule_id.as_ref();
+            rule_id.is_some_and(|id| limited.rule_digests.contains_key(id))
+        });
+        if !identified && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules) {
             hash_evidence_item(&mut hasher, evidence);
+        }
+    }
+    for (rule_id, digest) in limited.iter().flat_map(|limited| &limited.rule_digests) {
+        if rule_reemits(Some(rule_id), routine_evidence_rules) {
+            hasher.update((rule_id.len() as u64).to_le_bytes());
+            hasher.update(rule_id.as_bytes());
+            hasher.update(digest.as_bytes());
         }
     }
     hex::encode(hasher.finalize())
@@ -1322,11 +1362,8 @@ fn hash_evidence_item(hasher: &mut Sha256, evidence: &Evidence) {
     }
 }
 
-fn detection_evidence_reemits(
-    evidence: &Evidence,
-    routine_evidence_rules: &BTreeSet<String>,
-) -> bool {
-    evidence.rule_id.as_deref().is_none_or(|rule_id| {
+fn rule_reemits(rule_id: Option<&str>, routine_evidence_rules: &BTreeSet<String>) -> bool {
+    rule_id.is_none_or(|rule_id| {
         rule_id == "network.download" || !routine_evidence_rules.contains(rule_id)
     })
 }

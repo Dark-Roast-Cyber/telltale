@@ -500,6 +500,7 @@ fn synthetic_never_match_rule(index: usize, field: &str) -> String {
 
 mod event3_projection;
 mod failure_bounds;
+mod limited_output;
 mod replay_order;
 mod retention_limits;
 mod session_metadata;

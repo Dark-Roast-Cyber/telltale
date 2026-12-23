@@ -2,7 +2,12 @@
 //! access, legacy records, detector reruns, allowlisting, persistence, or custom
 //! serialization.
 
-use super::session::{CanonicalSourceEvaluation, EvaluationCompletion, ProcessingError};
+use super::retention::{self, Level};
+use super::rule_v1::{RuleV1MatchEvidence, RuleV1SessionEvaluation};
+use super::session::{
+    CanonicalSessionEvaluation, CanonicalSourceEvaluation, EvaluationCompletion, OutputOmissions,
+    ProcessingError,
+};
 use super::{DetectionError, DetectorResult};
 use std::collections::{BTreeMap, BTreeSet};
 use telltale_rules::process_chain::{
@@ -48,6 +53,22 @@ pub struct ProjectedSource {
     #[doc(hidden)]
     pub action_findings: Vec<super::ActionFinding>,
     pub completion: EvaluationCompletion,
+    /// What the source matched but does not show.
+    pub omissions: OutputOmissions,
+    /// Every match behind each detection event that shows only some because
+    /// the source or the event passed a bound that would otherwise fail it.
+    pub limited_evidence: Vec<LimitedEvidence>,
+}
+
+/// Every match behind one detection event, for telling whether it changed since
+/// an earlier scan when the event shows only some of them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct LimitedEvidence {
+    /// The [`Event::event_id`] of the detection.
+    pub event_id: String,
+    /// A digest over every match of each rule, by rule ID.
+    pub rule_digests: BTreeMap<String, String>,
 }
 
 /// Projection input for the core embedding facade, not a detector or host API.
@@ -510,6 +531,19 @@ fn evidence(
     })
 }
 
+/// The level the whole source shows evidence at.
+fn source_level(
+    evaluation: &CanonicalSourceEvaluation,
+    budget: &super::session::RetentionBudget,
+) -> Level {
+    let groups = evaluation
+        .sessions
+        .iter()
+        .flat_map(|session| session.rules.groups())
+        .collect::<Vec<_>>();
+    retention::fit(&groups, budget.bounds.kept_matches)
+}
+
 /// All-or-nothing projection. Optional metadata is caller-attested compatibility
 /// context, not inferred from client labels or arbitrary tool arguments.
 /// Source process name for a process-chain detection whose parent the
@@ -572,10 +606,32 @@ pub fn project_event3(
             return Err(ProcessingError::Projection);
         }
     }
-    validate_projection_budget(evaluation, context, &metadata_index, &mut budget)?;
+    // The source shows less when it retained less or when what it retained
+    // passes the projection's own bounds.
+    let mut level = evaluation
+        .sessions
+        .iter()
+        .flat_map(|session| session.rules.detectors())
+        .any(|rule| rule.omitted_evidence() > 0)
+        .then(|| source_level(evaluation, &budget));
+    if level.is_none()
+        && let Err(error) =
+            validate_projection_budget(evaluation, context, &metadata_index, None, &mut budget)
+    {
+        if error != ProcessingError::Bounds || !evaluation.limits_output {
+            return Err(error);
+        }
+        level = Some(source_level(evaluation, &budget));
+    }
+    if level.is_some() {
+        budget.limit_output();
+        validate_projection_budget(evaluation, context, &metadata_index, level, &mut budget)?;
+    }
     let mut events = Vec::new();
     let mut occurrences = Vec::new();
     let mut action_findings = Vec::new();
+    let mut omissions = evaluation.omissions;
+    let mut limited_evidence = Vec::new();
     for session in &evaluation.sessions {
         // Process events by the native finding ID their action findings carry.
         // It covers the full result identity, including the dedupe key that
@@ -593,104 +649,52 @@ pub fn project_event3(
         let mut ordinary_detection = None;
         let mut session_occurrences = Vec::new();
         if !session.rules.effective_rule_ids().is_empty() {
-            let session_id = session_id.ok_or(ProcessingError::Projection)?;
-            let metadata = session.rules.compatibility_metadata();
-            let mut tags = metadata.tags().to_vec();
-            if session
-                .rules
-                .effective_rule_ids()
-                .iter()
-                .any(|id| id.starts_with("chain."))
+            let shared = SharedFields {
+                evaluation,
+                context,
+                session,
+                session_id: session_id.ok_or(ProcessingError::Projection)?,
+                metadata: metadata_context,
+            };
+            // Only a session with matches to leave out shows less.
+            let level = level.filter(|level| {
+                session
+                    .rules
+                    .detectors()
+                    .iter()
+                    .any(|rule| rule.omitted_evidence() > 0 || !rule.group().keeps_all(*level))
+            });
+            let mut detection = rule_detection(&shared, level, &mut budget);
+            let mut limited = level.is_some();
+            // Its anchors alone do not fit one event.
+            if !limited
+                && evaluation.limits_output
+                && matches!(detection, Err(ProcessingError::Projection))
             {
-                tags.push("chain".to_owned());
+                limited = true;
+                let groups = session.rules.groups().collect::<Vec<_>>();
+                detection = rule_detection(&shared, Some(retention::whole(&groups)), &mut budget);
             }
-            tags.sort();
-            tags.dedup();
-            let mut evidence_items = Vec::new();
-            for projection in session.rules.projection() {
-                budget.charge(projection.evidence.redacted_value.len())?;
-                evidence_items.push(projection.evidence.clone());
-                evidence_items.push(evidence(
-                    "canonical_observation_id",
-                    &projection.observation_id,
-                    projection.evidence.rule_id.as_deref().unwrap_or_default(),
-                    &mut budget,
-                )?);
-            }
-            let mut event = detection_event(DetectionEventInput {
-                risk_thresholds: context.risk_thresholds,
-                client: evaluation.client,
-                agent: agent.clone(),
-                model: model.clone(),
-                provider: provider.clone(),
-                session_id: session_id.to_owned(),
-                source_path_hash: context.source_path_hash.to_owned(),
-                tool_name: session.tool_name.clone(),
-                rule_ids: session.rules.effective_rule_ids().to_vec(),
-                categories: metadata.categories().to_vec(),
-                detection_classes: metadata.detection_classes().to_vec(),
-                signal_types: metadata.signal_types().to_vec(),
-                analytic_intents: metadata.analytic_intents().to_vec(),
-                atlas_tags: metadata.atlas_tags().to_vec(),
-                tags,
-                evidence: evidence_items,
-                risk_contributions: session.rules.compatibility_contributions().to_vec(),
-                event_time: session.event_time.clone(),
-            })
-            .map_err(|_| ProcessingError::Projection)?;
-            let mut anchors = BTreeMap::new();
-            for projection in session.rules.projection() {
-                let (anchor, retained) =
-                    anchors.entry(projection.occurrence).or_insert_with(|| {
-                        (
-                            TimelineAnchor {
-                                entry_index: projection.occurrence,
-                                rule_ids: Vec::new(),
-                                categories: metadata.categories().to_vec(),
-                                evidence_fields: Vec::new(),
-                            },
-                            projection,
-                        )
-                    });
-                if retained.observation_id != projection.observation_id
-                    || retained.occurred_at != projection.occurred_at
-                {
-                    return Err(ProcessingError::Projection);
-                }
-                if let Some(rule_id) = &projection.evidence.rule_id {
-                    anchor.rule_ids.push(rule_id.clone());
-                }
-                anchor
-                    .evidence_fields
-                    .push(projection.evidence.field.clone());
-            }
-            for (mut anchor, retained) in anchors.into_values() {
-                anchor
-                    .rule_ids
-                    .extend(session.rules.triggered_modifier_ids().iter().cloned());
-                anchor.rule_ids.sort();
-                anchor.rule_ids.dedup();
-                anchor.evidence_fields.sort();
-                anchor.evidence_fields.dedup();
-                session_occurrences.push(ProjectedOccurrence {
-                    observation_id: retained.observation_id.clone(),
-                    finding_index: 0,
-                    session_id: event.session_id.clone(),
-                    timeline_index: Some(anchor.entry_index),
-                    occurred_at: retained.occurred_at.clone(),
-                    rule_ids: anchor.rule_ids.clone(),
-                    categories: anchor.categories.clone(),
-                    evidence_fields: anchor.evidence_fields.clone(),
-                });
-                event.timeline_anchors.push(anchor);
-            }
-            event.timeline_anchors = canonicalize_timeline_anchors(event.timeline_anchors);
-            let occurrences = session
+            let event;
+            (event, session_occurrences) = detection?;
+            omissions.evidence_matches += session
                 .rules
-                .projection()
-                .map(|projection| projection.occurrence)
-                .collect::<Vec<_>>();
-            fit_detection_evidence(&mut event, &occurrences, &mut budget)?;
+                .groups()
+                .map(|group| group.matches)
+                .sum::<usize>()
+                .saturating_sub(shown_matches(&event));
+            if limited {
+                limited_evidence.push(LimitedEvidence {
+                    event_id: event.event_id.clone(),
+                    rule_digests: session
+                        .rules
+                        .detectors()
+                        .iter()
+                        .filter(|rule| rule.group().matches > 0)
+                        .map(|rule| (rule.detector_id().to_owned(), rule.digest()))
+                        .collect(),
+                });
+            }
             ordinary_detection = Some(event);
         }
         if let Some(processes) = &session.processes {
@@ -959,7 +963,265 @@ pub fn project_event3(
         occurrences,
         action_findings,
         completion: evaluation.completion(),
+        omissions,
+        limited_evidence,
     })
+}
+
+/// What a session's rule detection is built from.
+struct SharedFields<'a> {
+    evaluation: &'a CanonicalSourceEvaluation,
+    context: &'a Event3CompatibilityContext<'a>,
+    session: &'a CanonicalSessionEvaluation,
+    session_id: &'a str,
+    metadata: Option<&'a Event3SessionMetadata<'a>>,
+}
+
+/// The evidence of `session` at `level`, or all it holds.
+fn evidence_at(
+    session: &RuleV1SessionEvaluation,
+    level: Option<Level>,
+) -> impl Iterator<Item = &RuleV1MatchEvidence> {
+    session.detectors().iter().flat_map(move |rule| {
+        rule.evidence()
+            .iter()
+            .filter(move |item| level.is_none_or(|level| rule.group().keeps(level, item.place)))
+    })
+}
+
+/// The session's rule detection event with its occurrences. Without a `level`
+/// it holds every match's anchor and the evidence that fits; with one, the
+/// anchors and evidence of the matches kept at that level, or at the highest
+/// lower one that fits the event.
+fn rule_detection(
+    shared: &SharedFields<'_>,
+    level: Option<Level>,
+    budget: &mut super::session::RetentionBudget,
+) -> Result<(Event, Vec<ProjectedOccurrence>), ProcessingError> {
+    let rules = &shared.session.rules;
+    let metadata = rules.compatibility_metadata();
+    let mut tags = metadata.tags().to_vec();
+    if rules
+        .effective_rule_ids()
+        .iter()
+        .any(|id| id.starts_with("chain."))
+    {
+        tags.push("chain".to_owned());
+    }
+    tags.sort();
+    tags.dedup();
+    let mut event = detection_event(DetectionEventInput {
+        risk_thresholds: shared.context.risk_thresholds,
+        client: shared.evaluation.client,
+        agent: shared.metadata.and_then(|m| m.agent).map(str::to_owned),
+        model: shared.metadata.and_then(|m| m.model).map(str::to_owned),
+        provider: shared.metadata.and_then(|m| m.provider).map(str::to_owned),
+        session_id: shared.session_id.to_owned(),
+        source_path_hash: shared.context.source_path_hash.to_owned(),
+        tool_name: shared.session.tool_name.clone(),
+        rule_ids: rules.effective_rule_ids().to_vec(),
+        categories: metadata.categories().to_vec(),
+        detection_classes: metadata.detection_classes().to_vec(),
+        signal_types: metadata.signal_types().to_vec(),
+        analytic_intents: metadata.analytic_intents().to_vec(),
+        atlas_tags: metadata.atlas_tags().to_vec(),
+        tags,
+        evidence: Vec::new(),
+        risk_contributions: rules.compatibility_contributions().to_vec(),
+        event_time: shared.session.event_time.clone(),
+    })
+    .map_err(|_| ProcessingError::Projection)?;
+    let Some(mut level) = level else {
+        let shown = evidence_at(rules, None).collect::<Vec<_>>();
+        event.evidence = evidence_items(&shown, budget)?;
+        let occurrences = add_anchors(&mut event, rules, &shown)?;
+        let places = shown.iter().map(|item| item.occurrence).collect::<Vec<_>>();
+        fit_detection_evidence(&mut event, &places, budget)?;
+        return Ok((event, occurrences));
+    };
+    let limit = telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
+    let mut room = limit;
+    loop {
+        level = level.min(event_level(&event, rules, level, room, budget)?);
+        let shown = evidence_at(rules, Some(level)).collect::<Vec<_>>();
+        let mut limited = event.clone();
+        limited.evidence = evidence_items(&shown, budget)?;
+        for rule in rules.detectors() {
+            let shown = rule
+                .evidence()
+                .iter()
+                .filter(|item| rule.group().keeps(level, item.place))
+                .count();
+            let omitted = rule.omitted_evidence() + rule.evidence().len() - shown;
+            if omitted > 0 {
+                limited.evidence.push(evidence_omitted(
+                    Some(rule.detector_id().to_owned()),
+                    omitted * 2,
+                ));
+            }
+        }
+        let occurrences = add_anchors(&mut limited, rules, &shown)?;
+        let bytes = json_len(&limited)?;
+        budget.charge(bytes)?;
+        if bytes <= limit {
+            return Ok((limited, occurrences));
+        }
+        // The estimate was short by the identifiers an event rewrites.
+        room = room
+            .checked_sub(bytes - limit)
+            .filter(|_| level > Level::LOWEST)
+            .ok_or(ProcessingError::Projection)?;
+    }
+}
+
+/// The highest level up to `top` whose anchors and evidence fit `room` bytes
+/// beside `event`, with an omission marker for every rule.
+fn event_level(
+    event: &Event,
+    rules: &RuleV1SessionEvaluation,
+    top: Level,
+    room: usize,
+    budget: &mut super::session::RetentionBudget,
+) -> Result<Level, ProcessingError> {
+    let metadata = rules.compatibility_metadata();
+    let mut fixed = json_len(event)?;
+    let anchor_bytes = json_len(&TimelineAnchor {
+        entry_index: usize::MAX,
+        rule_ids: rules.triggered_modifier_ids().to_vec(),
+        categories: metadata.categories().to_vec(),
+        evidence_fields: Vec::new(),
+    })? + 1;
+    // (level, occurrence, bytes) of each item, in occurrence order.
+    let mut items = Vec::new();
+    for rule in rules.detectors() {
+        if rule.group().matches > 0 {
+            let marker = evidence_omitted(Some(rule.detector_id().to_owned()), usize::MAX);
+            fixed += item_len(&marker)?;
+        }
+        for item in rule.evidence() {
+            let id = evidence_id_bytes(&item.observation_id, rule.detector_id())?;
+            // Its names in the anchor, quoted and separated.
+            let names = rule.detector_id().len() + item.evidence.field.len() + 6;
+            items.push((
+                rule.group().level_of(item.place),
+                item.occurrence,
+                item_len(&item.evidence)? + id + names,
+            ));
+        }
+    }
+    budget.charge(items.iter().map(|(_, _, bytes)| bytes).sum())?;
+    items.sort_unstable_by_key(|(_, occurrence, _)| *occurrence);
+    Ok(retention::highest(top, |level| {
+        let mut bytes = fixed;
+        let mut last = None;
+        for (_, occurrence, item) in items.iter().filter(|(at, _, _)| *at <= level) {
+            if last.replace(occurrence) != Some(occurrence) {
+                bytes += anchor_bytes;
+            }
+            bytes += item;
+        }
+        bytes <= room
+    }))
+}
+
+/// The bytes of an observation ID's evidence item, whose hash has one length.
+fn evidence_id_bytes(id: &str, rule_id: &str) -> Result<usize, ProcessingError> {
+    item_len(&Evidence {
+        field: OBSERVATION_ID_FIELD.to_owned(),
+        redacted_value: id.to_owned(),
+        hash: Some(evidence_hash("")),
+        rule_id: Some(rule_id.to_owned()),
+    })
+}
+
+const OBSERVATION_ID_FIELD: &str = "canonical_observation_id";
+
+/// Each match's evidence followed by its observation.
+fn evidence_items(
+    shown: &[&RuleV1MatchEvidence],
+    budget: &mut super::session::RetentionBudget,
+) -> Result<Vec<Evidence>, ProcessingError> {
+    let mut items = Vec::with_capacity(shown.len() * 2);
+    for projection in shown {
+        budget.charge(projection.evidence.redacted_value.len())?;
+        items.push(projection.evidence.clone());
+        items.push(evidence(
+            OBSERVATION_ID_FIELD,
+            &projection.observation_id,
+            projection.evidence.rule_id.as_deref().unwrap_or_default(),
+            budget,
+        )?);
+    }
+    Ok(items)
+}
+
+/// How many matches an event shows evidence of.
+fn shown_matches(event: &Event) -> usize {
+    event
+        .evidence
+        .iter()
+        .filter(|item| item.field == OBSERVATION_ID_FIELD)
+        .map(|item| (&item.rule_id, &item.hash))
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+/// Adds one anchor per shown observation and returns its occurrences.
+fn add_anchors(
+    event: &mut Event,
+    rules: &RuleV1SessionEvaluation,
+    shown: &[&RuleV1MatchEvidence],
+) -> Result<Vec<ProjectedOccurrence>, ProcessingError> {
+    let categories = rules.compatibility_metadata().categories();
+    let mut anchors = BTreeMap::new();
+    for projection in shown {
+        let (anchor, retained) = anchors.entry(projection.occurrence).or_insert_with(|| {
+            (
+                TimelineAnchor {
+                    entry_index: projection.occurrence,
+                    rule_ids: Vec::new(),
+                    categories: categories.to_vec(),
+                    evidence_fields: Vec::new(),
+                },
+                projection,
+            )
+        });
+        if retained.observation_id != projection.observation_id
+            || retained.occurred_at != projection.occurred_at
+        {
+            return Err(ProcessingError::Projection);
+        }
+        if let Some(rule_id) = &projection.evidence.rule_id {
+            anchor.rule_ids.push(rule_id.clone());
+        }
+        anchor
+            .evidence_fields
+            .push(projection.evidence.field.clone());
+    }
+    let mut occurrences = Vec::with_capacity(anchors.len());
+    for (mut anchor, retained) in anchors.into_values() {
+        anchor
+            .rule_ids
+            .extend(rules.triggered_modifier_ids().iter().cloned());
+        anchor.rule_ids.sort();
+        anchor.rule_ids.dedup();
+        anchor.evidence_fields.sort();
+        anchor.evidence_fields.dedup();
+        occurrences.push(ProjectedOccurrence {
+            observation_id: retained.observation_id.clone(),
+            finding_index: 0,
+            session_id: event.session_id.clone(),
+            timeline_index: Some(anchor.entry_index),
+            occurred_at: retained.occurred_at.clone(),
+            rule_ids: anchor.rule_ids.clone(),
+            categories: anchor.categories.clone(),
+            evidence_fields: anchor.evidence_fields.clone(),
+        });
+        event.timeline_anchors.push(anchor);
+    }
+    event.timeline_anchors =
+        canonicalize_timeline_anchors(std::mem::take(&mut event.timeline_anchors));
+    Ok(occurrences)
 }
 
 fn json_len(value: &impl serde::Serialize) -> Result<usize, ProcessingError> {
@@ -1089,6 +1351,7 @@ fn validate_projection_budget(
     evaluation: &CanonicalSourceEvaluation,
     context: &Event3CompatibilityContext<'_>,
     metadata_index: &BTreeMap<(u8, String), &Event3SessionMetadata<'_>>,
+    level: Option<Level>,
     budget: &mut super::session::RetentionBudget,
 ) -> Result<(), ProcessingError> {
     for session in &evaluation.sessions {
@@ -1118,7 +1381,7 @@ fn validate_projection_budget(
             .chain(metadata.and_then(|value| value.provider));
         let shared_bytes = projection_text_bytes(shared)?;
         if !session.rules.effective_rule_ids().is_empty() {
-            let projection_count = session.rules.projection().count();
+            let projection_count = evidence_at(&session.rules, level).count();
             let mut bytes = shared_bytes;
             bytes = add_projection_strings(bytes, session.rules.effective_rule_ids())?;
             let metadata = session.rules.compatibility_metadata();
@@ -1140,7 +1403,7 @@ fn validate_projection_budget(
                     ])?)
                     .ok_or(ProcessingError::Bounds)?;
             }
-            for projection in session.rules.projection() {
+            for projection in evidence_at(&session.rules, level) {
                 bytes = bytes
                     .checked_add(projection_text_bytes([
                         projection.observation_id.as_str(),
@@ -1159,7 +1422,7 @@ fn validate_projection_budget(
                 bytes,
             )?;
             let mut anchors = BTreeMap::new();
-            for projection in session.rules.projection() {
+            for projection in evidence_at(&session.rules, level) {
                 anchors
                     .entry(projection.occurrence)
                     .or_insert_with(Vec::new)
@@ -1223,85 +1486,88 @@ fn validate_projection_budget(
         let Some(processes) = &session.processes else {
             continue;
         };
-        for result in processes.results() {
-            let projection = processes
-                .projection
-                .get(&process_result_key(result))
-                .ok_or(ProcessingError::Projection)?;
-            let mut bytes = shared_bytes
-                .checked_add(
-                    process_context_bytes(&projection.process)
-                        .map_err(|_| ProcessingError::Bounds)?,
-                )
-                .ok_or(ProcessingError::Bounds)?;
-            bytes = bytes
-                .checked_add(projection_text_bytes([
-                    result.detector().id(),
-                    result.category(),
-                    projection.detection_class.as_str(),
-                    projection.signal_type.as_str(),
-                    projection.analytic_intent.as_str(),
-                    projection.reason.as_str(),
-                ])?)
-                .ok_or(ProcessingError::Bounds)?;
-            for variant in &projection.variants {
-                bytes = bytes
+        budget.whole(|budget| {
+            for result in processes.results() {
+                let projection = processes
+                    .projection
+                    .get(&process_result_key(result))
+                    .ok_or(ProcessingError::Projection)?;
+                let mut bytes = shared_bytes
                     .checked_add(
-                        process_context_bytes(variant).map_err(|_| ProcessingError::Bounds)?,
+                        process_context_bytes(&projection.process)
+                            .map_err(|_| ProcessingError::Bounds)?,
                     )
                     .ok_or(ProcessingError::Bounds)?;
-            }
-            bytes = add_projection_strings(bytes, &projection.supporting_steps)?;
-            bytes = add_projection_strings(bytes, result.observation_ids())?;
-            let base_evidence = if projection.supporting.is_empty() {
-                1
-            } else {
-                2
-            };
-            let item_count = [
-                1usize,
-                base_evidence,
-                usize::from(projection.repeat_count.is_some()),
-                projection.variants.len(),
-                projection.supporting_steps.len(),
-                1,
-                result.observation_ids().len(),
-            ]
-            .into_iter()
-            .try_fold(0usize, |count, next| {
-                count.checked_add(next).ok_or(ProcessingError::Bounds)
-            })?;
-            budget.consume(item_count, bytes)?;
-            let mut seen = BTreeSet::new();
-            for id in result
-                .observation_ids()
-                .iter()
-                .filter(|id| seen.insert(*id))
-            {
-                let secondary = if projection.supporting.is_empty() {
-                    projection.process.secondary_rule_ids.as_slice()
-                } else {
-                    &[]
-                };
-                charge_projection_values(
-                    budget,
-                    4,
-                    [
-                        id.as_str(),
-                        retained_session_id.ok_or(ProcessingError::Projection)?,
+                bytes = bytes
+                    .checked_add(projection_text_bytes([
                         result.detector().id(),
                         result.category(),
-                    ]
-                    .into_iter()
-                    .chain(
-                        (result.observation_ids().len() == 1)
-                            .then_some(projection.event_time.as_deref())
-                            .flatten(),
-                    )
-                    .chain(secondary.iter().map(String::as_str)),
-                )?;
+                        projection.detection_class.as_str(),
+                        projection.signal_type.as_str(),
+                        projection.analytic_intent.as_str(),
+                        projection.reason.as_str(),
+                    ])?)
+                    .ok_or(ProcessingError::Bounds)?;
+                for variant in &projection.variants {
+                    bytes = bytes
+                        .checked_add(
+                            process_context_bytes(variant).map_err(|_| ProcessingError::Bounds)?,
+                        )
+                        .ok_or(ProcessingError::Bounds)?;
+                }
+                bytes = add_projection_strings(bytes, &projection.supporting_steps)?;
+                bytes = add_projection_strings(bytes, result.observation_ids())?;
+                let base_evidence = if projection.supporting.is_empty() {
+                    1
+                } else {
+                    2
+                };
+                let item_count = [
+                    1usize,
+                    base_evidence,
+                    usize::from(projection.repeat_count.is_some()),
+                    projection.variants.len(),
+                    projection.supporting_steps.len(),
+                    1,
+                    result.observation_ids().len(),
+                ]
+                .into_iter()
+                .try_fold(0usize, |count, next| {
+                    count.checked_add(next).ok_or(ProcessingError::Bounds)
+                })?;
+                budget.consume(item_count, bytes)?;
+                let mut seen = BTreeSet::new();
+                for id in result
+                    .observation_ids()
+                    .iter()
+                    .filter(|id| seen.insert(*id))
+                {
+                    let secondary = if projection.supporting.is_empty() {
+                        projection.process.secondary_rule_ids.as_slice()
+                    } else {
+                        &[]
+                    };
+                    charge_projection_values(
+                        budget,
+                        4,
+                        [
+                            id.as_str(),
+                            retained_session_id.ok_or(ProcessingError::Projection)?,
+                            result.detector().id(),
+                            result.category(),
+                        ]
+                        .into_iter()
+                        .chain(
+                            (result.observation_ids().len() == 1)
+                                .then_some(projection.event_time.as_deref())
+                                .flatten(),
+                        )
+                        .chain(secondary.iter().map(String::as_str)),
+                    )?;
+                }
             }
-        }
+            Ok(())
+        })?;
     }
     Ok(())
 }

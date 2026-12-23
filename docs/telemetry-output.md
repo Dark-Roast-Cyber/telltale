@@ -278,6 +278,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
+  `evidence_match_omitted_count` counts rule matches whose evidence no session
+  detection shows, because a source matched more often than it can retain or an
+  event exceeded its size (see [busy sources](embedding.md#busy-sources)).
+  Every match was evaluated and scored, so it changes neither coverage nor
+  baselines nor `--fail-on-source-errors`. The detection marks each rule that
+  lost evidence with an `evidence_omitted` item, which counts evidence items
+  instead. A detection is reported again when any match of a rule that would
+  report it again is new or changed, shown or not. When such a detection is
+  not repeated and no earlier one was marked, one `scanner_error` per session
+  with `error` evidence `canonical_evidence_omitted` and the `session_id` says
+  so instead; it is not in `scanner_error_count`.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL

@@ -11,6 +11,27 @@
   under the normalized ID is evaluated with every other session. Any other
   spelling is quarantined as `ambiguous_session_identity` and the scan is
   reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match. Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Known limit, detection: a source can still run out of evaluation work, and
+  then all of it is still lost. `Pipeline::scan_sources_detailed` and the
+  resuming and controlled scans get there first: a file of up to 1 MiB failed
+  at 2,000 matching uploads, and at 3,000 matching downloads, that
+  `Pipeline::scan_sessions` and `telltale scan` report. Embedding hosts can
+  [fall back to `scan_sessions`](docs/embedding.md#session-only-scans).
+  `telltale scan` itself still loses a file with 4,000 calls that match
+  process-chain rules. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.
