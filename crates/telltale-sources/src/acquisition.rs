@@ -98,7 +98,8 @@ pub struct QuarantinedUnit {
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_tool_input` (an OpenCode tool input of a type its status does
-    /// not allow),
+    /// not allow), `invalid_native_contribution` (a hook journal's call with a
+    /// tool name, path or URL host the activity counts cannot hold),
     /// `oversized_native_cell` (a stored payload, or a compressed payload's
     /// declared or decoded size, over the read cell limit, never read),
     /// `invalid_compressed_cell` (a compressed payload that is corrupt,
@@ -631,9 +632,10 @@ pub enum AcquisitionError {
     InvalidAttestation,
     /// A native record names more than one session.
     ConflictingSessionOwnership,
-    /// A native contribution is not valid. No longer returned: such a fact is
-    /// skipped and counted in [`AcquisitionBatch::skipped_contributions`], and
-    /// a hook journal's call is quarantined with this code.
+    /// A native contribution is not valid. No acquisition fails with this error:
+    /// a session store skips such a fact and counts it in
+    /// [`AcquisitionBatch::skipped_contributions`], and a hook journal leaves
+    /// the call out as a [`QuarantinedUnit`] with this error's code.
     InvalidContribution,
     /// Native contributions exceed capacity. Returned for a hook journal alone:
     /// elsewhere a fact without room is skipped and counted in the same way.

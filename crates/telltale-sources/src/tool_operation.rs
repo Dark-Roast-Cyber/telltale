@@ -360,6 +360,16 @@ pub(crate) fn argument_text(
         for key in [spec.written, spec.read, spec.urls].into_iter().flatten() {
             declared = declared.with_operand_key(*key);
         }
+        // Nothing of a journal is replaced, so nothing there needs an order.
+        if own && !journal {
+            let patch = spec.patch.unwrap_or(&[]);
+            for key in [spec.commands, patch, spec.written, spec.read, spec.urls]
+                .into_iter()
+                .flatten()
+            {
+                declared = declared.with_own_operand_key(*key);
+            }
+        }
     }
     if strict {
         declared = declared.with_strict();

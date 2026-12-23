@@ -39,8 +39,8 @@ impl Stored {
 }
 
 /// A session of every store: `prompt`, then one shell call per arguments, each
-/// a record of its own. Codex names the command `cmd` and sends the arguments
-/// as text.
+/// a record of its own. Codex names the command `cmd`, so it gets the other of
+/// the two under `command`, and sends the arguments as text.
 fn stores(prompt: &str, calls: &[Value]) -> Vec<Stored> {
     let calls: Vec<_> = calls.iter().map(|input| (None, input.clone())).collect();
     stores_with(prompt, &calls)
@@ -52,11 +52,10 @@ fn stores_with(prompt: &str, calls: &[(Option<&str>, Value)]) -> Vec<Stored> {
     let id = |index: usize| format!("call-{index}");
     let codex = |arguments: &Value| {
         let mut arguments = arguments.clone();
-        if let Some(command) = arguments
-            .as_object_mut()
-            .and_then(|all| all.remove("command"))
-        {
-            arguments["cmd"] = command;
+        if let Some(all) = arguments.as_object_mut() {
+            let (command, cmd) = (all.remove("command"), all.remove("cmd"));
+            all.extend(command.map(|command| ("cmd".to_owned(), command)));
+            all.extend(cmd.map(|cmd| ("command".to_owned(), cmd)));
         }
         arguments.to_string()
     };
@@ -473,4 +472,79 @@ fn no_sqlite_store_shows_a_credential() {
             });
         }
     });
+}
+
+/// A shell call runs what its own command key holds. Nothing under another key
+/// takes its place, whether the arguments are kept, fitted or replaced whole.
+#[test]
+fn no_other_argument_takes_the_room_of_the_command() {
+    let pipeline = bundled();
+    let mut missed = Vec::new();
+    let wide = json!(vec!["w".repeat(4_089); 4]);
+    let long = |bytes: usize| format!("{}{DOWNLOAD}", "echo step\n".repeat(bytes / 10));
+    let harmless = |bytes: usize| "echo step\n".repeat(bytes / 10);
+    for (label, command, cmd) in [
+        ("array", json!(DOWNLOAD), wide.clone()),
+        ("array beside long text", json!(long(40_000)), wide),
+        (
+            "text just under it",
+            json!(long(33_000)),
+            json!(harmless(32_900)),
+        ),
+        ("longer text", json!(long(20_000)), json!(harmless(60_000))),
+    ] {
+        for small in [0, 31] {
+            let mut arguments = json!({"command":command, "cmd":cmd});
+            for index in 0..small {
+                arguments[format!("a{index:02}")] = json!(index);
+            }
+            for store in stores("synthetic prompt", &[arguments]) {
+                let label = format!("{} {label} {small}", store.label);
+                let scan = store.scan(&pipeline);
+                if downloads(&scan) != 1 {
+                    missed.push(label);
+                    continue;
+                }
+                // What was given up is recorded. Codex sends its arguments as
+                // one text, which has room for more.
+                let given_up = !scan.bounded_units().is_empty();
+                assert!(given_up || store.label == "codex.sessions", "{label}");
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// Two texts under command keys are both read as far as the bounds allow,
+/// whichever of them the tool runs.
+#[test]
+fn both_texts_under_command_keys_are_read() {
+    let pipeline = bundled();
+    let mut missed = Vec::new();
+    let long = |last: &str| format!("{}{last}", "echo step; ".repeat(2_000));
+    let (run, list) = (long(DOWNLOAD), long("ls"));
+    for (command, cmd) in [
+        (DOWNLOAD, "ls"),
+        ("ls", DOWNLOAD),
+        (run.as_str(), list.as_str()),
+        (list.as_str(), run.as_str()),
+    ] {
+        for small in [0, 31] {
+            let mut arguments = json!({"command":command, "cmd":cmd});
+            for index in 0..small {
+                arguments[format!("a{index:02}")] = json!(index);
+            }
+            for store in stores("synthetic prompt", &[arguments]) {
+                let label = format!("{} {} {small}", store.label, command.len());
+                let scan = store.scan(&pipeline);
+                // Long text under a key the tool does not run keeps the bound
+                // of any other argument, and its loss is recorded.
+                let lost = cmd.len() > 4_096 && !scan.bounded_units().is_empty();
+                if downloads(&scan) != 1 && !(lost && cmd.ends_with(DOWNLOAD)) {
+                    missed.push(label);
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
 }

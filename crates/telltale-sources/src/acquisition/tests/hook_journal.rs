@@ -53,11 +53,15 @@ fn hook_journal_pairs_acquire_and_carry_their_own_identity() {
                         undeclared = undeclared.with_arguments(arguments.clone());
                     }
                     // A name's argument text holds whichever table reads it.
-                    undeclared = undeclared.with_argument_text(tool.argument_text().clone());
-                    let expected = crate::tool_operation::declare(
-                        crate::tool_operation::table(client).unwrap_or(&[]),
-                        undeclared,
+                    let table = crate::tool_operation::table(client).unwrap_or(&[]);
+                    let declared = crate::tool_operation::argument_text(
+                        table,
+                        tool.name(),
+                        crate::tool_operation::ValueBounds::Strict,
                     );
+                    assert_eq!(declared.keys(), tool.argument_text().keys());
+                    undeclared = undeclared.with_argument_text(declared);
+                    let expected = crate::tool_operation::declare(table, undeclared);
                     assert_eq!(hook.body(), &ObservationBody::Tool(expected));
                 }
                 body => assert_eq!(hook.body(), body),

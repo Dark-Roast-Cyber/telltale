@@ -37,19 +37,28 @@
   argument was dropped, so rules did not see it. New detections can appear.
 - Fixed, sources: a tool call with more than 16 oversized arguments, or more
   than 32 arguments, no longer hides its command, paths and URLs from rules.
-  Before, such a call lost every argument. It is still reported as partly read,
-  and a full transcript shows the arguments kept. New detections can appear.
+  Before, such a call lost every argument. What the tool itself runs, opens or
+  fetches is kept first, so no other argument can take its room. The call is
+  still reported as partly read, and a full transcript shows the arguments kept.
+  New detections can appear.
+- Fixed, sources: a tool call with tens of thousands of nested values no longer
+  takes minutes to scan.
 - Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
-  minified file, or a control character in a tool name or URL host no longer
-  leaves the call out, and a session with more than 4,096 distinct hosts and
-  tool names no longer fails whole. Every call is evaluated. What the activity
-  counts cannot hold is left out of them alone, counted in the scan summary as
-  `source_processing.skipped_activity_facts`, and makes the source partial.
+  minified file, a control character in a URL host, or one other than a line
+  break in a tool name no longer leaves the call out, and a session with more
+  than 4,096 distinct hosts and tool names no longer fails whole. These calls
+  are evaluated. What the activity counts cannot hold is left out of them alone,
+  counted in the scan summary as `source_processing.skipped_activity_facts`, and
+  makes the source partial. Two cases still make a whole session unreadable: a
+  tool name that is empty or holds a line break, in Claude Code, Codex,
+  OpenClaw, Pi and Qwen, and argument names that differ only in Unicode form, in
+  the same clients but Codex, and in OpenCode.
   New detections can appear.
 - Fixed, sources: one tool call with an argument of an unexpected type no longer
   makes a whole session unreadable: `patchText` that is no text, in any client
   but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
-  out that message alone, counted with the code `invalid_tool_input`.
+  out that message alone, with any other tool calls in it, counted with the code
+  `invalid_tool_input`.
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.
