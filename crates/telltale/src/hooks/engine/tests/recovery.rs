@@ -72,17 +72,15 @@ fn projected(input: serde_json::Value) -> (Vec<Line>, Vec<Focus>) {
     (lines, focus)
 }
 
-/// Input Telltale refuses: a hook journal keeps no value past its bound.
-fn refused_input() -> serde_json::Value {
-    serde_json::json!({"command": "ls", "notes": "n ".repeat(4_000)})
-}
-
 /// The call's trace says which scans ran: past the budget the whole and
 /// together scans are skipped, every piece is scanned, and a piece
 /// Telltale refuses is counted with its failure code.
 #[test]
 fn the_trace_counts_scanned_and_refused_pieces_with_the_first_code() {
-    let inputs = [refused_input(), serde_json::json!({"command": "ls"})];
+    let inputs = [
+        serde_json::json!({"command": "curl http://a\u{1}b.test/x"}),
+        serde_json::json!({"command": "ls"}),
+    ];
     let mut lines = Vec::new();
     let mut focus = Vec::new();
     for (n, input) in inputs.iter().enumerate() {
@@ -118,7 +116,7 @@ fn the_trace_counts_scanned_and_refused_pieces_with_the_first_code() {
 /// Two pieces Telltale refuses, a history line, and the line the call is
 /// journaled as, holding `journaled`: evaluated past the projection budget.
 fn refused_pieces_then_history(journaled: &str) -> (Evaluation, ScanTrace) {
-    let refused = refused_input();
+    let refused = serde_json::json!({"command": "curl http://a\u{1}b.test/x"});
     let (lines, focus): (Vec<Line>, Vec<Focus>) = (0..2)
         .map(|n| {
             let at = format!("2026-11-06T00:00:01.{n:03}Z");

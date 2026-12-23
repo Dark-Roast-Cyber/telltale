@@ -64,6 +64,11 @@ pub(crate) struct ToolSpec {
     text: &'static [&'static str],
     /// The whole argument may be one authored string.
     whole_text: bool,
+    /// More `text` keys, read in session stores only. See
+    /// [`ToolSpec::session_text`].
+    session_text: &'static [&'static str],
+    /// [`ToolSpec::whole_text`], in session stores only.
+    session_whole_text: bool,
     /// A `text` key holding anything but a string makes the arguments invalid.
     strict_text: bool,
     /// A tool whose argument is a script that calls other tools: the source's
@@ -90,6 +95,8 @@ impl ToolSpec {
             optional: false,
             text: &[],
             whole_text: false,
+            session_text: &[],
+            session_whole_text: false,
             strict_text: false,
             script: None,
         }
@@ -114,6 +121,22 @@ impl ToolSpec {
         self
     }
 
+    /// Keys whose value is authored text in a session store, while a hook
+    /// journal keeps the structured bound. A call over a bound of its journal is
+    /// projected and never gets less than `on_unevaluable`; a wider bound there
+    /// would turn that stop into the call's own score.
+    pub(crate) const fn session_text(mut self, keys: &'static [&'static str]) -> Self {
+        self.session_text = keys;
+        self
+    }
+
+    /// [`ToolSpec::whole_text`] in a session store only, as
+    /// [`ToolSpec::session_text`].
+    pub(crate) const fn session_whole_text(mut self) -> Self {
+        self.session_whole_text = true;
+        self
+    }
+
     pub(crate) const fn strict_text(mut self) -> Self {
         self.strict_text = true;
         self
@@ -122,7 +145,12 @@ impl ToolSpec {
     /// The authored-text declaration of this row: keys, whole, strict.
     #[cfg(test)]
     pub(crate) fn text_declaration(&self) -> (&'static [&'static str], bool, bool) {
-        (self.text, self.whole_text, self.strict_text)
+        let keys = match (self.text, self.session_text) {
+            (keys, []) | ([], keys) => keys,
+            _ => panic!("{}: one row declares its text once", self.name),
+        };
+        let whole = self.whole_text || self.session_whole_text;
+        (keys, whole, self.strict_text)
     }
 
     pub(crate) const fn optional(mut self) -> Self {
@@ -296,7 +324,15 @@ pub(crate) fn declare_in(
 /// bound: what makes the arguments invalid is `table`'s own to say. A name no
 /// table lists, and a name MCP servers give their tools, declare none: their
 /// arguments keep the structured bounds.
-pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentText {
+///
+/// A hook journal is read under [`ValueBounds::Strict`]. It gets no
+/// [`ToolSpec::session_text`], and there any row's strict key is strict.
+pub(crate) fn argument_text(
+    table: &[ToolSpec],
+    name: Option<&str>,
+    bounds: ValueBounds,
+) -> ArgumentText {
+    let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let Some(name) = name.filter(|name| !mcp_shaped(name)) else {
         return declared;
@@ -307,20 +343,26 @@ pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentT
         .filter_map(|client| self::table(*client))
         .flatten()
         .map(|spec| (spec, false));
+    let mut strict = false;
     for (spec, own) in own.chain(shared).filter(|(spec, _)| spec.name == name) {
-        for key in spec.text {
+        strict |= journal && spec.strict_text;
+        let session_text = if journal { &[] } else { spec.session_text };
+        for key in spec.text.iter().chain(session_text) {
             declared = if own && spec.strict_text {
                 declared.with_strict_key(*key)
             } else {
                 declared.with_key(*key)
             };
         }
-        if spec.whole_text {
+        if spec.whole_text || spec.session_whole_text && !journal {
             declared = declared.with_whole();
         }
         for key in [spec.written, spec.read, spec.urls].into_iter().flatten() {
             declared = declared.with_operand_key(*key);
         }
+    }
+    if strict {
+        declared = declared.with_strict();
     }
     declared
 }
@@ -482,7 +524,7 @@ pub(crate) fn with_source_arguments(
     arguments: &serde_json::Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    let declared = argument_text(table, name);
+    let declared = argument_text(table, name, bounds);
     let (value, replaced) = bounded_or_strict(
         JsonValue::try_from_source_tool_arguments(&declared, arguments),
         bounds,

@@ -36,6 +36,8 @@ impl fmt::Debug for ActivityContributions {
 pub(super) struct ContributionBudget {
     pub(super) keys: usize,
     pub(super) skipped: u64,
+    /// A fact was left out for want of room, not for what it is.
+    pub(super) full: bool,
 }
 
 impl ContributionBudget {
@@ -49,10 +51,31 @@ impl ContributionBudget {
         if room {
             self.keys += 1;
         } else {
+            self.full = true;
             self.skip();
         }
         room
     }
+}
+
+/// Whether accounting can hold every fact of one unit's tool calls on their own.
+/// A hook journal reads only such a call whole; a session store reads every
+/// call and counts what it skips.
+pub(super) fn all_countable(
+    tool_names: &[Option<&str>],
+    texts: &[String],
+) -> Result<bool, AcquisitionError> {
+    let mut facts = ActivityContributions::default();
+    let mut budget = ContributionBudget::default();
+    let mut texts = Some(texts);
+    for &tool_name in tool_names {
+        let texts = texts.take().into_iter().flatten().map(String::as_str);
+        facts.observe(tool_name, None, texts, &mut budget)?;
+    }
+    if budget.full {
+        return Err(AcquisitionError::ContributionCapacity);
+    }
+    Ok(budget.skipped == 0)
 }
 
 impl ActivityContributions {

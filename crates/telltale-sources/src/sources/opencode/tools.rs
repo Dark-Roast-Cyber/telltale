@@ -35,7 +35,7 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
         .written(&["filePath", "path"])
         .authored(&["newString"])
         .replaced(&["oldString"])
-        .text(&["oldString", "newString"]),
+        .session_text(&["oldString", "newString"]),
     ToolSpec::new("patch", FileWrite)
         .patch(&["patchText"])
         .text(&["patchText"]),

@@ -11,21 +11,21 @@ use crate::tool_operation::ToolSpec;
 pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("bash", Shell)
         .commands(&["command", "cmd"])
-        .text(&["command", "cmd"]),
+        .session_text(&["command", "cmd"]),
     ToolSpec::new("exec", Shell)
         .commands(&["command"])
-        .text(&["command"]),
+        .session_text(&["command"]),
     ToolSpec::new("read", FileRead).read(&["path", "file_path"]),
     ToolSpec::new("write", FileWrite)
         .written(&["path", "file_path"])
-        .text(&["content"]),
+        .session_text(&["content"]),
     ToolSpec::new("edit", FileWrite)
         .written(&["path", "file_path"])
-        .text(&["oldText", "newText"]),
+        .session_text(&["oldText", "newText"]),
     // The patch text is the `input` argument.
     ToolSpec::new("apply_patch", FileWrite)
         .patch(&["input"])
-        .text(&["input"]),
+        .session_text(&["input"]),
     ToolSpec::new("web_fetch", Web).urls(&["url"]),
     // A search carries a query, not a URL.
     ToolSpec::new("web_search", Web),

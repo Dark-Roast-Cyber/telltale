@@ -355,6 +355,36 @@ fn a_download_from_a_host_with_a_control_character_is_never_let_through() {
     }
 }
 
+/// A call holding one word over 4 KiB that names a host or a path is not read
+/// whole by a hook, so it never gets less than `on_unevaluable`, wherever the
+/// word is. A scan reads the same word whole.
+#[test]
+fn a_download_with_an_overlong_word_is_never_let_through() {
+    let config = common::enforce_config();
+    let url = "https://ab.example.invalid/x";
+    for entry in ENTRIES {
+        let harness = entry.harness;
+        for size in [4_097, 65_536] {
+            let long = "w".repeat(size);
+            for command in [
+                format!("wget -q {url}?q={long}"),
+                format!("wget -q {url}/{long}"),
+                format!("wget -q --header=X-A:/{long} {url}"),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let run = call(entry, &command, dir.path(), &[&config]);
+                let (verdict, _) = run
+                    .answer(harness)
+                    .unwrap_or_else(|| panic!("{harness}: {size}: {}", run.stderr));
+                let expected = if entry.can_ask { "ask" } else { "deny" };
+                assert_eq!(verdict, expected, "{harness}: {size}");
+                let basis = &run.decision["decision"]["basis"];
+                assert_eq!(basis, "unevaluable_input", "{harness}: {size}");
+            }
+        }
+    }
+}
+
 /// `--detect-only` on the hook command closes the gate over a configuration
 /// that says enforce. A call the enforcing install denies is recorded and not
 /// returned: empty stdout, exit 0. Native command hooks only; OpenCode's

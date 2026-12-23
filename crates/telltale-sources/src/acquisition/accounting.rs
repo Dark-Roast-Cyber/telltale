@@ -278,6 +278,8 @@ pub(crate) struct AccountingBuilder {
     unscoped: NativeCounts,
     contributions: ContributionBudget,
     tool_usage: ContributionBudget,
+    /// Every fact of a call must be countable ([`Self::for_hook_journal`]).
+    requires_facts: bool,
     tool_order: u64,
 }
 
@@ -398,6 +400,26 @@ impl AccountingBuilder {
         counts
             .contributions
             .observe(name, arguments, content, &mut self.contributions)
+    }
+
+    /// Accounting for a hook journal: a call with a fact that cannot be counted
+    /// is excluded, and a journal with too many facts fails. The hooks runtime
+    /// then projects the call and gives it at least `on_unevaluable`; a call
+    /// read whole would be left with its own score.
+    pub(super) fn for_hook_journal() -> Self {
+        Self {
+            requires_facts: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn requires_facts(&self) -> bool {
+        self.requires_facts
+    }
+
+    /// Whether a fact was left out because the source holds too many.
+    pub(super) fn out_of_room(&self) -> bool {
+        self.contributions.full || self.tool_usage.full
     }
 
     /// The counts, and how many facts were left out of them. Any such fact

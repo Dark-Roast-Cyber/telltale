@@ -1,4 +1,6 @@
 use super::*;
+
+mod hook_journal;
 fn tool(name: &str, arguments: serde_json::Value) -> ToolObservation {
     ToolObservation::new()
         .with_name(name)
@@ -188,7 +190,7 @@ fn a_long_command_builds_wherever_an_adapter_reads_one() {
     let mut checked = 0;
     for (client, table) in tables() {
         for spec in table {
-            let declared = argument_text(table, Some(spec.name()));
+            let declared = argument_text(table, Some(spec.name()), ValueBounds::Replace);
             let mut arguments = Vec::new();
             for key in ["command", "cmd"] {
                 let object = serde_json::json!({ key: long });
@@ -368,25 +370,6 @@ fn qwen_declares_its_authored_text_arguments() {
     assert_eq!(text_rows(qwen::tools::TOOLS), expected);
 }
 
-/// What makes a harness's arguments invalid is its own row's to say: another
-/// harness's strict key only names authored text.
-#[test]
-fn strictness_stays_with_the_row_that_declares_it() {
-    for client in ClientId::ALL {
-        let own = *client == ClientId::OpenCode;
-        let declared = argument_text(table(*client).unwrap(), Some("apply_patch"));
-        assert!(declared.keys().iter().any(|key| key == "patchText"));
-        assert_eq!(declared.strict_keys().is_empty(), !own, "{client:?}");
-        let convert = |arguments| JsonValue::try_from_source_tool_arguments(&declared, &arguments);
-        assert!(convert(serde_json::json!({"input": ["*** Begin Patch"]})).is_ok());
-        assert_eq!(
-            convert(serde_json::json!({"patchText": ["*** Begin Patch"]})).is_err(),
-            own,
-            "{client:?}"
-        );
-    }
-}
-
 /// A name's declaration joins every adapter's row of that name, wherever the
 /// name is read, including a hook journal read with a table that has no row
 /// for it. No name loses a key the one former shared list gave it. Only
@@ -454,7 +437,7 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
     for client in ClientId::ALL {
         let own = table(*client).expect("every client has a table");
         for (name, keys, whole, strict) in expected {
-            let declared = argument_text(own, Some(name));
+            let declared = argument_text(own, Some(name), ValueBounds::Replace);
             let mut actual: Vec<&str> = declared.keys().iter().map(String::as_str).collect();
             let mut keys = keys.to_vec();
             actual.sort_unstable();
@@ -467,7 +450,10 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             );
         }
         for name in [None, Some("NoSuchTool"), Some("mcp__server__write")] {
-            assert_eq!(argument_text(own, name), ArgumentText::new());
+            assert_eq!(
+                argument_text(own, name, ValueBounds::Replace),
+                ArgumentText::new()
+            );
         }
     }
 }

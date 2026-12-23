@@ -632,10 +632,11 @@ pub enum AcquisitionError {
     /// A native record names more than one session.
     ConflictingSessionOwnership,
     /// A native contribution is not valid. No longer returned: such a fact is
-    /// skipped and counted in [`AcquisitionBatch::skipped_contributions`].
+    /// skipped and counted in [`AcquisitionBatch::skipped_contributions`], and
+    /// a hook journal's call is quarantined with this code.
     InvalidContribution,
-    /// Native contributions exceed capacity. No longer returned: a fact without
-    /// room is skipped and counted in the same way.
+    /// Native contributions exceed capacity. Returned for a hook journal alone:
+    /// elsewhere a fact without room is skipped and counted in the same way.
     ContributionCapacity,
     /// Session attestations exceed capacity.
     AttestationCapacity,
@@ -886,7 +887,11 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
-    let mut accounting = AccountingBuilder::default();
+    let mut accounting = if hook_journal {
+        AccountingBuilder::for_hook_journal()
+    } else {
+        AccountingBuilder::default()
+    };
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
     let source_scale;
@@ -1514,15 +1519,25 @@ struct NativeUnit<'a, F> {
 /// Accounts one native record after every record was counted and projection
 /// passed. A record already excluded is quarantined by itself and the source
 /// keeps reading. A record with replaced values contributes nothing. What
-/// accounting cannot read of a record never excludes it. Returns whether the
-/// record was accounted.
+/// accounting cannot read of a record never excludes it, except in a hook
+/// journal ([`AccountingBuilder::for_hook_journal`]). Returns whether the record was accounted.
 fn account_unit<F: FnOnce() -> String>(
     accounting: &mut AccountingBuilder,
-    excluded: &Excluded,
+    excluded: &mut Excluded,
     quarantined: &mut Vec<QuarantinedUnit>,
     unit: NativeUnit<'_, F>,
 ) -> Result<bool, AcquisitionError> {
     let sequence = unit.source_sequence;
+    let required = accounting.requires_facts() && unit.kind == RecordKind::ToolCall;
+    if required
+        && !excluded.contains_key(&sequence)
+        && !contributions::all_countable(&unit.tool_names, unit.texts)?
+    {
+        excluded.insert(
+            sequence,
+            (AcquisitionError::InvalidContribution.code(), None),
+        );
+    }
     if let Some(&(code, bound)) = excluded.get(&sequence) {
         quarantined.push(QuarantinedUnit {
             session_id: unit.session_id.map(str::to_owned),
@@ -1542,6 +1557,9 @@ fn account_unit<F: FnOnce() -> String>(
         unit.timestamp,
         unit.texts,
     )?;
+    if required && accounting.out_of_room() {
+        return Err(AcquisitionError::ContributionCapacity);
+    }
     Ok(true)
 }
 
@@ -1581,7 +1599,7 @@ fn acquire_records<R>(
     }
     let projection = project().map_err(map_canonical_error)?;
     let replaced = replaced_by_sequence(projection.bounded);
-    let excluded = projection
+    let mut excluded = projection
         .quarantined
         .iter()
         .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
@@ -1599,7 +1617,7 @@ fn acquire_records<R>(
             texts: facts.texts,
             replaced: replaced_records.is_some(),
         };
-        if account_unit(accounting, &excluded, quarantined, unit)? {
+        if account_unit(accounting, &mut excluded, quarantined, unit)? {
             bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
                 BoundedUnit::new(
                     facts.session_id.map(str::to_owned),

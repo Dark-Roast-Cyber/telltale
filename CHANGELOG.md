@@ -46,11 +46,6 @@
   counts cannot hold is left out of them alone, counted in the scan summary as
   `source_processing.skipped_activity_facts`, and makes the source partial.
   New detections can appear.
-- Changed, Hooks: a call Telltale can now read whole is decided on what it does,
-  not on its size. A command holding one word over 4 KiB, such as a URL with a
-  long query, no longer gets `on_unevaluable` for that alone; its verdict is
-  that of the same command with a short word. A URL whose host has a control
-  character still gets at least `on_unevaluable`.
 - Fixed, sources: one tool call with an argument of an unexpected type no longer
   makes a whole session unreadable: `patchText` that is no text, in any client
   but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
