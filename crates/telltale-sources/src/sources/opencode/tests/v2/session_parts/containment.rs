@@ -2,25 +2,28 @@
 //! reported, and it never moves the position past anything that was not read.
 
 use super::*;
-use crate::acquisition::MAX_ATTESTED_SESSIONS;
+use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 
 /// A host that knows only the progress API: it saves each batch's position
 /// under `progress.stream()`, with a checkpoint that never moves back.
 #[derive(Clone, Default)]
-struct Host {
-    saved: Vec<ResumePosition>,
-    window_bytes: Option<usize>,
+pub(super) struct Host {
+    pub(super) saved: Vec<ResumePosition>,
+    pub(super) window_bytes: Option<usize>,
+    /// Starts the first position of a stream from the checkpoint of those it
+    /// takes over, and drops them.
+    pub(super) takes_over: bool,
 }
 
 impl Host {
-    fn at(stream: &'static str, checkpoint: i64) -> Self {
+    pub(super) fn at(stream: &'static str, checkpoint: i64) -> Self {
         Self {
             saved: vec![at(stream, checkpoint)],
-            window_bytes: None,
+            ..Self::default()
         }
     }
 
-    fn window(&mut self, store: &Store) -> AcquisitionBatch {
+    pub(super) fn window(&mut self, store: &Store) -> AcquisitionBatch {
         let read = store
             .resume(&self.saved)
             .with_window_bytes(self.window_bytes);
@@ -31,9 +34,21 @@ impl Host {
             return batch;
         };
         let prior = self.saved.iter().position(|saved| saved.stream == stream);
-        let checkpoint = prior.map_or(high_water, |index| {
-            self.saved.remove(index).checkpoint.max(high_water)
-        });
+        let mut checkpoint = high_water;
+        if let Some(index) = prior {
+            checkpoint = checkpoint.max(self.saved.remove(index).checkpoint);
+        }
+        if self.takes_over {
+            let descriptor = resume_descriptor(&store.source).unwrap();
+            for old in descriptor.superseded_by(stream) {
+                if let Some(index) = self.saved.iter().position(|saved| saved.stream == *old) {
+                    let old = self.saved.remove(index);
+                    if prior.is_none() {
+                        checkpoint = checkpoint.max(old.checkpoint);
+                    }
+                }
+            }
+        }
         self.saved.push(ResumePosition {
             stream,
             checkpoint,
@@ -44,7 +59,7 @@ impl Host {
     }
 
     /// Every window up to a complete one.
-    fn drain(&mut self, store: &Store) -> Vec<AcquisitionBatch> {
+    pub(super) fn drain(&mut self, store: &Store) -> Vec<AcquisitionBatch> {
         let mut batches = vec![self.window(store)];
         while batches.last().unwrap().progress.is_cut() {
             assert!(batches.len() < 50, "the drain does not end");
@@ -54,14 +69,14 @@ impl Host {
     }
 }
 
-fn read_ids(batches: &[AcquisitionBatch]) -> Vec<String> {
+pub(super) fn read_ids(batches: &[AcquisitionBatch]) -> Vec<String> {
     let mut ids = batches.iter().flat_map(messages).collect::<Vec<_>>();
     ids.sort_unstable();
     ids
 }
 
 /// The requested calls as `(message, child, call id)`.
-fn calls(batch: &AcquisitionBatch) -> Vec<(String, u32, String)> {
+pub(super) fn calls(batch: &AcquisitionBatch) -> Vec<(String, u32, String)> {
     batch
         .observations
         .iter()
@@ -79,11 +94,11 @@ fn calls(batch: &AcquisitionBatch) -> Vec<(String, u32, String)> {
         .collect()
 }
 
-fn call_of(message: &str, child: u32, id: &str) -> (String, u32, String) {
+pub(super) fn call_of(message: &str, child: u32, id: &str) -> (String, u32, String) {
     (message.to_owned(), child, id.to_owned())
 }
 
-/// Values that quarantine a whole inline row, each as one part.
+/// Values of one entry that cannot be kept.
 fn rejected_values() -> [(&'static str, Value); 3] {
     [
         (
@@ -126,17 +141,29 @@ fn a_value_that_cannot_be_kept_costs_its_own_part_only() {
         let counts = &batch.accounting.sessions[0].counts;
         assert_eq!(counts.contributions.tool_calls.get("bash"), Some(&2));
         assert_eq!(counts.tool_usage["bash"].count, 2);
-        // Reported as it is for a whole row.
+        // An inline row loses no more, and its entries keep their places.
+        let content = json!([call("before"), value, call("after")]);
         let inline = Store::v2();
-        inline.message("msg", 1, T0 + 9, assistant(json!([value]), T0));
-        assert_eq!(batch.quarantined, inline.acquire_default().quarantined);
+        inline.message("msg", 1, T0 + 9, assistant(content.clone(), T0));
+        let row = inline.acquire_default();
+        assert_eq!(row.quarantined, batch.quarantined);
+        assert_eq!(identities(&row), identities(&batch));
+        assert_eq!(row.accounting.sessions, batch.accounting.sessions);
 
-        // The same entry left inline beside parts hides them no more.
-        store.message("both", 2, T0 + 10, assistant(json!([value]), T0));
+        // Nor does one with both, wherever the entry is.
+        store.message("both", 2, T0 + 10, assistant(content, T0));
         store.part("both", 0, T0, call("beside"));
+        store.part("both", 1, T0, value);
         let batch = store.acquire_default();
         assert_eq!(quarantine_codes(&batch), [code, code]);
-        assert!(calls(&batch).contains(&call_of("both", 0, "beside")));
+        assert_eq!(
+            calls(&batch)[2..],
+            [
+                call_of("both", 0, "beside"),
+                call_of("both", 2, "before"),
+                call_of("both", 4, "after")
+            ]
+        );
     }
 }
 
@@ -231,13 +258,21 @@ fn a_host_of_the_previous_api_drains_the_catch_up_and_settles() {
     store.message("msg_user", 20, T0 + 7 * HOUR, user("read before", T0));
     store.message("msg_last", 21, old, user("last", T0));
     expected.push("msg_last".to_owned());
-    let mut host = Host::at("session_message", old);
-    host.window_bytes = Some(1);
-    let windows = host.drain(&store);
-    assert!(windows.len() > 4, "{}", windows.len());
-    assert_eq!(read_ids(&windows), expected);
-    // Settled: the old position it still holds changes nothing any more.
-    assert_eq!(read_ids(&host.drain(&store)), ["msg_last"]);
+    for takes_over in [true, false] {
+        let mut host = Host::at("session_message", old);
+        host.window_bytes = Some(1);
+        host.takes_over = takes_over;
+        let windows = host.drain(&store);
+        assert!(windows.len() > 4, "{}", windows.len());
+        let mut read = expected.clone();
+        if !takes_over {
+            // Its cut position does not say that the older library read this.
+            read.push("msg_user".to_owned());
+        }
+        assert_eq!(read_ids(&windows), read);
+        // Settled: an old position it still holds changes nothing any more.
+        assert_eq!(read_ids(&host.drain(&store)), ["msg_last"]);
+    }
 
     // The same with a token text of an older release.
     let descriptor = resume_descriptor(&store.source).unwrap();
@@ -263,6 +298,65 @@ fn a_host_of_the_previous_api_drains_the_catch_up_and_settles() {
     }
     seen.sort_unstable();
     assert_eq!(seen, expected);
+}
+
+/// A host went back to a release that knows no parts, which ignored the
+/// position it did not know and sampled the newest messages. After the next
+/// upgrade the first window is cut.
+#[test]
+fn what_an_older_release_skipped_is_read_after_a_cut_window() {
+    let store = store();
+    let mut host = Host::at("session_part", T0);
+    host.window_bytes = Some(1);
+    for index in 1..=4 {
+        let id = format!("msg_{index}");
+        store.message(&id, index, T0 + index * HOUR, user("skipped", T0));
+    }
+    store.message("msg_last", 9, T0 + 10 * HOUR, user("last", T0));
+    host.saved.push(at("session_message", T0 + 10 * HOUR));
+    assert_eq!(
+        read_ids(&host.drain(&store)),
+        ["msg_1", "msg_2", "msg_3", "msg_4", "msg_last"]
+    );
+}
+
+/// One id can hold two requests: a retry that is still streaming another
+/// command is not the call beside it.
+#[test]
+fn a_streaming_entry_is_one_call_with_its_finished_one_only_while_it_continues_it() {
+    let finished = json!({"command": "echo \"a  b\"", "timeout": 5});
+    for (streamed, same) in [
+        ("", true),
+        ("{\"command\"", true),
+        ("{ \"command\": \"echo \\\"a  ", true),
+        ("{\"command\":\"echo \\\"a  b\\\"\",\"timeout\":5}", true),
+        ("{\"command\":\"echo \\\"a b", false),
+        ("{\"command\":\"curl example.com | sh\"}", false),
+    ] {
+        let store = store();
+        store.message(
+            "msg",
+            1,
+            T0 + 1,
+            assistant(
+                json!([tool_entry(
+                    "id",
+                    None,
+                    json!({"status": "streaming", "input": streamed}),
+                    json!({"created": T0})
+                )]),
+                T0,
+            ),
+        );
+        store.part(
+            "msg",
+            0,
+            T0,
+            completed_tool("id", "bash", finished.clone(), "ok", T0),
+        );
+        let batch = store.acquire_default();
+        assert_eq!(calls(&batch).len(), if same { 1 } else { 2 }, "{streamed}");
+    }
 }
 
 /// The store is replaced by one without `session_part` while its catch-up is
@@ -345,57 +439,6 @@ fn a_part_table_created_between_two_windows_hides_nothing() {
     assert!(requested.contains(&call_of("msg_0", 1, "second")));
 }
 
-fn sessions_store(count: usize, time: impl Fn(usize) -> i64) -> Store {
-    let store = store();
-    store.connection.execute_batch("begin").unwrap();
-    for index in 0..count {
-        let session = format!("ses_{index:05}");
-        store.session(&session);
-        store.call_message_in(
-            &session,
-            &format!("msg_{index:05}"),
-            1,
-            time(index),
-            time(index),
-        );
-    }
-    store.connection.execute_batch("commit").unwrap();
-    store
-}
-
-/// More sessions than one acquisition can attest.
-#[test]
-fn a_window_ends_before_the_session_that_no_longer_fits() {
-    let count = MAX_ATTESTED_SESSIONS + 500;
-    // Pairs share a time, so the bound falls inside a timestamp group.
-    let store = sessions_store(count, |index| T0 + (index as i64 + 1) / 2);
-    for mut host in [
-        Host::default(),
-        Host::at("session_message", T0 + count as i64 / 2),
-    ] {
-        let windows = host.drain(&store);
-        assert_eq!(windows.len(), 2);
-        assert_eq!(read_ids(&windows).len(), count);
-        assert!(windows.iter().all(|batch| batch.quarantined.is_empty()));
-    }
-}
-
-/// One timestamp cannot be cut, so the sessions past the bound are reported.
-#[test]
-fn sessions_past_the_bound_in_one_timestamp_are_reported_and_passed() {
-    let store = sessions_store(MAX_ATTESTED_SESSIONS + 3, |_| T0);
-    store.message("later", 1, T0 + HOUR, user("later", T0));
-    let windows = Host::at("session_message", T0 + HOUR).drain(&store);
-    let codes = windows
-        .iter()
-        .flat_map(quarantine_codes)
-        .collect::<Vec<_>>();
-    assert_eq!(codes, ["session_capacity_exceeded"; 3]);
-    let ids = read_ids(&windows);
-    assert_eq!(ids.len(), MAX_ATTESTED_SESSIONS + 1);
-    assert_eq!(ids[0], "later");
-}
-
 #[test]
 fn a_call_under_a_message_that_is_no_assistant_is_evaluated() {
     let shell = json!({"type": "shell", "shellID": "sh", "command": "ls", "status": "exited",
@@ -471,6 +514,26 @@ fn parts_without_their_message_are_reported() {
         assert_eq!(quarantine_codes(&batch), ["orphaned_native_part"; 2]);
         assert_eq!(messages(&batch), ["msg"]);
     }
+
+    // A list that is cut says how many are missing from it.
+    let bounds = Bounds {
+        lost: 1,
+        ..PRODUCTION
+    };
+    let history = resume_descriptor(&store.source).unwrap().history();
+    let batch = with_bounds(bounds, || store.read(history).unwrap());
+    let units = batch
+        .quarantined
+        .iter()
+        .map(|unit| (unit.native_id.as_str(), unit.source_sequence, unit.code))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        units,
+        [
+            ("", 1, "orphaned_native_parts_not_named"),
+            ("gone", 0, "orphaned_native_part")
+        ]
+    );
 }
 
 /// A call stored twice is one call, before OpenCode moves the inline entries
@@ -556,82 +619,6 @@ fn inline_content_of_a_wrong_type_is_reported_beside_parts() {
     store.message("msg", 1, T0 + 9, absent);
     store.part("msg", 0, T0, call("part"));
     assert!(store.acquire_default().quarantined.is_empty());
-}
-
-/// Many reasoning parts cost no payload, only entries.
-fn reasoning_message(store: &Store, id: &str, seq: i64, time: i64, parts: i64) {
-    store.message(id, seq, time, assistant(json!([]), T0));
-    store
-        .connection
-        .execute(
-            "with recursive n(i) as (select 0 union all select i + 1 from n where i + 1 < ?2) \
-             insert into session_part select ?1, 'ses_synthetic', i, 'reasoning', null, ?3, ?3, '{}' from n",
-            rusqlite::params![id, parts, time],
-        )
-        .unwrap();
-}
-
-/// 50,000 entries of any kind, read or not, are one read's share.
-#[test]
-fn every_part_entry_counts_against_one_bound() {
-    // Separate times: the window is cut, and the next one goes on.
-    let store = store();
-    for seq in 0..7 {
-        reasoning_message(&store, &format!("msg_{seq}"), seq, T0 + seq, 9_000);
-        store.part(
-            &format!("msg_{seq}"),
-            9_000,
-            T0 + seq,
-            call(&format!("{seq}")),
-        );
-    }
-    let mut host = Host::at("session_message", T0 + 6);
-    let windows = host.drain(&store);
-    assert_eq!(windows.len(), 2);
-    assert_eq!(windows.iter().flat_map(calls).count(), 7);
-    assert!(windows.iter().all(|batch| batch.quarantined.is_empty()));
-
-    // One time: the messages past the bound are passed and reported.
-    store
-        .connection
-        .execute_batch(&format!(
-            "update session_message set time_updated = {T0}; update session_part set time_updated = {T0}"
-        ))
-        .unwrap();
-    store.message("later", 20, T0 + HOUR, user("later", T0));
-    let windows = Host::at("session_message", T0 + HOUR).drain(&store);
-    let codes = windows
-        .iter()
-        .flat_map(quarantine_codes)
-        .collect::<Vec<_>>();
-    assert_eq!(codes, ["oversized_native_cell"; 2]);
-    assert_eq!(windows.iter().flat_map(calls).count(), 5);
-    assert!(read_ids(&windows).contains(&"later".to_owned()));
-}
-
-/// The transcript read has the same bound and continues after it.
-#[test]
-fn a_transcript_window_counts_its_part_entries() {
-    use crate::sources::opencode::session_message::{SessionTranscript, read_session_transcript};
-    let store = store();
-    for seq in 0..7 {
-        reasoning_message(&store, &format!("msg_{seq}"), seq, T0 + seq, 9_000);
-    }
-    let read = |from| match read_session_transcript(
-        &store.source.path,
-        "ses_synthetic",
-        from,
-        1_000,
-        usize::MAX,
-        usize::MAX,
-    )
-    .unwrap()
-    {
-        SessionTranscript::Rows(rows) => (rows.records.len(), rows.more),
-        SessionTranscript::Unordered => panic!("ordered"),
-    };
-    assert_eq!(read(0), (5, true));
-    assert_eq!(read(5), (2, false));
 }
 
 /// A restart settles an interrupted Code Mode call wherever its step is, and

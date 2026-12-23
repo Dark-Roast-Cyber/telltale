@@ -369,6 +369,13 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         summary["source_processing"]["failures"][0]["acquisition_code"],
         "resume_regressed"
     );
+    // The failure repeats until something newer is stored, so it says how to
+    // end it.
+    let stderr = String::from_utf8(regressed.stderr).unwrap();
+    assert!(
+        stderr.contains("(resume_regressed)") && stderr.contains("telltale cursor reset"),
+        "{stderr}"
+    );
     assert_eq!(h.cursors()["session_part"], T0 + 1_000_000);
     message(
         &writer,
@@ -405,6 +412,37 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         .unwrap();
     assert!(cursor.get("draining").is_none());
     assert!(cursor.get("continue_after_time_updated").is_none());
+}
+
+/// A stored time ahead of the clock is taken at its word, and what is written
+/// until then is not selected. Every scan says so while it lasts.
+#[test]
+fn a_cursor_ahead_of_the_clock_is_reported() {
+    const CODE: &str = "source_position_ahead_of_clock";
+    let h = Harness::new();
+    let writer = Connection::open(&h.database).unwrap();
+    writer.execute_batch(SESSION_SCHEMA).unwrap();
+    session(&writer, "ses");
+    let warned = || {
+        let output = h.scan();
+        assert!(output.status.success());
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains(h.temp.path().to_str().unwrap()));
+        let coded = summary["diagnostic_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == CODE);
+        assert_eq!(coded, stderr.contains(CODE), "{summary}\n{stderr}");
+        coded
+    };
+    let text = || serde_json::json!({"type": "user", "text": "synthetic", "time": {"created": T0}});
+    message(&writer, "msg_now", "ses", 1, T0, text());
+    assert!(!warned());
+    message(&writer, "msg_far", "ses", 2, 9_000_000_000_000, text());
+    assert!(warned());
+    assert!(warned());
 }
 
 #[test]
@@ -557,7 +595,7 @@ fn opencode_v2_store_detects_resumes_and_recovers_with_its_own_cursor() {
     assert_eq!(
         harness.cursors(),
         BTreeMap::from([("session_part".to_owned(), T0 + 3)]),
-        "v2 progress stages only the session_message cursor"
+        "a v2 scan saves one cursor"
     );
 
     assert_eq!(harness.successful()["emitted_count"], 0);

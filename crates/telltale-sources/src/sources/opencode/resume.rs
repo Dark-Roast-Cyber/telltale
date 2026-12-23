@@ -75,12 +75,13 @@ fn history() -> SourceRead {
 /// older drain without one replays the overlap. A retired `part` position is
 /// ignored.
 ///
-/// With positions of both v2 streams, a complete `session_part` position means
-/// that an older release ran again after this one. It did not know the position
-/// and bootstrapped, so it skipped what lies before its newest 5,000 messages:
-/// its checkpoint shows how far the store had grown, not what was read. Beside
-/// a cut `session_part` position, which no older release accepts, it is the
-/// position the catch-up started from, kept by a host that does not drop it.
+/// With positions of both v2 streams, only the `session_part` one says what was
+/// read. The other is from an older release that ran again since: it did not
+/// know this one, so it bootstrapped and skipped what lies before its newest
+/// messages, and its checkpoint only shows how far the store had grown. A
+/// caller that starts the first `session_part` position from the checkpoint it
+/// takes over ([`ResumeDescriptor::superseded_by`]) is not given messages twice
+/// during the catch-up; one that does not is, and misses none either.
 fn resume(positions: &[ResumePosition]) -> SourceRead {
     let find = |stream| {
         positions
@@ -95,11 +96,6 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
     let newest = messages.map_or(position.checkpoint, |messages| {
         position.checkpoint.max(messages.checkpoint)
     });
-    let read = if position.draining {
-        newest
-    } else {
-        position.checkpoint
-    };
     let mut options =
         OpenCodeSqliteReadOptions::default().resume_session_messages_after(position.checkpoint);
     if let Some(cut) = position.continue_after {
@@ -108,7 +104,11 @@ fn resume(positions: &[ResumePosition]) -> SourceRead {
     options.message_resume_high_water = Some(newest);
     SourceRead {
         options,
-        parts_only_below: Some(read.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS)),
+        parts_only_below: Some(
+            position
+                .checkpoint
+                .saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS),
+        ),
         finds_unread_parts: parts.is_none(),
         continues: false,
     }

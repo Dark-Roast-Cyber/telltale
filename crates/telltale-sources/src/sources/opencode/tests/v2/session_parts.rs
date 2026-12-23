@@ -21,6 +21,7 @@ const MESSAGE_INDEX: &str = "CREATE INDEX `session_message_session_type_seq_idx`
 const MINUTE: i64 = 60_000;
 
 mod containment;
+mod limits;
 
 fn store() -> Store {
     let store = Store::v2();
@@ -258,13 +259,15 @@ fn a_finished_step_is_read_again_by_its_message_row() {
         session_part::late_messages(&store.connection, Late::From(T0 + 4 * HOUR), 10)
             .unwrap()
             .into_values()
+            .map(|late| late.newest)
             .collect::<Vec<_>>(),
         [T0 + 5 * HOUR]
     );
 }
 
 /// Every page size and row limit delivers each message once, in the order of
-/// its newest change, and a cut never splits or skips a tied timestamp.
+/// its own time, or at its newest change when the read starts after that, and a
+/// cut never splits or skips a tied timestamp.
 #[test]
 fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
     let store = store();
@@ -283,13 +286,14 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
     store.call_message_in("ses_f", "msg_f", 6, T0 + 12, T0 + 41);
     let late = session_part::late_messages(&store.connection, Late::From(i64::MIN), 10).unwrap();
     assert_eq!(late.len(), 3);
-    let expected = [
-        ("msg_b", T0 + 20),
-        ("msg_c", T0 + 30),
-        ("msg_a", T0 + 40),
-        ("msg_e", T0 + 40),
-        ("msg_d", T0 + 41),
-        ("msg_f", T0 + 41),
+    // By rowid, with the row's own time and that of its newest change.
+    let stored = [
+        ("msg_a", T0 + 10, T0 + 40),
+        ("msg_b", T0 + 20, T0 + 20),
+        ("msg_c", T0 + 30, T0 + 30),
+        ("msg_d", T0 + 11, T0 + 41),
+        ("msg_e", T0 + 40, T0 + 40),
+        ("msg_f", T0 + 12, T0 + 41),
     ];
     let selection = |min_time_updated, limit, page_size| {
         let (records, truncated, next) = session_message::extract_incremental_messages(
@@ -313,11 +317,12 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
     };
     for page in 1..=8 {
         for min in [i64::MIN, T0 + 20, T0 + 21, T0 + 40, T0 + 41, T0 + 42] {
-            let wanted = expected
+            let mut wanted = stored
                 .iter()
+                .map(|&(id, own, newest)| (id.to_owned(), if own >= min { own } else { newest }))
                 .filter(|(_, time)| *time >= min)
-                .map(|(id, time)| ((*id).to_owned(), *time))
                 .collect::<Vec<_>>();
+            wanted.sort_by_key(|(_, time)| *time);
             for limit in 1..=7 {
                 let (keys, truncated, next) = selection(min, limit, page);
                 let cut = wanted.len().min(limit as usize);
@@ -327,7 +332,9 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
             }
         }
     }
-    // Bootstrap samples the newest messages in the same order.
+    // Bootstrap samples the messages that changed last.
+    let mut expected = stored;
+    expected.sort_by_key(|(_, _, newest)| *newest);
     for limit in 1..=6usize {
         let batch = store
             .acquire(OpenCodeSqliteReadOptions {
@@ -338,7 +345,7 @@ fn late_and_tied_parts_are_selected_once_whatever_the_page_and_cut() {
         let ids = sorted(&batch);
         let mut wanted = expected[expected.len() - limit..]
             .iter()
-            .map(|(id, _)| (*id).to_owned())
+            .map(|(id, ..)| (*id).to_owned())
             .collect::<Vec<_>>();
         wanted.sort_unstable();
         assert_eq!(ids, wanted, "limit {limit}");

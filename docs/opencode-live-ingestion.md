@@ -95,21 +95,23 @@ reported a clean scan. The first scan after an upgrade reads those messages, onc
 OpenCode updates a part without touching its message until the step ends. While
 a step runs, its message therefore counts by the newest `time_updated` of its
 own row and its parts, so a tool call or result that arrives after the cursor
-passed the message is in the next scan. That can happen to the newest
-assistant message of a session, and to an earlier one when OpenCode settles an
-interrupted Code Mode call after a restart. Telltale checks the newest assistant
-message of every session and the messages of the 4,096 parts stored last. The
-check reads them by key: its cost grows with the number of sessions, not with
-the size of the stored tool output. A later change to an older part, without an
-update of its message, is not noticed. A part that names another session than
-its message never moves the cursor.
+passed the message is in the next scan. That can happen to the newest assistant
+message of a session, and to an earlier one when OpenCode settles an interrupted
+Code Mode call after a restart or a client rewrites the content of a message.
+Telltale checks the newest assistant message of every session and the messages
+of the 4,096 parts stored last. The check reads them by key: its cost grows with
+the number of sessions, not with the size of the stored tool output. A later
+change to an older part, without an update of its message, is not noticed. A
+part that names another session than its message never moves the cursor.
 
-Nothing a part holds is dropped silently. In a message with parts, an entry that
-cannot be read or evaluated is left out alone, and the message is listed in
+Nothing a message holds is dropped silently. An entry with a value that cannot
+be kept (`unbounded_value`, `invalid_body` or `invalid_native_contribution`
+below) is left out alone, wherever it is stored. In a message with parts, so is
+an entry that cannot be read. The message is listed in
 `source_processing.quarantined_units` with the reason, which marks the source as
 partial:
 
-| Code | Part |
+| Code | Entry |
 | --- | --- |
 | `unknown_content_variant` | A type this release does not know. |
 | `invalid_native_part` | No valid JSON object, ordinal (up to 32,767) or time. |
@@ -119,14 +121,16 @@ partial:
 | `misplaced_native_part` | Text stored for a message that is not from the assistant. A tool call stored there is evaluated. |
 | `invalid_assistant_content` | The message has parts, and its inline content is no array. |
 | `orphaned_native_part` | Its message is not in the store. The unit names that message and has position 0. |
+| `orphaned_native_parts_not_named` | More messages like that than the 10,000 a scan names. The unit names none, and its position is how many there are. |
 | `unknown_tool_status`, `invalid_tool_state`, `missing_tool_id`, `missing_tool_name`, `invalid_message_text` | A call or text whose fields cannot be read. |
 
 OpenCode deletes parts with their message and stores them for assistant messages
 only, so orphaned, misplaced and foreign parts come from another writer. The
 first scan, the catch-up and a history scan look for orphans among all parts. A
-routine scan looks among the 4,096 parts stored last, for orphans and for parts
-of another session that were stored after their message was last written. It
-lists them again in each scan, at most 100 messages at a time.
+routine scan looks among the 4,096 parts stored last, for orphans, for parts of
+another session and for parts without a time, because none of them brings its
+message into the scan. It lists them again in each scan. Such a part that is no
+longer among them is reported when its message is next written.
 
 A finished message that ended to run tools (`finish: "tool-calls"`) but holds
 no tool call in either place is listed as `tool_calls_not_found`. This is a
@@ -144,10 +148,11 @@ up to 25,000 from the prior message high-water minus ten minutes, with the same
 keyset pages, exhaustion check and regression check as parts. An incremental
 read stops early once the stored payloads it took, parts included, reach twice
 the window budget, so a large backlog is read a window at a time. In a store
-with parts, bootstrap also stops at 64 MiB of stored payloads or 50,000 rows,
-newest first. Every part counts toward 50,000 entries per read, whatever it
-holds and whether it is loaded; transcript reads have the same bound and
-continue after it. A v2 selection is evaluated in
+with parts, bootstrap also stops at 64 MiB of payloads or 50,000 rows, counting
+what it loads, newest first. It then lists the newest message it left out as
+`older_messages_not_sampled`; a history scan, below, reads the rest. Every part
+counts toward 50,000 entries per read, whatever it holds and whether it is
+loaded; transcript reads have the same bound and continue after it. A v2 selection is evaluated in
 **rolling windows**:
 - a window ends on a message boundary when it reaches the row limit, the
   8 MiB retained-semantics budget or 4,096 sessions, and never splits rows that
@@ -371,6 +376,7 @@ session deletion can do this). The scan finds no message with an integer
 `time_updated` at or after the cursor. It emits a privacy-safe `scanner_error`
 and reports acquisition code `resume_regressed` in
 `source_processing.failures`. The cursor is not advanced, reset or replaced.
+The scan also says so on stderr and names the cursor reset.
 Scans resume on their own once OpenCode writes a message at or after the cursor.
 Changes the store lost before that point stay unevaluated. `--backfill` reads the
 newest bootstrap window without the cursor and stages no cursor or baseline.
@@ -378,7 +384,17 @@ newest bootstrap window without the cursor and stages no cursor or baseline.
 history gap, use the targeted cursor reset below, not deletion of the state file:
 deleting the file discards every other source's state as well.
 The check does not detect a replaced store whose newest message is at
-or after the cursor, or a clock rollback while such messages remain.
+or after the cursor, or a clock rollback while such messages remain. When the
+store goes back to an earlier copy and then to the original, what the original
+gained in between and the cursor passed is not read either.
+
+A message or part with a time ahead of the clock moves the cursor there, and what
+OpenCode writes until then is not selected. While the cursor is more than the
+ten-minute overlap ahead of the scan's clock, each scan warns with
+`source_position_ahead_of_clock`, in the summary and on stderr. Correct the clock
+if it is wrong. If a stored message has the wrong time, delete its session in
+OpenCode and then use the cursor reset below; while that message exists, the
+next scan moves the cursor ahead again.
 
 ### Explicit operator cursor reset
 

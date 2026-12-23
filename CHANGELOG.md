@@ -27,6 +27,14 @@
   or is over 4 KiB no longer fails its whole store. The time is left out and the
   call is evaluated. A read of more than 4,096 sessions is split into windows
   instead of failing.
+- Fixed, sources: one text or tool call that cannot be kept in an OpenCode
+  message, such as a tool name with a line break or a text over the size bound,
+  no longer hides the other calls of the message. It is listed in
+  `source_processing.quarantined_units` by itself.
+- Added: `scan` and `watch` warn when the cursor of a session store is ahead of
+  the clock (`source_position_ahead_of_clock`), because activity until that time
+  is not evaluated. When a store holds nothing as new as its cursor
+  (`resume_regressed`), the warning names the cursor reset.
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.

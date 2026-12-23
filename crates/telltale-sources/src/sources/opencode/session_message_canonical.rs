@@ -15,8 +15,8 @@ use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
     IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
-    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceTimestamp, ToolObservation, ToolStatus,
+    ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp,
+    ToolObservation, ToolStatus,
 };
 
 use crate::tool_operation::{
@@ -35,23 +35,31 @@ use crate::acquisition::{CanonicalError, mapping};
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
 const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 
-/// The mapping of one native row. A row whose own values exceed a canonical
-/// size bound or cannot be represented is quarantined as a unit; integrity
-/// failures (missing identity, malformed or unknown variants) still fail the
-/// whole source.
-pub(crate) enum RowProjection {
-    /// The mapped observations, and what was left out of them.
-    Mapped(Vec<CanonicalObservationV2>, Vec<LeftOut>),
-    Quarantined(ObservationError),
-}
-
-/// Something of a row that is not among its observations.
+/// Something of a row that is not among its observations: a value over a
+/// canonical size bound, or one that cannot be represented, is left out with
+/// its entry and nothing else. A row that is not what this adapter knows
+/// (missing identity, malformed or unknown variants) fails the source; an
+/// entry like that is left out as well when the message has parts, which are
+/// rows of their own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LeftOut {
     /// The entry, or `u32::MAX` for one without a place.
     pub(crate) child: u32,
     pub(crate) code: &'static str,
     pub(crate) bound: Option<CanonicalBoundContext>,
+}
+
+impl LeftOut {
+    fn new(child: u32, error: &CanonicalError) -> Self {
+        Self {
+            child,
+            code: error.code(),
+            bound: match error {
+                CanonicalError::Observation(error) => error.bound_context(),
+                CanonicalError::Mapping { .. } => None,
+            },
+        }
+    }
 }
 
 /// One report for each kind of entry a row was left without.
@@ -67,7 +75,7 @@ pub(crate) fn left_out_kinds(
     kinds
 }
 
-/// Projects rows one at a time so each row is admitted or quarantined whole.
+/// Projects rows one at a time.
 /// Source-wide retention stays with the caller's collector.
 pub(crate) struct SessionMessageProjector<'a> {
     identities: BTreeSet<&'a str>,
@@ -85,7 +93,7 @@ impl<'a> SessionMessageProjector<'a> {
     pub(crate) fn row(
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
-    ) -> Result<RowProjection, CanonicalError> {
+    ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
         let id = require_source_id(record.source_id.as_deref())?;
         if !self.identities.insert(id) {
             return Err(mapping(
@@ -106,19 +114,11 @@ impl<'a> SessionMessageProjector<'a> {
         };
         let mut observations = Vec::new();
         let mut left_out = Vec::new();
-        // Every entry is still checked after a value failure, so quarantine can
-        // never hide a malformed or unknown entry later in the same row.
-        let mut oversized = None;
-        let mut admit = |result: Result<(), CanonicalError>| match result {
-            Err(CanonicalError::Observation(error)) if is_row_value_failure(&error) => {
-                oversized.get_or_insert(error);
-                Ok(())
-            }
-            other => other,
-        };
         match &record.body {
             OpenCodeSessionMessageBody::User { text } => {
-                admit(context.message(MessageRole::User, text.as_deref(), 0, &mut observations))?;
+                let result =
+                    context.message(MessageRole::User, text.as_deref(), 0, &mut observations);
+                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Assistant { content } => {
                 let content = content.as_deref().ok_or_else(|| {
@@ -128,12 +128,12 @@ impl<'a> SessionMessageProjector<'a> {
                     )
                 })?;
                 for entry in content {
-                    let result = context.entry(entry, &mut observations, &mut left_out);
-                    admit(result)?;
+                    context.entry(entry, &mut observations, &mut left_out)?;
                 }
             }
             OpenCodeSessionMessageBody::Shell(shell) => {
-                admit(context.shell(shell, &mut observations))?;
+                let result = context.shell(shell, &mut observations);
+                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Auxiliary(_) => {}
             OpenCodeSessionMessageBody::Oversized(_) => left_out.push(LeftOut {
@@ -148,33 +148,20 @@ impl<'a> SessionMessageProjector<'a> {
                 ));
             }
         }
-        // Parts beside a message do not share its failure.
-        if record.split
-            && let Some(error) = oversized.take()
-        {
-            observations.clear();
-            left_out.push(LeftOut {
-                child: 0,
-                code: error.code(),
-                bound: error.bound_context(),
-            });
-        }
         for entry in &record.beside {
             context.entry(entry, &mut observations, &mut left_out)?;
         }
-        Ok(match oversized {
-            Some(error) => RowProjection::Quarantined(error),
-            None => RowProjection::Mapped(observations, left_out),
-        })
+        Ok((observations, left_out))
     }
 }
 
-/// Rejections of this row's own values, as opposed to integrity or
+/// Rejections of an entry's own values, as opposed to integrity or
 /// source-wide capacity failures: a value over a size bound, or a model-chosen
 /// value the canonical body cannot hold, such as a requested tool name with a
 /// line break, which OpenCode stores as requested.
-fn is_row_value_failure(error: &ObservationError) -> bool {
-    matches!(error.code(), "unbounded_value" | "invalid_body")
+fn is_value_failure(error: &CanonicalError) -> bool {
+    matches!(error, CanonicalError::Observation(error)
+        if matches!(error.code(), "unbounded_value" | "invalid_body"))
 }
 
 struct Context<'a> {
@@ -185,8 +172,27 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// Maps one content entry. One of a message that has parts is left out
-    /// alone when it cannot be mapped; any other fails with its row.
+    /// Leaves an entry out alone when its values cannot be mapped, with the
+    /// observations after the first `mapped`, which are its own.
+    fn admit(
+        &self,
+        result: Result<(), CanonicalError>,
+        child: u32,
+        mapped: usize,
+        observations: &mut Vec<CanonicalObservationV2>,
+        left_out: &mut Vec<LeftOut>,
+    ) -> Result<(), CanonicalError> {
+        match result {
+            Err(error) if is_value_failure(&error) => {
+                observations.truncate(mapped);
+                left_out.push(LeftOut::new(child, &error));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Maps one content entry.
     fn entry(
         &self,
         entry: &OpenCodeAssistantEntry,
@@ -216,17 +222,10 @@ impl Context<'_> {
                 Ok(())
             }
         };
-        match result {
-            Err(error) if entry.alone => {
+        match self.admit(result, entry.child, mapped, observations, left_out) {
+            Err(error) if self.record.split => {
                 observations.truncate(mapped);
-                left_out.push(LeftOut {
-                    child: entry.child,
-                    code: error.code(),
-                    bound: match &error {
-                        CanonicalError::Observation(error) => error.bound_context(),
-                        CanonicalError::Mapping { .. } => None,
-                    },
-                });
+                left_out.push(LeftOut::new(entry.child, &error));
                 Ok(())
             }
             result => result,

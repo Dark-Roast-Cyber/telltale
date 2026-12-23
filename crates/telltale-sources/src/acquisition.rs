@@ -36,7 +36,7 @@ use crate::sources::opencode::native::extract_opencode_native_source;
 use crate::sources::opencode::session_message::OpenCodeToolAccounting;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{
-    LeftOut, RowProjection, SessionMessageProjector, left_out_kinds,
+    LeftOut, SessionMessageProjector, left_out_kinds,
 };
 use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
 use crate::sources::pi::native::extract_pi_native_records_with_limits;
@@ -106,16 +106,21 @@ pub struct QuarantinedUnit {
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
     /// exceeded evaluation work or projection capacity).
     ///
-    /// An OpenCode message whose content is stored in part rows is listed once
-    /// per code for the parts that were left out of it, and its other parts
-    /// are evaluated: `unknown_content_variant`, `invalid_native_part`,
+    /// An OpenCode message is listed once per code for the entries that were
+    /// left out of it, and its other entries are evaluated: with one of the
+    /// value codes above, or, when it has part rows,
+    /// `unknown_content_variant`, `invalid_native_part`,
     /// `oversized_native_cell`, `conflicting_session_ownership`,
     /// `misplaced_native_part` (text stored for a message that is not from the
-    /// assistant), one of the value codes above, or a mapping code.
+    /// assistant) or a mapping code.
     /// `invalid_assistant_content` marks inline content of a wrong type beside
     /// parts. `tool_calls_not_found` marks a message that ended to run tools
     /// and holds no tool call. `orphaned_native_part` names a message that the
-    /// store has parts of and does not hold; it has no position.
+    /// store has parts of and does not hold; it has no position. When there are
+    /// more than are named, `orphaned_native_parts_not_named` has no ID and
+    /// says how many in [`Self::source_sequence`].
+    /// `older_messages_not_sampled` names the newest message left out of a
+    /// bootstrap that ended before its message limit.
     /// `session_capacity_exceeded` marks a message of a session past
     /// [`MAX_ATTESTED_SESSIONS`] in one timestamp, which was not evaluated.
     pub code: &'static str,
@@ -1228,7 +1233,7 @@ pub fn acquire_opencode_sqlite(
     acquire_opencode_read(source, options, SourceRead::new(read))
 }
 
-fn acquire_opencode_read(
+pub(crate) fn acquire_opencode_read(
     source: &Source,
     options: AcquisitionOptions,
     read: SourceRead,
@@ -1275,10 +1280,11 @@ fn acquire_opencode_read(
             let mut cut = false;
             let first_time = extraction.records.first().map(|first| first.time_updated);
             let mut sessions = std::collections::BTreeSet::new();
+            let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             for record in &extraction.records {
                 let first_group = Some(record.time_updated) == first_time;
                 if let Some(session) = record.session_id.as_deref()
-                    && sessions.len() >= MAX_ATTESTED_SESSIONS
+                    && sessions.len() >= session_bound
                     && !sessions.contains(session)
                 {
                     if !first_group {
@@ -1292,45 +1298,16 @@ fn acquire_opencode_read(
                 }
                 sessions.extend(record.session_id.as_deref());
                 let mut tools = record.tool_accounting();
-                let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
-                    RowProjection::Mapped(mut observations, mut left_out) => {
-                        if record.split {
-                            leave_out_uncountable_calls(
-                                record.seq,
-                                &mut tools,
-                                &mut observations,
-                                &mut left_out,
-                            )?;
-                        }
-                        // A row with replaced values takes no part in
-                        // contribution accounting.
-                        let replaced = bounded_records(record.seq, &observations);
-                        // Check this row's request input alone before any
-                        // shared accounting changes, so a rejected token
-                        // quarantines the row instead of half-counting it.
-                        let mut keys = 0;
-                        // A row with replaced values keeps its label
-                        // checks but contributes no text.
-                        match tools.iter().filter(|_| !record.split).try_for_each(|tool| {
-                            ActivityContributions::default().observe(
-                                tool.name,
-                                None,
-                                tool.contribution_strings
-                                    .iter()
-                                    .map(String::as_str)
-                                    .filter(|_| replaced.is_empty()),
-                                &mut keys,
-                            )
-                        }) {
-                            Ok(()) => Ok((observations, replaced, left_out)),
-                            Err(AcquisitionError::InvalidContribution) => {
-                                Err(("invalid_native_contribution", None))
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    RowProjection::Quarantined(error) => Err((error.code(), error.bound_context())),
-                };
+                let (mut observations, mut left_out) =
+                    projector.row(record).map_err(map_canonical_error)?;
+                leave_out_uncountable_calls(
+                    record.seq,
+                    &mut tools,
+                    &mut observations,
+                    &mut left_out,
+                )?;
+                let replaced = bounded_records(record.seq, &observations);
+                let mut outcome = Ok((observations, replaced, left_out));
                 if let Ok((observations, ..)) = &outcome {
                     let bytes = observations
                         .iter()
@@ -1384,7 +1361,11 @@ fn acquire_opencode_read(
                     ));
                 }
             }
-            let high_water = window.last().map(|(record, ..)| record.time_updated);
+            let high_water = if window_complete {
+                window.iter().map(|(record, ..)| record.newest).max()
+            } else {
+                window.last().map(|(record, ..)| record.time_updated)
+            };
             if !window_complete {
                 // Whole `time_updated` groups from the end, while they
                 // hold at most half of this window's rows and of what it
@@ -1455,16 +1436,12 @@ fn acquire_opencode_read(
                                 .into_iter()
                                 .map(|(code, bound)| unit(code, bound)),
                         );
-                        // A row takes part in contribution accounting without
-                        // replaced values only; a part is a row of its own.
-                        let (activity, checked): (Vec<_>, Vec<_>) = if record.split {
-                            let children = replaced_children(record.seq, &observations);
-                            tools
-                                .iter()
-                                .partition(|tool| !children.contains(&tool.child))
-                        } else {
-                            tools.iter().partition(|_| replaced.is_empty())
-                        };
+                        // A call with replaced values takes no part in
+                        // contribution accounting.
+                        let children = replaced_children(record.seq, &observations);
+                        let (activity, checked): (Vec<_>, Vec<_>) = tools
+                            .iter()
+                            .partition(|tool| !children.contains(&tool.child));
                         for tool in checked {
                             accounting.check_tool_usage(
                                 session,
@@ -1524,19 +1501,24 @@ fn acquire_opencode_read(
             )
         };
 
-        for stray in extraction.strays {
-            let unit = QuarantinedUnit {
-                session_id: stray.session,
-                native_id: stray.message,
-                source_sequence: stray.seq,
-                code: stray.code,
-                bound: None,
-            };
-            // This window may have read the message and reported it.
-            if !quarantined.contains(&unit) {
-                quarantined.push(unit);
-            }
-        }
+        // This window may have read the message and reported it.
+        let read: std::collections::HashSet<_> = quarantined
+            .iter()
+            .map(|unit| (unit.native_id.clone(), unit.code))
+            .collect();
+        quarantined.extend(
+            extraction
+                .notices
+                .into_iter()
+                .filter(|notice| !read.contains(&(notice.message.clone(), notice.code)))
+                .map(|notice| QuarantinedUnit {
+                    session_id: notice.session,
+                    native_id: notice.message,
+                    source_sequence: notice.seq,
+                    code: notice.code,
+                    bound: None,
+                }),
+        );
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
         let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
@@ -1575,9 +1557,9 @@ fn replaced_children(
         .collect()
 }
 
-/// Checks the calls of a message with parts one by one, as rows without parts
-/// are checked whole: a call whose request input accounting rejects is left out
-/// alone, and so are the tools of entries that were not mapped.
+/// Checks each call's request input before any shared accounting changes, so a
+/// rejected token leaves out its call instead of half-counting it. The tools of
+/// entries that were not mapped are left out as well.
 #[cfg(feature = "opencode-sqlite")]
 fn leave_out_uncountable_calls(
     seq: u64,

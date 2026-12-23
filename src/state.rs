@@ -481,6 +481,23 @@ impl ScanState {
         })
     }
 
+    /// Whether a saved position of `source` is further ahead of `now_unix_ms`
+    /// than the overlap of the next read reaches back. That read selects
+    /// nothing written before then.
+    pub(crate) fn source_position_ahead_of(&self, source: &Source, now_unix_ms: u64) -> bool {
+        use telltale_sources::acquisition::{OPENCODE_SQLITE_RESUME_OVERLAP_MS, resume_descriptor};
+        let reach = i64::try_from(now_unix_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_add(OPENCODE_SQLITE_RESUME_OVERLAP_MS);
+        resume_descriptor(source).is_some_and(|descriptor| {
+            descriptor
+                .windowed_streams()
+                .iter()
+                .filter_map(|stream| self.sqlite_ingestion_cursor_time_updated(source, stream))
+                .any(|checkpoint| checkpoint > reach)
+        })
+    }
+
     pub(crate) fn sqlite_ingestion_continue_after(
         &self,
         source: &Source,

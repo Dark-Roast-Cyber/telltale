@@ -384,6 +384,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   `--fail-on-source-errors`. `unsupported_harness_format`
   (`classification=coverage_limitation`, `basis=source_processing`) reports
   a retired harness format and does not change the exit status either.
+  `source_position_ahead_of_clock` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports a session store whose saved cursor is ahead
+  of the scan's clock, so what is written there until then is not evaluated; see
+  [recovery](opencode-live-ingestion.md#failure-recovery-and-coverage).
+  `scan` and `watch` also print it on stderr.
   `source_backlog_unfinished` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that a selected source has an unfinished
   backlog: it is read oldest first, and its newer activity has not been

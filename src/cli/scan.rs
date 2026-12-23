@@ -638,6 +638,17 @@ fn run_scan_with_recorder(
         if result.progress.is_cut() || state.source_backlog_unfinished(source) {
             source_processing.unfinished_backlog_source_count += 1;
         }
+        if result
+            .failure
+            .as_ref()
+            .and_then(|failure| failure.acquisition)
+            == Some(telltale_sources::acquisition::AcquisitionError::ResumeRegressed)
+        {
+            source_processing.regressed_source_count += 1;
+        }
+        if state.source_position_ahead_of(source, observed_at_unix_ms) {
+            source_processing.position_ahead_source_count += 1;
+        }
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
             state.record_baseline_source_contribution(
                 source,
@@ -1065,6 +1076,18 @@ fn run_scan_with_recorder(
         eprintln!(
             "warning: {} session store(s) still have older messages to read; newer activity in them is not evaluated yet. Each scan that uses the same state continues ({BACKLOG_UNFINISHED})",
             source_processing.unfinished_backlog_source_count
+        );
+    }
+    if source_processing.regressed_source_count > 0 {
+        eprintln!(
+            "warning: {} session store(s) hold nothing as new as the position saved for them, as after a restored or replaced store, and are not read (resume_regressed). Scans continue once something newer is written; to accept the gap, discard the position with `telltale cursor list` and `telltale cursor reset`",
+            source_processing.regressed_source_count
+        );
+    }
+    if source_processing.position_ahead_source_count > 0 {
+        eprintln!(
+            "warning: the position saved for {} session store(s) is ahead of this clock; what is written there before that time is not evaluated. Correct the clock, or delete the session with the wrong time and discard the position with `telltale cursor list` and `telltale cursor reset` ({POSITION_AHEAD})",
+            source_processing.position_ahead_source_count
         );
     }
     for line in source_processing.unsupported_formats.operator_lines() {
@@ -1665,6 +1688,10 @@ struct SourceProcessingAccounting {
     /// those above, and those whose saved drain this scan could not continue.
     /// Drives the warning; not a summary field.
     unfinished_backlog_source_count: usize,
+    /// Sources whose store holds nothing as new as their saved position.
+    regressed_source_count: usize,
+    /// Sources whose saved position is ahead of the scan clock.
+    position_ahead_source_count: usize,
     /// Windows evaluated across all sources; above the parsed source count
     /// when a backlog was drained in several windows.
     evaluated_window_count: usize,
@@ -2482,6 +2509,8 @@ impl DetectionFlowAccounting {
 /// Summary warning and status reason: a source's backlog was cut before its
 /// newest activity.
 const BACKLOG_UNFINISHED: &str = "source_backlog_unfinished";
+/// Diagnostic code of a store whose saved position is ahead of the scan clock.
+const POSITION_AHEAD: &str = "source_position_ahead_of_clock";
 
 fn diagnostic_warnings(
     source_discovery: &SourceDiscoveryAccounting,
@@ -2525,6 +2554,13 @@ fn diagnostic_warnings(
     if source_processing.unsupported_formats.count() > 0 {
         warnings.push(diagnostic_warning(
             "unsupported_harness_format",
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
+    if source_processing.position_ahead_source_count > 0 {
+        warnings.push(diagnostic_warning(
+            POSITION_AHEAD,
             "coverage_limitation",
             "source_processing",
         ));

@@ -17,6 +17,8 @@ use crate::retired::RetiredSourceFormat;
 use telltale_discover::layout::opencode as layout;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 
+#[cfg(feature = "opencode-sqlite")]
+pub(crate) mod bounds;
 mod install;
 #[cfg(feature = "opencode-sqlite")]
 pub(crate) mod native;

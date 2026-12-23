@@ -15,14 +15,16 @@
 //! message row (`projector.ts`, `updateMessage`), and a step that a newer one
 //! followed is no longer written to (`getCurrentAssistant`). So a part newer
 //! than its message belongs to the newest assistant message of a session, while
-//! its step runs. The one exception is a Code Mode call settled after a restart,
-//! which `execution/restart.ts` finds by its run in any step of the session.
-//! [`late_messages`] therefore looks at the newest assistant message of every
+//! its step runs. Two writes reach any step of the session: a restart settles
+//! an interrupted Code Mode call (`execution/restart.ts`), and
+//! `session.message.content.updated` replaces a message's parts by new rows
+//! (`message-updater.ts`). [`late_messages`] therefore looks at the newest assistant message of every
 //! session and at the messages of the most recently stored parts, all by key:
 //! `session_part` has no index on time, and scanning it would cost more with
-//! every byte of tool output the store holds. The coordinate such a message is
-//! selected by is its newest part's; see [`EffectiveKeys`]. A part that names
-//! another session than its message never places it.
+//! every byte of tool output the store holds. A read takes such a message at its
+//! own time, or at its newest part's when its own lies before the read; see
+//! [`EffectiveKeys`]. A part that names another session than its message never
+//! places it.
 //!
 //! OpenCode stores parts for assistant messages only. A part anywhere else is
 //! still read, and one whose message is gone is reported ([`strays`]).
@@ -31,18 +33,17 @@
 //! ([`OpenCodeAssistantContent::Unread`]) and never hides the parts beside it.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::LazyLock;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Statement};
 use serde_json::Value;
-use telltale_schema::observation::LOCAL_MAX_STRING_BYTES;
 
-use super::native::{
-    SQLITE_CELL_BYTES, SQLITE_ROWS, SqliteAdmission, part_read_error, stream_sqlite_rows,
-};
+#[cfg(doc)]
+use super::bounds::Bounds;
+use super::bounds::bounds;
+use super::native::{SqliteAdmission, part_read_error, stream_sqlite_rows};
 use super::session_message::{
-    OpenCodeAssistantContent, OpenCodeAssistantEntry, Stray, decode_content, has_columns,
+    Notice, OpenCodeAssistantContent, OpenCodeAssistantEntry, decode_content, has_columns,
 };
 use crate::source_read::SourceReadError;
 
@@ -55,30 +56,17 @@ const COLUMNS: &[&str] = &[
     "data",
 ];
 
-/// Parts read for one message, far above what a model step writes. The parts
-/// after them are reported as one unread entry.
-const MESSAGE_PARTS: usize = 10_000;
-
-/// Part entries one read outlines, whatever they are and whether their payload
-/// is loaded. Entries stay in memory until the read ends.
-pub(super) const READ_ENTRIES: usize = SQLITE_ROWS / 2;
-
-/// Far above [`MESSAGE_PARTS`], and low enough that every entry of a message
-/// has a transcript position.
+/// Far above [`Bounds::message_parts`], and low enough that every entry of a
+/// message has a transcript position.
 const MAX_ORDINAL: i64 = i16::MAX as i64;
-
-/// The parts stored last whose messages a routine read looks at.
-const RECENT_PARTS: i64 = 4_096;
-
-/// Messages reported for stray parts.
-const STRAYS: i64 = 100;
 
 /// Codes of a part that is not read.
 const INVALID: &str = "invalid_native_part";
 const OVERSIZED: &str = "oversized_native_cell";
 const FOREIGN: &str = "conflicting_session_ownership";
-const UNKNOWN: &str = "unknown_content_variant";
 const ORPHANED: &str = "orphaned_native_part";
+/// Further messages like those named; the notice's `seq` is how many.
+const MORE_ORPHANED: &str = "orphaned_native_parts_not_named";
 
 /// Whether the store has the table. The name in another case or kind (a view),
 /// a missing column or another primary key is an unsupported schema: messages
@@ -116,23 +104,40 @@ pub(super) enum Late {
     Newest,
 }
 
-/// Messages with a part newer than the message row, by rowid, with that part's
-/// `time_updated`: at most `limit`, in the order `late` asks for. A message
-/// past the limit is selected by its own time until a later read places it.
+/// A message with a part newer than its row.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LateMessage {
+    /// The row's own `time_updated`.
+    pub(super) own: i64,
+    /// The newest one of its parts.
+    pub(super) newest: i64,
+}
+
+/// Messages with a part newer than the message row, by rowid: at most `limit`,
+/// in the order `late` asks for.
 pub(super) fn late_messages(
     conn: &Connection,
     late: Late,
     limit: i64,
-) -> Result<HashMap<i64, i64>, SourceReadError> {
+) -> Result<HashMap<i64, LateMessage>, SourceReadError> {
     let (sql, from) = match late {
         Late::From(from) => (late_sql(""), from),
         Late::Newest => (late_sql("desc"), i64::MIN),
     };
     Ok(conn
         .prepare(&sql)?
-        .query_map(rusqlite::params![from, limit, RECENT_PARTS], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
+        .query_map(
+            rusqlite::params![from, limit, bounds().recent_parts],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    LateMessage {
+                        newest: row.get(1)?,
+                        own: row.get(2)?,
+                    },
+                ))
+            },
+        )?
         .collect::<Result<_, _>>()?)
 }
 
@@ -141,7 +146,7 @@ pub(super) fn late_messages(
 /// scan and never one per session. Only numbers are sorted.
 fn late_sql(order: &str) -> String {
     format!(
-        "select id, max(newest) as newest from ( \
+        "select id, max(newest) as newest, own from ( \
            select m.rowid as id, m.time_updated as own, p.time_updated as newest \
            from (select rowid as id, max(seq) from session_message \
                  where type = 'assistant' group by session_id) as step \
@@ -152,62 +157,70 @@ fn late_sql(order: &str) -> String {
            from (select message_id, session_id, time_updated from session_part \
                  order by rowid desc limit ?3) as r \
            cross join session_message m on m.id = r.message_id and m.session_id = r.session_id) \
-         where typeof(newest) = 'integer' and newest > own and newest >= ?1 \
+         where typeof(newest) = 'integer' and typeof(own) = 'integer' and newest > own and newest >= ?1 \
          group by id order by 2 {order}, 1 {order} limit ?2"
     )
 }
 
-/// The first few [`Stray`] parts, one for each message they name. A read that
-/// starts at the earliest message looks for them among all parts, which takes a
-/// walk of an index; it reads the other sessions' parts with their messages. A
-/// routine read looks at the parts stored last.
-pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Stray>, SourceReadError> {
-    let bounded = |row: &rusqlite::Row<'_>, index| {
-        Ok::<_, rusqlite::Error>(match row.get_ref(index)? {
-            ValueRef::Text(text) if text.len() <= LOCAL_MAX_STRING_BYTES => {
-                Some(String::from_utf8_lossy(text).into_owned())
-            }
-            _ => None,
-        })
-    };
-    let mut statement = conn.prepare(if all { ORPHANS } else { RECENT_STRAYS })?;
-    let limits = if all {
-        vec![STRAYS]
+/// [`Notice`]s of parts that no message of theirs accounts for, one for each
+/// message they name and code. A read that starts at the earliest message looks
+/// for lost ones among all parts, which takes a walk of an index; it reads the
+/// others with their messages. A routine read looks at the parts stored last.
+pub(super) fn strays(conn: &Connection, all: bool) -> Result<Vec<Notice>, SourceReadError> {
+    let (sql, limit) = if all {
+        (ORPHANS, bounds().lost)
     } else {
-        vec![STRAYS, RECENT_PARTS]
+        (RECENT_STRAYS, bounds().recent_parts)
     };
-    Ok(statement
-        .query_map(rusqlite::params_from_iter(limits), |row| {
-            let seq = match row.get_ref(2)? {
-                ValueRef::Integer(seq) => u64::try_from(seq).ok(),
-                _ => None,
+    let mut found = 0;
+    let mut strays = conn
+        .prepare(sql)?
+        .query_map([limit], |row| {
+            found = row.get(4)?;
+            let code = match row.get(3)? {
+                0 => ORPHANED,
+                1 => FOREIGN,
+                _ => INVALID,
             };
-            Ok(Stray {
-                message: bounded(row, 0)?.unwrap_or_default(),
-                session: bounded(row, 1)?
-                    .filter(|id| !id.is_empty() && !id.chars().any(char::is_control)),
-                seq: seq.unwrap_or_default(),
-                code: if row.get(3)? { ORPHANED } else { FOREIGN },
-            })
+            Notice::of_row(row, code)
         })?
-        .collect::<Result<_, _>>()?)
+        .collect::<Result<Vec<_>, _>>()?;
+    let unnamed = u64::try_from(found)
+        .unwrap_or_default()
+        .saturating_sub(strays.len() as u64);
+    if unnamed > 0 {
+        // First, where a caller that shortens the list itself still has it.
+        strays.insert(
+            0,
+            Notice {
+                message: String::new(),
+                session: None,
+                seq: unnamed,
+                code: MORE_ORPHANED,
+            },
+        );
+    }
+    Ok(strays)
 }
 
-/// The inner query needs no column that the `(session_id, message_id, ordinal)`
-/// index lacks, so it reads no part.
+/// Needs no column that the `(session_id, message_id, ordinal)` index lacks, so
+/// it reads no part.
 const ORPHANS: &str = "with lost as materialized \
-       (select message_id, session_id from session_part p \
-        where not exists (select 1 from session_message m where m.id = p.message_id) limit 10000) \
-     select message_id, min(session_id), 0, 1 from lost group by 1 order by 1 limit ?1";
+       (select distinct session_id, message_id from session_part p \
+        where not exists (select 1 from session_message m where m.id = p.message_id)) \
+     select message_id, min(session_id), null, 0, count(*) over () from lost \
+     group by 1 order by 1 limit ?1";
 
-/// A part of another session that its message does not account for yet: it was
-/// stored after the message was last written, and it does not place it.
-const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.session_id)), m.seq, m.id is null from \
-       (select message_id, session_id, time_updated from session_part \
-        order by rowid desc limit ?2) as p \
+/// Parts whose message is not in the store, parts of another session and parts
+/// without a time: none of them places its message, so a read can have passed
+/// it before they were stored.
+const RECENT_STRAYS: &str = "select p.message_id, ifnull(m.session_id, min(p.session_id)), m.seq, \
+       case when m.id is null then 0 when m.session_id is not p.session_id then 1 else 2 end as kind, 0 \
+     from (select message_id, session_id, typeof(time_updated) = 'integer' as timed from session_part \
+           order by rowid desc limit ?1) as p \
      left join session_message m on m.id = p.message_id \
-     where m.id is null or m.session_id is not p.session_id and p.time_updated > m.time_updated \
-     group by p.message_id order by p.message_id limit ?1";
+     where m.id is null or m.session_id is not p.session_id or not p.timed \
+     group by p.message_id, kind order by p.message_id, kind";
 
 /// One message's parts before any payload is loaded.
 pub(super) struct PartOutline {
@@ -267,25 +280,23 @@ impl<'conn> PartReader<'conn> {
     /// inline row has: a part that no longer fits is not read, and smaller
     /// ones after it still are, so padding cannot hide them.
     pub(super) fn outline(&mut self, rowid: i64) -> Result<PartOutline, SourceReadError> {
-        let limit = MESSAGE_PARTS as i64 + 1;
+        let bounds = bounds();
+        let limit = bounds.message_parts as i64 + 1;
         let mut rows = self.outline.query(rusqlite::params![rowid, limit])?;
         let mut outline = PartOutline {
             parts: Vec::new(),
             bytes: 0,
         };
-        let mut next = 0i64;
         while let Some(row) = rows.next()? {
-            if outline.parts.len() == MESSAGE_PARTS {
+            if outline.parts.len() == bounds.message_parts {
                 outline.parts.push(OutlinedPart {
                     ordinal: None,
                     skip: Some(OpenCodeAssistantContent::Unread(OVERSIZED)),
                 });
                 break;
             }
-            // Ordinals ascend, so a repeated one (a table without its key)
-            // would give two parts one identity.
             let ordinal = match row.get_ref(0)? {
-                ValueRef::Integer(ordinal) if (next..=MAX_ORDINAL).contains(&ordinal) => {
+                ValueRef::Integer(ordinal) if (0..=MAX_ORDINAL).contains(&ordinal) => {
                     u32::try_from(ordinal).ok()
                 }
                 _ => None,
@@ -299,7 +310,7 @@ impl<'conn> PartReader<'conn> {
                         // Recognized; raw reasoning is not retained, so it is
                         // not loaded either.
                         Some(OpenCodeAssistantContent::Reasoning)
-                    } else if bytes > SQLITE_CELL_BYTES - outline.bytes {
+                    } else if bytes > bounds.message_bytes - outline.bytes {
                         Some(OpenCodeAssistantContent::Unread(OVERSIZED))
                     } else {
                         outline.bytes += bytes;
@@ -308,9 +319,6 @@ impl<'conn> PartReader<'conn> {
                 }
                 _ => Some(OpenCodeAssistantContent::Unread(INVALID)),
             };
-            if let Some(ordinal) = ordinal {
-                next = i64::from(ordinal) + 1;
-            }
             outline.parts.push(OutlinedPart { ordinal, skip });
         }
         Ok(outline)
@@ -347,7 +355,6 @@ impl<'conn> PartReader<'conn> {
             entries.push(OpenCodeAssistantEntry {
                 // An entry without an ordinal is unread and maps to nothing.
                 child: part.ordinal.unwrap_or(u32::MAX),
-                alone: true,
                 content,
             });
         }
@@ -367,30 +374,23 @@ fn decode_part(row: &Value) -> OpenCodeAssistantContent {
         return OpenCodeAssistantContent::Unread(INVALID);
     };
     data.insert("type".to_owned(), row["type"].clone());
-    match decode_content(&Value::Object(data)) {
-        OpenCodeAssistantContent::Unsupported => OpenCodeAssistantContent::Unread(UNKNOWN),
-        OpenCodeAssistantContent::Text(None) => {
-            OpenCodeAssistantContent::Unread("invalid_message_text")
-        }
-        OpenCodeAssistantContent::Tool(tool) => match tool.defect() {
-            Some((code, _)) => OpenCodeAssistantContent::Unread(code),
-            None => OpenCodeAssistantContent::Tool(tool),
-        },
-        content => content,
-    }
+    decode_content(&Value::Object(data))
 }
 
 /// A selected message: the coordinate it is selected by, then its rowid.
 pub(super) type EffectiveKey = (i64, i64);
 
-/// Messages in ascending order of their effective coordinate, each once: pages
-/// of messages by their own `time_updated`, merged with the few that `late`
-/// places further on. Without late messages this is exactly the order of
-/// `session_message.time_updated`.
-pub(super) struct EffectiveKeys<'conn, 'late> {
+/// Messages in ascending order of their coordinate, each once: pages of
+/// messages by their own `time_updated`, merged with those of `late` whose own
+/// time lies before the read, by their newest part's. Without late messages
+/// this is exactly the order of `session_message.time_updated`.
+///
+/// A late message inside the read is taken at its own time, with everything it
+/// holds by then. It must not wait for its newest part: the read may end before
+/// that, and a later one no longer has to find the message late.
+pub(super) struct EffectiveKeys<'conn> {
     messages: Statement<'conn>,
-    late: &'late HashMap<i64, i64>,
-    /// `late` in ascending order, from the start of the read.
+    /// Late messages from before the read, in ascending order.
     moved: VecDeque<EffectiveKey>,
     min: i64,
     /// Below this coordinate only messages that have parts are selected.
@@ -402,27 +402,26 @@ pub(super) struct EffectiveKeys<'conn, 'late> {
     exhausted: bool,
 }
 
-impl<'conn, 'late> EffectiveKeys<'conn, 'late> {
+impl<'conn> EffectiveKeys<'conn> {
     /// `late` is `None` for a store without parts.
     pub(super) fn new(
         conn: &'conn Connection,
-        late: Option<&'late HashMap<i64, i64>>,
+        late: Option<&HashMap<i64, LateMessage>>,
         min: i64,
         parts_only_below: Option<i64>,
         page_size: i64,
     ) -> Result<Self, SourceReadError> {
-        static NONE: LazyLock<HashMap<i64, i64>> = LazyLock::new(HashMap::new);
         let has_parts = if late.is_some() {
             "or exists (select 1 from session_part p where p.message_id = session_message.id)"
         } else {
             ""
         };
         let parts_only_below = parts_only_below.filter(|_| late.is_some());
-        let late = late.unwrap_or(&NONE);
         let mut moved = late
-            .iter()
-            .map(|(rowid, time)| (*time, *rowid))
-            .filter(|key| key.0 >= min)
+            .into_iter()
+            .flatten()
+            .filter(|(_, late)| late.own < min && late.newest >= min)
+            .map(|(rowid, late)| (late.newest, *rowid))
             .collect::<Vec<_>>();
         moved.sort_unstable();
         Ok(Self {
@@ -432,7 +431,6 @@ impl<'conn, 'late> EffectiveKeys<'conn, 'late> {
                    and (time_updated >= ?5 {has_parts}) \
                  order by time_updated, rowid limit ?4"
             ))?,
-            late,
             moved: moved.into(),
             min,
             parts_only_below: parts_only_below.unwrap_or(i64::MIN),
@@ -444,15 +442,8 @@ impl<'conn, 'late> EffectiveKeys<'conn, 'late> {
     }
 
     pub(super) fn next(&mut self) -> Result<Option<EffectiveKey>, SourceReadError> {
-        while self
-            .page
-            .front()
-            .is_some_and(|(_, rowid)| self.late.contains_key(rowid))
-            || self.page.is_empty() && !self.exhausted
-        {
-            if self.page.pop_front().is_none() {
-                self.fill()?;
-            }
+        while self.page.is_empty() && !self.exhausted {
+            self.fill()?;
         }
         let own = self.page.front().copied();
         // Anything but an integer sorts after every integer.

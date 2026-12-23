@@ -11,17 +11,19 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use telltale_schema::event::terminal_session_id;
-use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
+use telltale_schema::observation::{LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES};
 use telltale_schema::record::RecordKind;
 
+use super::bounds::bounds;
 use super::native::{
-    SQLITE_CELL_BYTES, SQLITE_ENVELOPE_BYTES, SqliteAdmission, part_read_error, source_time_field,
-    sqlite_table_exists, stream_sqlite_rows,
+    SQLITE_CELL_BYTES, SqliteAdmission, part_read_error, source_time_field, sqlite_table_exists,
+    stream_sqlite_rows,
 };
-use super::session_part::{self, EffectiveKeys, Late, PartOutline, PartReader, READ_ENTRIES};
+use super::session_part::{self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader};
 use crate::acquisition::{
     AcquisitionError, SessionMetadata, SourceRead, TranscriptOrderBudget, session_identity,
 };
@@ -74,7 +76,7 @@ struct Weight {
     parts: usize,
     /// Whether the message has parts.
     split: bool,
-    /// Its part entries fit what this read has left of [`READ_ENTRIES`].
+    /// Its part entries fit what this read has left of `read_entries`.
     entries_fit: bool,
 }
 
@@ -124,7 +126,7 @@ impl<'conn> MessageReader<'conn> {
             row: bytes,
             parts: part_bytes,
             split: part_count > 0,
-            entries_fit: self.entries.saturating_add(part_count) <= READ_ENTRIES,
+            entries_fit: self.entries.saturating_add(part_count) <= bounds().read_entries,
         }) {
             Room::Whole => {}
             Room::WithoutParts => outline = Some(PartOutline::left_out()),
@@ -137,6 +139,7 @@ impl<'conn> MessageReader<'conn> {
         };
         let mut record = decode_row(stored, parts)?;
         record.time_updated = time_updated;
+        record.newest = time_updated;
         Ok(Some(record))
     }
 }
@@ -225,35 +228,96 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) truncated: bool,
     /// When truncated, the first unselected row's `time_updated`.
     pub(crate) next_time_updated: Option<i64>,
-    /// See [`session_part::strays`].
-    pub(crate) strays: Vec<Stray>,
+    /// See [`session_part::strays`] and [`NOT_SAMPLED`].
+    pub(crate) notices: Vec<Notice>,
     /// See [`ordered_sessions`]; empty unless the caller asked for it.
     pub(crate) ordered_sessions: BTreeSet<String>,
     /// Of those, the ones whose transcript read does not reach them.
     pub(crate) unfound_sessions: BTreeSet<String>,
 }
 
-/// The message that a part names although it is not its own: the store does not
-/// hold it, or it belongs to another session. OpenCode deletes parts with their
-/// message and never moves one, so something else wrote it.
+/// Streaming input is the text of the request so far: it is the same one while
+/// the other continues it. White space between tokens does not count. Another
+/// order of the fields does: then both are evaluated.
+fn is_same_request(left: Option<&Value>, right: Option<&Value>) -> bool {
+    let text = |input: &Value| match input {
+        Value::String(streamed) => {
+            let mut quoted = false;
+            let mut escaped = false;
+            streamed
+                .chars()
+                .filter(|&character| {
+                    if quoted {
+                        quoted = escaped || character != '"';
+                        escaped = !escaped && character == '\\';
+                        return true;
+                    }
+                    quoted = character == '"';
+                    !character.is_ascii_whitespace()
+                })
+                .collect()
+        }
+        input => input.to_string(),
+    };
+    match (left, right) {
+        (Some(left @ Value::String(_)), Some(right))
+        | (Some(left), Some(right @ Value::String(_))) => {
+            let (left, right) = (text(left), text(right));
+            left.starts_with(&right) || right.starts_with(&left)
+        }
+        _ => left == right,
+    }
+}
+
+/// Something a read has to report that none of its records shows, by the message
+/// it concerns.
 #[derive(Debug)]
-pub(crate) struct Stray {
+pub(crate) struct Notice {
     pub(crate) message: String,
-    /// The message's session, or the one the part names when there is none.
+    /// The message's session, or the one a part names when there is none.
     pub(crate) session: Option<String>,
     pub(crate) seq: u64,
     /// Its quarantine code.
     pub(crate) code: &'static str,
 }
 
+impl Notice {
+    /// From a message id, a session id and a position, whatever they hold.
+    pub(super) fn of_row(row: &rusqlite::Row<'_>, code: &'static str) -> rusqlite::Result<Self> {
+        let text = |index| {
+            Ok::<_, rusqlite::Error>(match row.get_ref(index)? {
+                ValueRef::Text(text) if text.len() <= LOCAL_MAX_STRING_BYTES => {
+                    Some(String::from_utf8_lossy(text).into_owned())
+                }
+                _ => None,
+            })
+        };
+        Ok(Self {
+            message: text(0)?.unwrap_or_default(),
+            session: text(1)?.filter(|id| !id.is_empty() && !id.chars().any(char::is_control)),
+            seq: match row.get_ref(2)? {
+                ValueRef::Integer(seq) => u64::try_from(seq).unwrap_or_default(),
+                _ => 0,
+            },
+            code,
+        })
+    }
+}
+
+/// The newest message that a bootstrap sample ends before, because the ones
+/// after it fill it.
+const NOT_SAMPLED: &str = "older_messages_not_sampled";
+
 #[derive(Clone, Debug)]
 pub(crate) struct OpenCodeSessionMessageRecord {
     pub(crate) source_id: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) seq: u64,
-    /// The update coordinate this row was selected by: the newest of its own
-    /// and its parts'.
+    /// The update coordinate this row was selected by: its own, or its newest
+    /// part's when its own lies before the read.
     pub(crate) time_updated: i64,
+    /// The newest coordinate of what the record holds.
+    pub(crate) newest: i64,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
     pub(crate) occurrence_time: Option<String>,
     pub(crate) body: OpenCodeSessionMessageBody,
@@ -261,7 +325,8 @@ pub(crate) struct OpenCodeSessionMessageRecord {
     /// assistant, which OpenCode never writes, and those of a row that is too
     /// large to read.
     pub(crate) beside: Vec<OpenCodeAssistantEntry>,
-    /// The message has parts, so each of its entries fails alone.
+    /// The message has parts. An entry the adapter does not know is then left
+    /// out alone instead of failing the source.
     pub(crate) split: bool,
 }
 
@@ -289,9 +354,6 @@ pub(crate) struct OpenCodeAssistantEntry {
     /// The entry's place in the message, which identity uses: its index in an
     /// inline `content` array, or its `session_part` ordinal.
     pub(crate) child: u32,
-    /// The message has parts. Each is a row of its own, so every entry of the
-    /// message, inline ones too, fails alone.
-    pub(crate) alone: bool,
     pub(crate) content: OpenCodeAssistantContent,
 }
 
@@ -369,12 +431,10 @@ pub(crate) struct OpenCodeAssistantTool {
 
 impl OpenCodeAssistantTool {
     /// Whether two entries with one id are one call at different moments: the
-    /// same request, and no two different outcomes. Streaming input is the
-    /// unfinished text of the request, so it is not compared.
+    /// same request, and no two different outcomes.
     fn is_same_call(&self, other: &Self) -> bool {
-        let streaming = |tool: &Self| tool.status == OpenCodeToolStatus::Streaming;
         self.name == other.name
-            && (streaming(self) || streaming(other) || self.input == other.input)
+            && is_same_request(self.input.as_ref(), other.input.as_ref())
             && (!(self.status.is_terminal() && other.status.is_terminal())
                 || self.status == other.status
                     && self.result == other.result
@@ -582,6 +642,13 @@ pub(super) fn extract_session_messages(
         from.map_or(Late::Newest, Late::From),
         limit.saturating_add(1),
     )?;
+    // Once per scan, not per window. A read that starts at the earliest
+    // message looks at every part, a routine one at the last ones.
+    let mut notices = if parts && !read.continues {
+        session_part::strays(conn, from.is_none_or(|from| from == i64::MIN))?
+    } else {
+        Vec::new()
+    };
     let (records, truncated, next_time_updated) = match from {
         Some(min_time_updated) => extract_incremental_messages(
             conn,
@@ -595,19 +662,18 @@ pub(super) fn extract_session_messages(
             },
             admission,
         )?,
-        None => extract_bootstrap_messages(conn, limit, late, admission)?,
+        None => (
+            extract_bootstrap_messages(conn, limit, late, admission, &mut notices)?,
+            // Bootstrap samples the newest rows by design; it is not a cut backlog.
+            false,
+            None,
+        ),
     };
     Ok(OpenCodeSessionMessageExtraction {
         records,
         truncated,
         next_time_updated,
-        // Once per scan, not per window. A read that starts at the earliest
-        // message looks at every part, a routine one at the last ones.
-        strays: if parts && !read.continues {
-            session_part::strays(conn, from.is_none_or(|from| from == i64::MIN))?
-        } else {
-            Vec::new()
-        },
+        notices,
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
     })
@@ -618,14 +684,15 @@ pub(super) fn extract_session_messages(
 type Selected = (Vec<OpenCodeSessionMessageRecord>, bool, Option<i64>);
 
 /// The newest `limit` messages. In a store with parts the sample also ends
-/// where it would fill half the admission envelope: parts are many small
-/// rows, and a newest sample that cannot be read would report nothing.
+/// where it would fill half the admission envelope, and says so: parts are many
+/// small rows, and a newest sample that cannot be read would report nothing.
 fn extract_bootstrap_messages(
     conn: &Connection,
     limit: i64,
-    late: Option<HashMap<i64, i64>>,
+    late: Option<HashMap<i64, LateMessage>>,
     admission: &mut SqliteAdmission,
-) -> Result<Selected, SourceReadError> {
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<OpenCodeSessionMessageRecord>, SourceReadError> {
     let mut keys = conn
         .prepare(
             "select time_updated, rowid from session_message \
@@ -649,12 +716,16 @@ fn extract_bootstrap_messages(
     let mut reader = MessageReader::new(conn, late.is_some())?;
     if let Some(mut late) = late {
         for key in &mut keys {
-            key.0 = late.remove(&key.1).unwrap_or(key.0);
+            key.0 = late.remove(&key.1).map_or(key.0, |late| late.newest);
         }
-        keys.extend(late.into_iter().map(|(rowid, time)| (time, rowid)));
+        keys.extend(late.into_iter().map(|(rowid, late)| (late.newest, rowid)));
         keys.sort_unstable_by(|left, right| right.cmp(left));
         keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        keys.truncate(newest_that_fit(conn, &keys)?);
+        let fit = newest_that_fit(conn, &mut reader, &keys)?;
+        if let Some(&(_, rowid)) = keys.get(fit) {
+            notices.push(not_sampled(conn, rowid)?);
+        }
+        keys.truncate(fit);
     }
     keys.reverse();
     let mut records = Vec::with_capacity(keys.len());
@@ -662,30 +733,42 @@ fn extract_bootstrap_messages(
         // The sample fits half the envelope, so it fits the entry bound too.
         records.extend(reader.read(key, admission, |_| Room::Whole)?);
     }
-    // Bootstrap samples the newest rows by design; it is not a cut backlog.
-    Ok((records, false, None))
+    Ok(records)
 }
 
-/// How many of `keys`, newest first, fit half the envelope with their parts;
-/// at least one.
-fn newest_that_fit(conn: &Connection, keys: &[(i64, i64)]) -> Result<usize, SourceReadError> {
-    let mut weigh = conn.prepare(
-        "select octet_length(m.data) + (select ifnull(sum(octet_length(p.data)), 0) \
-           from session_part p where p.message_id = m.id), \
-         1 + (select count(*) from session_part p where p.message_id = m.id) \
-         from session_message m where m.rowid = ?1",
-    )?;
-    let (mut bytes, mut rows) = (0i64, 0i64);
+fn not_sampled(conn: &Connection, rowid: i64) -> Result<Notice, SourceReadError> {
+    Ok(conn.query_row(
+        "select id, session_id, seq from session_message where rowid = ?1",
+        [rowid],
+        |row| Notice::of_row(row, NOT_SAMPLED),
+    )?)
+}
+
+/// How many of `keys`, newest first, fit half the envelope with what a read
+/// loads of their parts; at least one.
+fn newest_that_fit(
+    conn: &Connection,
+    reader: &mut MessageReader,
+    keys: &[(i64, i64)],
+) -> Result<usize, SourceReadError> {
+    let mut weigh =
+        conn.prepare("select octet_length(data) from session_message where rowid = ?1")?;
+    let bounds = bounds();
+    let (mut bytes, mut rows) = (0usize, 0usize);
     for (index, key) in keys.iter().enumerate() {
-        let (stored, count) = weigh.query_row([key.1], |row| {
-            Ok((
-                row.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                row.get::<_, i64>(1)?,
-            ))
-        })?;
-        bytes = bytes.saturating_add(stored);
-        rows = rows.saturating_add(count);
-        if bytes > SQLITE_ENVELOPE_BYTES as i64 / 2 || rows > READ_ENTRIES as i64 {
+        // A larger row is not loaded.
+        let stored = weigh
+            .query_row([key.1], |row| row.get::<_, Option<i64>>(0))?
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .filter(|bytes| *bytes <= SQLITE_CELL_BYTES);
+        bytes = bytes.saturating_add(stored.unwrap_or(0));
+        rows = rows.saturating_add(1);
+        if let Some(parts) = &mut reader.parts {
+            let outline = parts.outline(key.1)?;
+            bytes = bytes.saturating_add(outline.bytes);
+            rows = rows.saturating_add(outline.len());
+        }
+        if bytes > bounds.sample_bytes || rows > bounds.read_entries {
             return Ok(index.max(1));
         }
     }
@@ -708,7 +791,7 @@ fn window_read_bytes(window_bytes: Option<usize>) -> usize {
 /// `min_time_updated`, in ascending order.
 pub(super) struct IncrementalSelection<'late> {
     /// See [`session_part::late_messages`]; `None` in a store without parts.
-    pub(super) late: Option<&'late HashMap<i64, i64>>,
+    pub(super) late: Option<&'late HashMap<i64, LateMessage>>,
     pub(super) min_time_updated: i64,
     /// Below this coordinate only messages with parts are selected.
     pub(super) parts_only_below: Option<i64>,
@@ -767,7 +850,13 @@ pub(super) fn extract_incremental_messages(
             }
         })?;
         match record {
-            Some(record) => records.push(record),
+            Some(mut record) => {
+                // Its parts are read with it, whatever their time.
+                if let Some(late) = selection.late.and_then(|late| late.get(&key.1)) {
+                    record.newest = record.newest.max(late.newest);
+                }
+                records.push(record);
+            }
             None => return Ok((records, true, Some(key.0))),
         }
     }
@@ -819,6 +908,7 @@ fn decode_row(
                 session_id: non_empty_string(row.get("session_id")),
                 seq,
                 time_updated,
+                newest: time_updated,
                 attestation: attestation(&row, &Map::new()),
                 occurrence_time: None,
                 body: OpenCodeSessionMessageBody::Oversized(kind),
@@ -867,6 +957,7 @@ fn decode_row(
         session_id,
         seq,
         time_updated,
+        newest: time_updated,
         attestation,
         occurrence_time,
         body,
@@ -912,7 +1003,6 @@ fn assistant_content(
             .zip(first..)
             .map(|(entry, child)| OpenCodeAssistantEntry {
                 child,
-                alone: split,
                 content: decode_content(entry),
             }),
     );
@@ -922,7 +1012,6 @@ fn assistant_content(
     if invalid {
         content.push(OpenCodeAssistantEntry {
             child: u32::MAX,
-            alone: split,
             content: OpenCodeAssistantContent::Unread(INVALID_CONTENT),
         });
     }
@@ -937,7 +1026,6 @@ fn assistant_content(
     if data.get("finish").and_then(Value::as_str) == Some("tool-calls") && !holds_call {
         content.push(OpenCodeAssistantEntry {
             child: u32::MAX,
-            alone: split,
             content: OpenCodeAssistantContent::Unread(TOOL_CALLS_NOT_FOUND),
         });
     }
