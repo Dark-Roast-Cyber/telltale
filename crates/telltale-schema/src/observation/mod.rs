@@ -46,6 +46,7 @@ pub use value::{
     LOCAL_MAX_STRING_BYTES, LOCAL_MAX_TOTAL_BYTES, LOCAL_MAX_VALUE_BYTES, LocalEvidence,
     LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet,
     TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
+    shell_quoted_argv,
 };
 
 pub const OTHER_REGISTRY_VERSION: &str = "other-v1";
@@ -1987,8 +1988,17 @@ fn validate_semantic_json_bounds(
                 .and_then(|arguments| value::authored_command(tool.argument_text(), arguments)),
             _ => None,
         };
+        let quoted_argv = |text: &str| {
+            text.len() > LOCAL_MAX_STRING_BYTES
+                && category == CanonicalFieldCategory::CommandText
+                && matches!(body, ObservationBody::Tool(tool)
+                    if tool.arguments().is_some_and(|arguments| value::is_quoted_argv(arguments, text)))
+        };
         let bytes = match (command, facet.value()) {
             (Some(_), JsonValue::String(text)) => value::bounded_message_text_bytes(text),
+            (None, JsonValue::String(text)) if quoted_argv(text) => {
+                value::bounded_message_text_bytes(text)
+            }
             _ => bounded_semantic_value_bytes(facet.value()),
         }
         .map_err(|error| error.with_bound_category(category))?;

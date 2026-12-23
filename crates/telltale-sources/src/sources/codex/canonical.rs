@@ -9,7 +9,7 @@ use telltale_schema::observation::{
     FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, MessageObservation,
     MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
     Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
-    ToolStatus,
+    ToolStatus, shell_quoted_argv,
 };
 
 use telltale_schema::observation::BoundedTarget;
@@ -102,7 +102,15 @@ fn project_unit(
     projector: &mut RecordProjector,
 ) -> Result<bool, CanonicalError> {
     projector.record(record.source_sequence, |unit| {
-        project_record(record, options, unit)
+        project_record(record, options, unit).map_err(|error| match error {
+            // An id that cannot be one costs only the item that has it.
+            CanonicalError::Observation(error)
+                if record.tool.completed_mcp && error.code() == "path_derived_id" =>
+            {
+                mapping("path_derived_id", "Codex completed MCP item id is a path")
+            }
+            error => error,
+        })
     })
 }
 
@@ -115,6 +123,7 @@ fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
                     | "unknown_content_block"
                     | "unsupported_completed_item"
                     | "foreign_thread_item"
+                    | "path_derived_id"
             ) =>
         {
             Some(code)
@@ -636,7 +645,10 @@ fn fitted_tool_observation(
     build_fitted(
         ValueBounds::Replace,
         CanonicalError::is_value_bound,
-        |bounds| tool_observation(record, options, fields, stage, child_ordinal, bounds),
+        |bounds| {
+            let view = CommandView::Quoted;
+            tool_observation(record, options, fields, stage, child_ordinal, bounds, view)
+        },
     )
 }
 
@@ -657,6 +669,14 @@ fn reads_result_block(observation: &CanonicalObservationV2, block: usize) -> boo
     }
 }
 
+/// Whether an argv is also given as a command.
+#[derive(Clone, Copy, PartialEq)]
+enum CommandView {
+    Quoted,
+    /// It has no room beside what else the record holds.
+    Omitted,
+}
+
 fn tool_observation(
     record: &CodexNativeRecord,
     options: &CodexCanonicalOptions,
@@ -664,6 +684,7 @@ fn tool_observation(
     stage: ObservationStage,
     child_ordinal: usize,
     bounds: ValueBounds,
+    view: CommandView,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
     if fields.is_error_present && fields.is_error.is_none() {
         return Err(mapping(
@@ -842,15 +863,27 @@ fn tool_observation(
     } else {
         declare_in(super::tools::TOOLS, body, fields.namespace.as_deref())
     };
+    // An argv alone is the arguments of a completed command, and the `command`
+    // member of a local shell call's.
+    let argv_whole = if local_shell {
+        !body.bounded_member(BoundedTarget::Arguments, "command")
+    } else {
+        fields.completed_command && !replaced_in(&body, BoundedTarget::Arguments)
+    };
+    let argv = body.arguments().filter(|_| argv_whole);
+    let argv = argv.and_then(|arguments| match arguments {
+        JsonValue::Object(members) => members.get("command"),
+        arguments => Some(arguments),
+    });
+    let mut quoted = argv.and_then(shell_quoted_argv);
+    let body = match quoted.take_if(|_| view == CommandView::Omitted) {
+        Some(command) => body.with_omitted_searchable_arguments(command.len()),
+        None => body,
+    };
     // Facets are never built from an argument that was replaced.
     let admitted = |key: &str| !body.bounded_member(BoundedTarget::Arguments, key);
     let admitted_keys = ["command", "cmd"].map(|key| (key, admitted(key)));
     let path_admitted = admitted("file_path");
-    let argv_whole = if local_shell {
-        admitted("command")
-    } else {
-        !replaced_in(&body, BoundedTarget::Arguments)
-    };
     let mut builder = common_builder(
         record,
         options,
@@ -860,6 +893,9 @@ fn tool_observation(
         child_ordinal,
     )?;
     for (path, provenance) in paths {
+        if path == "tool.searchable_arguments" && view == CommandView::Omitted {
+            continue;
+        }
         builder = builder.fact_metadata(path, FactMetadata::new(provenance, Sensitivity::Normal)?);
     }
 
@@ -923,63 +959,33 @@ fn tool_observation(
     }
 
     // Completed commands and local shell calls report argv only. A shell-quoted
-    // rendering gives command selectors a view of it; argv stays structured,
-    // and a rendering that does not fit the bounds is omitted rather than
-    // rejecting the record.
-    let argv = fields.arguments.as_ref().and_then(|arguments| {
-        if local_shell {
-            arguments.get("command")
-        } else {
-            fields.completed_command.then_some(arguments)
-        }
-    });
-    let derived = if !has_command && argv_whole {
-        argv.and_then(shell_quoted_argv).and_then(|text| {
-            builder
-                .clone()
-                .facet("command.text", SemanticFacet::new(JsonValue::string(text)))
-                .ok()
-        })
-    } else {
-        None
+    // rendering gives command selectors a view of it; argv stays structured.
+    let Some(command) = quoted.filter(|_| !has_command) else {
+        return Ok(builder.build()?);
     };
-    Ok(match derived {
-        Some(with_command) => match with_command
-            .fact_metadata(
-                "command.text",
-                FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
-            )
-            .build()
-        {
-            Ok(observation) => observation,
-            Err(error) if error.bound_dimension().is_some() => builder.build()?,
-            Err(error) => return Err(error.into()),
-        },
-        None => builder.build()?,
-    })
-}
-
-/// POSIX shell quoting: safe words unchanged, the empty word as `''`, and any
-/// other word single-quoted with each embedded quote written as `'\''`.
-fn shell_quoted_argv(arguments: &Value) -> Option<String> {
-    let words = arguments
-        .as_array()?
-        .iter()
-        .map(|word| word.as_str().map(shell_quote))
-        .collect::<Option<Vec<_>>>()?;
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
-fn shell_quote(word: &str) -> String {
-    if word.is_empty() {
-        "''".to_owned()
-    } else if word
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte))
-    {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
+    let built = builder
+        .facet(
+            "command.text",
+            SemanticFacet::new(JsonValue::string(command)),
+        )?
+        .fact_metadata(
+            "command.text",
+            FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+        )
+        .build();
+    match built {
+        // Beside what else the record holds it can be too long: it is then
+        // left out and recorded, rather than rejecting the record.
+        Err(error) if error.bound_dimension().is_some() => tool_observation(
+            record,
+            options,
+            fields,
+            stage,
+            child_ordinal,
+            bounds,
+            CommandView::Omitted,
+        ),
+        built => Ok(built?),
     }
 }
 

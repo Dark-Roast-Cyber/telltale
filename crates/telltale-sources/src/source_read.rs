@@ -488,11 +488,7 @@ pub(crate) fn collect_request_strings(record: &Value) -> Vec<String> {
     };
     let blocks = |path: &&str| record.pointer(path).and_then(Value::as_array);
     if !COPIES.iter().any(|copy| record.get(copy).is_some())
-        && !BLOCKS
-            .iter()
-            .filter_map(blocks)
-            .flatten()
-            .any(is_result)
+        && !BLOCKS.iter().filter_map(blocks).flatten().any(is_result)
     {
         return collect_string_values(record);
     }

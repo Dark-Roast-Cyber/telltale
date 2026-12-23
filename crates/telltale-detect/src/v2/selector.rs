@@ -9,7 +9,7 @@ use std::fmt;
 
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalObservationV2, CapabilityId, CorrelationOrigin,
-    FactMetadata, FactProvenance, JsonValue, ObservationBody,
+    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolKind, ToolOperation,
 };
 
 use super::tool_arguments::{
@@ -872,7 +872,14 @@ fn with_bounded_visibility(
         }
         return resolution;
     }
-    if !replaced(target) {
+    // The command a source derives from an argv is left out where it has no
+    // room, which the entry for the searchable arguments then says.
+    let command_omitted = matches!(
+        resolution.selector,
+        SelectorId::CommandText | SelectorId::CompatCommand
+    ) && tool.operation().map(ToolOperation::kind) == Some(ToolKind::Shell)
+        && replaced(BoundedTarget::SearchableArguments);
+    if !replaced(target) && !command_omitted {
         return resolution;
     }
     if resolution.selector == SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_KEYS)

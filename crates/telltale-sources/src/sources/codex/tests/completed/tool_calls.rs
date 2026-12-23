@@ -368,25 +368,27 @@ fn completed_command_text_is_a_derived_shell_quoted_argv_view() {
             );
         }
 
-        // A rendering past the facet string bound, or one that would push the
-        // observation past its aggregate bound, is omitted; the result stays.
+        // A rendering that would push the observation past its aggregate bound
+        // is omitted and recorded; the result stays.
         let wide = ["printf", long.as_str(), long.as_str()];
         let near_limit = Some("x".repeat(60_000));
-        for (argv, output) in [(&wide[..], None), (&wide[..2], near_limit.clone())] {
-            let batch = acquire(source, &[meta(), command(argv, output.clone())]).unwrap();
-            assert_eq!(batch.observations.len(), 1);
-            assert!(batch.quarantined.is_empty());
-            let o = &batch.observations[0];
-            assert!(!o.facets().contains_key("command.text"));
-            assert!(!o.fact_metadata().contains_key("command.text"));
-            let ObservationBody::Tool(t) = o.body() else {
-                panic!("tool")
-            };
-            assert_eq!(t.arguments().map(|_| ()), Some(()));
-            assert_eq!(t.result(), output.map(JsonValue::string).as_ref());
+        let batch = acquire(source, &[meta(), command(&wide[..2], near_limit.clone())]).unwrap();
+        assert_eq!(batch.observations.len(), 1);
+        assert!(batch.quarantined.is_empty());
+        assert_eq!(batch.bounded.len(), 1);
+        let o = &batch.observations[0];
+        assert!(!o.facets().contains_key("command.text"));
+        assert!(!o.fact_metadata().contains_key("command.text"));
+        let ObservationBody::Tool(t) = o.body() else {
+            panic!("tool")
+        };
+        assert_eq!(t.arguments().map(|_| ()), Some(()));
+        assert_eq!(t.result(), near_limit.map(JsonValue::string).as_ref());
+        for argv in [&wide[..2], &wide[..]] {
+            let fits = acquire(source, &[meta(), command(argv, None)]).unwrap();
+            assert!(fits.bounded.is_empty());
+            assert!(fits.observations[0].facets().contains_key("command.text"));
         }
-        let fits = acquire(source, &[meta(), command(&wide[..2], None)]).unwrap();
-        assert!(fits.observations[0].facets().contains_key("command.text"));
     });
 }
 
@@ -531,16 +533,38 @@ fn completed_mcp_call_failures_errors_and_structured_only_results() {
         };
         assert_eq!(t.reported_status(), Some(ToolStatus::Failed));
         assert_eq!(t.arguments(), None);
-        assert_eq!(
-            t.result(),
-            Some(
-                &JsonValue::object([(
-                    "message".to_owned(),
-                    JsonValue::string("synthetic failure")
-                )])
-                .unwrap()
-            )
-        );
+        // The error is text, as the content of a call that ran is.
+        assert_eq!(t.result(), Some(&JsonValue::string("synthetic failure")));
+
+        // Beside a result it is one more block of the content.
+        for (content, structured, text) in [
+            (
+                json!([{"type":"text","text":"partial"}]),
+                Value::Null,
+                "partial\nsynthetic failure",
+            ),
+            (json!([]), json!({"items": []}), "synthetic failure"),
+        ] {
+            let mut both = mcp_call("srv", "tool");
+            let item = &mut both["payload"]["item"];
+            item["status"] = json!("failed");
+            item["result"]["content"] = content;
+            item["result"]["structuredContent"] = structured.clone();
+            item["error"] = json!({"message": "synthetic failure"});
+            let batch = acquire(source, &[meta(), both]).unwrap();
+            let results = batch
+                .observations
+                .iter()
+                .filter(|o| o.stage() == ObservationStage::ToolResultReturned)
+                .map(|o| match o.body() {
+                    ObservationBody::Tool(t) => t.result().unwrap().clone(),
+                    _ => panic!("tool"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(results[0], JsonValue::string(text));
+            // The structured content is still a result of its own.
+            assert_eq!(results.len(), if structured.is_null() { 1 } else { 2 });
+        }
 
         let mut structured = mcp_call("srv", "tool");
         let result = &mut structured["payload"]["item"]["result"];

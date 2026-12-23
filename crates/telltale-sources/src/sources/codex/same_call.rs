@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 use telltale_schema::record::RecordKind;
 
-use super::native::{CodexContentBlock, CodexEnvelope, CodexNativeRecord, CodexToolFields};
+use super::native::{
+    CodexContentBlock, CodexEnvelope, CodexNativeRecord, CodexToolFields, list_colliding_members,
+};
 use crate::source_read::collect_string_values;
 
 /// How many call records an item is compared with. Past it the item counts as
@@ -221,6 +223,7 @@ fn comparable_arguments(arguments: Option<&Value>) -> String {
             Err(_) => break,
         };
     }
+    list_colliding_members(&mut arguments);
     let mut text = String::new();
     write(&arguments, &mut text);
     if matches!(text.as_str(), "null" | "{}") {

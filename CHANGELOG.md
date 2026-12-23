@@ -17,6 +17,14 @@
 - Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
   its output is linked to it. Before, the call was quarantined. One in an
   unexpected place in the rollout, or of another thread, still is.
+- Fixed, sources: a Codex command given as a list of words is read whole when
+  quoting makes it longer than 4 KiB, up to 64 KiB. Before, rules that read
+  only the command missed it. Where a record has no room for it, the omission
+  is reported.
+- Fixed, sources: rules now read the error text of a failed Codex MCP call,
+  also beside a result. A Codex MCP item with two names that are equal once
+  normalized no longer fails its session, and one whose id is a path is left
+  out alone.
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.

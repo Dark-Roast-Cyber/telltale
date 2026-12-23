@@ -259,7 +259,7 @@ fn structured_output_is_never_a_clean_result() {
 fn arguments_read_without_a_replaced_member_are_partial() {
     let pipeline = Pipeline::builder()
         .without_bundled_defaults()
-        .rules_document(&RULES.replace("tool.result|", "tool.arguments|"))
+        .rules_document(RULES.replace("tool.result|", "tool.arguments|"))
         .build()
         .unwrap();
     let call = |command: &str, value: String| {
@@ -285,6 +285,41 @@ fn arguments_read_without_a_replaced_member_are_partial() {
             kind: SourceKind::Jsonl,
             path,
         };
+        assert_eq!(read(&pipeline, &source), expected);
+    }
+}
+
+/// A rule of commands alone finds the end of a command that quoting makes
+/// long, and where the record has no room for the command it is not a miss.
+#[test]
+fn a_command_of_many_quotes_is_found_or_partial() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(RULES.replace("tool.result|", "tool.command|"))
+        .build()
+        .unwrap();
+    let argv = json!([
+        "bash",
+        "-lc",
+        format!("echo {} result-needle", "'".repeat(3_000))
+    ]);
+    let shell = json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":"c",
+        "status":"completed","action":{"type":"exec","command":argv}}});
+    let item = |output: usize| {
+        json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"s",
+            "turn_id":"t","item":{"type":"CommandExecution","id":"c","command":argv,
+            "status":"completed","aggregated_output":"x".repeat(output)}}})
+    };
+    for (record, expected) in [
+        (shell, (true, false)),
+        (item(10), (true, false)),
+        (item(60_000), (false, true)),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("synthetic.jsonl");
+        let meta = json!({"type":"session_meta","payload":{"id":"s","history_mode":"paginated"}});
+        std::fs::write(&path, format!("{meta}\n{record}\n")).unwrap();
+        let source = source(ClientId::Codex, "codex.sessions", SourceKind::Jsonl, path);
         assert_eq!(read(&pipeline, &source), expected);
     }
 }

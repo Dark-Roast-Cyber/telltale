@@ -333,3 +333,79 @@ fn a_replaced_value_beside_the_command_leaves_the_command_read() {
         assert!(!text.contains("cat") && text.contains("/synthetic"));
     });
 }
+
+/// Two `env` names that are one once normalized are both kept, and a call id
+/// that cannot be one links nothing: neither costs the command or the rollout.
+#[test]
+fn a_colliding_name_or_an_unusable_id_costs_no_command() {
+    each(|source| {
+        let argv = json!(["bash", "-lc", "synthetic-command"]);
+        let command = JsonValue::string("bash -lc synthetic-command");
+        let env: Value =
+            serde_json::from_str("{\"caf\u{e9}\":\"first\",\"cafe\u{301}\":\"second\"}").unwrap();
+        let mut colliding = shell_call(argv.clone());
+        colliding["payload"]["action"]["env"] = env;
+        let batch = acquire(source, &[meta(), colliding]).unwrap();
+        assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+        assert_eq!(
+            batch.observations[0].facets()["command.text"].value(),
+            &command
+        );
+        let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        let text = tool.searchable_arguments().unwrap();
+        assert!(text.contains("first") && text.contains("second"), "{text}");
+        for id in ["", "a/b", "a\\b", "a..b", "a\nb"] {
+            let mut call = shell_call(argv.clone());
+            call["payload"]["call_id"] = json!(id);
+            let batch = acquire(source, &[meta(), call]).unwrap();
+            assert!(batch.quarantined.is_empty(), "{id:?}");
+            assert_eq!(
+                batch.observations[0].facets()["command.text"].value(),
+                &command
+            );
+            assert!(batch.observations[0].correlation().call_id().is_none());
+        }
+    });
+}
+
+/// Quoting makes an argv of many quotes several times as long. The command is
+/// kept past the bound of a structured string, and where the record has no
+/// room for it, its omission is recorded.
+#[test]
+fn a_long_quoted_argv_is_still_a_command_or_recorded() {
+    let quotes = "'".repeat(3_000);
+    let argv = json!(["bash", "-lc", format!("echo {quotes}"), "synthetic-end"]);
+    each(|source| {
+        let mut item = command_item();
+        item["payload"]["item"]["command"] = argv.clone();
+        for record in [shell_call(argv.clone()), item.clone()] {
+            let batch = acquire(source, &[meta(), record]).unwrap();
+            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+            let JsonValue::String(command) = batch.observations[0].facets()["command.text"].value()
+            else {
+                panic!("text")
+            };
+            assert!(command.len() > 12_000 && command.ends_with(" synthetic-end"));
+        }
+        // The output takes the room.
+        item["payload"]["item"]["aggregated_output"] = json!("x".repeat(60_000));
+        let batch = acquire(source, &[meta(), item]).unwrap();
+        assert!(batch.quarantined.is_empty());
+        assert!(!batch.observations[0].facets().contains_key("command.text"));
+        assert_eq!(
+            bounded_units(&batch),
+            [(
+                "call-a",
+                1,
+                BoundedTarget::SearchableArguments,
+                BoundDimension::EncodedBytes
+            )]
+        );
+        let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+            panic!("tool")
+        };
+        assert_eq!(tool.result(), Some(&JsonValue::string("x".repeat(60_000))));
+    });
+}

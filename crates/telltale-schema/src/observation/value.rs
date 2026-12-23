@@ -927,6 +927,42 @@ pub(crate) fn authored_command<'a>(
     }
 }
 
+/// An argv as one line of POSIX shell: safe words unchanged, the empty word as
+/// `''`, and any other word single-quoted with each embedded quote written as
+/// `'\\''`. `None` for a value that is no argv.
+#[doc(hidden)]
+pub fn shell_quoted_argv(argv: &JsonValue) -> Option<String> {
+    let JsonValue::Array(words) = argv else {
+        return None;
+    };
+    let quoted = |word: &JsonValue| match word {
+        JsonValue::String(word) if word.is_empty() => Some("''".to_owned()),
+        JsonValue::String(word)
+            if word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&byte)) =>
+        {
+            Some(word.clone())
+        }
+        JsonValue::String(word) => Some(format!("'{}'", word.replace('\'', r"'\''"))),
+        _ => None,
+    };
+    let words = words.iter().map(quoted).collect::<Option<Vec<_>>>()?;
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Whether `command` is the argv of a tool's arguments, shell-quoted: the
+/// arguments themselves or their `command` member. Quoting can make it several
+/// times as long as the argv, whose own bounds already hold.
+pub(crate) fn is_quoted_argv(arguments: &JsonValue, command: &str) -> bool {
+    let argv = match arguments {
+        JsonValue::Object(members) => members.get("command"),
+        arguments => Some(arguments),
+    };
+    argv.and_then(shell_quoted_argv)
+        .is_some_and(|quoted| nfc(&quoted) == command)
+}
+
 /// What a source's own tool table declares about the text in one call's
 /// arguments: the keys whose string values are authored text (commands, file
 /// bodies, patches, prompts, messages) and get the direct-text budget instead

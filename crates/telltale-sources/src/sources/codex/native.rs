@@ -10,6 +10,7 @@ use std::ops::Range;
 use crate::source_read::{
     SourceReadError, collect_request_strings, collect_string_values, nested_string_field,
 };
+use telltale_schema::observation::{CorrelationId, JsonValue};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
@@ -538,9 +539,11 @@ fn web_search_fields(
 /// quarantines the record by itself.
 fn local_shell_fields(value: &Value) -> (CodexToolFields, Option<&'static str>) {
     let mut tool = CodexToolFields {
+        // An id that cannot be one links nothing, and hides no command.
         call_id: value
             .get("call_id")
             .and_then(Value::as_str)
+            .filter(|id| CorrelationId::source_reported(id).is_ok())
             .map(ToOwned::to_owned),
         ..CodexToolFields::default()
     };
@@ -554,9 +557,42 @@ fn local_shell_fields(value: &Value) -> (CodexToolFields, Option<&'static str>) 
     let Some(action) = action else {
         return (tool, Some("unknown_discriminator"));
     };
+    let mut action = action.clone();
+    for value in action
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|a| a.values_mut())
+    {
+        list_colliding_members(value);
+    }
     tool.name = Some("local_shell".to_owned());
-    tool.arguments = Some(action.clone());
+    tool.arguments = Some(action);
     (tool, None)
+}
+
+/// Lists the members of every object in `value` of which two have one name
+/// once normalized, each entry with its `name` and `value`. No canonical object
+/// holds both, and leaving one out would hide it.
+pub(super) fn list_colliding_members(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(list_colliding_members),
+        Value::Object(members) => {
+            members.values_mut().for_each(list_colliding_members);
+            let mut names = std::collections::BTreeSet::new();
+            let distinct = members.keys().all(|name| name.is_ascii())
+                || members.keys().all(|name| match JsonValue::string(name) {
+                    JsonValue::String(name) => names.insert(name),
+                    _ => false,
+                });
+            if !distinct {
+                *value = std::mem::take(members)
+                    .into_iter()
+                    .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
+                    .collect();
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The actions of a hosted `web_search_call` and the fields each carries.
@@ -1012,13 +1048,29 @@ fn completed_mcp_tool_call(
     };
     tool.arguments = match item.get("arguments").ok_or(invalid)? {
         Value::Null => None,
-        arguments => Some(arguments.clone()),
+        arguments => {
+            let mut arguments = arguments.clone();
+            list_colliding_members(&mut arguments);
+            Some(arguments)
+        }
+    };
+    // A failed call's error is text, as its content is, and is read beside it.
+    let error = match item.get("error").filter(|v| !v.is_null()) {
+        Some(error) => Some(
+            error
+                .get("message")
+                .filter(|v| v.is_string())
+                .ok_or(invalid)?,
+        ),
+        None => None,
     };
     if let Some(result) = item.get("result").filter(|v| !v.is_null()) {
-        let content = result
+        let mut content = result
             .get("content")
             .and_then(Value::as_array)
-            .ok_or(invalid)?;
+            .ok_or(invalid)?
+            .clone();
+        content.extend(error.map(|text| serde_json::json!({"type": "text", "text": text})));
         match result.get("isError") {
             None | Some(Value::Null) => {}
             Some(Value::Bool(is_error)) => {
@@ -1035,7 +1087,7 @@ fn completed_mcp_tool_call(
         let serialized = structured.map(Value::to_string);
         if let (Some(structured), Some(serialized)) = (structured, &serialized) {
             let repeats = |block: &Value| {
-                telltale_schema::observation::JsonValue::source_content_block_text(block)
+                JsonValue::source_content_block_text(block)
                     .is_some_and(|text| repeats_structured(text, structured, serialized))
             };
             let blocks = content.iter().enumerate();
@@ -1046,12 +1098,13 @@ fn completed_mcp_tool_call(
         tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;
     }
-    if let Some(error) = item.get("error").filter(|v| !v.is_null()) {
-        if !error.get("message").is_some_and(Value::is_string) {
-            return Err(invalid);
-        }
-        tool.error = Some(error.clone());
+    if let Some(message) = error {
+        tool.result.get_or_insert_with(|| message.clone());
+        tool.result_present = true;
         tool.error_present = true;
+    }
+    if let Some(result) = &mut tool.result {
+        list_colliding_members(result);
     }
     tool.name = Some(format!("mcp__{server}__{name}"));
     tool.call_id = Some(item_id.to_owned());
@@ -1204,7 +1257,7 @@ fn completed_file_change_result(item: &Value) -> Result<Option<Value>, &'static 
 /// The canonical object key for `path`, normalized, if it is admitted as a key
 /// as written and once normalized (normalization can lengthen it).
 fn object_key(path: &str) -> Option<String> {
-    use telltale_schema::observation::{JsonValue, LOCAL_MAX_KEY_BYTES};
+    use telltale_schema::observation::LOCAL_MAX_KEY_BYTES;
     match JsonValue::string(path) {
         JsonValue::String(key)
             if path.len() <= LOCAL_MAX_KEY_BYTES && key.len() <= LOCAL_MAX_KEY_BYTES =>

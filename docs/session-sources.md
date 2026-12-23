@@ -479,7 +479,9 @@ Codex adapter notes:
   as arguments, also as JSON text, and its argv as a shell-quoted command. Its
   `function_call_output` is the result. It is one call beside a completed
   command with the same id. A value over its bound beside the argv, such as a
-  large `env`, is replaced and reported and leaves the command read. An action
+  large `env`, is replaced and reported and leaves the command read. Two `env`
+  names that are one once normalized are listed, each with its value, and a
+  `call_id` that is no usable id is left out. An action
   other than an `exec` with an argv, a call that is not a direct
   `response_item`, and one that names another `thread_id` are quarantined by
   themselves. `tool_search_call` and `tool_search_output` stay quarantined.

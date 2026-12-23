@@ -532,6 +532,39 @@ fn arguments_a_hook_replaced_are_read_beside_the_models_own() {
     });
 }
 
+/// Two member names that are one once normalized are both kept, in arguments
+/// and results, and an id that is a path costs its item alone.
+#[test]
+fn an_item_with_colliding_names_or_a_path_for_an_id_costs_no_other_record() {
+    each(|source| {
+        let colliding: Value =
+            serde_json::from_str("{\"caf\u{e9}\":\"first\",\"cafe\u{301}\":\"second\"}").unwrap();
+        for nested in [colliding.clone(), json!({"a": [colliding.clone()]})] {
+            let mut item = mcp_call("srv", "read");
+            let fields = &mut item["payload"]["item"];
+            fields["arguments"] = nested.clone();
+            fields["result"]["content"] = json!([]);
+            fields["result"]["structuredContent"] = nested.clone();
+            let batch = acquire(source, &[meta(), item.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+            let [(_, text)] = &requested(&batch)[..] else {
+                panic!("one request")
+            };
+            assert!(text.contains("first") && text.contains("second"), "{text}");
+            // It is still its own call's item.
+            let call = named_call(Some("mcp__srv"), "read", &nested.to_string());
+            let batch = acquire(source, &[meta(), call, item]).unwrap();
+            assert_eq!(requested(&batch).len(), 1);
+        }
+        let mut item = mcp_call("srv", "read");
+        item["payload"]["item"]["id"] = json!("a/b");
+        let call = named_call(Some("mcp__srv"), "read", "{}");
+        let batch = acquire(source, &[meta(), call, item]).unwrap();
+        assert_eq!(batch.observations.len(), 1);
+        assert_eq!(batch.quarantined[0].code, "path_derived_id");
+    });
+}
+
 /// Codex ends a name with a hash to make it unique or to cut it to 128 bytes.
 #[test]
 fn a_hashed_or_cut_name_is_its_tools() {

@@ -517,6 +517,16 @@ impl ToolObservation {
     ) -> Result<Self, ObservationError> {
         self.with_bounded_searchable(BoundedTarget::SearchableArguments, value.as_ref())
     }
+    /// No searchable arguments, recorded by one
+    /// [`BoundedTarget::SearchableArguments`] entry: for a text of `bytes` that
+    /// the observation has no room for.
+    #[doc(hidden)]
+    pub fn with_omitted_searchable_arguments(mut self, bytes: usize) -> Self {
+        self.searchable_arguments = None;
+        let target = BoundedTarget::SearchableArguments;
+        let entry = BoundedValue::new(target, "", super::BoundDimension::EncodedBytes, bytes);
+        self.with_bounded_values([entry])
+    }
     /// [`Self::with_searchable_result`], except that a text over the bound of
     /// a semantic string is omitted and recorded by one
     /// [`BoundedTarget::SearchableResult`] entry; the result is kept.
