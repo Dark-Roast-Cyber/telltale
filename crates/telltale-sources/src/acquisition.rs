@@ -51,8 +51,8 @@ pub use accounting::{
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub use transcript::{
-    MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
-    TranscriptPositions, TranscriptReadOptions, acquire_transcript,
+    InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
+    TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,
     message_text as transcript_message_text,
 };
 
@@ -694,7 +694,7 @@ pub fn acquire_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::ByName)
+    acquire_source_impl(source, options, SourceAccess::ByName, None)
 }
 
 /// Acquire a source whose path is already resolved: a canonical path, as from
@@ -711,7 +711,7 @@ pub fn acquire_resolved_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::Resolved)
+    acquire_source_impl(source, options, SourceAccess::Resolved, None)
 }
 
 /// Finite direct JSONL read controls for on-demand investigation. These do not
@@ -817,13 +817,18 @@ pub fn acquire_source_bounded(
         source,
         options,
         SourceAccess::Direct(DirectRead { root, limits }),
+        None,
     )
 }
 
+/// `injected`, which only a transcript read passes, receives the user messages
+/// the harness wrote itself. No observation carries that, so detection and
+/// identity cannot depend on it.
 fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
+    injected: Option<&mut transcript::InjectedTexts>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -880,11 +885,21 @@ fn acquire_source_impl(
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
+    let label = |labels: &mut dyn Iterator<Item = (u64, Option<transcript::InjectedText>)>| {
+        if let Some(injected) = injected {
+            injected.extend(labels.filter_map(|(sequence, label)| Some((sequence, label?))));
+        }
+    };
     let observations = match reader {
         ClientId::Claude => {
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical =
                 ClaudeCanonicalOptions::new(options.observed_at).with_scale(source_scale);
             let canonical = if hook_journal {
@@ -924,6 +939,11 @@ fn acquire_source_impl(
             let (records, bytes) = extract_codex_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical =
                 CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale);
             acquire_records(
@@ -953,6 +973,11 @@ fn acquire_source_impl(
             let (records, bytes) = extract_envelope_records_with_limits(adapter, source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             for record in &records {
                 accounting.record(
                     record.session_id.as_deref(),
@@ -999,6 +1024,11 @@ fn acquire_source_impl(
                 openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?
             };
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical = canonical.with_scale(source_scale);
             acquire_records(
                 &records,
@@ -1022,6 +1052,7 @@ fn acquire_source_impl(
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(&mut (0..).zip(events.iter().map(session_events::injected)));
             let observations = session_events::project(
                 &events,
                 &options.observed_at,

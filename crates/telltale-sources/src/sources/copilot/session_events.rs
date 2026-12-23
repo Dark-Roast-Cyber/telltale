@@ -15,6 +15,7 @@ use telltale_schema::observation::{
 };
 use telltale_schema::record::RecordKind;
 
+use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, QuarantinedUnit, SessionMetadata,
     account_activity, check_unit_contribution, map_observation_error, session_identity,
@@ -27,6 +28,14 @@ use super::tools::TOOLS;
 
 #[cfg(test)]
 mod tests;
+
+/// A `user.message` autopilot sent to continue by itself. One another agent
+/// wrote, or with a `source` tag, is quarantined and never a message.
+pub(crate) fn injected(event: &Value) -> Option<InjectedText> {
+    (text(event, "type") == Some("user.message")
+        && event["data"]["isAutopilotContinuation"].as_bool() == Some(true))
+    .then_some(InjectedText::Marked)
+}
 
 pub(crate) fn project(
     events: &[Value],

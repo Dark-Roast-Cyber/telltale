@@ -6,11 +6,18 @@
 
 ## Unreleased
 
+- Added, embedding: `SessionRecord::injected()` tells which user messages the
+  harness wrote itself, such as environment context, project instructions,
+  skill text or compaction summaries, and whether the harness marked them
+  (`Marked`) or only their text looks like it (`TextForm`). `telltale
+  investigate transcript` shows it as `injected`. No message is hidden, and
+  detection still reads them.
 - Fixed, sources: long shell commands, patches, file text and agent prompts in
   Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
   they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
   did not see it and full transcripts showed nothing. New detections can appear
-  on existing sessions.
+  on existing sessions. The `record_key` of such a transcript record changes, so
+  a cursor saved on one reports `session_record_cursor_changed`.
 - Fixed, sources: one tool argument over 4 KiB no longer makes a whole Qwen or
   OpenClaw JSONL session unreadable.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when

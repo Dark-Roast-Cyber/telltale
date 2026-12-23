@@ -6,6 +6,7 @@
 use serde_json::{Map, Value};
 use telltale_schema::clients::NativeSource;
 
+use crate::acquisition::transcript::InjectedText;
 use crate::sources::envelope::EnvelopeAdapter;
 use crate::sources::envelope::native::{ContentBlock, first_selected_string, first_string};
 
@@ -20,8 +21,27 @@ pub(crate) const ADAPTER: EnvelopeAdapter = EnvelopeAdapter {
     call_object_id,
     result_block_call_id: |block| first_string(block, CALL_ID_KEYS),
     result_part_call_id_key: "tool_call_id",
+    injected,
     attributes_message_bounds: true,
 };
+
+/// A user record Qwen Code wrote: a notification, a scheduled or goal prompt,
+/// or another agent's message. Its `ChatRecord` says so in `provenance`, and
+/// in `subtype` where an older version wrote no provenance.
+fn injected(record: &Value) -> Option<InjectedText> {
+    let field = |key| record.get(key).and_then(Value::as_str);
+    let harness = match field("provenance") {
+        Some(provenance) => matches!(
+            provenance,
+            "system" | "goal_control" | "goal_runtime" | "external_agent"
+        ),
+        None => matches!(
+            field("subtype"),
+            Some("notification" | "cron" | "goal_runtime" | "agent_message" | "agent_mention")
+        ),
+    };
+    (field("type") == Some("user") && harness).then_some(InjectedText::Marked)
+}
 
 /// Explicit call-ID keys in precedence order. A bare `id` is not one of them:
 /// on a record it is the message's native ID.

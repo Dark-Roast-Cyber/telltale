@@ -1032,7 +1032,7 @@ is written.
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
-`truncated`, `imported`, and `record_key`.
+`truncated`, `imported`, `injected`, and `record_key`.
 
 `SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
 `#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
@@ -1145,6 +1145,25 @@ redacted, and cut with `Bounded`, like any other, so a host that parses it must
 also accept text that is not valid JSON. This form is part of the Supported
 session-record contract. `record_key` covers the text, so a change of form
 also changes the keys of those records.
+
+**Text the harness wrote.** Harnesses put their own text in the user role:
+environment context, project instructions, skill bodies, compaction summaries,
+scheduled prompts, other agents' messages. Such a record keeps its
+`user_message` kind, place, text and `record_key`, and `injected()` says how it
+is known not to be the user's:
+
+| Value | Meaning | Where |
+| --- | --- | --- |
+| `Marked` | The harness marked the stored message in a field of its own, which typed text cannot set. | Codex content kinds, Claude `isMeta` and `isCompactSummary`, Qwen `provenance` and `subtype`, `openclaw.sqlite` `provenance`, Copilot autopilot continuations |
+| `TextForm` | No such field; all of the message's text has a form the harness writes, such as `<environment_context>…</environment_context>`. A user can type the same text. | Codex messages without content kinds, Claude |
+
+Where the harness's field says the user wrote a message, its text is not
+considered, so a typed look-alike is not labelled. Treat `TextForm` as a hint:
+fold such a record or show it apart, but do not drop it. `None` means only that
+the store gives no evidence. In particular, a prompt that another agent wrote in
+a Claude subagent transcript, and any message in `opencode.sqlite`,
+`pi.sessions` and `openclaw.agents`, has no label. Detection does not read the
+label: rules see injected text like any other user message.
 
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
@@ -1983,6 +2002,7 @@ Items behind optional features are classified in
 | `SessionRecordPage` | One page and its cursor. |
 | `SessionRecord` | One record. |
 | `SessionRecordKind` | What a record is. |
+| `SessionRecordInjection` | How a user message is known to be the harness's own text. |
 | `SessionRecordText` | A record's text, withheld or redacted. |
 | `SessionRecordReadError` | A closed read failure. |
 | `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |

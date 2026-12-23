@@ -4,8 +4,8 @@
 //! ([`acquire_transcript`]), which owns every per-client decision: how the
 //! store is opened (no link is followed; under the trust anchors of
 //! [`SessionRecordOptions::root`] when given), how positions are assigned,
-//! and which user records a harness filled with command output. This module
-//! only filters, redacts, pages and keys records.
+//! which user records a harness filled with command output, and which it wrote
+//! itself. This module only filters, redacts, pages and keys records.
 //!
 //! [`SessionRecordText`] selects the record text: cut to a record size, or
 //! the whole redacted text for a full transcript. Both modes share cursors,
@@ -22,8 +22,8 @@ use telltale_schema::observation::{
 };
 use telltale_schema::source::Source;
 use telltale_sources::acquisition::{
-    AcquisitionOptions, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptReadOptions, acquire_transcript,
-    transcript_message_text,
+    AcquisitionOptions, InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptReadOptions,
+    acquire_transcript, transcript_message_text,
 };
 
 use crate::{Pipeline, PipelineError};
@@ -85,6 +85,30 @@ impl SessionRecordKind {
             Self::ToolCall => "tool_call",
             Self::ToolResult => "tool_result",
             Self::Other => "other",
+        }
+    }
+}
+
+/// How a [`SessionRecordKind::UserMessage`] is known to be text the harness
+/// put in the user role, not the user's own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SessionRecordInjection {
+    /// The harness marked the stored message in a field of its own, which
+    /// text a user types cannot set.
+    Marked,
+    /// The stored message carries no such mark, and its whole text has a form
+    /// the harness writes. A user can type the same text, so do not treat the
+    /// record as proven harness text, and never hide it on this alone.
+    TextForm,
+}
+
+impl SessionRecordInjection {
+    /// The stable wire name, such as `text_form`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Marked => "marked",
+            Self::TextForm => "text_form",
         }
     }
 }
@@ -258,6 +282,7 @@ pub struct SessionRecord {
     text: String,
     truncated: bool,
     imported: bool,
+    injected: Option<SessionRecordInjection>,
     record_key: String,
 }
 
@@ -308,6 +333,16 @@ impl SessionRecord {
     /// order like any other.
     pub fn imported(&self) -> bool {
         self.imported
+    }
+
+    /// Whether the harness, not the user, wrote this user message: environment
+    /// context, project instructions, a skill body, a compaction summary, a
+    /// scheduled prompt or another agent's message. `None` for every other
+    /// kind and wherever the store gives no evidence, so `None` does not prove
+    /// that a person typed the text. The label is not part of
+    /// [`Self::record_key`].
+    pub fn injected(&self) -> Option<SessionRecordInjection> {
+        self.injected
     }
 
     /// `rec:v1:sha256:<hex>` over kind, tool name, the record's redacted text
@@ -569,6 +604,13 @@ pub fn read_session_records(
                 text,
                 truncated,
                 imported,
+                injected: entry
+                    .injected
+                    .filter(|_| kind == SessionRecordKind::UserMessage)
+                    .map(|injected| match injected {
+                        InjectedText::Marked => SessionRecordInjection::Marked,
+                        InjectedText::TextForm => SessionRecordInjection::TextForm,
+                    }),
                 record_key,
             });
         }

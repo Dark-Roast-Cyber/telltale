@@ -778,6 +778,8 @@ mod codex_message_parts;
 mod declared_role_scan;
 #[path = "cli/export.rs"]
 mod export;
+#[path = "cli/injected_messages.rs"]
+mod injected_messages;
 #[path = "cli/investigate_transcript.rs"]
 mod investigate_transcript;
 #[path = "cli/long_tool_arguments.rs"]

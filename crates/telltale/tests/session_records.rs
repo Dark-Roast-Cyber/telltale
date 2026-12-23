@@ -1339,6 +1339,9 @@ mod action_links;
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
 
+#[path = "session_records/injected.rs"]
+mod injected;
+
 #[path = "session_records/long_arguments.rs"]
 mod long_arguments;
 

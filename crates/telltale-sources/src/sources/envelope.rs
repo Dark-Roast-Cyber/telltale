@@ -10,6 +10,8 @@
 use serde_json::{Map, Value};
 use telltale_schema::clients::NativeSource;
 
+use crate::acquisition::transcript::InjectedText;
+
 pub(crate) mod canonical;
 pub(crate) mod native;
 
@@ -34,6 +36,9 @@ pub(crate) struct EnvelopeAdapter {
     pub(crate) result_block_call_id: fn(&Map<String, Value>) -> Option<String>,
     /// Key that carries the call ID in a tool-result content part.
     pub(crate) result_part_call_id_key: &'static str,
+    /// Whether the harness marked a whole record as its own text in the user
+    /// role.
+    pub(crate) injected: fn(&Value) -> Option<InjectedText>,
     /// Whether a bound failure in message content names its field category.
     pub(crate) attributes_message_bounds: bool,
 }
