@@ -49,8 +49,8 @@ pub struct SourceResult {
     pub interruption: Option<telltale_detect::v2::ScanStop>,
     /// What the source matched but its events and action findings do not show.
     pub omissions: telltale_detect::v2::OutputOmissions,
-    /// Every match behind each detection event that shows only some.
-    pub limited_evidence: Vec<telltale_detect::v2::LimitedEvidence>,
+    /// Every match behind each detection event.
+    pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
 }
 
 /// Content-free `scanner_error` marking a session whose detection now shows
@@ -461,7 +461,7 @@ fn stopped_without_findings(
         message_overlap_from: None,
         interruption: Some(stop),
         omissions: Default::default(),
-        limited_evidence: Vec::new(),
+        detection_matches: Vec::new(),
     }
 }
 
@@ -746,7 +746,7 @@ fn finish_batch_with_work(
         message_overlap_from: batch.message_overlap_from,
         interruption,
         omissions: projected.omissions,
-        limited_evidence: projected.limited_evidence,
+        detection_matches: projected.detection_matches,
     })
 }
 

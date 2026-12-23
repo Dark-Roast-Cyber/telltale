@@ -24,7 +24,7 @@ use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
 use super::classification::finding_kind_for_detection_class;
 use super::matcher::{MAX_PATTERN_BYTES, MatchState};
 use super::observation_match::{CompiledObservationMatchDetector, RuleContent};
-use super::retention::{Group, Level};
+use super::retention::{self, Group, Level, Weight};
 use super::selector::SelectorPresence;
 use super::session::RetentionBudget;
 use super::types::{
@@ -689,7 +689,7 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
     let mut withheld = BTreeSet::new();
     // The observations behind each linked modifier, whose evidence shows why it
     // applies. One without a link has any match of each of its rules.
-    let mut chain = BTreeSet::new();
+    let mut chain = BTreeMap::<usize, Weight>::new();
     for modifier in triggered {
         let linked = if super::actions::linked_modifier(modifier) {
             super::actions::download_execution_linked(observations, budget)
@@ -700,28 +700,35 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         }
         .map_err(|_| RuleV1SessionError::Bounds)?;
         match linked {
-            Some(support) => chain.extend(support),
+            Some(support) => {
+                let weight = Weight::of_chain(modifier.score);
+                for occurrence in support {
+                    let kept = chain.entry(occurrence).or_default();
+                    *kept = weight.max(*kept);
+                }
+            }
             None => {
                 withheld.insert(modifier.id.as_str());
             }
         }
     }
-    let mut ordinal = 0;
-    for detector in &mut detectors {
+    for (detector, rule) in detectors.iter_mut().zip(plan.export.rules()) {
         let Some(matched) = occurrences
             .get(&detector.detector_id)
             .filter(|_| detector.group.matches > 0)
         else {
             continue;
         };
-        detector.group.ordinal = ordinal;
-        ordinal += 1;
+        detector.group.weight = rule_weight(rule);
         detector.group.chain = chain
             .iter()
-            .filter_map(|occurrence| matched.binary_search(occurrence).ok())
-            .filter(|place| *place < detector.group.matches)
+            .filter_map(|(occurrence, weight)| {
+                let place = matched.binary_search(occurrence).ok()?;
+                (place < detector.group.matches).then_some((place, *weight))
+            })
             .collect();
     }
+    retention::mark_best(detectors.iter_mut().map(|detector| &mut detector.group));
     for modifier in plan
         .export
         .triggered_modifiers_without(&selected, &withheld)
@@ -1192,6 +1199,12 @@ fn family_stages(family: ObservationFamily) -> &'static [ObservationStage] {
         ObservationFamily::Tool => TOOL,
         _ => &[],
     }
+}
+
+/// What a match of `rule` contributes to its session.
+pub(super) fn rule_weight(rule: &RuleV1CompatibilityRule) -> Weight {
+    let severity = Severity::parse(&rule.severity).unwrap_or(Severity::Informational);
+    Weight::new(severity, rule.score)
 }
 
 fn severity(value: &str) -> Result<Severity, RuleCompileError> {

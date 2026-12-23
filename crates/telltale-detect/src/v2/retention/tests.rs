@@ -3,12 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn group(matches: usize, chain: &[usize]) -> Group {
     Group {
-        ordinal: 0,
+        weight: LIGHT,
         matches,
         width: 1,
-        chain: chain.to_vec(),
+        chain: chain.iter().map(|place| (*place, HEAVY)).collect(),
+        best: None,
     }
 }
+
+const LIGHT: Weight = Weight(1);
+const HEAVY: Weight = Weight(900);
 
 fn kept(group: &Group, level: Level) -> Vec<usize> {
     (0..group.matches)
@@ -17,15 +21,19 @@ fn kept(group: &Group, level: Level) -> Vec<usize> {
 }
 
 #[test]
-fn levels_add_the_first_match_then_chains_then_the_last_then_both_ends() {
-    let group = group(10, &[4, 5]);
-    let levels = (CHAIN - 1..=whole(&[&group]).0)
-        .map(|level| kept(&group, Level(level)))
+fn levels_add_the_best_match_then_by_weight_then_from_both_ends() {
+    let mut group = group(10, &[4, 5]);
+    mark_best([&mut group].into_iter());
+    let levels = [Level::LOWEST, Level::of(HEAVY), Level::of(LIGHT)]
+        .into_iter()
+        .chain((DEPTH + 1..=whole(&[&group]).0).map(Level))
+        .map(|level| kept(&group, level))
         .collect::<Vec<_>>();
     assert_eq!(
         levels,
         [
-            vec![0],
+            vec![4],
+            vec![4, 5],
             vec![0, 4, 5],
             vec![0, 4, 5, 9],
             vec![0, 1, 4, 5, 8, 9],
@@ -38,33 +46,47 @@ fn levels_add_the_first_match_then_chains_then_the_last_then_both_ends() {
 
 /// Only a source with more rules and sessions than it can show gets here.
 #[test]
-fn every_session_shows_a_match_before_any_shows_a_second_rule() {
-    let groups = (0..3)
-        .flat_map(|_| {
-            (0..4).map(|ordinal| Group {
-                ordinal,
-                ..group(5, &[2])
-            })
+fn every_session_shows_its_best_match_then_all_show_the_next_weight() {
+    // Three sessions with four rules each, the heaviest last.
+    let sessions = (0..3)
+        .map(|_| {
+            let mut session = (1..=4)
+                .map(|weight| Group {
+                    weight: Weight(weight * 10),
+                    ..group(5, &[])
+                })
+                .collect::<Vec<_>>();
+            mark_best(session.iter_mut());
+            session
         })
         .collect::<Vec<_>>();
-    let groups = groups.iter().collect::<Vec<_>>();
+    let groups = sessions.iter().flatten().collect::<Vec<_>>();
     for (limit, rules) in [(0, 1), (3, 1), (5, 1), (6, 2), (11, 3), (12, 4), (23, 4)] {
         let level = fit(&groups, limit);
-        let shown = groups
-            .iter()
-            .map(|group| kept(group, level))
-            .collect::<Vec<_>>();
-        for (group, shown) in groups.iter().zip(shown) {
-            let expected = if group.ordinal < rules {
-                vec![0]
-            } else {
-                vec![]
-            };
-            assert_eq!(shown, expected, "{limit}");
+        for (at, group) in groups.iter().enumerate() {
+            let expected = if at % 4 >= 4 - rules { vec![0] } else { vec![] };
+            assert_eq!(kept(group, level), expected, "{limit} {at}");
         }
     }
     let level = fit(&groups, 24);
-    assert!(groups.iter().all(|group| kept(group, level) == [0, 2]));
+    assert!(groups.iter().all(|group| kept(group, level) == [0, 4]));
+}
+
+#[test]
+fn a_weight_is_the_severity_then_the_score() {
+    let ascending = [
+        Weight::new(Severity::Informational, 0),
+        Weight::new(Severity::Informational, u64::MAX),
+        Weight::new(Severity::Low, 0),
+        Weight::new(Severity::Low, 90),
+        Weight::new(Severity::High, 1),
+        Weight::of_chain(50),
+        Weight::new(Severity::Critical, 999),
+    ];
+    assert!(ascending.is_sorted_by(|a, b| a < b));
+    assert_eq!(ascending[6], Weight(Weight::MOST));
+    assert!(Level::of(Weight(Weight::MOST)) > Level::LOWEST);
+    assert_eq!(Level::of(Weight::default()), Level(DEPTH));
 }
 
 #[test]
@@ -75,13 +97,19 @@ fn the_counted_cost_of_a_level_is_what_it_keeps() {
                 .into_iter()
                 .filter(|place| *place < matches)
                 .collect::<Vec<_>>();
-            let group = group(matches, &chain);
-            for level in (0..3).chain(CHAIN - 1..CHAIN + 8) {
-                assert_eq!(
-                    group.kept(Level(level)),
-                    kept(&group, Level(level)).len(),
-                    "{matches} {chain:?} {level}"
-                );
+            for best in [false, true] {
+                let mut group = group(matches, &chain);
+                if best {
+                    mark_best([&mut group].into_iter());
+                }
+                let weights = [HEAVY, LIGHT].map(|weight| Level::of(weight).0);
+                for level in (0..3).chain(weights).chain(DEPTH - 1..DEPTH + 8) {
+                    assert_eq!(
+                        group.kept(Level(level)),
+                        kept(&group, Level(level)).len(),
+                        "{matches} {chain:?} {level}"
+                    );
+                }
             }
         }
     }
@@ -89,7 +117,10 @@ fn the_counted_cost_of_a_level_is_what_it_keeps() {
 
 #[test]
 fn the_level_is_the_highest_that_fits_and_never_below_the_first_match() {
-    let groups = [group(1_000, &[500]), group(3, &[]), group(1, &[])];
+    let mut groups = [group(1_000, &[500]), group(3, &[]), group(1, &[])];
+    groups
+        .iter_mut()
+        .for_each(|group| mark_best([group].into_iter()));
     let groups = groups.iter().collect::<Vec<_>>();
     let cost = |level| {
         groups
@@ -187,8 +218,8 @@ fn selection_does_not_depend_on_arrival_order() {
             assert!(level.is_none_or(|before| whole || now <= before));
             level = (!whole).then_some(now);
             for (keys, group) in held.values_mut().zip(&groups) {
-                let (front, back) = now.ends(group);
-                while keys.len() > front + back && keys.len() > group.kept(now) {
+                let front = now.ends().max(1);
+                while keys.len() > group.kept(now) {
                     let middle = *keys.iter().nth(front).unwrap();
                     keys.remove(&middle);
                 }

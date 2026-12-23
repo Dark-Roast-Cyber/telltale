@@ -284,11 +284,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   Every match was evaluated and scored, so it changes neither coverage nor
   baselines nor `--fail-on-source-errors`. The detection marks each rule that
   lost evidence with an `evidence_omitted` item, which counts evidence items
-  instead. A detection is reported again when any match of a rule that would
-  report it again is new or changed, shown or not. When such a detection is
-  not repeated and no earlier one was marked, one `scanner_error` per session
-  with `error` evidence `canonical_evidence_omitted` and the `session_id` says
-  so instead; it is not in `scanner_error_count`.
+  instead. A detection that shows less because the source matched more often
+  than it can retain, or because its anchors alone do not fit one event, is
+  reported again when any match of a rule that would report it again is new or
+  changed, shown or not, and not because it shows others, fewer or all of them.
+  When such a detection is not repeated and no earlier one was marked, one
+  `scanner_error` per session with `error` evidence
+  `canonical_evidence_omitted` and the `session_id` says so instead; it is not
+  in `scanner_error_count`. An event that only leaves out evidence to fit 1 MiB
+  keeps every anchor and is identified by what it shows and how much it leaves
+  out: a changed match it does not show is not reported, and it has no such
+  notice.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL

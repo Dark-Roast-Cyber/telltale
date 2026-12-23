@@ -1,6 +1,7 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
 use super::Severity;
+use super::retention::Weight;
 use super::session::{ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
 use crate::process_chain::{statement_spans, tokenize};
@@ -2791,10 +2792,17 @@ struct Candidate<'a> {
     link: Option<(&'a RuleV1CompatibilityModifier, Option<Range<usize>>)>,
 }
 impl Candidate<'_> {
-    /// Its rules, then its modifiers.
-    fn ids(&self) -> impl Iterator<Item = &str> {
-        let rules = self.hits.iter().map(|hit| hit.rule.id.as_str());
-        rules.chain(self.completed.iter().map(|done| done.modifier.id.as_str()))
+    /// Its rules, then its modifiers, with what each contributes.
+    fn weights(&self) -> impl Iterator<Item = (&str, Weight)> {
+        let rules = self
+            .hits
+            .iter()
+            .map(|hit| (hit.rule.id.as_str(), super::rule_v1::rule_weight(hit.rule)));
+        rules.chain(
+            self.completed
+                .iter()
+                .map(|done| (done.modifier.id.as_str(), Weight::of_chain(done.score))),
+        )
     }
     fn support(&self) -> impl Iterator<Item = usize> {
         self.completed

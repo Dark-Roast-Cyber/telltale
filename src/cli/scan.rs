@@ -33,7 +33,7 @@ use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
 use telltale_detect::v2::activity::BaselineReplacement;
-use telltale_detect::v2::{LimitedEvidence, PolicyMatchAccounting};
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -612,7 +612,7 @@ fn run_scan_with_recorder(
     let mut detections = Vec::new();
     let mut rebuild = config.rebuild_baselines;
     let mut source_fingerprints = ScanSourceFingerprints::default();
-    let mut limited_evidence = BTreeMap::new();
+    let mut detection_matches = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -644,11 +644,11 @@ fn run_scan_with_recorder(
             )?;
             rebuild = true;
         }
-        limited_evidence.extend(
+        detection_matches.extend(
             result
-                .limited_evidence
+                .detection_matches
                 .into_iter()
-                .map(|limited| (limited.event_id.clone(), limited)),
+                .map(|matches| (matches.event_id.clone(), matches)),
         );
         for event in result.events {
             if event.event_type == "activity" {
@@ -758,7 +758,7 @@ fn run_scan_with_recorder(
     }
     let evidence = EvidenceIdentity {
         routine_rules: routine_evidence_rule_ids(&rule_set),
-        limited: limited_evidence,
+        matches: detection_matches,
     };
     let selected = select_source_events(
         &mut state,
@@ -1254,14 +1254,14 @@ fn routine_evidence_rule_ids(rule_set: &CompiledRuleSet) -> BTreeSet<String> {
 struct EvidenceIdentity {
     /// Rules whose new matches alone do not report a session again.
     routine_rules: BTreeSet<String>,
-    /// Detections that show only some of their matches, by event ID.
-    limited: BTreeMap<String, LimitedEvidence>,
+    /// Every match behind each detection, by event ID.
+    matches: BTreeMap<String, DetectionMatches>,
 }
 
 /// Select in emission order, recording fingerprints only in the in-memory state.
 /// Backfill bypasses deduplication, fingerprint recording and source sampling.
-/// A detection in `evidence.limited` shows only some of its matches and says
-/// so. When it is not repeated, one notice per session says it instead.
+/// A limited detection shows only some of its matches and says so. When it is
+/// not repeated, one notice per session says it instead.
 fn select_source_events(
     state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
@@ -1292,15 +1292,15 @@ fn select_source_events(
     }
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
-        let limited = evidence.limited.get(&detection.event_id);
+        let matches = evidence.matches.get(&detection.event_id);
         let should_emit = backfill
-            || state.should_emit_limited(
+            || state.should_emit_detection(
                 source_fingerprints.get(&source),
                 &detection,
                 &evidence.routine_rules,
-                limited,
+                matches,
             );
-        if limited.is_some() && !backfill {
+        if matches.is_some_and(|matches| matches.limited) && !backfill {
             let notice = telltale_core::canonical_runtime::omitted_evidence_event(
                 &source,
                 &detection.session_id,

@@ -41,7 +41,7 @@ mod tool_arguments;
 mod types;
 
 pub use event3::{
-    Event3CompatibilityContext, Event3SessionMetadata, LimitedEvidence, ProjectedSource,
+    DetectionMatches, Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource,
     project_event3,
 };
 pub use matcher::{MAX_PATTERN_BYTES, MatchState};
