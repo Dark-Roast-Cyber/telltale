@@ -46,7 +46,7 @@ pub(super) struct CanonicalProcessingResult {
     pub bounded: Vec<(String, BoundedUnit)>,
     /// Matches whose evidence no detection event shows.
     pub evidence_matches_omitted: usize,
-    pub limited_evidence: Vec<telltale_detect::v2::LimitedEvidence>,
+    pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
     /// The retired format code when the source was skipped as one: not a
     /// failure, not evaluated, and never progress or a baseline.
     pub unsupported_format: Option<&'static str>,
@@ -250,7 +250,7 @@ pub(super) fn process_canonical_source(
         result.quarantined.extend(next.quarantined);
         result.bounded.extend(next.bounded);
         result.evidence_matches_omitted += next.evidence_matches_omitted;
-        result.limited_evidence.extend(next.limited_evidence);
+        result.detection_matches.extend(next.detection_matches);
         result.accounting.extend(next.accounting);
         match next.failure {
             None => {
@@ -383,7 +383,7 @@ impl CanonicalProcessingResult {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
-            limited_evidence: Vec::new(),
+            detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
         }
@@ -420,7 +420,7 @@ fn adapt_result(
                 .map(|unit| (source.source_id.clone(), unit))
                 .collect(),
             evidence_matches_omitted: result.omissions.evidence_matches,
-            limited_evidence: result.limited_evidence,
+            detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
             completion: Some(result.completion),
@@ -443,7 +443,7 @@ fn adapt_result(
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
-            limited_evidence: Vec::new(),
+            detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,
         },

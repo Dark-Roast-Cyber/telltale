@@ -185,6 +185,14 @@ pub(crate) struct RetentionBudget {
     detail: usize,
 }
 
+/// Items and bytes a budget counted at one point.
+#[derive(Clone, Copy)]
+pub(crate) struct Retained {
+    items: usize,
+    bytes: usize,
+    whole: (usize, usize),
+}
+
 impl RetentionBudget {
     pub(crate) fn new() -> Self {
         Self::with_work(Arc::default(), SourceScale::FLOOR)
@@ -248,6 +256,21 @@ impl RetentionBudget {
         let result = work(self);
         self.counts_whole = outer;
         result
+    }
+
+    /// What is retained so far, to count a second attempt from the same start.
+    pub(crate) fn retained(&self) -> Retained {
+        Retained {
+            items: self.items,
+            bytes: self.bytes,
+            whole: self.whole,
+        }
+    }
+
+    /// Goes back to what `retained` counted. The work done since stays spent.
+    pub(crate) fn recount(&mut self, retained: Retained) {
+        (self.items, self.bytes) = (retained.items, retained.bytes);
+        self.whole = retained.whole;
     }
 
     /// Whether another action record keeps its excerpts and context.
@@ -626,6 +649,8 @@ struct SessionOutcome<'a> {
     session: CanonicalSessionEvaluation,
     actions: Option<super::actions::SessionActions<'a>>,
     limits: Vec<VisibilityLimit>,
+    /// Process-chain action records without the context the caller asked for.
+    shortened: usize,
 }
 
 fn evaluate_source_inner(
@@ -695,8 +720,8 @@ fn evaluate_source_inner(
     let mut omissions = OutputOmissions::default();
     // Evaluates one session as a unit; the caller keeps it only when scan
     // control did not stop during it.
-    let mut evaluate_session = |observations: &[&CanonicalObservationV2],
-                                budget: &mut RetentionBudget|
+    let evaluate_session = |observations: &[&CanonicalObservationV2],
+                            budget: &mut RetentionBudget|
      -> Result<SessionOutcome<'_>, ProcessingError> {
         let rule_result =
             evaluate_rule_v1_session_with_tokens(rules, observations, budget, tokens.as_ref())
@@ -737,15 +762,14 @@ fn evaluate_source_inner(
                 _ => ProcessingError::Evaluation,
             })?;
         let mut action_findings = Vec::new();
+        let mut shortened = 0;
         if let (Some(options), Some(processes)) = (detailed, processes.as_ref()) {
-            let shortened;
             (action_findings, shortened) = super::actions::process_findings(
                 processes.detailed_results(),
                 observations,
                 options,
                 budget,
             )?;
-            omissions.shortened_action_records += shortened;
         }
         let session_limits = [
             (
@@ -838,6 +862,7 @@ fn evaluate_source_inner(
             session,
             actions: session_actions,
             limits: session_limits,
+            shortened,
         })
     };
     let mut completion = EvaluationCompletion::Complete;
@@ -864,7 +889,9 @@ fn evaluate_source_inner(
             session,
             actions,
             limits,
+            shortened,
         } = evaluated?;
+        omissions.shortened_action_records += shortened;
         if let Some(mut actions) = actions {
             for (identity, count) in std::mem::take(&mut actions.replay_counts) {
                 *replay_counts.entry(identity).or_insert(0usize) += count;

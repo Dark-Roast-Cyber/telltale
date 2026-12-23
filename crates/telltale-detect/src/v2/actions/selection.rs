@@ -1,6 +1,6 @@
 //! Which actions keep their record when a source has more than it retains.
 use super::Candidate;
-use crate::v2::retention::{Group, Level, highest, whole};
+use crate::v2::retention::{Group, Level, highest, mark_best, whole};
 use std::collections::BTreeMap;
 
 /// The level each session's candidates are first kept at, by any of their
@@ -12,22 +12,22 @@ pub(super) fn select(sessions: &[&[Candidate<'_>]], limit: usize) -> Vec<Vec<(Le
         .iter()
         .map(|candidates| {
             let mut rules = BTreeMap::<&str, Group>::new();
-            for id in candidates.iter().flat_map(Candidate::ids) {
-                let ordinal = rules.len();
+            for (id, weight) in candidates.iter().flat_map(Candidate::weights) {
                 let group = rules.entry(id).or_insert_with(|| Group {
-                    ordinal,
                     width: 1,
                     ..Group::default()
                 });
+                group.weight = weight.max(group.weight);
                 group.matches += 1;
             }
+            mark_best(rules.values_mut());
             let mut places = BTreeMap::<&str, usize>::new();
             let levels = candidates
                 .iter()
                 .map(|candidate| {
                     candidate
-                        .ids()
-                        .map(|id| {
+                        .weights()
+                        .map(|(id, _)| {
                             let place = places.entry(id).or_default();
                             let level = rules[id].level_of(*place);
                             *place += 1;

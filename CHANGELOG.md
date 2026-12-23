@@ -17,25 +17,27 @@
   `canonical_evaluation_failed` or `canonical_projection_failed`; a download
   piped to a shell was then not reported at all. Passing those retention bounds
   now limits only the evidence shown: rules, scores and chains still come from
-  every match. Detections mark omitted evidence with
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
   `evidence_omitted`, the scan summary counts it in
   `source_processing.evidence_match_omitted_count`, and embedding hosts read
   `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
-  Sources that scanned before are unchanged. See
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
   [busy sources](docs/embedding.md#busy-sources).
 - Fixed, detection: one long word no longer hides a source or a call. Redacting
   a word of about 4 KB, such as an encoded payload, was charged for hundreds of
   times the work it takes. Three uploads that carried one lost a file all of its
   detections, one lost it in `Pipeline::scan_sources_detailed`, and Telltale
   Hooks did not evaluate such a call, so a command it denies was not denied.
-- Known limit, detection: a source can still run out of evaluation work, and
-  then all of it is still lost. `Pipeline::scan_sources_detailed` and the
-  resuming and controlled scans get there first: a file of up to 1 MiB failed
-  at 2,000 matching uploads, and at 3,000 matching downloads, that
-  `Pipeline::scan_sessions` and `telltale scan` report. Embedding hosts can
-  [fall back to `scan_sessions`](docs/embedding.md#session-only-scans).
-  `telltale scan` itself still loses a file with 4,000 calls that match
-  process-chain rules. See
+- Known limit, detection: a source can still be lost as a whole. In a file of up
+  to 1 MiB it happens when process-chain results alone fill the retained items
+  (more than about 2,000 matching calls, or 90 short sessions with three results
+  each), and in `Pipeline::scan_sources_detailed` and the resuming and
+  controlled scans when a session has several thousand matching uploads or
+  downloads. When a session holds more than it shows, only the first download
+  that is run is sure to be among the evidence, not later ones. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.

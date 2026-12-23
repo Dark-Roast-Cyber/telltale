@@ -55,18 +55,20 @@ pub struct ProjectedSource {
     pub completion: EvaluationCompletion,
     /// What the source matched but does not show.
     pub omissions: OutputOmissions,
-    /// Every match behind each detection event that shows only some because
-    /// the source or the event passed a bound that would otherwise fail it.
-    pub limited_evidence: Vec<LimitedEvidence>,
+    /// Every match behind each detection event.
+    pub detection_matches: Vec<DetectionMatches>,
 }
 
-/// Every match behind one detection event, for telling whether it changed since
-/// an earlier scan when the event shows only some of them.
+/// Every match behind one detection event, for telling whether they changed
+/// since an earlier scan when either event shows only some of them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub struct LimitedEvidence {
+pub struct DetectionMatches {
     /// The [`Event::event_id`] of the detection.
     pub event_id: String,
+    /// Whether the event shows only some because the source or the event passed
+    /// a bound that would otherwise fail it.
+    pub limited: bool,
     /// A digest over every match of each rule, by rule ID.
     pub rule_digests: BTreeMap<String, String>,
 }
@@ -606,6 +608,7 @@ pub fn project_event3(
             return Err(ProcessingError::Projection);
         }
     }
+    let metadata_only = budget.retained();
     // The source shows less when it retained less or when what it retained
     // passes the projection's own bounds.
     let mut level = evaluation
@@ -622,6 +625,7 @@ pub fn project_event3(
             return Err(error);
         }
         level = Some(source_level(evaluation, &budget));
+        budget.recount(metadata_only);
     }
     if level.is_some() {
         budget.limit_output();
@@ -631,7 +635,7 @@ pub fn project_event3(
     let mut occurrences = Vec::new();
     let mut action_findings = Vec::new();
     let mut omissions = evaluation.omissions;
-    let mut limited_evidence = Vec::new();
+    let mut detection_matches = Vec::new();
     for session in &evaluation.sessions {
         // Process events by the native finding ID their action findings carry.
         // It covers the full result identity, including the dedupe key that
@@ -683,18 +687,17 @@ pub fn project_event3(
                 .map(|group| group.matches)
                 .sum::<usize>()
                 .saturating_sub(shown_matches(&event));
-            if limited {
-                limited_evidence.push(LimitedEvidence {
-                    event_id: event.event_id.clone(),
-                    rule_digests: session
-                        .rules
-                        .detectors()
-                        .iter()
-                        .filter(|rule| rule.group().matches > 0)
-                        .map(|rule| (rule.detector_id().to_owned(), rule.digest()))
-                        .collect(),
-                });
-            }
+            detection_matches.push(DetectionMatches {
+                event_id: event.event_id.clone(),
+                limited,
+                rule_digests: session
+                    .rules
+                    .detectors()
+                    .iter()
+                    .filter(|rule| rule.group().matches > 0)
+                    .map(|rule| (rule.detector_id().to_owned(), rule.digest()))
+                    .collect(),
+            });
             ordinary_detection = Some(event);
         }
         if let Some(processes) = &session.processes {
@@ -964,7 +967,7 @@ pub fn project_event3(
         action_findings,
         completion: evaluation.completion(),
         omissions,
-        limited_evidence,
+        detection_matches,
     })
 }
 
@@ -1042,7 +1045,7 @@ fn rule_detection(
     let limit = telltale_schema::event::EVENT3_MAX_INPUT_BYTES;
     let mut room = limit;
     loop {
-        level = level.min(event_level(&event, rules, level, room, budget)?);
+        level = event_level(&event, rules, level, room, budget)?;
         let shown = evidence_at(rules, Some(level)).collect::<Vec<_>>();
         let mut limited = event.clone();
         limited.evidence = evidence_items(&shown, budget)?;
@@ -1066,11 +1069,10 @@ fn rule_detection(
         if bytes <= limit {
             return Ok((limited, occurrences));
         }
-        // The estimate was short by the identifiers an event rewrites.
-        room = room
-            .checked_sub(bytes - limit)
-            .filter(|_| level > Level::LOWEST)
-            .ok_or(ProcessingError::Projection)?;
+        // The estimate was short by the identifiers an event rewrites. Every
+        // attempt shows less than the one before.
+        room = room.saturating_sub(bytes - limit);
+        level = level.below().ok_or(ProcessingError::Projection)?;
     }
 }
 

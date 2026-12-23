@@ -256,6 +256,30 @@ fn a_tokenized_scan_limits_the_same_evidence() {
     }
 }
 
+/// A detection that starts to show only some of its matches, or stops, is not a
+/// new one: only a new match that is not routine reports it again.
+#[test]
+fn showing_less_does_not_report_a_detection_again() {
+    let install = |index: usize| format!("npm install package-{index}");
+    let mut store = Store::new((0..300).map(upload).chain((0..3).map(install)));
+    let uploads = store.commands.len();
+    let first = store.scan();
+    assert_eq!((first.detections().len(), first.omitted_matches()), (1, 0));
+    // Routine installs push some uploads out of what is shown.
+    store.commands.extend((3..1_200).map(install));
+    let limited = store.scan();
+    assert!(limited.omitted_matches() > 0);
+    assert!(limited.detections().is_empty(), "no new upload");
+    assert_eq!(limited.notices().len(), 1);
+    // Showing all of them again is no news either.
+    store.commands.truncate(uploads);
+    let whole = store.scan();
+    assert_eq!(whole.omitted_matches(), 0);
+    assert!(whole.detections().is_empty(), "the same uploads");
+    store.commands.push(upload(9_000));
+    assert_eq!(store.scan().detections().len(), 1);
+}
+
 /// Durable storage is not supported on Windows.
 #[cfg(unix)]
 #[test]

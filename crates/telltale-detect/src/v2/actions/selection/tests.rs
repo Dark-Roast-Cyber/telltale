@@ -3,6 +3,10 @@ use super::*;
 use telltale_rules::{RuleV1CompatibilityModifier, RuleV1CompatibilityRule};
 
 fn rule(id: &str) -> RuleV1CompatibilityRule {
+    scored(id, 1)
+}
+
+fn scored(id: &str, score: u64) -> RuleV1CompatibilityRule {
     RuleV1CompatibilityRule {
         id: id.to_owned(),
         title: None,
@@ -13,7 +17,7 @@ fn rule(id: &str) -> RuleV1CompatibilityRule {
         analytic_intent: "synthetic".to_owned(),
         atlas_tags: Vec::new(),
         severity: "low".to_owned(),
-        score: 1,
+        score,
         tags: Vec::new(),
         explanation: "synthetic".to_owned(),
         falsepositives: Vec::new(),
@@ -84,7 +88,7 @@ fn a_noisy_rule_displaces_no_other_rule_session_or_support() {
         .collect::<Vec<_>>();
     let quiet = [candidate(4, &[&noisy], None), candidate(9, &[&rare], None)];
     for (limit, expected) in [
-        (0, vec![0]),
+        (0, vec![300, 700]),
         (6, vec![0, 300, 700, 800]),
         (7, vec![0, 300, 700, 800, 999]),
         (9, vec![0, 1, 300, 700, 800, 998, 999]),
@@ -103,6 +107,10 @@ fn a_noisy_rule_displaces_no_other_rule_session_or_support() {
             }
         }
     }
+    let heavy = scored("synthetic.heavy", 50);
+    let late = [candidate(2, &[&noisy], None), candidate(8, &[&heavy], None)];
+    let selected = select(&[&busy, &late], 0);
+    assert_eq!(kept_indexes(&selected[1], &late), [8], "not the first one");
     let all = select(&[&busy, &quiet], 1_002);
     assert!(all.iter().flatten().all(|(_, kept)| *kept));
 }
