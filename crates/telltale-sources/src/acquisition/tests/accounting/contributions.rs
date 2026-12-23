@@ -667,3 +667,61 @@ fn tool_table_counts_unclassified_and_operand_drift_without_changing_the_read() 
     );
     assert!(batch.quarantined.is_empty());
 }
+
+/// What a tool returned is no activity of a call in the same Claude record,
+/// and never costs the record: only the request's own text is counted, and its
+/// label is still checked.
+#[test]
+fn a_claude_records_returned_text_is_not_counted_with_its_call() {
+    use serde_json::json;
+    let long = format!("/{}", "x".repeat(5_000));
+    let returned = format!("https://returned.example/a /tmp/returned {long}");
+    let directory = tempdir().unwrap();
+    let source = Source {
+        client: ClientId::Claude,
+        source_id: "claude.projects".into(),
+        kind: SourceKind::Jsonl,
+        path: directory.path().join("synthetic.jsonl"),
+    };
+    let blocks = |name: &str, content: serde_json::Value| {
+        json!([
+            {"type":"tool_use","id":"call-1","name":name,
+                "input":{"url":"https://request.example/a"}},
+            {"type":"tool_result","tool_use_id":"call-1","content":content},
+        ])
+    };
+    let list = json!([{"type":"text","text":returned},
+        {"type":"image","data":"AAAA","mimeType":"image/png"}]);
+    for content in [json!(returned), list] {
+        for record in [
+            json!({"type":"assistant","sessionId":"s","content":blocks("fetch", content.clone())}),
+            json!({"type":"assistant","sessionId":"s","toolUseResult":{"stdout":returned},
+                "message":{"role":"assistant","content":blocks("fetch", content.clone())}}),
+        ] {
+            std::fs::write(&source.path, record.to_string()).unwrap();
+            let batch = acquire_source(&source, options()).unwrap();
+            assert!(batch.quarantined.is_empty());
+            assert_eq!(batch.observations.len(), 3);
+            let counts = &batch.accounting.sessions[0].counts;
+            let hosts = counts.contributions.network_hosts.iter();
+            assert_eq!(
+                hosts
+                    .map(|(host, count)| (&**host, *count))
+                    .collect::<Vec<_>>(),
+                [("request.example", 1)]
+            );
+            assert!(counts.contributions.path_classes.is_empty());
+        }
+    }
+    // The request itself keeps every check.
+    let mut over = blocks("fetch", json!("ok"));
+    over[0]["input"]["url"] = json!(long);
+    for blocks in [over, blocks("fetch\u{7}", json!("ok"))] {
+        let record = json!({"type":"assistant","sessionId":"s","content":blocks});
+        std::fs::write(&source.path, record.to_string()).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        // An argument over the bound is replaced, so it contributes nothing.
+        let label = record["content"][0]["name"] != json!("fetch");
+        assert_eq!(batch.quarantined.len(), usize::from(label));
+    }
+}

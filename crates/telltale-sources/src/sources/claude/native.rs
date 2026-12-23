@@ -157,7 +157,7 @@ pub(crate) fn extract_claude_native_records_with_limits(
                 .then(|| claude_message_content(&value))
                 .flatten(),
             contribution_strings: if is_tool_call {
-                collect_string_values(&value)
+                request_strings(&value)
             } else {
                 Vec::new()
             },
@@ -849,6 +849,36 @@ fn is_plain_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// The strings of a record that requests a tool, without what a call returned:
+/// the `content` of its `tool_result` blocks and the harness's own copy. Tool
+/// output is no activity of the request, as for Codex, OpenCode and pi.
+fn request_strings(value: &Value) -> Vec<String> {
+    let is_result =
+        |block: &Value| block.get("type").and_then(Value::as_str) == Some("tool_result");
+    let returned = value.get("toolUseResult").is_some()
+        || content_blocks(value).is_some_and(|blocks| blocks.iter().any(is_result));
+    if !returned {
+        return collect_string_values(value);
+    }
+    let mut request = value.clone();
+    if let Some(members) = request.as_object_mut() {
+        members.remove("toolUseResult");
+    }
+    for content in ["/message/content", "/content"] {
+        let blocks = request.pointer_mut(content).and_then(Value::as_array_mut);
+        for block in blocks
+            .into_iter()
+            .flatten()
+            .filter(|block| is_result(block))
+        {
+            if let Some(members) = block.as_object_mut() {
+                members.remove("content");
+            }
+        }
+    }
+    collect_string_values(&request)
 }
 
 pub(crate) fn content_blocks(value: &Value) -> Option<&Vec<Value>> {
