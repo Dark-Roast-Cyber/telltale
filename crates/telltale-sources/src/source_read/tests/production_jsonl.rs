@@ -131,10 +131,7 @@ fn production_and_direct_reads_pass_on_the_same_values_and_bytes() {
         },
     });
     for access in [SourceAccess::ByName, direct] {
-        let input = JsonlInput::open(&source, access).unwrap();
-        assert_eq!(input.len(), text.len());
-        let mut records = Vec::new();
-        let bytes = input.each(|value| records.push(value)).unwrap();
+        let (records, bytes) = read_jsonl_values_with_limits(&source, access).unwrap();
         assert_eq!(bytes, text.len());
         assert_eq!(
             records,

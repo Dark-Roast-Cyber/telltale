@@ -65,32 +65,25 @@ pub(crate) struct ClaudeNativeRecord {
 pub(crate) fn extract_claude_native_records(
     source: &Source,
 ) -> Result<Vec<ClaudeNativeRecord>, SourceReadError> {
-    crate::acquisition::read_native_records(source, |length| {
-        ClaudeReader::new(source, SourceAccess::ByName, length)
-    })
+    crate::acquisition::read_native_records(source, ClaudeReader::new(source, SourceAccess::ByName))
 }
 
 /// Reads one record from each value; no record depends on another.
 pub(crate) struct ClaudeReader<'a> {
     source: &'a Source,
     access: SourceAccess<'a>,
-    /// Spilled results share the source's byte budget with the transcript.
-    spill_budget: usize,
+    /// The bytes spilled results may take. Only the second pass reads them:
+    /// the transcript is then closed, and its size known.
+    spill_budget: Option<usize>,
     source_sequence: u64,
 }
 
 impl<'a> ClaudeReader<'a> {
-    /// `length` is the transcript's length in bytes.
-    pub(crate) fn new(source: &'a Source, access: SourceAccess<'a>, length: usize) -> Self {
+    pub(crate) fn new(source: &'a Source, access: SourceAccess<'a>) -> Self {
         Self {
             source,
             access,
-            spill_budget: match access {
-                SourceAccess::Direct(direct) => direct.limits.bytes,
-                SourceAccess::Anchored(anchored) => anchored.max_bytes,
-                SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
-            }
-            .saturating_sub(length),
+            spill_budget: None,
             source_sequence: 0,
         }
     }
@@ -99,11 +92,7 @@ impl<'a> ClaudeReader<'a> {
 impl RecordReader for ClaudeReader<'_> {
     type Record = ClaudeNativeRecord;
 
-    fn read(
-        &mut self,
-        value: Value,
-        records: &mut Vec<ClaudeNativeRecord>,
-    ) -> Result<(), SourceReadError> {
+    fn read(&mut self, value: Value) -> Result<ClaudeNativeRecord, SourceReadError> {
         let source = self.source;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
@@ -149,14 +138,12 @@ impl RecordReader for ClaudeReader<'_> {
         }
         let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(claude_content_block).collect::<Vec<_>>());
-        if let (Some(blocks), Some(session_id)) = (blocks.as_mut(), session_id.as_deref()) {
-            resolve_spilled_results(
-                source,
-                self.access,
-                session_id,
-                blocks,
-                &mut self.spill_budget,
-            );
+        if let (Some(budget), Some(blocks), Some(session_id)) = (
+            self.spill_budget.as_mut(),
+            blocks.as_mut(),
+            session_id.as_deref(),
+        ) {
+            resolve_spilled_results(source, self.access, session_id, blocks, budget);
         }
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
@@ -185,8 +172,19 @@ impl RecordReader for ClaudeReader<'_> {
             },
             blocks,
         };
-        records.push(native);
         self.source_sequence += 1;
+        Ok(native)
+    }
+
+    /// Spilled results share the source's byte budget with the transcript.
+    fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError> {
+        let limit = match self.access {
+            SourceAccess::Direct(direct) => direct.limits.bytes,
+            SourceAccess::Anchored(anchored) => anchored.max_bytes,
+            SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
+        };
+        self.spill_budget = Some(limit.saturating_sub(bytes));
+        self.source_sequence = 0;
         Ok(())
     }
 }
@@ -730,6 +728,31 @@ fn is_derived_session(session: &Value) -> bool {
             .is_none_or(|started| is_short_token(Some(started)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Spill files opened on this thread.
+    pub(crate) static SPILL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a spill read, and checks that the transcript is closed by then: a
+/// process with one free descriptor must still get the whole result.
+#[cfg(test)]
+fn note_spill_read(transcript: &Path) {
+    SPILL_READS.set(SPILL_READS.get() + 1);
+    #[cfg(target_os = "linux")]
+    {
+        let transcript = transcript.canonicalize().unwrap();
+        for descriptor in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+            assert_ne!(
+                std::fs::read_link(descriptor.path()).ok().as_ref(),
+                Some(&transcript)
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = transcript;
+}
+
 /// Claude Code writes a tool result over its inline limit to
 /// `<session>/tool-results/<name>` and leaves only a `<persisted-output>`
 /// notice with a short preview in the transcript. Replace such a notice with
@@ -761,6 +784,8 @@ fn resolve_spilled_results(
             continue;
         };
         let cap = TOOL_RESULT_MAX_TEXT_BYTES.min(*budget);
+        #[cfg(test)]
+        note_spill_read(&source.path);
         let bytes = match access {
             SourceAccess::Direct(DirectRead { root, .. }) => confined_file_bytes(root, &path, cap),
             SourceAccess::Anchored(anchored) => anchored_file_bytes(anchored.root, &path, cap),

@@ -97,14 +97,15 @@ pub(crate) struct PiNativeRecord {
     pub(crate) contribution_strings: Vec<String>,
 }
 
-/// Reads the entries of one session file. The `session` header names the
-/// session of every entry, so an entry before it waits for it.
+/// Reads the entries of one session file. The `session` headers name the
+/// session of every entry, before them too, so they are found first.
 pub(crate) struct PiReader<'a> {
     source: &'a Source,
     source_sequence: u64,
     /// The headers' session ID, or the first failure among them.
-    ownership: Result<Option<Value>, AcquisitionError>,
-    before_header: Vec<PiNativeRecord>,
+    ownership: Result<Option<String>, AcquisitionError>,
+    /// Whether every value is an object, which is known before any is mapped.
+    objects: bool,
 }
 
 impl<'a> PiReader<'a> {
@@ -113,7 +114,7 @@ impl<'a> PiReader<'a> {
             source,
             source_sequence: 0,
             ownership: Ok(None),
-            before_header: Vec::new(),
+            objects: true,
         }
     }
 }
@@ -121,43 +122,29 @@ impl<'a> PiReader<'a> {
 impl RecordReader for PiReader<'_> {
     type Record = PiNativeRecord;
 
-    fn read(
-        &mut self,
-        value: Value,
-        records: &mut Vec<PiNativeRecord>,
-    ) -> Result<(), SourceReadError> {
+    fn observe(&mut self, value: &Value) {
+        self.objects &= value.is_object();
         if value.get("type").and_then(Value::as_str) == Some("session")
             && let Ok(owner) = &self.ownership
         {
-            self.ownership = session_identity(owner.iter().chain(value.get("id")))
-                .map(|owner| owner.map(Value::String));
+            let owner = owner.clone().map(Value::String);
+            self.ownership = session_identity(owner.iter().chain(value.get("id")));
         }
-        let owner = self.ownership.as_ref().ok().and_then(Option::as_ref);
-        let owner = owner.and_then(Value::as_str).map(ToOwned::to_owned);
-        let named = owner.is_some();
-        self.before_header.push(pi_native_record(
-            self.source,
-            value,
-            Ok(owner.clone()),
-            self.source_sequence,
-        )?);
+    }
+
+    fn read(&mut self, value: Value) -> Result<PiNativeRecord, SourceReadError> {
+        if !self.objects {
+            return Err(not_an_object(self.source));
+        }
+        let ownership = self.ownership.clone();
+        let record = pi_native_record(self.source, value, ownership, self.source_sequence)?;
         self.source_sequence += 1;
-        if named {
-            for mut record in self.before_header.drain(..) {
-                record.session_id.clone_from(&owner);
-                records.push(record);
-            }
-        }
-        Ok(())
+        Ok(record)
     }
 
-    fn finish(&mut self, records: &mut Vec<PiNativeRecord>) -> Result<(), SourceReadError> {
-        records.append(&mut self.before_header);
+    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+        self.source_sequence = 0;
         Ok(())
-    }
-
-    fn ownership(&self) -> Result<(), AcquisitionError> {
-        self.ownership.as_ref().map(|_| ()).map_err(|error| *error)
     }
 }
 
@@ -188,6 +175,14 @@ pub(crate) fn pi_native_records(
         .collect()
 }
 
+fn not_an_object(source: &Source) -> SourceReadError {
+    SourceReadError::SchemaDrift {
+        client: source.client,
+        source_id: source.source_id.clone(),
+        detail: "JSONL record envelope must be an object",
+    }
+}
+
 fn pi_native_record(
     source: &Source,
     value: Value,
@@ -195,11 +190,7 @@ fn pi_native_record(
     source_sequence: u64,
 ) -> Result<PiNativeRecord, SourceReadError> {
     if !value.is_object() {
-        return Err(SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail: "JSONL record envelope must be an object",
-        });
+        return Err(not_an_object(source));
     }
     let session_id = ownership.as_ref().ok().cloned().flatten();
     let discriminator = value.get("type").and_then(Value::as_str);

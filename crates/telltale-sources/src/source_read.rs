@@ -12,6 +12,9 @@ use telltale_schema::clients::ClientId;
 use telltale_schema::observation::SourceScale;
 use telltale_schema::source::Source;
 
+mod held;
+pub(crate) use held::HeldValues;
+
 /// Bounded failure while reading a supported source. Display and Debug stay
 /// privacy-safe: they do not include the source path or payload.
 #[derive(Debug)]
@@ -150,82 +153,63 @@ pub(crate) fn read_jsonl_values_with_limits(
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<Value>, usize), SourceReadError> {
     let mut values = Vec::new();
-    let bytes = JsonlInput::open(source, access)?.each(|value| values.push(value))?;
+    let bytes = each_jsonl_value(source, access, |value| values.push(value))?;
     Ok((values, bytes))
 }
 
-/// An opened JSONL source, read one value at a time.
-pub(crate) struct JsonlInput {
-    content: JsonlContent,
-    len: usize,
+/// Reads a source to its end, shows each value to `observe`, and holds the
+/// values for the passes to come, with the number of bytes read. The source is
+/// closed when this returns, so whatever happens to it later, every pass sees
+/// the same values.
+pub(crate) fn hold_jsonl_values(
+    source: &Source,
+    access: crate::acquisition::SourceAccess<'_>,
+    mut observe: impl FnMut(&Value),
+) -> Result<(HeldValues, usize), SourceReadError> {
+    let mut held = HeldValues::default();
+    let bytes = each_jsonl_value(source, access, |value| {
+        observe(&value);
+        held.push(&value);
+    })?;
+    Ok((held, bytes))
 }
 
-enum JsonlContent {
-    /// A bounded direct read, with its record limit.
-    Direct(Vec<u8>, usize),
-    /// A production read, with its source byte limit.
-    Production(fs::File, usize),
-}
-
-impl JsonlInput {
-    pub(crate) fn open(
-        source: &Source,
-        access: crate::acquisition::SourceAccess<'_>,
-    ) -> Result<Self, SourceReadError> {
-        use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
-        let (file, max_bytes) = match access {
-            SourceAccess::Direct(DirectRead { root, limits }) => {
-                let bytes = confined_file_bytes(root, &source.path, limits.bytes)
-                    .map_err(SourceReadError::Bounded)?;
-                check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
-                return Ok(Self {
-                    len: bytes.len(),
-                    content: JsonlContent::Direct(bytes, limits.records),
-                });
-            }
-            SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => (
-                open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
-                max_bytes,
-            ),
-            SourceAccess::Resolved => (
-                open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
-                PRODUCTION_SOURCE_BYTES,
-            ),
-            SourceAccess::ByName => (fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES),
-        };
-        Ok(Self {
-            len: usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX),
-            content: JsonlContent::Production(file, max_bytes),
-        })
-    }
-
-    /// The source's length when it was opened. A source that grows while it
-    /// is read can hold more; limits apply to the bytes read.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Passes on each value and returns the number of bytes read. A failure
-    /// ends the read: the caller discards what it was passed.
-    pub(crate) fn each(self, mut visit: impl FnMut(Value)) -> Result<usize, SourceReadError> {
-        match self.content {
-            JsonlContent::Direct(bytes, records) => {
-                let lines = bytes
-                    .split(|b| *b == b'\n')
-                    .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
-                for (index, line) in lines.enumerate() {
-                    if index == records {
-                        return Err(limit_error());
-                    }
-                    visit(serde_json::from_slice(line)?);
+/// Reads a source to its end, passes on each value, and returns the number of
+/// bytes read. The source is closed when this returns. A failure ends the
+/// read: the caller discards what it was passed.
+fn each_jsonl_value(
+    source: &Source,
+    access: crate::acquisition::SourceAccess<'_>,
+    mut visit: impl FnMut(Value),
+) -> Result<usize, SourceReadError> {
+    use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
+    let (file, max_bytes) = match access {
+        SourceAccess::Direct(DirectRead { root, limits }) => {
+            let bytes = confined_file_bytes(root, &source.path, limits.bytes)
+                .map_err(SourceReadError::Bounded)?;
+            check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
+            let lines = bytes
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
+            for (index, line) in lines.enumerate() {
+                if index == limits.records {
+                    return Err(limit_error());
                 }
-                Ok(bytes.len())
+                visit(serde_json::from_slice(line)?);
             }
-            JsonlContent::Production(file, max_bytes) => {
-                read_production_jsonl(file, max_bytes, visit)
-            }
+            return Ok(bytes.len());
         }
-    }
+        SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => (
+            open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
+            max_bytes,
+        ),
+        SourceAccess::Resolved => (
+            open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
+            PRODUCTION_SOURCE_BYTES,
+        ),
+        SourceAccess::ByName => (fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES),
+    };
+    read_production_jsonl(file, max_bytes, visit)
 }
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
@@ -269,6 +253,8 @@ fn read_production_jsonl(
             .filter(|bytes| *bytes <= source_bytes)
             .ok_or_else(limit_error)?;
         units = SourceScale::for_source_bytes(total).apply(PRODUCTION_NATIVE_UNITS);
+        #[cfg(test)]
+        tests::during_read::after(total);
         for part in chunk[..read].split_inclusive(|byte| *byte == b'\n') {
             record
                 .len()
@@ -527,4 +513,4 @@ fn collect_string_values_into(value: &Value, output: &mut Vec<String>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

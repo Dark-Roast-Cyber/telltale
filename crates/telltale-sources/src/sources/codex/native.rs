@@ -2,9 +2,7 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
-use crate::acquisition::{
-    AcquisitionError, RecordReader, SessionMetadata, Settlement, session_identity,
-};
+use crate::acquisition::{AcquisitionError, RecordReader, SessionMetadata, session_identity};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,7 +115,7 @@ pub(crate) struct CodexNativeRecord {
 pub(crate) fn extract_codex_native_records(
     source: &Source,
 ) -> Result<Vec<CodexNativeRecord>, SourceReadError> {
-    crate::acquisition::read_native_records(source, |_| CodexReader::new(source))
+    crate::acquisition::read_native_records(source, CodexReader::new(source))
 }
 
 /// Reads one record from each value of a rollout, with what later records
@@ -130,8 +128,11 @@ pub(crate) struct CodexReader<'a> {
     inherited_root_id: Option<String>,
     paginated: bool,
     import_turns: BTreeMap<Option<String>, bool>,
+    owners: Owners,
     calls: PrecedingCalls,
     completed: CompletedMessages,
+    /// Whether `completed` holds the whole rollout: the second pass.
+    settled: bool,
 }
 
 impl<'a> CodexReader<'a> {
@@ -144,8 +145,10 @@ impl<'a> CodexReader<'a> {
             inherited_root_id: None,
             paginated: false,
             import_turns: BTreeMap::new(),
+            owners: Owners::default(),
             calls: PrecedingCalls::new(),
             completed: CompletedMessages::default(),
+            settled: false,
         }
     }
 
@@ -161,26 +164,34 @@ impl<'a> CodexReader<'a> {
 impl RecordReader for CodexReader<'_> {
     type Record = CodexNativeRecord;
 
-    fn read(
-        &mut self,
-        value: Value,
-        records: &mut Vec<CodexNativeRecord>,
-    ) -> Result<(), SourceReadError> {
+    fn read(&mut self, value: Value) -> Result<CodexNativeRecord, SourceReadError> {
         let mut record = self.record(value)?;
-        self.completed
-            .observe(&record)
+        let owner = record
+            .effective_session_id
+            .as_deref()
+            .map(|owner| self.owners.index(owner));
+        if self.settled {
+            record.mirrored = self.completed.mirrors(owner, &record);
+        } else {
+            self.completed
+                .observe(owner, &record)
+                .map_err(|detail| self.drift(detail))?;
+        }
+        resolve_completed_duplicates(&mut self.calls, owner, &mut record);
+        Ok(record)
+    }
+
+    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+        self.ordinals
+            .finish()
             .map_err(|detail| self.drift(detail))?;
-        resolve_completed_duplicates(&mut self.calls, &mut record);
-        records.push(record);
+        *self = Self {
+            owners: std::mem::take(&mut self.owners),
+            completed: std::mem::take(&mut self.completed),
+            settled: true,
+            ..Self::new(self.source)
+        };
         Ok(())
-    }
-
-    fn finish(&mut self, _: &mut Vec<CodexNativeRecord>) -> Result<(), SourceReadError> {
-        self.ordinals.finish().map_err(|detail| self.drift(detail))
-    }
-
-    fn settle(&self, record: &mut CodexNativeRecord) {
-        record.mirrored = self.completed.mirrors(record);
     }
 }
 
@@ -1220,15 +1231,31 @@ fn object_key(path: &str) -> Option<String> {
     }
 }
 
+/// The sessions a rollout names, each held once: an owner can be long, and
+/// every record repeats it.
+#[derive(Default)]
+struct Owners(BTreeMap<String, usize>);
+
+impl Owners {
+    fn index(&mut self, owner: &str) -> usize {
+        if let Some(index) = self.0.get(owner) {
+            return *index;
+        }
+        let index = self.0.len();
+        self.0.insert(owner.to_owned(), index);
+        index
+    }
+}
+
 /// The completed messages of a rollout, which repeat raw responses. A raw
 /// response can precede or follow the completed message it mirrors, so only
-/// the whole rollout decides (see [`CodexNativeRecord::settlement`]).
+/// the whole rollout decides.
 #[derive(Default)]
 struct CompletedMessages {
     /// Assistant messages by owner, turn and item.
-    assistant: BTreeMap<(String, String, String), MirroredTexts>,
+    assistant: BTreeMap<(usize, String, String), MirroredTexts>,
     /// Owner and turn of each completed user message of a paginated rollout.
-    user_turns: BTreeSet<(String, String)>,
+    user_turns: BTreeSet<(usize, String)>,
 }
 
 /// Digests of the texts that the completed messages and the raw responses of
@@ -1243,29 +1270,26 @@ struct MirroredTexts {
 impl CompletedMessages {
     /// Fails once a completed message disagrees with another one of its item
     /// or with a raw response it mirrors.
-    fn observe(&mut self, record: &CodexNativeRecord) -> Result<(), &'static str> {
-        if let Some(key) = record.mirror_key() {
+    fn observe(
+        &mut self,
+        owner: Option<usize>,
+        record: &CodexNativeRecord,
+    ) -> Result<(), &'static str> {
+        if let Some(key) = record.mirror_key(owner) {
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
             item.raw_differ |= item.raw.replace(texts).is_some_and(|raw| raw != texts);
             return item.check_mirror();
         }
         // A quarantined completed message cannot stand in for its raw mirror.
-        let (Some(coords), Some(owner), None) = (
-            &record.completed,
-            &record.effective_session_id,
-            record.quarantine,
-        ) else {
+        let (Some(coords), Some(owner), None) = (&record.completed, owner, record.quarantine)
+        else {
             return Ok(());
         };
         if record.role.as_deref() == Some("assistant")
             && record.discriminator.as_deref() == Some("assistant_message")
         {
-            let key = (
-                owner.clone(),
-                coords.turn_id.clone(),
-                coords.item_id.clone(),
-            );
+            let key = (owner, coords.turn_id.clone(), coords.item_id.clone());
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
             if item
@@ -1278,23 +1302,20 @@ impl CompletedMessages {
             return item.check_mirror();
         }
         if record.role.as_deref() == Some("user") && record.paginated {
-            self.user_turns
-                .insert((owner.clone(), coords.turn_id.clone()));
+            self.user_turns.insert((owner, coords.turn_id.clone()));
         }
         Ok(())
     }
 
-    fn mirrors(&self, record: &CodexNativeRecord) -> bool {
-        if let Some(key) = record.mirror_key() {
+    fn mirrors(&self, owner: Option<usize>, record: &CodexNativeRecord) -> bool {
+        if let Some(key) = record.mirror_key(owner) {
             return self
                 .assistant
                 .get(&key)
                 .is_some_and(|item| item.completed.is_some());
         }
         record.may_be_mirrored()
-            && record
-                .effective_session_id
-                .clone()
+            && owner
                 .zip(record.response_turn_id.clone())
                 .is_some_and(|turn| self.user_turns.contains(&turn))
     }
@@ -1343,17 +1364,21 @@ fn message_texts_digest(record: &CodexNativeRecord) -> [u8; 32] {
 /// gives a script's nested call the id `exec-` and a fresh UUID v4
 /// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
 /// call of the model shares.
-fn resolve_completed_duplicates(calls: &mut PrecedingCalls, record: &mut CodexNativeRecord) {
+fn resolve_completed_duplicates(
+    calls: &mut PrecedingCalls,
+    owner: Option<usize>,
+    record: &mut CodexNativeRecord,
+) {
     if record.quarantine.is_some() {
         return;
     }
-    let Some(owner) = record.effective_session_id.clone() else {
+    let Some(owner) = owner else {
         return;
     };
     let item = record
         .completed
         .as_ref()
-        .map(|c| (owner.clone(), c.item_id.clone()));
+        .map(|c| (owner, c.item_id.clone()));
     let preceding = item.as_ref().and_then(|item| calls.get(item));
     if record.envelope == CodexEnvelope::ResponseItem
         && record.discriminator.as_deref() == Some("function_call")
@@ -1372,7 +1397,7 @@ fn resolve_completed_duplicates(calls: &mut PrecedingCalls, record: &mut CodexNa
 }
 
 /// The function calls read so far, by session and call id.
-type PrecedingCalls = BTreeMap<(String, String), PrecedingCall>;
+type PrecedingCalls = BTreeMap<(usize, String), PrecedingCall>;
 
 /// A `function_call` seen earlier in the session under one call id.
 #[derive(Debug, Default)]
@@ -1475,21 +1500,16 @@ pub(crate) fn codex_record_value(value: &Value) -> &Value {
 }
 
 impl CodexNativeRecord {
-    /// When the record can be projected. A legacy event and a raw response
-    /// decide together with their neighbors which of them is projected (see
-    /// [`legacy_message_group`]).
-    pub(crate) fn settlement(&self) -> Settlement {
-        if self.may_be_mirrored() {
-            Settlement::AtEnd
-        } else if self.is_legacy_agent_message()
-            || self.envelope == CodexEnvelope::ResponseItem
+    /// Whether the record and its neighbors decide together which of them is
+    /// projected: legacy events and the raw response they repeat (see
+    /// [`legacy_message_group`]). A paginated rollout has no legacy events.
+    pub(crate) fn joins_run(&self) -> bool {
+        self.is_legacy_agent_message()
+            || !self.paginated
+                && !self.mirrored
+                && self.envelope == CodexEnvelope::ResponseItem
                 && self.role.as_deref() == Some("assistant")
                 && self.has_only_message_text()
-        {
-            Settlement::WithRun
-        } else {
-            Settlement::Alone
-        }
     }
 
     /// Whether a completed message may repeat this raw response.
@@ -1506,12 +1526,12 @@ impl CodexNativeRecord {
 
     /// Owner, turn and item of a raw assistant response that a completed
     /// message may repeat.
-    fn mirror_key(&self) -> Option<(String, String, String)> {
+    fn mirror_key(&self, owner: Option<usize>) -> Option<(usize, String, String)> {
         if !self.may_be_mirrored() || self.role.as_deref() != Some("assistant") {
             return None;
         }
         Some((
-            self.effective_session_id.clone()?,
+            owner?,
             self.response_turn_id.clone()?,
             self.response_id.clone()?,
         ))

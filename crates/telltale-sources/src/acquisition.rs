@@ -51,10 +51,10 @@ pub use accounting::{
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
+pub(crate) use records::RecordReader;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
-use records::{AcquiredRecords, RecordRun, acquire_jsonl_records};
-pub(crate) use records::{RecordReader, Settlement};
+use records::{AcquiredRecords, acquire_jsonl_records, acquire_native_records};
 pub use transcript::{
     MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
     TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -905,7 +905,7 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                |length| ClaudeReader::new(source, access, length),
+                ClaudeReader::new(source, access),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_claude_native_records(records, &canonical)
@@ -917,7 +917,7 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                |_| CodexReader::new(source),
+                CodexReader::new(source),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_codex_native_records(records, &canonical)
@@ -934,7 +934,7 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                |_| EnvelopeReader::new(adapter, source),
+                EnvelopeReader::new(adapter, source),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     let observations = project_envelope_records(records, &canonical)?;
@@ -959,7 +959,7 @@ fn acquire_source_impl(
             acquire_jsonl_records(
                 source,
                 access,
-                |_| PiReader::new(source),
+                PiReader::new(source),
                 |records, retained_limit| {
                     canonical.retained_limit = retained_limit;
                     project_pi_native_records(records, &canonical)
@@ -972,13 +972,13 @@ fn acquire_source_impl(
             let (records, bytes, mut canonical) =
                 openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?;
             let source_scale = SourceScale::for_source_bytes(bytes);
-            let mut run = RecordRun::new(|records: &[_], retained_limit| {
-                canonical.retained_limit = retained_limit;
-                project_pi_native_records(records, &canonical)
-            });
-            records.into_iter().for_each(|record| run.record(record));
-            let mut acquired = run.finish(
+            let mut acquired = acquire_native_records(
+                records,
                 source_scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_pi_native_records(records, &canonical)
+                },
             )?;
             quarantined.append(&mut acquired.quarantined);
             acquired.quarantined = quarantined;

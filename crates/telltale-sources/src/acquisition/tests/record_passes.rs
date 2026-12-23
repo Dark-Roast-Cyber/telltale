@@ -1,8 +1,8 @@
 //! A per-record source is read, mapped, counted, projected and accounted in
-//! one read of the file, with the outcome of one pass after another.
+//! passes over one read of the file, with one record at a time in memory.
 
-use super::super::records::RecordRun;
-use super::super::{acquire_source, map_canonical_error};
+use super::super::records::acquire_native_records;
+use super::super::{CanonicalError, RecordProjection, acquire_source, map_canonical_error};
 use super::*;
 use crate::source_read::PRODUCTION_RECORD_BYTES;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
@@ -169,11 +169,11 @@ fn codex_call(id: &str) -> Value {
         "arguments":"{}"}})
 }
 
-/// With every retained limit, a run of single records admits and fails exactly
+/// With every retained limit that decides, a run of single records admits and fails exactly
 /// as one projection of the whole rollout, with records that wait for its end
 /// on both sides of the failure.
 #[test]
-fn a_run_of_records_equals_one_projection_of_the_source_at_every_limit() {
+fn a_run_of_records_equals_one_projection_of_the_source_at_any_limit() {
     let directory = tempdir().unwrap();
     let source = jsonl_source(
         ClientId::Codex,
@@ -200,6 +200,8 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_every_limit() {
     let fatal = json!({"type":"response_item","payload":{"type":"message","role":"other",
         "content":[{"type":"input_text","text":"x"}]}});
     let mut outcomes = std::collections::BTreeSet::new();
+    // Every limit at which one more observation fits, and its neighbors.
+    let mut limits = std::collections::BTreeSet::new();
     for position in std::iter::once(None).chain((1..=lines.len()).map(Some)) {
         let mut lines = lines.to_vec();
         if let Some(position) = position {
@@ -214,23 +216,18 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_every_limit() {
             canonical.retained_limit = limit;
             project_codex_native_records(&records, &canonical).map_err(map_canonical_error)
         };
-        let total = project(usize::MAX).map_or(4096, |whole| {
+        if position.is_none() {
+            let whole = project(usize::MAX).unwrap();
             assert_eq!(whole.quarantined.len(), 1);
-            whole
-                .observations
-                .iter()
-                .map(CanonicalObservationV2::retained_byte_len)
-                .sum()
-        });
-        for limit in 0..=total {
-            let mut canonical = canonical.clone();
-            let mut run = RecordRun::new(|records: &[_], limit| {
-                canonical.retained_limit = limit;
-                project_codex_native_records(records, &canonical)
-            });
-            for record in &records {
-                run.record(record.clone());
+            let mut total = 0;
+            limits.extend([0, 1]);
+            for observation in &whole.observations {
+                total += observation.retained_byte_len();
+                limits.extend([total - 1, total, total + 1]);
             }
+        }
+        for &limit in &limits {
+            let mut canonical = canonical.clone();
             let ids = |observations: &[CanonicalObservationV2]| {
                 observations
                     .iter()
@@ -240,10 +237,12 @@ fn a_run_of_records_equals_one_projection_of_the_source_at_every_limit() {
             let expected = project(limit)
                 .map(|whole| ids(&whole.observations))
                 .map_err(AcquisitionError::code);
-            let actual = run
-                .finish(limit)
-                .map(|acquired| ids(&acquired.observations))
-                .map_err(AcquisitionError::code);
+            let actual = acquire_native_records(records.clone(), limit, |records, limit| {
+                canonical.retained_limit = limit;
+                project_codex_native_records(records, &canonical)
+            })
+            .map(|acquired| ids(&acquired.observations))
+            .map_err(AcquisitionError::code);
             assert_eq!(actual, expected, "fatal at {position:?}, limit {limit}");
             outcomes.insert(expected.map_or_else(|code| code, |_| "ok"));
         }
@@ -467,4 +466,115 @@ fn a_pi_header_decides_for_the_entries_before_it() {
         acquisition_error(acquire_source(&source, options())).code(),
         "conflicting_session_ownership"
     );
+}
+
+/// Acquires `lines`, failing the projection numbered `fails_at`, and returns
+/// the outcome with the number of records of each projection.
+fn projections(
+    client: ClientId,
+    source_id: &str,
+    lines: &[String],
+    fails_at: Option<usize>,
+) -> (Result<(), AcquisitionError>, Vec<usize>) {
+    use super::super::SourceAccess::ByName;
+    use super::super::records::{NativeRecord, RecordReader, acquire_jsonl_records};
+    use crate::sources::{claude, codex, envelope, openclaw, pi, qwen};
+    fn run<T: RecordReader>(
+        source: &Source,
+        reader: T,
+        fails_at: Option<usize>,
+    ) -> (Result<(), AcquisitionError>, Vec<usize>)
+    where
+        T::Record: NativeRecord,
+    {
+        let mut runs = Vec::new();
+        let result = acquire_jsonl_records(source, ByName, reader, |records, _| {
+            runs.push(records.len());
+            if fails_at == Some(runs.len()) {
+                return Err(CanonicalError::Mapping {
+                    code: "synthetic_failure",
+                    detail: "synthetic",
+                });
+            }
+            Ok(RecordProjection {
+                observations: Vec::new(),
+                quarantined: Vec::new(),
+                bounded: Vec::new(),
+            })
+        });
+        (result.map(|_| ()), runs)
+    }
+    let directory = tempdir().unwrap();
+    let source = jsonl_source(client, source_id, directory.path().join("synthetic.jsonl"));
+    std::fs::write(&source.path, lines.join("\n")).unwrap();
+    match client {
+        ClientId::Claude => run(
+            &source,
+            claude::native::ClaudeReader::new(&source, ByName),
+            fails_at,
+        ),
+        ClientId::Codex => run(&source, codex::native::CodexReader::new(&source), fails_at),
+        ClientId::Pi => run(&source, pi::native::PiReader::new(&source), fails_at),
+        ClientId::Qwen => run(
+            &source,
+            envelope::native::EnvelopeReader::new(&qwen::native::ADAPTER, &source),
+            fails_at,
+        ),
+        _ => run(
+            &source,
+            envelope::native::EnvelopeReader::new(&openclaw::native::ADAPTER, &source),
+            fails_at,
+        ),
+    }
+}
+
+/// A source that fails to read, map or count is never projected, so it costs
+/// no observation however many records precede the failure, and a failed
+/// projection ends the source without being repeated.
+#[test]
+fn nothing_is_projected_before_the_whole_source_is_counted() {
+    for (client, source_id, [counting, ..]) in pass_failures() {
+        let valid = match client {
+            ClientId::Pi => r#"{"type":"message","message":{"role":"user","content":"x"}}"#,
+            ClientId::Codex => {
+                r#"{"type":"response_item","session_id":"s","payload":{"type":"message","role":"user","content":"x"}}"#
+            }
+            _ => r#"{"type":"user","sessionId":"s","message":{"role":"user","content":"x"}}"#,
+        };
+        let mut lines = vec![valid.to_owned(); 20];
+        assert_eq!(
+            projections(client, source_id, &lines, None),
+            (Ok(()), vec![1; 20]),
+            "{client:?}"
+        );
+        let (result, runs) = projections(client, source_id, &lines, Some(3));
+        assert_eq!(result.unwrap_err().code(), "synthetic_failure");
+        assert_eq!(runs, [1; 3], "{client:?}");
+        for last in ["{malformed", "[]", &counting.0] {
+            lines.push(last.to_owned());
+            let (result, runs) = projections(client, source_id, &lines, None);
+            assert!(result.is_err());
+            assert_eq!(runs, [0; 0], "{client:?} {last}");
+            lines.pop();
+        }
+    }
+}
+
+/// Only a rollout with legacy events has messages that decide together with
+/// their neighbors; a paginated one never holds more than one record.
+#[test]
+fn paginated_codex_responses_are_projected_one_at_a_time() {
+    for (mode, expected) in [("paginated", vec![1; 51]), ("legacy", vec![1, 50])] {
+        let mut lines = vec![
+            json!({"type":"session_meta","payload":{"id":"s","history_mode":mode}}).to_string(),
+        ];
+        lines.extend(
+            (0..50).map(|index| codex_message(&format!("m{index}"), None, &["text"]).to_string()),
+        );
+        assert_eq!(
+            projections(ClientId::Codex, "codex.sessions", &lines, None),
+            (Ok(()), expected),
+            "{mode}"
+        );
+    }
 }

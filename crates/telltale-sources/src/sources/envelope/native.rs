@@ -71,7 +71,7 @@ pub(crate) fn extract_envelope_records(
     adapter: &'static EnvelopeAdapter,
     source: &Source,
 ) -> Result<Vec<EnvelopeRecord>, SourceReadError> {
-    crate::acquisition::read_native_records(source, |_| EnvelopeReader::new(adapter, source))
+    crate::acquisition::read_native_records(source, EnvelopeReader::new(adapter, source))
 }
 
 /// Reads one record from each value; no record depends on another.
@@ -94,11 +94,7 @@ impl<'a> EnvelopeReader<'a> {
 impl RecordReader for EnvelopeReader<'_> {
     type Record = EnvelopeRecord;
 
-    fn read(
-        &mut self,
-        value: Value,
-        records: &mut Vec<EnvelopeRecord>,
-    ) -> Result<(), SourceReadError> {
+    fn read(&mut self, value: Value) -> Result<EnvelopeRecord, SourceReadError> {
         let (adapter, source) = (self.adapter, self.source);
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
@@ -167,8 +163,12 @@ impl RecordReader for EnvelopeReader<'_> {
             tool_calls,
             tool,
         };
-        records.push(native);
         self.source_sequence += 1;
+        Ok(native)
+    }
+
+    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+        self.source_sequence = 0;
         Ok(())
     }
 }

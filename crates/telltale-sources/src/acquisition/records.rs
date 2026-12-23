@@ -1,18 +1,19 @@
-//! Acquires a per-record source while it is read: each value becomes a native
-//! record that is counted, projected and accounted, and then released.
+//! Acquires a per-record source in passes, with one native record at a time in
+//! memory: the source is read to its end and closed, its records are mapped
+//! and counted, and only then projected and accounted.
 //!
-//! The outcome is that of whole passes over the source: read it, map it to
-//! native records, count them, project them, account them. A failure of an
-//! earlier pass wins over any failure of a later one, wherever in the source
-//! each is, and a failed source yields nothing. So a failure ends its own pass
-//! and the later ones, while the earlier passes read on.
+//! A failure of an earlier pass wins over any failure of a later one, wherever
+//! in the source each is. So a source that fails to read, map or count never
+//! holds an observation, and what only the whole source tells (its size, its
+//! owner, which messages it repeats) is known before the first one is made.
+//! Between the passes only the source's values are held, compactly (see
+//! [`crate::source_read::HeldValues`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 use telltale_schema::observation::{
-    CanonicalObservationV2, MAX_CANONICAL_RETAINED_BYTES, ObservationError, SourceScale,
-    ValidationCode,
+    CanonicalObservationV2, MAX_CANONICAL_RETAINED_BYTES, SourceScale,
 };
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
@@ -20,53 +21,28 @@ use telltale_schema::source::Source;
 use super::{
     AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError, Excluded, NativeUnit,
     QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess, account_unit,
-    map_canonical_error, map_observation_error, map_source_read, unit_tool_calls,
+    map_canonical_error, map_source_read, unit_tool_calls,
 };
-use crate::source_read::{JsonlInput, SourceReadError};
+use crate::source_read::{SourceReadError, hold_jsonl_values};
 use crate::sources::claude::native::ClaudeNativeRecord;
 use crate::sources::codex::native::CodexNativeRecord;
 use crate::sources::envelope::native::EnvelopeRecord;
 use crate::sources::pi::native::PiNativeRecord;
 
-/// One adapter's reading of a JSONL source, a value at a time. What it keeps
-/// between values is all that later records need of earlier ones.
+/// One adapter's reading of a JSONL source, a value at a time, in two passes
+/// over the same values. Both give the same records, except for what the first
+/// one finds out for the second.
 pub(crate) trait RecordReader {
     type Record: NativeRecord;
 
-    /// Reads the next value and adds the records that are now complete, in
-    /// source order.
-    fn read(
-        &mut self,
-        value: Value,
-        records: &mut Vec<Self::Record>,
-    ) -> Result<(), SourceReadError>;
+    /// Sees a value while the source is read, before the first pass.
+    fn observe(&mut self, _value: &Value) {}
 
-    /// Adds the records that waited for the end of the source, and makes the
-    /// checks only the whole source allows.
-    fn finish(&mut self, _records: &mut Vec<Self::Record>) -> Result<(), SourceReadError> {
-        Ok(())
-    }
+    fn read(&mut self, value: Value) -> Result<Self::Record, SourceReadError>;
 
-    /// Decides what the whole source says about a record that is settled at
-    /// its end ([`Settlement::AtEnd`]).
-    fn settle(&self, _record: &mut Self::Record) {}
-
-    /// Whether the source names one owner, for a source whose records all
-    /// belong to the session it names.
-    fn ownership(&self) -> Result<(), AcquisitionError> {
-        Ok(())
-    }
-}
-
-/// When a record can be projected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Settlement {
-    /// By itself, as soon as it is read.
-    Alone,
-    /// Together with the adjacent records that are not settled alone.
-    WithRun,
-    /// As [`Self::WithRun`], after the whole source was read.
-    AtEnd,
+    /// Ends the first pass over a source of `bytes` bytes with the checks only
+    /// the whole source allows, and prepares the second.
+    fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError>;
 }
 
 /// What acquisition reads of one native record of a per-record source.
@@ -80,14 +56,16 @@ pub(crate) struct RecordFacts<'a> {
     texts: &'a [String],
 }
 
-pub(crate) trait NativeRecord: Clone {
+pub(crate) trait NativeRecord {
     fn facts(&self) -> RecordFacts<'_>;
 
     /// The record's own coordinate, built only to report the record.
     fn native_id(&self) -> String;
 
-    fn settlement(&self) -> Settlement {
-        Settlement::Alone
+    /// Whether the record is projected together with the adjacent records of
+    /// which this is true as well.
+    fn joins_run(&self) -> bool {
+        false
     }
 
     /// The session and native ID that locate replaced values.
@@ -134,8 +112,8 @@ impl NativeRecord for CodexNativeRecord {
         self.quarantine_native_id()
     }
 
-    fn settlement(&self) -> Settlement {
-        CodexNativeRecord::settlement(self)
+    fn joins_run(&self) -> bool {
+        CodexNativeRecord::joins_run(self)
     }
 }
 
@@ -200,72 +178,82 @@ pub(super) struct AcquiredRecords {
     pub(super) bounded: Vec<BoundedUnit>,
 }
 
-/// Reads a JSONL source through an adapter's `reader`, which is given the
-/// source's length. `project` maps adjacent records and fails if their
-/// observations hold more than the given number of retained bytes.
+/// Reads a JSONL source through an adapter's `reader`. `project` maps adjacent
+/// records and fails if their observations hold more than the given number of
+/// retained bytes.
 pub(super) fn acquire_jsonl_records<T: RecordReader>(
     source: &Source,
     access: SourceAccess<'_>,
-    reader: impl FnOnce(usize) -> T,
+    mut reader: T,
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
     let read_error = |error| map_source_read(error, access);
-    let input = JsonlInput::open(source, access).map_err(read_error)?;
-    let mut reader = reader(input.len());
-    let mut run = RecordRun::new(project);
-    let mut unmapped = None;
-    let mut records = Vec::new();
-    let bytes = input
-        .each(|value| {
-            if unmapped.is_some() {
-                return;
-            }
-            match reader.read(value, &mut records) {
-                Ok(()) => records.drain(..).for_each(|record| run.record(record)),
-                Err(error) => {
-                    unmapped = Some(error);
-                    run.release();
-                }
-            }
-        })
-        .map_err(read_error)?;
-    if let Some(error) = unmapped {
-        return Err(read_error(error));
+    let (values, bytes) =
+        hold_jsonl_values(source, access, |value| reader.observe(value)).map_err(read_error)?;
+    let mut accounting = AccountingBuilder::default();
+    let mut counted = Ok(());
+    for value in values.iter() {
+        let record = reader.read(value).map_err(read_error)?;
+        if counted.is_ok() {
+            counted = count(&mut accounting, &record);
+        }
     }
-    reader.finish(&mut records).map_err(read_error)?;
-    records.drain(..).for_each(|record| run.record(record));
-    run.close_run();
-    for record in run.held.iter_mut().flatten() {
-        reader.settle(record);
-    }
-    reader.ownership()?;
+    reader.rewind(bytes).map_err(read_error)?;
+    counted?;
     let scale = SourceScale::for_source_bytes(bytes);
-    let acquired = run.finish(scale.apply(MAX_CANONICAL_RETAINED_BYTES))?;
-    Ok((acquired, scale))
+    let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
+    let mut run = RecordRun::new(accounting, limit, project);
+    for value in values.into_values() {
+        run.record(reader.read(value).map_err(read_error)?)?;
+    }
+    Ok((run.finish()?, scale))
 }
 
-/// Counts, projects and accounts native records given in source order.
-pub(super) struct RecordRun<R, P> {
+/// Counts, projects and accounts native records that are already in memory,
+/// given in source order, with at most `limit` retained bytes.
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
+pub(super) fn acquire_native_records<R: NativeRecord>(
+    records: Vec<R>,
+    limit: usize,
+    project: impl FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
+) -> Result<AcquiredRecords, AcquisitionError> {
+    let mut accounting = AccountingBuilder::default();
+    for record in &records {
+        count(&mut accounting, record)?;
+    }
+    let mut run = RecordRun::new(accounting, limit, project);
+    for record in records {
+        run.record(record)?;
+    }
+    run.finish()
+}
+
+fn count(
+    accounting: &mut AccountingBuilder,
+    record: &impl NativeRecord,
+) -> Result<(), AcquisitionError> {
+    let facts = record.facts();
+    accounting.record(
+        facts.session_id,
+        facts.attestation,
+        &[facts.kind],
+        unit_tool_calls(facts.kind, &facts.tool_names),
+    )
+}
+
+/// Projects and accounts counted records given in source order.
+struct RecordRun<R, P> {
     project: P,
     accounting: AccountingBuilder,
+    /// The retained bytes that observations may still take.
+    remaining: usize,
     observations: Vec<CanonicalObservationV2>,
-    /// Retained bytes of `observations`.
-    retained: usize,
-    /// Records whose observations are left out, because accounting refused
-    /// them. They hold their share of the retained budget until the end.
-    excluded: BTreeSet<u64>,
     quarantined: Vec<QuarantinedUnit>,
     bounded: Vec<BoundedUnit>,
-    /// The open run of adjacent records that are not settled alone, and
-    /// whether one of them waits for the end of the source.
+    /// The open run of adjacent records that are projected together.
     run: Vec<R>,
-    run_waits: bool,
-    held: Vec<Vec<R>>,
-    /// The first failure to count a record.
-    uncounted: Option<AcquisitionError>,
-    /// The first records that projection failed on.
-    unprojected: Option<Vec<R>>,
-    /// The first failure to account a projected record.
+    /// The first failure to account a projected record. The records after it
+    /// are still projected, because a failure to project wins over it.
     unaccounted: Option<AcquisitionError>,
 }
 
@@ -274,88 +262,61 @@ where
     R: NativeRecord,
     P: FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
 {
-    pub(super) fn new(project: P) -> Self {
+    fn new(accounting: AccountingBuilder, limit: usize, project: P) -> Self {
         Self {
             project,
-            accounting: AccountingBuilder::default(),
+            accounting,
+            remaining: limit,
             observations: Vec::new(),
-            retained: 0,
-            excluded: BTreeSet::new(),
             quarantined: Vec::new(),
             bounded: Vec::new(),
             run: Vec::new(),
-            run_waits: false,
-            held: Vec::new(),
-            uncounted: None,
-            unprojected: None,
             unaccounted: None,
         }
     }
 
-    pub(super) fn record(&mut self, record: R) {
-        if self.uncounted.is_some() {
-            return;
+    fn record(&mut self, record: R) -> Result<(), AcquisitionError> {
+        if record.joins_run() {
+            self.run.push(record);
+            return Ok(());
         }
-        let facts = record.facts();
-        if let Err(error) = self.accounting.record(
-            facts.session_id,
-            facts.attestation,
-            &[facts.kind],
-            unit_tool_calls(facts.kind, &facts.tool_names),
-        ) {
-            self.uncounted = Some(error);
-            self.release();
-            return;
-        }
-        drop(facts);
-        match record.settlement() {
-            Settlement::Alone => {
-                self.close_run();
-                self.project_records(std::slice::from_ref(&record));
-            }
-            settlement if self.unprojected.is_none() => {
-                self.run_waits |= settlement == Settlement::AtEnd;
-                self.run.push(record);
-            }
-            _ => {}
-        }
+        self.close_run()?;
+        self.project_records(&[record])
     }
 
-    /// Drops what only a source without this failure would use.
-    fn release(&mut self) {
-        self.observations = Vec::new();
-        self.run = Vec::new();
-        self.held = Vec::new();
-    }
-
-    fn close_run(&mut self) {
+    fn close_run(&mut self) -> Result<(), AcquisitionError> {
         let run = std::mem::take(&mut self.run);
-        if std::mem::take(&mut self.run_waits) {
-            self.held.push(run);
-        } else if !run.is_empty() {
-            self.project_records(&run);
+        if run.is_empty() {
+            return Ok(());
         }
+        self.project_records(&run)
     }
 
-    fn project_records(&mut self, records: &[R]) {
-        if self.unprojected.is_some() {
-            return;
+    fn project_records(&mut self, records: &[R]) -> Result<(), AcquisitionError> {
+        let projection = (self.project)(records, self.remaining).map_err(map_canonical_error)?;
+        let retained = projection
+            .observations
+            .iter()
+            .map(CanonicalObservationV2::retained_byte_len)
+            .sum::<usize>();
+        // Projection holds its observations to the limit it is given.
+        self.remaining = self.remaining.saturating_sub(retained);
+        if self.unaccounted.is_none()
+            && let Err(error) = self.account(records, projection)
+        {
+            self.unaccounted = Some(error);
+            self.observations = Vec::new();
+            self.quarantined = Vec::new();
+            self.bounded = Vec::new();
         }
-        // The budget scales with the bytes read, which only the end tells.
-        // Until then the largest one holds.
-        let largest = SourceScale::for_source_bytes(usize::MAX).apply(MAX_CANONICAL_RETAINED_BYTES);
-        match (self.project)(records, largest.saturating_sub(self.retained)) {
-            Ok(projection) => {
-                self.retained = self
-                    .retained
-                    .saturating_add(retained_bytes(&projection.observations));
-                self.account(records, projection);
-            }
-            Err(_) => self.unprojected = Some(records.to_vec()),
-        }
+        Ok(())
     }
 
-    fn account(&mut self, records: &[R], projection: RecordProjection) {
+    fn account(
+        &mut self,
+        records: &[R],
+        projection: RecordProjection,
+    ) -> Result<(), AcquisitionError> {
         let mut excluded = projection
             .quarantined
             .iter()
@@ -366,9 +327,6 @@ where
             replaced.entry(unit.source_sequence).or_default().push(unit);
         }
         for record in records {
-            if self.unaccounted.is_some() {
-                break;
-            }
             let facts = record.facts();
             let replaced = replaced.get(&facts.source_sequence);
             let unit = NativeUnit {
@@ -381,96 +339,36 @@ where
                 texts: facts.texts,
                 replaced: replaced.is_some(),
             };
-            let projected = !excluded.contains_key(&facts.source_sequence);
-            match account_unit(
+            if account_unit(
                 &mut self.accounting,
                 &mut excluded,
                 &mut self.quarantined,
                 unit,
-            ) {
-                Ok(true) => self
-                    .bounded
+            )? {
+                self.bounded
                     .extend(replaced.into_iter().flatten().map(|replaced| {
                         let (session_id, native_id) =
                             record.bounded_coordinates(&projection.observations);
                         BoundedUnit::new(session_id, native_id, replaced.clone())
-                    })),
-                Ok(false) if projected => {
-                    self.excluded.insert(facts.source_sequence);
-                }
-                Ok(false) => {}
-                Err(error) => self.unaccounted = Some(error),
+                    }));
             }
         }
-        self.observations.extend(projection.observations);
-    }
-
-    /// Settles the records that waited, holds the source to `limit` retained
-    /// bytes, and reports the first failure of the earliest pass that failed.
-    pub(super) fn finish(mut self, limit: usize) -> Result<AcquiredRecords, AcquisitionError> {
-        self.close_run();
-        if let Some(error) = self.uncounted {
-            return Err(error);
-        }
-        let unbounded = || {
-            map_observation_error(ObservationError::from_validation_code(
-                ValidationCode::UnboundedValue,
-            ))
-        };
-        let within = |retained: usize| {
-            if retained > limit {
-                Err(unbounded())
-            } else {
-                Ok(retained)
-            }
-        };
-        // Projection fails where the source's own order reaches the failure,
-        // so held records are projected against what precedes them.
-        let held = std::mem::take(&mut self.held);
-        let settled_late = !held.is_empty();
-        let mut projected = std::mem::take(&mut self.observations);
-        let mut preceding = projected.iter().peekable();
-        let mut preceding_bytes = 0;
-        let mut late_bytes = 0;
-        for records in held {
-            let first = records.first().map(|record| record.facts().source_sequence);
-            while let Some(observation) =
-                preceding.next_if(|observation| observation.source().source_sequence() < first)
-            {
-                preceding_bytes += observation.retained_byte_len();
-            }
-            let retained = within(preceding_bytes + late_bytes)?;
-            let projection =
-                (self.project)(&records, limit - retained).map_err(map_canonical_error)?;
-            late_bytes += retained_bytes(&projection.observations);
-            self.account(&records, projection);
-        }
-        let retained = within(self.retained + late_bytes)?;
-        if let Some(records) = &self.unprojected {
-            // Projection fails again within this smaller budget, and reports
-            // what comes first: the budget or the records' own failure.
-            return Err((self.project)(records, limit - retained)
-                .err()
-                .map_or_else(unbounded, map_canonical_error));
-        }
-        if let Some(error) = self.unaccounted {
-            return Err(error);
-        }
-        projected.append(&mut self.observations);
-        self.observations = projected;
-        if settled_late {
-            self.observations
-                .sort_by_key(|observation| observation.source().source_sequence());
-            self.quarantined.sort_by_key(|unit| unit.source_sequence);
-            self.bounded.sort_by_key(|unit| unit.source_sequence);
-        }
-        if !self.excluded.is_empty() {
-            self.observations.retain(|observation| {
+        // A record that accounting refused leaves its observations out, but
+        // they were part of the retained budget.
+        self.observations
+            .extend(projection.observations.into_iter().filter(|observation| {
                 observation
                     .source()
                     .source_sequence()
-                    .is_none_or(|sequence| !self.excluded.contains(&sequence))
-            });
+                    .is_none_or(|sequence| !excluded.contains_key(&sequence))
+            }));
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<AcquiredRecords, AcquisitionError> {
+        self.close_run()?;
+        if let Some(error) = self.unaccounted {
+            return Err(error);
         }
         Ok(AcquiredRecords {
             observations: self.observations,
@@ -481,32 +379,20 @@ where
     }
 }
 
-fn retained_bytes(observations: &[CanonicalObservationV2]) -> usize {
-    observations
-        .iter()
-        .map(CanonicalObservationV2::retained_byte_len)
-        .fold(0, usize::saturating_add)
-}
-
-/// Every native record of a source, as acquisition settles them.
+/// Every native record of a source, as its second pass maps them.
 #[cfg(test)]
 pub(crate) fn read_native_records<T: RecordReader>(
     source: &Source,
-    reader: impl FnOnce(usize) -> T,
+    mut reader: T,
 ) -> Result<Vec<T::Record>, SourceReadError> {
-    let input = JsonlInput::open(source, SourceAccess::ByName)?;
-    let mut reader = reader(input.len());
-    let mut records = Vec::new();
-    let mut failure = None;
-    input.each(|value| {
-        if failure.is_none() {
-            failure = reader.read(value, &mut records).err();
-        }
-    })?;
-    failure.map_or(Ok(()), Err)?;
-    reader.finish(&mut records)?;
-    for record in &mut records {
-        reader.settle(record);
+    let (values, bytes) =
+        hold_jsonl_values(source, SourceAccess::ByName, |value| reader.observe(value))?;
+    for value in values.iter() {
+        reader.read(value)?;
     }
-    Ok(records)
+    reader.rewind(bytes)?;
+    values
+        .into_values()
+        .map(|value| reader.read(value))
+        .collect()
 }
