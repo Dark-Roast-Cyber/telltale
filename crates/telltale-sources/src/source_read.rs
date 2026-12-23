@@ -490,7 +490,7 @@ pub(crate) fn collect_request_strings(record: &Value) -> Vec<String> {
     if !COPIES.iter().any(|copy| record.get(copy).is_some())
         && !BLOCKS
             .iter()
-            .filter_map(|path| blocks(&path))
+            .filter_map(blocks)
             .flatten()
             .any(is_result)
     {

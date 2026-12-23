@@ -813,7 +813,11 @@ fn reads_omitted_searchable_text(
 ///   evaluated. The text of a result's blocks is partial, or has no visibility
 ///   when there is none, beside any block that may hold text it does not read
 ///   ([`is_unread_block`]), replaced or not. Structured output, an object, is
-///   not read as text at all, so there is no visibility unless it is empty;
+///   not read as text at all, so there is no visibility unless it is empty and
+///   lost no member;
+/// - the arguments' text beside a replaced member is partial where a source
+///   derived it (`tool.searchable_arguments`), which it does from the members
+///   that are left;
 /// - the argument keys stay exact beside a replaced member, which leaves
 ///   `null` under its key; they are partial only when a member was dropped
 ///   from the arguments object for its over-long key.
@@ -845,13 +849,17 @@ fn with_bounded_visibility(
         }
         _ => return resolution,
     };
+    let replaced = |target: BoundedTarget| {
+        let mut values = tool.bounded_values().iter();
+        values.any(|value| value.target() == target)
+    };
     if resolution.selector != SelectorId::ToolSearchableResult
         && !whole
         && target == BoundedTarget::Result
         && tool.searchable_result().is_none()
         && let Some(unread) = match tool.result() {
             Some(JsonValue::Array(blocks)) => Some(blocks.iter().any(is_unread_block)),
-            Some(JsonValue::Object(members)) => Some(!members.is_empty()),
+            Some(JsonValue::Object(members)) => Some(!members.is_empty() || replaced(target)),
             _ => None,
         }
     {
@@ -864,11 +872,7 @@ fn with_bounded_visibility(
         }
         return resolution;
     }
-    if !tool
-        .bounded_values()
-        .iter()
-        .any(|value| value.target() == target)
-    {
+    if !replaced(target) {
         return resolution;
     }
     if resolution.selector == SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_KEYS)
@@ -881,8 +885,16 @@ fn with_bounded_visibility(
         });
         return resolution;
     }
+    let derived = target == BoundedTarget::Arguments
+        && tool.searchable_arguments().is_some()
+        && matches!(
+            resolution.selector,
+            SelectorId::ToolSearchableArguments
+                | SelectorId::CompatArguments
+                | SelectorId::GovernedFacet(governed::TOOL_ARGUMENTS_TEXT)
+        );
     match resolution.presence {
-        SelectorPresence::Present if list => resolution.partial = true,
+        SelectorPresence::Present if list || derived => resolution.partial = true,
         SelectorPresence::Present if !whole => {}
         SelectorPresence::Present | SelectorPresence::Absent => {
             resolution.presence = SelectorPresence::UnavailableVisibility;
@@ -1361,10 +1373,23 @@ fn block_text_bytes(blocks: &[JsonValue]) -> usize {
     texts.map(str::len).sum()
 }
 
-/// Whether a block of a list may hold text [`result_text`] does not read: any
-/// block it finds no text in, whether of another kind, malformed or replaced
-/// for its size, except image and audio data and a resource's `blob`. What a
-/// block holds beside its text, or lost there to a bound, is no text.
+/// Members that hold a block's text, or text about what it shows.
+const BLOCK_TEXT_KEYS: [&str; 6] = [
+    "text",
+    "caption",
+    "alt",
+    "description",
+    "title",
+    "transcript",
+];
+
+/// Whether a block of a list may hold text [`result_text`] does not read. That
+/// is any block it finds no text in, whether of another kind, malformed or
+/// replaced for its size, except the kinds known to hold none: image and audio
+/// data, a resource's `blob`, a file that is image, audio or video data or only
+/// named, and a reference to a tool or a resource. One of those that also has
+/// a member for text counts, unless it is empty. What a block with text holds
+/// beside it, or lost there to a bound, is no text.
 fn is_unread_block(block: &JsonValue) -> bool {
     if block.content_block_text().is_some() {
         return false;
@@ -1372,17 +1397,39 @@ fn is_unread_block(block: &JsonValue) -> bool {
     let JsonValue::Object(members) = block else {
         return true;
     };
-    match members.get("type") {
-        Some(JsonValue::String(kind)) => match kind.as_str() {
-            "image" | "input_image" | "audio" | "input_audio" => members.contains_key("text"),
-            "resource" => !matches!(
-                members.get("resource"),
-                Some(JsonValue::Object(resource))
-                    if resource.contains_key("blob") && !resource.contains_key("text")
-            ),
-            _ => true,
-        },
-        _ => true,
+    let string = |key: &str| match members.get(key) {
+        Some(JsonValue::String(value)) => Some(value.as_str()),
+        _ => None,
+    };
+    let known = match string("type") {
+        Some(
+            "image" | "input_image" | "audio" | "input_audio" | "tool_reference" | "resource_link",
+        ) => true,
+        Some("file") => is_file_without_text(string("uri"), string("mime")),
+        Some("resource") => matches!(
+            members.get("resource"),
+            Some(JsonValue::Object(resource))
+                if resource.contains_key("blob") && !resource.contains_key("text")
+        ),
+        _ => false,
+    };
+    !known
+        || BLOCK_TEXT_KEYS
+            .iter()
+            .any(|key| members.contains_key(*key) && string(key) != Some(""))
+}
+
+/// Whether a file block names a file outside the result, or holds image, audio
+/// or video data. Data too long to keep leaves only its reported type.
+fn is_file_without_text(uri: Option<&str>, mime: Option<&str>) -> bool {
+    let is_media = |mime: &str| {
+        ["image/", "audio/", "video/"]
+            .iter()
+            .any(|kind| mime.starts_with(kind))
+    };
+    match uri {
+        Some(uri) => uri.strip_prefix("data:").is_none_or(is_media),
+        None => mime.is_some_and(is_media),
     }
 }
 

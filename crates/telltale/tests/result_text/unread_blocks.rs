@@ -16,11 +16,15 @@ fn read(pipeline: &Pipeline, source: &Source) -> (bool, bool) {
         .unwrap();
     let scan = scans.remove(0);
     let (evidence, actions) = findings(&scan);
+    let detected = scan
+        .events
+        .iter()
+        .any(|event| event.event_type == "detection");
     let limited = scan
         .visibility_limits()
         .contains(&VisibilityLimit::DetectorNotEvaluated);
     (
-        !evidence.is_empty() || actions > 0,
+        detected || !evidence.is_empty() || actions > 0,
         limited || !scan.quarantined().is_empty() || scan.failure().is_some(),
     )
 }
@@ -59,6 +63,36 @@ fn a_result_read_whole_is_clean() {
                 json!([image(), {"type": "text", "text": "clean",
                     "annotations": {"text": "x".repeat(5_000)}}]),
             ),
+            // Blocks that harnesses write in ordinary sessions.
+            (
+                "Claude tool references",
+                json!([{"type": "tool_reference", "tool_name": "WebFetch"},
+                    {"type": "tool_reference", "tool_name": "mcp__srv__read"}]),
+            ),
+            (
+                "Claude image",
+                json!([{"type": "image", "source":
+                    {"type": "base64", "media_type": "image/png", "data": "x".repeat(65_537)}}]),
+            ),
+            (
+                "OpenCode images",
+                json!([text_block("clean"),
+                    {"type": "file", "uri": "data:image/png;base64,AAAA", "mime": "image/png"},
+                    {"type": "file", "uri": format!("data:image/png;base64,{}", "x".repeat(65_537)),
+                        "mime": "image/png", "name": "shot.png"}]),
+            ),
+            (
+                "file reference",
+                json!([{"type": "file", "uri": "file:///synthetic/a.txt", "mime": "text/plain"}]),
+            ),
+            (
+                "resource link",
+                json!([{"type": "resource_link", "uri": "synthetic:a", "name": "a", "mimeType": "text/plain"}]),
+            ),
+            (
+                "empty caption",
+                json!([{"type": "image", "data": "AAAA", "mimeType": "image/png", "alt": ""}]),
+            ),
         ],
         |_, read| read == (false, false),
     );
@@ -96,6 +130,11 @@ fn text_that_is_not_read_is_never_a_clean_result() {
     let long_text = text_block(&"x".repeat(65_537));
     let mut captioned = image();
     captioned["text"] = json!(HIDDEN);
+    let described = |kind: &str, key: &str| {
+        let mut block = json!({"type": kind});
+        block[key] = json!(HIDDEN);
+        block
+    };
     let beside = |block: Value| json!([text_block("clean"), image(), block]);
     check(
         &[
@@ -142,6 +181,49 @@ fn text_that_is_not_read_is_never_a_clean_result() {
                 beside(json!({"type": "text", "content": HIDDEN})),
             ),
             ("captioned image", beside(captioned.clone())),
+            ("image caption", beside(described("image", "caption"))),
+            ("image alt", beside(described("input_image", "alt"))),
+            (
+                "audio description",
+                beside(described("audio", "description")),
+            ),
+            (
+                "audio transcript",
+                beside(described("input_audio", "transcript")),
+            ),
+            (
+                "reference title",
+                beside(described("tool_reference", "title")),
+            ),
+            (
+                "long caption",
+                beside(
+                    json!({"type": "image", "caption": format!("{HIDDEN} {}", "x".repeat(65_537))}),
+                ),
+            ),
+            (
+                "text file",
+                beside(json!({"type": "file", "mime": "text/plain",
+                    "uri": format!("data:text/plain,{HIDDEN}")})),
+            ),
+            (
+                "text file named an image",
+                beside(json!({"type": "file", "mime": "image/png",
+                    "uri": format!("data:text/plain,{HIDDEN}")})),
+            ),
+            (
+                "long text file",
+                beside(json!({"type": "file", "mime": "text/plain",
+                    "uri": format!("data:text/plain,{HIDDEN}{}", "x".repeat(65_537))})),
+            ),
+            (
+                "file without a kind",
+                beside(json!({"type": "file", "data": HIDDEN})),
+            ),
+            (
+                "object with long keys alone",
+                json!({HIDDEN.repeat(30): "x"}),
+            ),
             (
                 "resource string",
                 beside(json!({"type": "resource", "resource": HIDDEN})),
@@ -169,4 +251,40 @@ fn structured_output_is_never_a_clean_result() {
         ],
         |_, (found, partial)| found || partial,
     );
+}
+
+/// A local shell call whose `env` is replaced keeps its command readable, and
+/// what a rule does not find in the arguments' text is not reported as absent.
+#[test]
+fn arguments_read_without_a_replaced_member_are_partial() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(&RULES.replace("tool.result|", "tool.arguments|"))
+        .build()
+        .unwrap();
+    let call = |command: &str, value: String| {
+        json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":"c",
+            "status":"completed","action":{"type":"exec","command":["echo", command],
+                "env":{"A": value}}}})
+    };
+    let long = format!("{HIDDEN} {}", "x".repeat(65_537));
+    for (record, expected) in [
+        (call("clean", "clean".into()), (false, false)),
+        (call("clean", HIDDEN.into()), (true, false)),
+        (call("clean", long.clone()), (false, true)),
+        // A match is an answer whatever was replaced.
+        (call(HIDDEN, long), (true, false)),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("synthetic.jsonl");
+        let meta = json!({"type":"session_meta","payload":{"id":"s","history_mode":"paginated"}});
+        std::fs::write(&path, format!("{meta}\n{record}\n")).unwrap();
+        let source = Source {
+            client: ClientId::Codex,
+            source_id: "codex.sessions".into(),
+            kind: SourceKind::Jsonl,
+            path,
+        };
+        assert_eq!(read(&pipeline, &source), expected);
+    }
 }
