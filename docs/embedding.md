@@ -1146,6 +1146,12 @@ also accept text that is not valid JSON. This form is part of the Supported
 session-record contract. `record_key` covers the text, so a change of form
 also changes the keys of those records.
 
+**Tool result text.** The text of a `tool_result` record is the returned
+text. A result that is a list of content blocks is the text of its text blocks
+and embedded text resources in order, each on a new line, then one line of
+canonical JSON for each block that holds anything else, without that text. Any
+other value is canonical JSON.
+
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
 store order like any other, with `imported()` true. The flag is part of

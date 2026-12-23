@@ -21,6 +21,10 @@
   quoting makes it longer than 4 KiB, up to 64 KiB. Before, rules that read
   only the command missed it. Where a record has no room for it, the omission
   is reported.
+- Fixed, embedding: a session record of a tool result that is a list of blocks
+  no longer shows a credential whose name is in one block and whose value is in
+  the next. Such a record is now the text of the blocks, then the rest of them
+  as JSON, instead of one JSON list, so its `record_key` changes.
 - Fixed, sources: rules now read the error text of a failed Codex MCP call,
   also beside a result. A Codex MCP item with two names that are equal once
   normalized no longer fails its session, and one whose id is a path is left

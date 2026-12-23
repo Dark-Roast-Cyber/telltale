@@ -302,3 +302,66 @@ fn a_credential_split_over_two_blocks_reads_as_one_split_over_two_lines() {
         }
     }
 }
+
+/// A session record of a list result never shows a value that the evidence of
+/// the same result masks, wherever the list splits it.
+#[test]
+fn a_record_masks_what_evidence_masks_of_a_split_credential() {
+    let pipeline = synthetic();
+    let mut options = SessionRecordOptions::default();
+    options.content = SessionRecordContent::all();
+    let mut shown = Vec::new();
+    for (first, second, masked) in [
+        ("result-needle password=", "Synth.val-9x", "Synth.val-9x"),
+        ("result-needle api_key:", "Synth.val-9x", "Synth.val-9x"),
+        (
+            "result-needle Authorization: Bearer",
+            "Synth.val-9x7Kq2",
+            "Synth.val-9x7Kq2",
+        ),
+        ("result-needle password=Synth", ".val-9x", "password=Synth"),
+        ("result-needle --password", "Synth.val-9x", "Synth.val-9x"),
+        (
+            "result-needle -----BEGIN PRIVATE KEY-----",
+            "U3ludGhldGljS2V5Qm9keQ\n-----END PRIVATE KEY-----",
+            "U3ludGhldGljS2V5Qm9keQ",
+        ),
+        (
+            "result-needle ghp_Zq3Wt9LmP2kR7vX4",
+            "nB8cY1dF6hJ0sA5uE3iO",
+            "nB8cY1dF6hJ0sA5uE3iO",
+        ),
+    ] {
+        for (shape, blocks) in [
+            ("text", json!([text_block(first), text_block(second)])),
+            (
+                "image between",
+                json!([text_block(first), image(), text_block(second)]),
+            ),
+            (
+                "resource",
+                json!([text_block(first), image(), resource(second)]),
+            ),
+            (
+                "metadata",
+                json!([{"type": "text", "text": first, "annotations": {"priority": 1}},
+                    image(), text_block(second)]),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            for (case, source) in sources(directory.path(), &blocks) {
+                let evidence = findings(&scan(&pipeline, &source, case)).0;
+                let opencode = source.client == ClientId::OpenCode;
+                options.session_id = Some(if opencode { "ses_1" } else { SESSION }.to_owned());
+                let page = read_session_records(&source, &options).unwrap();
+                let records = page.records().iter().map(|record| record.text());
+                let records = records.collect::<Vec<_>>().join("\n");
+                assert!(records.contains("result-needle"), "{case} {shape}");
+                if evidence.iter().all(|text| !text.contains(masked)) && records.contains(masked) {
+                    shown.push(format!("{case}: {shape}: {first}"));
+                }
+            }
+        }
+    }
+    assert!(shown.is_empty(), "{} shown: {shown:#?}", shown.len());
+}

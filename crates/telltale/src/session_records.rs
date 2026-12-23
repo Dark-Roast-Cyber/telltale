@@ -693,7 +693,7 @@ fn record_parts(
                             Some(text) => text.to_owned(),
                             None => tool
                                 .result()
-                                .map(json_text)
+                                .map(result_text)
                                 .transpose()?
                                 .unwrap_or_default(),
                         },
@@ -716,6 +716,39 @@ fn record_parts(
         text,
         incomplete,
     }))
+}
+
+/// A result as text. A list of content blocks is the text of its blocks, one
+/// after the other as detection reads them, so redaction sees a value split
+/// over two blocks as it does there. What else the blocks hold follows, one
+/// line of JSON for each block.
+fn result_text(result: &JsonValue) -> Result<String, PipelineError> {
+    let JsonValue::Array(blocks) = result else {
+        return json_text(result);
+    };
+    let mut texts = blocks
+        .iter()
+        .filter_map(JsonValue::content_block_text)
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    if texts.is_empty() {
+        return json_text(result);
+    }
+    for block in blocks {
+        if block.content_block_text().is_none() {
+            texts.push(json_text(block)?);
+        } else if let JsonValue::Object(members) = block {
+            let mut rest = members.clone();
+            rest.remove("text");
+            if let Some(JsonValue::Object(resource)) = rest.get_mut("resource") {
+                resource.remove("text");
+            }
+            if rest.len() > 1 {
+                texts.push(json_text(&JsonValue::Object(rest))?);
+            }
+        }
+    }
+    Ok(texts.join("\n"))
 }
 
 fn json_text(value: &JsonValue) -> Result<String, PipelineError> {
