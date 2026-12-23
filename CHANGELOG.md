@@ -39,7 +39,8 @@
 - Fixed, sources: a tool result of more than 64 blocks, with more than 16
   oversized blocks, or of several texts over 64 KiB together no longer hides all
   of its text from rules. Up to 64 KiB is read, half from the start and the rest
-  from the end. The result is still reported as partly read.
+  from the end. The result is still reported as partly read. A text beside one
+  that was left out is left out too where redaction needs both to hide a secret.
 - Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
   result with a value over 4 KiB is read. Before, it failed the whole Qwen or
   OpenClaw session, or left out the Codex record.

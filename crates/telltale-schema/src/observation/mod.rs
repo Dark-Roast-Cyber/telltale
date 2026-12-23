@@ -17,6 +17,7 @@
 //! implementations that expose local or sensitive values when logged directly.
 
 pub mod argument_keys;
+mod block_text;
 mod body;
 mod identity;
 mod value;

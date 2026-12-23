@@ -486,7 +486,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   (`with_result_text_of`, `result_or_text`), which rules and session records
   read. At most 64 KiB of text is kept, less where the observation has less
   room: half from the start of the list and the rest from its end, each block's
-  text whole or not at all. A rule that finds nothing in it is not evaluated. A
+  text whole or not at all. A rule that finds nothing in it is not evaluated.
+  In any list that lost a text, a text that redaction reads otherwise beside the
+  lost one is left out and recorded too: it can be the value of a secret whose
+  name is gone. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept

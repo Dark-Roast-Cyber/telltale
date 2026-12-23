@@ -778,6 +778,34 @@ fn block_text_path(kind: Option<&str>) -> Option<&'static [&'static str]> {
     }
 }
 
+/// The pointer to a converted text block's text in its list, and the text.
+fn block_text_place(blocks: &mut [JsonValue], index: usize) -> Option<(String, &mut JsonValue)> {
+    let mut pointer = format!("/{index}");
+    let mut text = blocks.get_mut(index)?;
+    for key in block_text_path(block_kind(text))? {
+        push_segment(&mut pointer, key);
+        let JsonValue::Object(members) = text else {
+            return None;
+        };
+        text = members.get_mut(*key)?;
+    }
+    Some((pointer, text))
+}
+
+/// Replace the text of a converted result's block.
+pub(super) fn withhold_block_text(blocks: &mut [JsonValue], index: usize) -> Option<BoundedValue> {
+    let (pointer, text) = block_text_place(blocks, index)?;
+    let JsonValue::String(withheld) = std::mem::replace(text, JsonValue::Null) else {
+        return None;
+    };
+    Some(BoundedValue::new(
+        BoundedTarget::Result,
+        &pointer,
+        BoundDimension::EncodedBytes,
+        withheld.len(),
+    ))
+}
+
 fn block_kind(block: &JsonValue) -> Option<&str> {
     match block {
         JsonValue::Object(members) => match members.get("type") {
@@ -1278,43 +1306,6 @@ pub(crate) fn operands_of(
     }
 }
 
-/// Text of a list's content blocks for a result that is replaced whole, joined
-/// by newlines as text rules read a list, within the direct text bound and
-/// `room` encoded bytes. See
-/// [`ToolObservation::with_result_text_of`](super::ToolObservation::with_result_text_of)
-/// for which texts are kept.
-pub(crate) fn block_text_of(source: &serde_json::Value, room: usize) -> Option<JsonValue> {
-    let blocks = source.as_array()?;
-    let mut kept = BTreeMap::<usize, String>::new();
-    // Each text's quotes stand for the encoded newline or the string's own.
-    let mut room = room;
-    let mut bytes = TOOL_RESULT_MAX_TEXT_BYTES;
-    let half = (room / 2, bytes / 2);
-    let mut keep = |order: &mut dyn Iterator<Item = usize>, left_room: usize, left_bytes: usize| {
-        for index in order {
-            let Some(text) = JsonValue::source_content_block_text(&blocks[index]) else {
-                continue;
-            };
-            let share = bytes.saturating_sub(left_bytes);
-            if text.is_empty() || text.len() >= share || kept.contains_key(&index) {
-                continue;
-            }
-            let text = nfc(text);
-            let encoded = escaped_string_bytes(&text);
-            if text.len() < share && encoded <= room.saturating_sub(left_room) {
-                bytes -= text.len() + 1;
-                room -= encoded;
-                kept.insert(index, text);
-            }
-        }
-    };
-    // Half is left to the texts from the end.
-    keep(&mut (0..blocks.len()), half.0, half.1);
-    keep(&mut (0..blocks.len()).rev(), 0, 0);
-    let texts = kept.into_values().collect::<Vec<_>>();
-    (!texts.is_empty()).then(|| JsonValue::String(texts.join("\n")))
-}
-
 /// [`operands`] of converted arguments that are about to be replaced whole. A
 /// member that holds one of the recorded `entries` was not seen whole.
 fn operands_left(
@@ -1709,15 +1700,7 @@ impl Bounder {
                 return;
             }
             let (bytes, index) = largest.expect("text over its budget");
-            let mut pointer = format!("/{index}");
-            let mut text = &mut blocks[index];
-            for key in block_text_path(block_kind(text)).expect("a text block") {
-                push_segment(&mut pointer, key);
-                let JsonValue::Object(members) = text else {
-                    unreachable!("a text block's path")
-                };
-                text = members.get_mut(*key).expect("a text block's text");
-            }
+            let (pointer, text) = block_text_place(blocks, index).expect("a text block");
             *text = self.replace(&pointer, BoundDimension::EncodedBytes, bytes);
         }
     }

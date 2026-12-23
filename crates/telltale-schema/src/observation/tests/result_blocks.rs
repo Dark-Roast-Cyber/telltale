@@ -291,3 +291,85 @@ fn a_list_replaced_whole_keeps_text_from_both_ends() {
     // A list with no text keeps none.
     assert_eq!(kept(&json!(vec![image(10); 70]), 65_536), [""; 0]);
 }
+
+/// What redaction hides of the complete list stays hidden when part of the list
+/// is left out: at every place of the split and on both sides of a cut.
+#[test]
+fn a_value_is_withheld_when_its_name_is_left_out() {
+    const VALUE: &str = "Synth.val-9x7Kq2";
+    let line = |text: String| json!({"type": "text", "text": text});
+    let filled = |lead: &str, tail: &str| {
+        let fill = "synthetic step\n".repeat(130);
+        line(format!("{lead}{fill}{tail}"))
+    };
+    let read = |blocks: &Value| {
+        let (converted, replaced) = JsonValue::try_from_source_tool_result_bounded(blocks).unwrap();
+        let tool = ToolObservation::new()
+            .with_result(converted)
+            .with_bounded_values(replaced)
+            .with_result_text_of(blocks, SEMANTIC_MAX_TOTAL_BYTES)
+            .unwrap();
+        match tool.result_or_text().unwrap() {
+            JsonValue::String(text) => text.clone(),
+            JsonValue::Array(blocks) => {
+                let texts = blocks.iter().filter_map(JsonValue::content_block_text);
+                texts.collect::<Vec<_>>().join("\n")
+            }
+            _ => String::new(),
+        }
+    };
+    let shown = |text: &str| crate::event::redact_multiline_full(text).0.contains(VALUE);
+    let names = ["password=", "api_key:", "--password"];
+    for name in names {
+        assert!(!shown(&format!("{name}\n{VALUE}")), "{name}");
+        let (mut cut, mut name_kept) = (0, 0);
+        for place in 1..60 {
+            let mut blocks = vec![filled("", ""); 70];
+            blocks[place - 1] = filled("", name);
+            blocks[place] = filled(&format!("{VALUE}\n"), "");
+            let text = read(&json!(blocks));
+            assert!(text.len() > 50_000, "{name} {place}: only its block goes");
+            let held = (text.contains(name), text.contains(VALUE));
+            // With its name before it, redaction hides the value as above.
+            assert_ne!(held, (false, true), "{name} {place}");
+            cut += usize::from(held == (false, false));
+            name_kept += usize::from(held == (true, false));
+        }
+        // The last front block keeps a name whose value was left out.
+        assert_eq!(name_kept, 1, "{name}");
+        assert!(cut > 30, "{name}");
+
+        // Beside a text replaced for its size, in a list that is not.
+        let long = format!("{}{name}", "synthetic step\n".repeat(4_400));
+        let kept = line("kept".to_owned());
+        let list = json!([line(long.clone()), line(VALUE.to_owned()), image(10), kept]);
+        assert_eq!(read(&list), "kept", "{name}");
+        // Read beside its name, or beside a text that names nothing, it is kept.
+        for list in [
+            json!([image(10), line(name.to_owned()), line(VALUE.to_owned())]),
+            json!([text(65_537), line(VALUE.to_owned()), image(10)]),
+        ] {
+            assert!(read(&list).contains(VALUE), "{name}");
+        }
+        // A separator between them that is a text of its own.
+        let bare = name.trim_end_matches(['=', ':']);
+        if bare != name {
+            let long = format!("{}{bare}", "synthetic step\n".repeat(4_400));
+            let separator = line(name[bare.len()..].to_owned());
+            let list = json!([line(long), separator, line(VALUE.to_owned()), image(10)]);
+            assert!(!read(&list).contains(VALUE), "{name}");
+        }
+    }
+
+    // A private key of any number of blocks whose first line is left out.
+    let mut key = vec![line(format!(
+        "{}-----BEGIN PRIVATE KEY-----",
+        "synthetic step\n".repeat(4_400)
+    ))];
+    key.extend((0..40).map(|_| line(format!("U3ludGhldGljS2V5{}", "Q".repeat(48)))));
+    key.push(line("-----END PRIVATE KEY-----".to_owned()));
+    key.push(line("kept".to_owned()));
+    assert_eq!(read(&json!(key)), "kept");
+    key.extend(vec![image(10); 70]);
+    assert_eq!(read(&json!(key)), "kept");
+}

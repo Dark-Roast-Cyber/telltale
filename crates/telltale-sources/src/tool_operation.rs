@@ -612,7 +612,7 @@ fn with_result_of(
     let room = match bounds {
         ValueBounds::Replace | ValueBounds::OmitText => SEMANTIC_MAX_TOTAL_BYTES,
         ValueBounds::FitTo(room) => room,
-        ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => return Ok(body),
+        ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => 0,
     };
     body.with_result_text_of(blocks, room)
 }

@@ -365,3 +365,36 @@ fn a_record_masks_what_evidence_masks_of_a_split_credential() {
     }
     assert!(shown.is_empty(), "{} shown: {shown:#?}", shown.len());
 }
+
+/// A name in a text that is left out, and its value at the start of the next:
+/// what redaction hides of the two together is not shown.
+#[test]
+fn no_value_is_shown_whose_name_was_left_out() {
+    let mut cases = Vec::new();
+    for (credential, secret, _) in shapes() {
+        let (name, value) = credential.split_at(credential.find(secret).unwrap());
+        let complete = format!("synthetic step\n{name}\n{value}\nresult-needle");
+        if shows(
+            &telltale_schema::event::redact_multiline_full(&complete).0,
+            secret,
+        ) {
+            continue;
+        }
+        let long = text_block(&format!("{}{name}", "synthetic step\n".repeat(4_400)));
+        let value = text_block(&format!("{value}\nresult-needle"));
+        let kept = text_block("result-needle");
+        for images in [1, 70] {
+            let mut content = vec![long.clone(), value.clone()];
+            content.extend(vec![image(); images]);
+            content.push(kept.clone());
+            cases.push(Case {
+                name: format!("{name}… beside {images} images"),
+                content: json!(content),
+                secret,
+                read: false,
+            });
+        }
+    }
+    assert!(cases.len() > 20, "{}", cases.len());
+    check(&cases);
+}
