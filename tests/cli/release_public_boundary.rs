@@ -1660,19 +1660,23 @@ fn assert_release_archive_gates(workflow: &serde_yaml::Value) {
 }
 
 fn assert_ci_metadata_gate(workflow: &serde_yaml::Value) {
-    let steps = workflow_steps(workflow, "test");
-    let gate = workflow_step_index(
-        steps,
-        "run",
-        "make --silent CARGO_LOCKED=--locked ci-linux-test",
-    );
-    assert_default_success_gate(&steps[gate]);
-    assert!(
-        !steps.iter().any(|step| step["run"]
-            .as_str()
-            .is_some_and(|run| run.contains("make --silent version-consistency-check"))),
-        "CI must use publication-safe metadata checks, not release-tag preflight"
-    );
+    // Together the two jobs run everything `make ci-linux-test` does.
+    for (job, target) in [
+        ("test", "ci-linux-test-default"),
+        ("test-features", "ci-linux-test-features"),
+    ] {
+        let steps = workflow_steps(workflow, job);
+        let command = format!("make --silent CARGO_LOCKED=--locked {target}");
+        let gate = workflow_step_index(steps, "run", &command);
+        assert_eq!(workflow_run(steps, gate).trim(), command);
+        assert_default_success_gate(&steps[gate]);
+        assert!(
+            !steps.iter().any(|step| step["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("make --silent version-consistency-check"))),
+            "CI must use publication-safe metadata checks, not release-tag preflight"
+        );
+    }
 }
 
 /// The API check job: full history without persisted credentials, main fetched
@@ -1920,6 +1924,7 @@ fn windows_aggregate_requires_every_lane_to_succeed() {
         serde_yaml::to_value([
             "scope",
             "windows-tests",
+            "windows-features",
             "windows-corpus",
             "windows-release",
         ])
@@ -1936,12 +1941,14 @@ fn windows_aggregate_requires_every_lane_to_succeed() {
     let names = [
         "SCOPE_RESULT",
         "TEST_RESULT",
+        "FEATURES_RESULT",
         "CORPUS_RESULT",
         "RELEASE_RESULT",
     ];
     for (name, job) in names.iter().zip([
         "scope",
         "windows-tests",
+        "windows-features",
         "windows-corpus",
         "windows-release",
     ]) {
@@ -1985,6 +1992,7 @@ fn ci_centralizes_rust_formatting_in_the_linux_format_job() {
     assert_default_success_gate(&fmt[index]);
     for platform in [
         "windows-tests",
+        "windows-features",
         "windows-corpus",
         "windows-release",
         "macos",
@@ -2004,14 +2012,28 @@ fn ci_centralizes_rust_formatting_in_the_linux_format_job() {
 }
 
 #[test]
+fn embedding_msrv_skips_only_macos_and_only_on_pull_requests() {
+    let workflow = workflow_yaml(".github/workflows/ci.yml");
+    assert_eq!(workflow["on"]["push"]["branches"][0], "main");
+    assert_eq!(
+        workflow["jobs"]["embedding-msrv"]["strategy"]["matrix"]["os"],
+        "${{ fromJSON(github.event_name == 'push' \
+         && '[\"ubuntu-latest\", \"macos-latest\", \"windows-latest\"]' \
+         || '[\"ubuntu-latest\", \"windows-latest\"]') }}"
+    );
+}
+
+#[test]
 fn ci_dependency_caches_keep_configuration_identity_and_one_writer() {
     let workflow: serde_yaml::Value = workflow_yaml(".github/workflows/ci.yml");
     let groups = [
         ("clippy", "linux-engine", false),
         ("test", "linux-engine", true),
+        ("test-features", "linux-features", true),
         ("package-verify", "linux-engine", false),
         ("source-preflight", "linux-engine", false),
         ("windows-tests", "windows-engine", true),
+        ("windows-features", "windows-features", true),
         ("windows-corpus", "windows-engine", false),
         ("windows-release", "windows-release", true),
         ("macos", "macos-engine", true),
@@ -2334,7 +2356,14 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
     for event in ["opened", "synchronize", "reopened", "ready_for_review"] {
         assert!(types.iter().any(|t| t == event), "missing {event}");
     }
-    let always = ["scope", "fmt", "clippy", "test", "security"];
+    let always = [
+        "scope",
+        "fmt",
+        "clippy",
+        "test",
+        "test-features",
+        "security",
+    ];
     for (id, job) in workflow["jobs"].as_mapping().expect("CI jobs") {
         let id = id.as_str().expect("job id");
         if always.contains(&id) {
@@ -2475,8 +2504,10 @@ fn assert_ci_validator_bootstrap(workflow: &serde_yaml::Value) {
     assert_validator_bootstrap_jobs(
         workflow,
         &[
-            ("test", &["ci-linux-test"]),
+            ("test", &["ci-linux-test-default"]),
+            ("test-features", &["ci-linux-test-features"]),
             ("windows-tests", &["cargo test"]),
+            ("windows-features", &["cargo test"]),
             ("windows-release", &["windows_lifecycle.ps1"]),
             ("macos", &["cargo test"]),
             ("source-preflight", &["release-preflight"]),
@@ -2719,7 +2750,9 @@ fn ci_validator_bootstrap_precedes_consumers_and_rejects_bypasses() {
     assert_ci_validator_bootstrap(&workflow);
     for job in [
         "test",
+        "test-features",
         "windows-tests",
+        "windows-features",
         "windows-release",
         "macos",
         "source-preflight",
@@ -2776,7 +2809,9 @@ fn ci_validator_bootstrap_propagates_install_and_probe_failures() {
     let release = workflow_yaml(".github/workflows/release.yml");
     for (workflow, job) in [
         (&ci, "test"),
+        (&ci, "test-features"),
         (&ci, "windows-tests"),
+        (&ci, "windows-features"),
         (&ci, "windows-release"),
         (&ci, "macos"),
         (&ci, "source-preflight"),
@@ -3404,11 +3439,17 @@ fn windows_ci_and_metadata_gates_reject_bypass_mutations() {
             "accepted {fault}"
         );
     }
-    let mut bad = ci;
-    let steps = bad["jobs"]["test"]["steps"].as_sequence_mut().unwrap();
-    let gate = workflow_step_index(steps, "run", "ci-linux-test");
-    steps[gate]["run"] = serde_yaml::to_value("make --silent version-consistency-check").unwrap();
-    assert!(std::panic::catch_unwind(|| assert_ci_metadata_gate(&bad)).is_err());
+    for job in ["test", "test-features"] {
+        let mut bad = ci.clone();
+        let steps = bad["jobs"][job]["steps"].as_sequence_mut().unwrap();
+        let gate = workflow_step_index(steps, "run", "ci-linux-test");
+        steps[gate]["run"] =
+            serde_yaml::to_value("make --silent version-consistency-check").unwrap();
+        assert!(
+            std::panic::catch_unwind(|| assert_ci_metadata_gate(&bad)).is_err(),
+            "{job}"
+        );
+    }
 }
 
 #[cfg(unix)]

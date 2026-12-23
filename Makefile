@@ -23,7 +23,7 @@ CARGO_SEMVER_CHECKS_VERSION ?= 0.52.0
 RUST_TOOLCHAIN_VERSION ?= 1.99.1
 PACKAGE_ORDER = telltale-schema telltale-rules telltale-discover telltale-sources telltale-detect telltale-core telltale-cli
 
-.PHONY: build install uninstall clean test fmt clippy check check-fast ci-local ci-linux-test ci-version-consistency-check event3-contract-check producer-provenance-check local-event-feed-check upstream-formats-check catalog-update harness-drift-check evaluation-check evaluation-report security-tools security-tool-versions security-audit security-deny security-sbom-test workflow-pins-check security-check release-sbom public-push-review release-context-check release-tag-review release-crate-manifest release-artifact-manifest release-canonical-identity-check release-public-docs-check release-fixture-smoke release-preflight release-preflight-ci package-manifest package-verify status logs scan-dry scan help
+.PHONY: build install uninstall clean test fmt clippy check check-fast ci-local ci-linux-test ci-linux-test-default ci-linux-test-features ci-version-consistency-check event3-contract-check producer-provenance-check local-event-feed-check upstream-formats-check catalog-update harness-drift-check evaluation-check evaluation-report security-tools security-tool-versions security-audit security-deny security-sbom-test workflow-pins-check security-check release-sbom public-push-review release-context-check release-tag-review release-crate-manifest release-artifact-manifest release-canonical-identity-check release-public-docs-check release-fixture-smoke release-preflight release-preflight-ci package-manifest package-verify status logs scan-dry scan help
 
 .PHONY: version-consistency-check
 .PHONY: session-investigation-check
@@ -87,10 +87,8 @@ uninstall:
 ## Run tests
 test:
 	cargo test $(CARGO_LOCKED)
-	cargo test $(CARGO_LOCKED) -p telltale-discover
 	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib
 	cargo test $(CARGO_LOCKED) -p telltale-sources --lib
-	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib
 	cargo test $(CARGO_LOCKED) --no-default-features
 
 ## Format check
@@ -112,25 +110,30 @@ check-fast: fmt clippy
 	cargo test $(CARGO_LOCKED) -p telltale-discover --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib --quiet
 	cargo test $(CARGO_LOCKED) -p telltale-sources --lib --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
 
 ## Full verification
 check: fmt clippy test
 	@echo "All checks passed."
 
 ## Verify the Linux CI test and contract slice used by local CI and GitHub CI
-ci-linux-test: ci-version-consistency-check
+ci-linux-test: ci-linux-test-default ci-linux-test-features
+
+## The default workspace suite and the contract checks
+ci-linux-test-default: ci-version-consistency-check
 	cargo test $(CARGO_LOCKED) --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-discover --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-sources --lib --quiet
-	cargo test $(CARGO_LOCKED) -p telltale-sources --features opencode-sqlite,hook-journal --lib --quiet
-	@echo "Building and testing without the default hooks feature."
-	cargo test $(CARGO_LOCKED) --quiet --no-default-features --lib --test cli --test ci_gates
-	cargo test $(CARGO_LOCKED) -p telltale-core --no-default-features --lib --quiet
 	@scripts/event3-contract-check --checks-only
 	@scripts/producer-provenance-check --checks-only
 	@scripts/local-event-feed-check --checks-only
+
+## Feature sets the default suite does not build. Crates and features it already
+## tests are left out: telltale-discover, telltale-inference, telltale-rules and
+## telltale-schema have no features.
+ci-linux-test-features:
+	cargo test $(CARGO_LOCKED) -p telltale-core --features hooks --lib --quiet
+	cargo test $(CARGO_LOCKED) -p telltale-sources --lib --quiet
+	@echo "Building and testing without the default hooks feature."
+	cargo test $(CARGO_LOCKED) --quiet -p telltale-cli -p telltale-core -p telltale-detect -p telltale-sources --no-default-features --lib --test cli --test ci_gates
+	cargo test $(CARGO_LOCKED) -p telltale-core --no-default-features --lib --quiet
 
 ## Verify package metadata without release-tag or public-branch preflight semantics
 ci-version-consistency-check:
