@@ -190,3 +190,29 @@ fn qwen_function_response_text_is_the_direct_result() {
         assert_eq!(response(kept), expected);
     }
 }
+
+/// Qwen Code writes no bare string response. One is a structured result, so it
+/// keeps the structured bound and is replaced and reported past it.
+#[test]
+fn qwen_bare_string_response_keeps_the_structured_bound() {
+    for (bytes, whole) in [(4_096, true), (4_097, false)] {
+        let text = "x".repeat(bytes);
+        let record = serde_json::json!({"uuid":"t1","parentUuid":null,"sessionId":"s-response",
+            "timestamp":"2026-10-13T00:00:03.000Z","type":"tool_result","version":"0.25.1",
+            "message":{"role":"user","parts":[{"functionResponse":{"id":"call-1",
+                "name":"read_file","response":text}}]}})
+        .to_string();
+        let (_directory, path) = write_chat_records("response.jsonl", &[&record]);
+        let observations = project(path);
+        let ObservationBody::Tool(tool) = observations[0].body() else {
+            panic!("expected tool result")
+        };
+        let expected = if whole {
+            JsonValue::string(&text)
+        } else {
+            JsonValue::Null
+        };
+        assert_eq!(tool.result(), Some(&expected));
+        assert_eq!(tool.bounded_values().len(), usize::from(!whole));
+    }
+}

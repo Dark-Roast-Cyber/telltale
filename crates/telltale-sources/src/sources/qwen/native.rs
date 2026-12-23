@@ -59,18 +59,17 @@ fn gemini_blocks(envelope: &Value) -> Option<Vec<ContentBlock>> {
     Some(parts.iter().map(gemini_part_block).collect())
 }
 
-/// The text of a `functionResponse`, whose `response` Qwen Code writes as an
+/// The direct text of a `functionResponse`, whose `response` Qwen Code writes as an
 /// object with one member: `output` for a result or `error` for a failure
 /// (`createFunctionResponsePart` and `createErrorResponse` in
 /// `core/src/core/coreToolScheduler.ts` at the pinned commit). Any other
-/// response is kept as it is.
-fn response_text(response: &Value) -> Value {
-    let text = response
+/// response is a structured result, a bare string included.
+fn response_text(response: &Value) -> Option<&Value> {
+    response
         .as_object()
         .filter(|members| members.len() == 1)
         .and_then(|members| members.get("output").or_else(|| members.get("error")))
-        .filter(|text| text.is_string());
-    text.unwrap_or(response).clone()
+        .filter(|text| text.is_string())
 }
 
 /// One Gemini `Part`. A part has no `type`; its kind is the one data field it
@@ -105,14 +104,14 @@ fn gemini_part_block(value: &Value) -> ContentBlock {
         let Some(response) = response.as_object() else {
             return ContentBlock::Unknown;
         };
-        let result = response.get("response").map(response_text);
-        let direct_text = result.as_ref().is_some_and(Value::is_string);
+        let result = response.get("response");
+        let text = result.and_then(response_text);
         return ContentBlock::ToolResult {
             call_id: string(response, "id"),
             name: string(response, "name"),
             result_present: result.is_some(),
-            result,
-            direct_text,
+            direct_text: text.is_some(),
+            result: text.or(result).cloned(),
             is_error: None,
             is_error_present: false,
         };
