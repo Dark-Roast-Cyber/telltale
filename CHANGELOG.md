@@ -6,6 +6,15 @@
 
 ## Unreleased
 
+- Fixed, watch: on Windows, `telltale watch` could silently miss changes when
+  many session files changed at once while the machine was busy or stalled.
+  Missed sessions stayed unscanned until they changed again or a full scan ran.
+  Watch now runs a full scan when Windows reports lost notifications.
+- Changed, watch: `telltale watch` keeps running when a session-store root is
+  deleted or becomes unreadable after startup. It warns on stderr, retries that
+  root every five seconds while the other roots stay watched, and runs a full
+  scan once the root is watched again. A directory below a root that cannot be
+  watched is reported once as a warning.
 - Breaking, sources: OpenCode's older `message`/`part` SQLite store is no
   longer read. Current OpenCode writes the v2 `session_v2`/`session_message`
   tables, which are read as before. Such an older store is reported as an

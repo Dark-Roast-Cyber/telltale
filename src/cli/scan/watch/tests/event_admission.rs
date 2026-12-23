@@ -292,3 +292,44 @@ fn collect_watch_events_coalesces_queued_changes_before_disconnect() {
     );
     assert!(!pending.saw_remove);
 }
+
+#[test]
+fn only_unattributed_errors_and_the_watch_limit_stay_fatal() {
+    let (a, b) = (
+        PathBuf::from("/watch-test/a"),
+        PathBuf::from("/watch-test/a/b"),
+    );
+    let roots = [a.clone(), b.clone()];
+    let denied = |paths: &[&str]| {
+        Err(paths.iter().fold(
+            notify::Error::io(std::io::ErrorKind::PermissionDenied.into()),
+            |error, path| error.add_path(path.into()),
+        ))
+    };
+    let removed = |path: &str| {
+        Ok(
+            NotifyEvent::new(EventKind::Remove(notify::event::RemoveKind::Any))
+                .add_path(path.into()),
+        )
+    };
+    let limit = Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch).add_path(a.clone()));
+    for (result, expected) in [
+        (denied(&["/watch-test/a/locked"]), WatchCoverage::Partial),
+        (
+            denied(&["/watch-test/a"]),
+            WatchCoverage::Lost(vec![a.clone()]),
+        ),
+        (
+            denied(&["/watch-test/a/x", "/watch-test/a/b"]),
+            WatchCoverage::Lost(vec![b]),
+        ),
+        (removed("/watch-test/a"), WatchCoverage::Lost(vec![a])),
+        (removed("/watch-test/a/file"), WatchCoverage::Unchanged),
+        (denied(&[]), WatchCoverage::Unchanged),
+        (denied(&["/watch-test/elsewhere"]), WatchCoverage::Unchanged),
+        (limit, WatchCoverage::Unchanged),
+        (Ok(change("/watch-test/a".into())), WatchCoverage::Unchanged),
+    ] {
+        assert_eq!(watch_coverage(&result, &roots), expected, "{result:?}");
+    }
+}

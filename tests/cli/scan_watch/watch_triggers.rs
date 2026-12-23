@@ -232,6 +232,103 @@ fn watch_skips_no_op_state_save() {
     );
 }
 
+/// A store that is deleted and later recreated is watched again.
+#[test]
+fn watch_recovers_a_deleted_and_recreated_root() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let store = root.join("codex/sessions");
+    fs::create_dir_all(&store).expect("codex sessions dir");
+    fs::write(store.join("first.jsonl"), UC001_POSITIVE).expect("existing session");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .args([
+            "watch",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--install-inventory-disabled",
+            "--client",
+            "codex",
+            "--debounce-ms",
+            "100",
+            "--min-scan-interval-ms",
+            "0",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--log-path")
+        .arg(temp.path().join("events.jsonl"))
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"));
+    let mut watch = WatchProcess::spawn(command);
+
+    fs::remove_dir_all(&store).expect("delete watched store");
+    watch.next_summary(Duration::from_secs(60));
+    // Windows refuses the name until the watch closes its deleted directory.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Err(error) = fs::create_dir_all(&store) {
+        assert!(Instant::now() < deadline, "recreate store: {error}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    fs::write(store.join("second.jsonl"), UC001_POSITIVE).expect("session in new store");
+
+    // The catch-up scan reads what was written while nothing watched the store.
+    let parsed = |summary: &Value| {
+        summary["source_processing"]["parsed_record_count"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    while parsed(&watch.next_summary(Duration::from_secs(60))) == 0 {}
+    // Let scans already queued finish, then require one from the new watch.
+    while watch.summaries.recv_timeout(Duration::from_secs(7)).is_ok() {}
+    fs::write(store.join("third.jsonl"), UC001_POSITIVE).expect("later session");
+    while parsed(&watch.next_summary(Duration::from_secs(60))) == 0 {}
+    watch.kill();
+}
+
+/// One directory another process made unreadable must not stop monitoring.
+#[cfg(unix)]
+#[test]
+fn watch_survives_an_unreadable_directory_created_later() {
+    use std::os::unix::fs::DirBuilderExt;
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().join("stores");
+    let sessions = root.join("codex/sessions");
+    fs::create_dir_all(&sessions).expect("codex sessions dir");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .args([
+            "watch",
+            "--allow-fixtures",
+            "--no-local-config",
+            "--install-inventory-disabled",
+            "--iterations",
+            "2",
+            "--debounce-ms",
+            "100",
+            "--min-scan-interval-ms",
+            "0",
+            "--root",
+        ])
+        .arg(&root)
+        .arg("--log-path")
+        .arg(temp.path().join("events.jsonl"))
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"));
+    let mut watch = WatchProcess::spawn(command);
+
+    fs::DirBuilder::new()
+        .mode(0o000)
+        .create(sessions.join("locked"))
+        .expect("create unreadable directory");
+    watch.next_summary(Duration::from_secs(60));
+    fs::write(sessions.join("later.jsonl"), UC001_POSITIVE).expect("write later session");
+    let summaries = watch.wait_for_exit(Duration::from_secs(60));
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn watch_exits_cleanly_on_sigterm() {
