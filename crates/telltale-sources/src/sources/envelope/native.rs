@@ -5,7 +5,7 @@ use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use serde_json::Value;
 
 use super::EnvelopeAdapter;
-use crate::source_read::{SourceReadError, collect_string_values};
+use crate::source_read::{SourceReadError, collect_request_strings};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
@@ -147,7 +147,7 @@ pub(crate) fn extract_envelope_records_with_limits(
             role,
             message_content: message_content(adapter, &value),
             contribution_strings: if kind == RecordKind::ToolCall {
-                collect_string_values(&value)
+                collect_request_strings(&value)
             } else {
                 Vec::new()
             },

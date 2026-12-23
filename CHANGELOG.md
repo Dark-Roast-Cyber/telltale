@@ -26,10 +26,10 @@
 - Fixed, sources: a Qwen, OpenClaw or Codex message that holds a tool call or
   result with a value over 4 KiB is read. Before, it failed the whole Qwen or
   OpenClaw session, or left out the Codex record.
-- Changed, sources: a Claude record that holds both a tool call and a tool
-  result no longer counts paths and hosts in the returned text as activity of
-  the call. Claude Code writes the two in separate records, so usual sessions
-  count as before.
+- Changed, sources: a Claude, Codex, Qwen or OpenClaw record that holds both a
+  tool call and a tool result no longer counts paths and hosts in the returned
+  text as activity of the call. These harnesses write the two in separate
+  records, so usual sessions count as before.
 - Fixed, sources: `tool.result` rules now read the tool results of current Qwen
   Code sessions and the error text of failed Copilot calls. A session record of
   a Qwen Code result now holds its text instead of the JSON object around it.

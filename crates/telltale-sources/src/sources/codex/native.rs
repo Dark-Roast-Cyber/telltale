@@ -7,7 +7,9 @@ use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use serde_json::Value;
 use std::ops::Range;
 
-use crate::source_read::{SourceReadError, collect_string_values, nested_string_field};
+use crate::source_read::{
+    SourceReadError, collect_request_strings, collect_string_values, nested_string_field,
+};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
@@ -416,7 +418,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             } else if local_shell {
                 argument_contributions(&tool)
             } else if is_tool_call {
-                collect_string_values(record_value)
+                collect_request_strings(record_value)
             } else {
                 Vec::new()
             },
