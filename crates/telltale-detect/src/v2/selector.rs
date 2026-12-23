@@ -9,7 +9,7 @@ use std::fmt;
 
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalObservationV2, CapabilityId, CorrelationOrigin,
-    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolObservation,
+    FactMetadata, FactProvenance, JsonValue, ObservationBody,
 };
 
 use super::tool_arguments::{
@@ -808,10 +808,12 @@ fn reads_omitted_searchable_text(
 ///   replacement in the field counts;
 /// - a present text or fact is a value seen whole and stays present, except
 ///   that a URL or written-path list derived from several members
-///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones,
-///   as the text of a result's blocks may miss a replaced block: it is
+///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones: it is
 ///   partial, so a match on it counts as it did before, and a no-match is not
-///   evaluated;
+///   evaluated. The text of a result's blocks is partial, or has no visibility
+///   when there is none, beside any block that may hold text it does not read
+///   ([`is_unread_block`]), replaced or not. Structured output, an object, is
+///   not read as text at all, so there is no visibility unless it is empty;
 /// - the argument keys stay exact beside a replaced member, which leaves
 ///   `null` under its key; they are partial only when a member was dropped
 ///   from the arguments object for its over-long key.
@@ -843,6 +845,25 @@ fn with_bounded_visibility(
         }
         _ => return resolution,
     };
+    if resolution.selector != SelectorId::ToolSearchableResult
+        && !whole
+        && target == BoundedTarget::Result
+        && tool.searchable_result().is_none()
+        && let Some(unread) = match tool.result() {
+            Some(JsonValue::Array(blocks)) => Some(blocks.iter().any(is_unread_block)),
+            Some(JsonValue::Object(members)) => Some(!members.is_empty()),
+            _ => None,
+        }
+    {
+        if unread {
+            if resolution.presence == SelectorPresence::Present {
+                resolution.partial = true;
+            } else {
+                resolution.presence = SelectorPresence::UnavailableVisibility;
+            }
+        }
+        return resolution;
+    }
     if !tool
         .bounded_values()
         .iter()
@@ -862,9 +883,7 @@ fn with_bounded_visibility(
     }
     match resolution.presence {
         SelectorPresence::Present if list => resolution.partial = true,
-        SelectorPresence::Present if !whole => {
-            resolution.partial = target == BoundedTarget::Result && result_text_is_partial(tool);
-        }
+        SelectorPresence::Present if !whole => {}
         SelectorPresence::Present | SelectorPresence::Absent => {
             resolution.presence = SelectorPresence::UnavailableVisibility;
             resolution.value = None;
@@ -1342,18 +1361,29 @@ fn block_text_bytes(blocks: &[JsonValue]) -> usize {
     texts.map(str::len).sum()
 }
 
-/// Whether a bound replaced text [`result_text`] would have read, or a value
-/// that may have held some. An image's replaced data held none.
-fn result_text_is_partial(tool: &ToolObservation) -> bool {
-    matches!(tool.result(), Some(JsonValue::Array(_)))
-        && tool.searchable_result().is_none()
-        && tool.bounded_values().iter().any(|value| {
-            let pointer = value.pointer();
-            value.target() == BoundedTarget::Result
-                && (pointer.ends_with("/text")
-                    || pointer.ends_with("/resource")
-                    || pointer.matches('/').count() == 1)
-        })
+/// Whether a block of a list may hold text [`result_text`] does not read: any
+/// block it finds no text in, whether of another kind, malformed or replaced
+/// for its size, except image and audio data and a resource's `blob`. What a
+/// block holds beside its text, or lost there to a bound, is no text.
+fn is_unread_block(block: &JsonValue) -> bool {
+    if block.content_block_text().is_some() {
+        return false;
+    }
+    let JsonValue::Object(members) = block else {
+        return true;
+    };
+    match members.get("type") {
+        Some(JsonValue::String(kind)) => match kind.as_str() {
+            "image" | "input_image" | "audio" | "input_audio" => members.contains_key("text"),
+            "resource" => !matches!(
+                members.get("resource"),
+                Some(JsonValue::Object(resource))
+                    if resource.contains_key("blob") && !resource.contains_key("text")
+            ),
+            _ => true,
+        },
+        _ => true,
+    }
 }
 
 /// Borrow the direct Rule v1 output view. No payload normalization, metadata
