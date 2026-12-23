@@ -28,6 +28,8 @@ pub(super) struct CanonicalProcessingResult {
     pub events: Vec<Event>,
     pub status: SourceProcessingStatus,
     pub progress: AcquisitionProgress,
+    /// The cursor stream `progress` advances.
+    pub resume_stream: Option<&'static str>,
     pub completion: Option<EvaluationCompletion>,
     pub failure: Option<SourceFailure>,
     /// One accounting per evaluated window, oldest first; empty on failure
@@ -83,7 +85,7 @@ impl CanonicalProcessingResult {
         if !should_stage_sqlite_ingestion_cursors(dry_run, backfill) {
             return None;
         }
-        let stream = self.progress.stream()?;
+        let stream = self.resume_stream?;
         let draining = self.progress.is_cut();
         let completed_window = self.progress.is_window() && !draining;
         let high_water = self
@@ -151,14 +153,16 @@ pub(super) fn process_canonical_source(
         .and_then(|result| result.message_overlap_from);
     let mut result = adapt_result(source, first);
     if let Some(format) = retired_format(&result) {
-        // A store already read in the current format (its windowed stream
-        // has a cursor; the retired `part` stream does not count) that now
+        // A store already read in the current format (a windowed stream has
+        // a cursor; the retired `part` stream does not count) that now
         // looks retired may have been altered to hide its sessions: it fails
         // as an unsupported schema, as before retired formats were reported.
         let read_before = resume_descriptor(source).is_some_and(|descriptor| {
-            state
-                .sqlite_ingestion_cursor_time_updated(source, descriptor.windowed_stream())
-                .is_some()
+            descriptor.windowed_streams().iter().any(|stream| {
+                state
+                    .sqlite_ingestion_cursor_time_updated(source, stream)
+                    .is_some()
+            })
         });
         if !read_before {
             return CanonicalProcessingResult::unsupported(format);
@@ -250,6 +254,7 @@ pub(super) fn process_canonical_source(
         match next.failure {
             None => {
                 result.progress = next.progress;
+                result.resume_stream = next.resume_stream;
                 result.completion = match (result.completion, next.completion) {
                     (
                         Some(EvaluationCompletion::Complete),
@@ -370,6 +375,7 @@ impl CanonicalProcessingResult {
             events: Vec::new(),
             status: SourceProcessingStatus::Failed,
             progress: AcquisitionProgress::None,
+            resume_stream: None,
             completion: None,
             failure: None,
             accounting: Vec::new(),
@@ -414,6 +420,7 @@ fn adapt_result(
                 .collect(),
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
             progress: result.progress,
+            resume_stream: result.resume_stream,
             completion: Some(result.completion),
             failure: None,
             accounting: vec![result.accounting],
@@ -426,6 +433,7 @@ fn adapt_result(
             events: vec![error.event(source)],
             status: SourceProcessingStatus::Failed,
             progress: error.progress,
+            resume_stream: None,
             completion: None,
             failure: Some(error),
             accounting: Vec::new(),

@@ -35,6 +35,7 @@ fn disarm_before_reread() {
 
 fn batch(sessions: usize) -> AcquisitionBatch {
     AcquisitionBatch {
+        resume_stream: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
         message_overlap_from: None,

@@ -617,8 +617,7 @@ fn run_scan_with_recorder(
             config.execution.dry_run,
             config.backfill,
             result
-                .progress
-                .stream()
+                .resume_stream
                 .and_then(|stream| state.sqlite_ingestion_cursor_time_updated(source, stream)),
         ) {
             Some((table, last_time_updated, true)) => state.observe_sqlite_ingestion_drain(
@@ -634,6 +633,9 @@ fn run_scan_with_recorder(
                 observed_at_unix_ms,
             ),
             None => {}
+        }
+        if result.progress.is_cut() || state.source_backlog_unfinished(source) {
+            source_processing.unfinished_backlog_source_count += 1;
         }
         if let BaselineReplacement::Replace(summaries) = result.baseline_replacement {
             state.record_baseline_source_contribution(
@@ -1058,6 +1060,12 @@ fn run_scan_with_recorder(
         summary["history"] = "all".into();
     }
     apply_summary_form(&mut summary, config.execution.summary);
+    if source_processing.unfinished_backlog_source_count > 0 {
+        eprintln!(
+            "warning: {} session store(s) still have older messages to read; newer activity in them is not evaluated yet. Each scan that uses the same state continues ({BACKLOG_UNFINISHED})",
+            source_processing.unfinished_backlog_source_count
+        );
+    }
     for line in source_processing.unsupported_formats.operator_lines() {
         eprintln!("warning: {line}");
     }
@@ -1652,6 +1660,10 @@ struct SourceProcessingAccounting {
     /// stopped draining, at the per-scan window limit or a failed window;
     /// the next scan continues from the advanced cursor.
     incomplete_window_source_count: usize,
+    /// Selected sources whose newest activity is still behind older messages:
+    /// those above, and those whose saved drain this scan could not continue.
+    /// Drives the warning; not a summary field.
+    unfinished_backlog_source_count: usize,
     /// Windows evaluated across all sources; above the parsed source count
     /// when a backlog was drained in several windows.
     evaluated_window_count: usize,
@@ -2150,6 +2162,9 @@ fn journal_status_json(
     if scanner_errors == Some(true) {
         native_alert_reasons.insert("scanner_errors");
     }
+    if ScanState::load_snapshot(state_path).is_ok_and(|state| state.has_unfinished_backlog()) {
+        native_alert_reasons.insert(BACKLOG_UNFINISHED);
+    }
     status["attention_required"] = if !native_alert_reasons.is_empty() {
         true.into()
     } else if scanner_errors.is_none() {
@@ -2454,6 +2469,10 @@ impl DetectionFlowAccounting {
     }
 }
 
+/// Summary warning and status reason: a source's backlog was cut before its
+/// newest activity.
+const BACKLOG_UNFINISHED: &str = "source_backlog_unfinished";
+
 fn diagnostic_warnings(
     source_discovery: &SourceDiscoveryAccounting,
     source_processing: &SourceProcessingAccounting,
@@ -2496,6 +2515,13 @@ fn diagnostic_warnings(
     if source_processing.unsupported_formats.count() > 0 {
         warnings.push(diagnostic_warning(
             "unsupported_harness_format",
+            "coverage_limitation",
+            "source_processing",
+        ));
+    }
+    if source_processing.unfinished_backlog_source_count > 0 {
+        warnings.push(diagnostic_warning(
+            BACKLOG_UNFINISHED,
             "coverage_limitation",
             "source_processing",
         ));

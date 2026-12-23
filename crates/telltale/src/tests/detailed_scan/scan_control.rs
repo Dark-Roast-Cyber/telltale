@@ -345,7 +345,13 @@ fn an_interrupted_resumable_scan_keeps_its_token() {
     };
     let advanced = read(None).unwrap();
     assert_ne!(
-        resume_token(&source, advanced.progress, Some(token.position)).as_ref(),
+        resume_token(
+            &source,
+            advanced.progress,
+            advanced.resume_stream,
+            Some(token.position)
+        )
+        .as_ref(),
         Some(&token),
         "the read must progress for this case to mean anything"
     );

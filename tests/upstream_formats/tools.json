@@ -577,11 +577,11 @@
   "opencode": {
     "evidence": "source",
     "complete": true,
-    "scope": "Tools of the v2 core tool plugins at the pin, under their model-facing names (a namespaced tool is prefixed by its namespace). Earlier store formats name tools differently.",
+    "scope": "Tools of the v2 core tool plugins and Code Mode's execute at the pin, under their model-facing names (a namespaced tool is prefixed by its namespace). Most namespaced tools are called from an execute script, whose calls are not stored as tool entries of their own. Earlier store formats name tools differently.",
     "tools": [
       {
         "name": "shell",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/shell.ts#L23",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/shell.ts#L35",
         "kind": "shell",
         "operands": {
           "command": [
@@ -591,7 +591,7 @@
       },
       {
         "name": "read",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/read.ts#L15",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/read.ts#L18",
         "kind": "file_read",
         "operands": {
           "read": [
@@ -601,7 +601,7 @@
       },
       {
         "name": "glob",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/glob.ts#L15",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/glob.ts#L16",
         "kind": "file_read",
         "operands": {
           "read": [
@@ -611,7 +611,7 @@
       },
       {
         "name": "grep",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/grep.ts#L15",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/grep.ts#L17",
         "kind": "file_read",
         "operands": {
           "read": [
@@ -621,7 +621,7 @@
       },
       {
         "name": "write",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/write.ts#L20",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/write.ts#L15",
         "kind": "file_write",
         "operands": {
           "written": [
@@ -631,7 +631,7 @@
       },
       {
         "name": "edit",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/edit.ts#L22",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/edit.ts#L19",
         "kind": "file_write",
         "operands": {
           "written": [
@@ -647,7 +647,7 @@
       },
       {
         "name": "patch",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/patch.ts#L19",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/patch.ts#L20",
         "kind": "file_write",
         "operands": {
           "patch": [
@@ -657,7 +657,7 @@
       },
       {
         "name": "webfetch",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/webfetch.ts#L12",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/webfetch.ts#L13",
         "kind": "web",
         "operands": {
           "url": [
@@ -667,79 +667,259 @@
       },
       {
         "name": "websearch",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/websearch.ts#L12",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/websearch.ts#L13",
         "kind": "web"
       },
       {
         "name": "subagent",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/subagent.ts#L17",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/subagent.ts#L19",
         "kind": "delegate"
       },
       {
         "name": "question",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/question.ts#L10",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/question.ts#L11",
         "kind": "other",
         "reason": "asks the user a question; no file, command or URL operand"
       },
       {
         "name": "todowrite",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/todo.ts#L11",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/todo.ts#L10",
         "kind": "other",
         "reason": "task-list bookkeeping; no file, command or URL operand"
       },
       {
         "name": "skill",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/skill.ts#L10",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/skill.ts#L10",
         "kind": "other",
         "reason": "runs a skill by name; no file, command or URL operand"
       },
       {
         "name": "opencode_list_mcp_resources",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/mcp-resource.ts#L18",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/mcp-resource.ts#L22",
         "kind": "other",
         "reason": "addresses MCP resources, not files or URLs"
       },
       {
         "name": "opencode_read_mcp_resource",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/mcp-resource.ts#L50",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/mcp-resource.ts#L59",
         "kind": "other",
         "reason": "addresses an MCP resource, not a file or URL"
       },
       {
         "name": "opencode_session_rename",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L111",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L127",
         "kind": "other",
         "reason": "renames a session; no file, command or URL operand"
       },
       {
         "name": "opencode_session_move",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L131",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L150",
         "kind": "other",
         "reason": "operand keys not confirmed at the pin"
       },
       {
         "name": "opencode_worktree_create",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L156",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L189",
         "kind": "other",
         "reason": "operand keys not confirmed at the pin"
       },
       {
         "name": "opencode_worktree_list",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L170",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L203",
         "kind": "other",
         "reason": "lists worktrees; no file, command or URL operand"
       },
       {
         "name": "opencode_worktree_remove",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L182",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L218",
         "kind": "other",
         "reason": "operand keys not confirmed at the pin"
       },
       {
         "name": "opencode_models",
-        "upstream": "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/tool/plugin/opencode.ts#L220",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/opencode.ts#L249",
         "kind": "other",
         "reason": "lists models; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_list_mcp_events",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/mcp-events.ts#L33",
+        "kind": "other",
+        "reason": "lists MCP event types; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_session_create",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cross-session.ts#L91",
+        "kind": "other",
+        "reason": "starts a session with an optional prompt; not a delegate, no result returns to the caller"
+      },
+      {
+        "name": "opencode_session_prompt",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cross-session.ts#L131",
+        "kind": "other",
+        "reason": "sends a prompt to another session; not a delegate, no result returns to the caller"
+      },
+      {
+        "name": "opencode_session_interrupt",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/session-interrupt.ts#L34",
+        "kind": "other",
+        "reason": "stops a session; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_session_search",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/session-search.ts#L64",
+        "kind": "other",
+        "reason": "searches stored sessions; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_session_read",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/session-search.ts#L77",
+        "kind": "other",
+        "reason": "reads stored sessions; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_artifact_create",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/artifact.ts#L205",
+        "kind": "other",
+        "reason": "publishes files given as a map or directory; its operands are not mapped"
+      },
+      {
+        "name": "opencode_artifact_read",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/artifact.ts#L237",
+        "kind": "other",
+        "reason": "reads a published artifact by ID; no file, command or URL operand"
+      },
+      {
+        "name": "opencode_artifact_update",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/artifact.ts#L259",
+        "kind": "other",
+        "reason": "publishes files given as a map or directory; its operands are not mapped"
+      },
+      {
+        "name": "opencode_artifact_delete",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/artifact.ts#L286",
+        "kind": "other",
+        "reason": "deletes a published artifact by ID; no file, command or URL operand"
+      },
+      {
+        "name": "automation_create",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L97",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "automation_update",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L109",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "automation_list",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L122",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "automation_pause",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L139",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "automation_resume",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L152",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "automation_delete",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/automation.ts#L166",
+        "kind": "other",
+        "reason": "manages scheduled runs; no file, command or URL operand"
+      },
+      {
+        "name": "machine_list",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/machine.ts#L199",
+        "kind": "other",
+        "reason": "lists connected machines; no file, command or URL operand"
+      },
+      {
+        "name": "machine_copy",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/machine.ts#L208",
+        "kind": "other",
+        "reason": "copies files between machines; its operands may name another machine and are not mapped"
+      },
+      {
+        "name": "machine_move",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/machine.ts#L217",
+        "kind": "other",
+        "reason": "moves files between machines; its operands may name another machine and are not mapped"
+      },
+      {
+        "name": "machine_forward",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/machine.ts#L226",
+        "kind": "other",
+        "reason": "forwards a port between machines; no file, command or URL operand"
+      },
+      {
+        "name": "machine_unforward",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/machine.ts#L250",
+        "kind": "other",
+        "reason": "ends a port forward; no file, command or URL operand"
+      },
+      {
+        "name": "cd",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cd.ts#L36",
+        "kind": "other",
+        "reason": "changes the session's working directory; reads and writes no file"
+      },
+      {
+        "name": "cancel",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/cancel.ts#L14",
+        "kind": "other",
+        "reason": "stops background work by ID; no file, command or URL operand"
+      },
+      {
+        "name": "wait",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/wait.ts#L15",
+        "kind": "other",
+        "reason": "waits for background work; no file, command or URL operand"
+      },
+      {
+        "name": "classify",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/classify.ts#L23",
+        "kind": "other",
+        "reason": "asks a model questions about given text; no file, command or URL operand"
+      },
+      {
+        "name": "request_secret",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/env-secret.ts#L14",
+        "kind": "other",
+        "reason": "asks the user for an environment variable by name; no file, command or URL operand"
+      },
+      {
+        "name": "generate_image",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/image-generate.ts#L31",
+        "kind": "other",
+        "reason": "may read source images and write its result; its operands are not mapped"
+      },
+      {
+        "name": "generate_video",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/tool/plugin/video-generate.ts#L27",
+        "kind": "other",
+        "reason": "may read source media and write its result; its operands are not mapped"
+      },
+      {
+        "name": "structured_output",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/agents.ts#L26",
+        "kind": "other",
+        "reason": "returns a child agent's result to the script that started it; no file, command or URL operand"
+      },
+      {
+        "name": "execute",
+        "upstream": "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/codemode/tool.ts#L1075",
+        "kind": "other",
+        "reason": "runs a script that calls other tools; no operand is declared for it"
       }
     ],
     "older_names": [
@@ -761,10 +941,6 @@
       },
       {
         "name": "task",
-        "reason": "not among the plugin tools at the pin; kept for stores written by earlier formats"
-      },
-      {
-        "name": "execute",
         "reason": "not among the plugin tools at the pin; kept for stores written by earlier formats"
       }
     ]

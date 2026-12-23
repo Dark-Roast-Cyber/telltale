@@ -10,9 +10,11 @@ the unbounded parser would lose the newer resource admission guarantees.
 
 Telltale reads one schema, checked inside the same read snapshot as its rows:
 
-- **OpenCode v2** (`session_v2` and `session_message`, verified against
-  OpenCode v2.0.27): read whenever both tables and their required columns exist,
-  even beside the older `message`/`part` tables, whose rows are not read.
+- **OpenCode v2** (`session_v2` and `session_message`, checked against
+  OpenCode source from v2.0.27 to v2.6.7): read whenever both tables and their
+  required columns exist, even beside the older `message`/`part` tables, whose
+  rows are not read. Assistant content is read from the message row and from
+  `session_part` rows; see [message parts](#message-parts).
 - **An older store** with only the `message`/`part` tables is not read. It is
   reported as the [retired format](session-sources.md#retired-formats)
   `opencode_message_part`: in `source_processing.unsupported_formats`, with one
@@ -20,14 +22,16 @@ Telltale reads one schema, checked inside the same read snapshot as its rows:
   empty scan. Such a store is evaluated once OpenCode migrates it.
 - **Anything else** fails the source as `unsupported_source_schema`, reported
   in `source_processing.failures` with a `scanner_error`, never as a clean
-  empty scan. That includes one v2 table alone, a missing required column and
-  a v2 name used as a view or in another case beside the older tables.
+  empty scan. That includes one v2 table alone, a missing required column, a
+  v2 name used as a view or in another case beside the older tables, and a
+  `session_part` that lacks a required column or is not a table.
 
-For v2, one `session_message` row is one native unit. Only the message columns
-and the session `agent`/`model` are selected; other session columns and tables
-are never read. Assistant `text`, user text and tool entries are mapped;
+For v2, one `session_message` row, with its parts, is one native unit. Only the
+message and part columns and the session `agent`/`model` are selected; other
+session columns and tables are never read. Assistant `text`, user text and tool entries are mapped;
 reasoning, attachments and switch, synthetic, system, skill, compaction and idle
-rows are counted but not mapped. Unknown variants fail the source. Activity
+rows are counted but not mapped. Unknown variants in a message row fail the
+source; an unknown part is reported and left out alone. Activity
 contributions (tool names, path classes, network hosts) come only from tool
 input and shell commands; tool results, errors and
 shell output are not scanned for them.
@@ -50,14 +54,77 @@ effects. User `!` shell commands (`shell` rows) map to
 a `shell` tool with reported start, exit code, output and `timeout`/`killed`
 status.
 
-Identity is the message ID plus the assistant `content` index. It survives
-copying the database, vacuuming and in-place updates. Selection uses the
-`time_updated` column, which OpenCode refreshes on every in-place update without
+### Message parts
+
+OpenCode keeps assistant content (text, reasoning and tool calls) in one of two
+places:
+
+| OpenCode | Assistant content |
+| --- | --- |
+| Before v2.2.2 | Inline, in the message row's `content` array. |
+| v2.2.2 to v2.3.2 | Inline. From v2.2.6, `experimental.part_rows: true` writes parts. |
+| v2.4.0 and later | One `session_part` row per entry; the inline array is empty. `experimental.part_rows: false` writes inline. |
+
+An upgrade does not rewrite old messages, so one store usually holds both.
+Telltale reads both and maps them the same way: the same call gives the same
+observations, identities and detections in either place. A message can hold
+both after a downgrade. Its parts are read first and then its inline entries,
+as OpenCode does, and a tool call stored in both is read once.
+
+Releases of Telltale before this support read a message with parts as empty and
+reported a clean scan. The first scan after an upgrade reads those messages, once:
+
+- it starts at the earliest message instead of the cursor, in the usual windows;
+- below the cursor's ten-minute overlap it selects only messages that have
+  parts, so messages that were already read are not read or reported again;
+- the cursor's checkpoint does not move back, and no reset is needed. A large
+  store takes several scans to catch up; the cursor keeps its place. Messages
+  are read oldest first, so new activity is evaluated once the catch-up reaches
+  it. Until then each scan warns with `source_backlog_unfinished`, in the
+  summary and on stderr, and `telltale status` lists it as an attention reason.
+  `watch` continues the catch-up with each scan that a change starts. To
+  finish it at once, stop `watch` and repeat `telltale scan --once` with the
+  same state until `incomplete_window_source_count` is 0.
+
+OpenCode updates a part without touching its message until the step ends. While
+a step runs, its message therefore counts by the newest `time_updated` of its
+own row and its parts, so a tool call or result that arrives after the cursor
+passed the message is in the next scan. Only the newest assistant message of a
+session can be in that state, and only those messages are checked. The check
+reads them by key: its cost grows with the number of sessions, not with the
+size of the stored tool output. A part of an older message that something other
+than OpenCode changes, without updating the message, is not noticed.
+
+Nothing a part holds is dropped silently. A part that cannot be read is left
+out alone, and its message is listed in `source_processing.quarantined_units`
+with the reason, which marks the source as partial:
+
+| Code | Part |
+| --- | --- |
+| `unknown_content_variant` | A type this release does not know. |
+| `invalid_native_part` | No valid JSON object, ordinal or time. |
+| `oversized_native_cell` | Beyond 8 MiB of part data or 10,000 parts in one message. Smaller parts after it are still read. |
+| `conflicting_session_ownership` | Names another session than its message. |
+| `unknown_tool_status`, `invalid_tool_state`, `missing_tool_id`, `missing_tool_name`, `invalid_message_text` | A call or text whose fields cannot be read. |
+
+A finished message that ended to run tools (`finish: "tool-calls"`) but holds
+no tool call in either place is listed as `tool_calls_not_found`. This is a
+guard against the next change of storage: calls kept somewhere Telltale does
+not look show up as a gap instead of a clean scan.
+
+### Selection and windows
+
+Identity is the message ID plus the assistant entry's `content` index, which is
+the part's `ordinal` for a part. It survives copying the database, vacuuming,
+in-place updates and the move from inline content to parts. Selection uses the
+`time_updated` columns, which OpenCode refreshes on every in-place update without
 changing `seq`. Bootstrap takes the newest 5,000 messages; incremental reads take
 up to 25,000 from the prior message high-water minus ten minutes, with the same
 keyset pages, exhaustion check and regression check as parts. An incremental
-read stops early once the stored payloads it took reach twice the window budget,
-so a large backlog is read a window at a time. A v2 selection is evaluated in
+read stops early once the stored payloads it took, parts included, reach twice
+the window budget, so a large backlog is read a window at a time. In a store
+with parts, bootstrap also stops at 64 MiB of stored payloads or 50,000 rows,
+newest first. A v2 selection is evaluated in
 **rolling windows**:
 - a window ends on a message boundary when it reaches the row limit or the
   8 MiB retained-semantics budget, and never splits rows that share one
@@ -81,8 +148,8 @@ so a large backlog is read a window at a time. A v2 selection is evaluated in
   still cut after 64 windows is counted in `incomplete_window_source_count`;
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`
    cut, and the next scan continues strictly after that cut. Embedding scans
-   evaluate one window per call, with `session_message_window:` tokens carrying
-   both checkpoint and cut. The ten-minute overlap returns once a
+   evaluate one window per call, with `session_message_window:` or
+   `session_part_window:` tokens carrying both checkpoint and cut. The ten-minute overlap returns once a
   window completes;
 - of the window bounds, only one timestamp holding more rows than a whole
   window fails, as `LimitExceeded`; a row over the SQLite admission bounds
@@ -137,7 +204,12 @@ sessions copy history with the parent's older `time_updated`, reverts delete
 rows, and a clock rollback can hide updates outside the overlap.
 
 Progress is a `session_message` cursor (CLI) or a
-`resume:v1:opencode.sqlite:session_message:` token (embedding). A `part` cursor
+`resume:v1:opencode.sqlite:session_message:` token (embedding) for a store
+without a `session_part` table, and a `session_part` cursor or
+`resume:v1:opencode.sqlite:session_part:` token for a store with one. The first
+`session_part` cursor takes over the `session_message` checkpoint and replaces
+that cursor. An older Telltale release does not use a `session_part` cursor: it
+bootstraps the store again, and rejects state with an unfinished one. A `part` cursor
 or token from a release that read older stores still decodes but never resumes
 anything, so a migrated store bootstraps instead of skipping history older than
 that watermark. Scans keep such a cursor; `telltale cursor reset` can discard it.
@@ -303,8 +375,9 @@ path or database identity. It matches the scanner's `source_path_hash` for that
 same path spelling. Match the intended stored source; do not guess from another
 path spelling. Map keys and stored source/schema ownership must agree.
 
-Select exactly one listed instance and table (`session_message`, or `part` for
-a cursor kept from a release that read older stores), and copy its fresh digest:
+Select exactly one listed instance and table (`session_part`, `session_message`,
+or `part` for a cursor kept from a release that read older stores), and copy its
+fresh digest:
 
 ```sh
 telltale cursor reset --state-path /path/to/telltale-state.json \
@@ -331,7 +404,8 @@ finish with the current reader or restore coordinated source/state/output.
 A subsequent normal scan attempts the existing uncursored newest-5,000
 bootstrap under all normal bounds. Normal overlap resumes on later incremental
 scans; unfinished windows retain raw-cut continuation. Discarding a dormant
-`part` cursor does not reset `session_message` progress, or vice versa. Empty/missing/unsupported stores do not acquire invented progress or
+`part` cursor does not reset `session_message` or `session_part` progress, or
+vice versa. Empty/missing/unsupported stores do not acquire invented progress or
 become successfully recovered through reset. Required canonical output/durable
 outbox persistence still precedes installation of any newly evaluated progress.
 Maintenance itself evaluates nothing and installs no scan progress, so it does

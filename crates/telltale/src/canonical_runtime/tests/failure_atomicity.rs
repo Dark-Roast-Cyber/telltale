@@ -15,6 +15,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
         &source,
         &CorrelationId::source_reported("instance").unwrap(),
         AcquisitionBatch {
+            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
@@ -69,6 +70,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
         &source,
         &CorrelationId::source_reported("instance").unwrap(),
         AcquisitionBatch {
+            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
@@ -139,6 +141,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
             &source,
             &CorrelationId::new("instance", CorrelationOrigin::TelltaleOriginated).unwrap(),
             AcquisitionBatch {
+                resume_stream: None,
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
                 message_overlap_from: None,
@@ -202,6 +205,7 @@ fn activity_failure_discards_successful_source_output() {
         &source,
         &CorrelationId::source_reported("instance").unwrap(),
         AcquisitionBatch {
+            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,
@@ -263,6 +267,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             &source,
             &instance,
             AcquisitionBatch {
+                resume_stream: None,
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
                 message_overlap_from: None,
@@ -298,6 +303,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         &wrong_source,
         &instance,
         AcquisitionBatch {
+            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,

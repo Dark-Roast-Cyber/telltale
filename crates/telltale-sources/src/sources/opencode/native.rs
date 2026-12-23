@@ -7,8 +7,7 @@ use super::session_message::{
     OpenCodeSessionMessageExtraction, extract_session_messages, ordered_sessions,
     require_session_message_schema,
 };
-pub(crate) use crate::acquisition::OpenCodeSqliteReadOptions;
-use crate::acquisition::TranscriptOrderBudget;
+use crate::acquisition::{SourceRead, TranscriptOrderBudget};
 use crate::source_read::{SourceReadError, limit_error};
 use crate::sources::sqlite_session::commit_with;
 use rusqlite::{Connection, OpenFlags};
@@ -54,7 +53,7 @@ pub(super) fn on_next_incremental_page(
 /// transcript order the snapshot proves within that budget.
 pub(crate) fn extract_opencode_native_source(
     source: &Source,
-    options: OpenCodeSqliteReadOptions,
+    read: SourceRead,
     transcript_order: Option<&TranscriptOrderBudget>,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
     let mut conn = Connection::open_with_flags(&source.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -62,9 +61,9 @@ pub(crate) fn extract_opencode_native_source(
     let snapshot = conn.transaction()?;
     // The schema check is the first read of the snapshot, so a concurrent
     // migration cannot split it from the rows it governs.
-    require_session_message_schema(&snapshot)?;
+    let parts = require_session_message_schema(&snapshot)?;
     let mut extraction =
-        extract_session_messages(&snapshot, options, &mut SqliteAdmission::default())?;
+        extract_session_messages(&snapshot, read, parts, &mut SqliteAdmission::default())?;
     (extraction.ordered_sessions, extraction.unfound_sessions) =
         commit_with(snapshot, |snapshot| {
             transcript_order.map_or_else(Default::default, |budget| {
@@ -94,8 +93,8 @@ pub(super) fn part_read_error(detail: &'static str) -> SourceReadError {
 }
 
 pub(super) const SQLITE_CELL_BYTES: usize = 8_388_608;
-const SQLITE_ENVELOPE_BYTES: usize = 134_217_728;
-const SQLITE_ROWS: usize = 100_000;
+pub(super) const SQLITE_ENVELOPE_BYTES: usize = 134_217_728;
+pub(super) const SQLITE_ROWS: usize = 100_000;
 
 pub(super) struct SqliteAdmission {
     cell_limit: usize,

@@ -6,6 +6,23 @@
 
 ## Unreleased
 
+- Fixed, sources: tool calls and assistant text from OpenCode v2.4.0 and later
+  were not read, and the scan looked clean. These versions store them in a new
+  `session_part` table, which is now read like the older inline content. The
+  first scans after the upgrade read the messages that were missed, without a
+  cursor reset and without repeating messages that were already read. A large
+  OpenCode store takes several scans to catch up, and new activity is evaluated
+  after the older messages. A part
+  that cannot be read is listed in `source_processing.quarantined_units` and
+  marks the source as partial, and so does a finished OpenCode message that
+  says it ran tools but holds no tool call. The cursor and resume token of such
+  a store are now named `session_part`. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#opencode-message-parts-are-read).
+- Added: while a session store still has older messages to read, `scan` and
+  `watch` say that its newer activity is not evaluated yet, with the
+  `source_backlog_unfinished` summary warning and a line on stderr.
+  `telltale status` lists it in `attention_reasons` until the backlog is read.
+  Exit statuses and events do not change.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

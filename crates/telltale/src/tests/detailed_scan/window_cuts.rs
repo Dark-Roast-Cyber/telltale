@@ -73,11 +73,12 @@ fn opencode_v2_cut_windows_issue_monotone_drain_tokens() {
         kind: SourceKind::Sqlite,
         path: std::path::PathBuf::from("/synthetic/opencode.db"),
     };
+    const STREAM: Option<&str> = Some("session_message");
     let progress = |high_water, window_complete| AcquisitionProgress::OpenCodeSessionMessages {
         message_max_time_updated: Some(high_water),
         window_complete,
     };
-    let cut = resume_token(&source, progress(5, false), None).unwrap();
+    let cut = resume_token(&source, progress(5, false), STREAM, None).unwrap();
     assert!(
         cut.as_str()
             .starts_with("resume:v1:opencode.sqlite:session_message_window:5:5:")
@@ -87,6 +88,7 @@ fn opencode_v2_cut_windows_issue_monotone_drain_tokens() {
     let resumed = resume_token(
         &source,
         progress(5, false),
+        STREAM,
         Some(ResumeCoordinate::SessionMessage.at(9)),
     )
     .unwrap();
@@ -95,6 +97,7 @@ fn opencode_v2_cut_windows_issue_monotone_drain_tokens() {
     let done = resume_token(
         &source,
         progress(12, true),
+        STREAM,
         Some(ResumeCoordinate::SessionMessageDrain.at(9)),
     )
     .unwrap();
@@ -105,6 +108,7 @@ fn opencode_v2_cut_windows_issue_monotone_drain_tokens() {
         AcquisitionProgress::OpenCodeSqlite {
             part_max_time_updated: Some(3),
         },
+        Some("part"),
         Some(ResumeCoordinate::SessionMessageDrain.at(9)),
     )
     .unwrap();

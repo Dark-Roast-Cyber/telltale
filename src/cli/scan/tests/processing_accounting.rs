@@ -6,6 +6,7 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
 
     let result =
         |unclassified_tool_calls, tool_operand_drift| canonical::CanonicalProcessingResult {
+            resume_stream: None,
             events: vec![],
             status: SourceProcessingStatus::Succeeded,
             progress: AcquisitionProgress::None,
@@ -49,6 +50,7 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         bounded_entry("call-a", 1, BoundedTarget::Result),
     ];
     let result = canonical::CanonicalProcessingResult {
+        resume_stream: None,
         events: vec![],
         status: SourceProcessingStatus::Succeeded,
         progress: AcquisitionProgress::None,
@@ -106,6 +108,7 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
     use telltale_schema::observation::CorrelationId;
 
     let result = |accounting: Option<SourceAccounting>| canonical::CanonicalProcessingResult {
+        resume_stream: None,
         events: vec![],
         status: if accounting.is_some() {
             SourceProcessingStatus::Succeeded
@@ -243,6 +246,25 @@ fn suspicious_zero_warning_predicates_keep_empty_and_dedup_cases_distinct() {
     assert_eq!(
         warning_codes(&diagnostic_warnings(&discovery, &empty_sources, &flow, 18)),
         vec!["selected_sources_produced_no_records"]
+    );
+
+    let unfinished_backlog = SourceProcessingAccounting {
+        selected_source_count: 1,
+        parse_success_source_count: 1,
+        parsed_record_count: 1,
+        record_kind_counts: BTreeMap::from([("tool_call".to_string(), 1)]),
+        incomplete_window_source_count: 1,
+        unfinished_backlog_source_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        warning_codes(&diagnostic_warnings(
+            &discovery,
+            &unfinished_backlog,
+            &flow,
+            0
+        )),
+        vec!["source_backlog_unfinished", "source_coverage_partial"]
     );
 
     let productive_sources = SourceProcessingAccounting {
@@ -398,6 +420,7 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
     assert_eq!(summary["selected_source_coverage"], "no_sources");
 
     let mut artifact_only = source_processing_accounting(&[canonical::CanonicalProcessingResult {
+        resume_stream: None,
         events: vec![],
         status: SourceProcessingStatus::Succeeded,
         progress: AcquisitionProgress::None,

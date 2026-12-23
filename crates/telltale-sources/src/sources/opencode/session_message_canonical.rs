@@ -1,7 +1,8 @@
 //! Canonical Observation v2 mapping for OpenCode v2 `session_message` rows.
 //!
 //! Observation identity is the row's `id` (`source.native_id`) and, inside an
-//! assistant message, the entry's `content` index (`child_ordinal`). Neither
+//! assistant message, the entry's `content` index (`child_ordinal`), which is
+//! its ordinal once OpenCode stores it as a `session_part` row. Neither
 //! rowid, `seq`, `time_updated`, path nor content enters identity, so a message
 //! and its tool children keep their identities across relocation, vacuum and
 //! in-place lifecycle updates.
@@ -39,7 +40,9 @@ const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 /// failures (missing identity, malformed or unknown variants) still fail the
 /// whole source.
 pub(crate) enum RowProjection {
-    Mapped(Vec<CanonicalObservationV2>),
+    /// The mapped observations, and a quarantine code for each kind of entry
+    /// that was left out of them.
+    Mapped(Vec<CanonicalObservationV2>, BTreeSet<&'static str>),
     Quarantined(ObservationError),
     /// The row's `data` cell was too large to read at all.
     OversizedCell,
@@ -83,6 +86,7 @@ impl<'a> SessionMessageProjector<'a> {
             observed_at: self.observed_at,
         };
         let mut observations = Vec::new();
+        let mut unread = BTreeSet::new();
         // Every entry is still checked after a value failure, so quarantine can
         // never hide a malformed or unknown entry later in the same row.
         let mut oversized = None;
@@ -104,30 +108,35 @@ impl<'a> SessionMessageProjector<'a> {
                         "OpenCode assistant content is not an array",
                     )
                 })?;
-                for (index, entry) in content.iter().enumerate() {
-                    let child = u32::try_from(index).map_err(|_| {
-                        mapping(
-                            "child_ordinal_overflow",
-                            "too many observations in OpenCode message",
-                        )
-                    })?;
-                    match entry {
+                for entry in content {
+                    let mapped = observations.len();
+                    let result = match &entry.content {
                         OpenCodeAssistantContent::Text(text) => admit(context.message(
                             MessageRole::Assistant,
                             text.as_deref(),
-                            child,
+                            entry.child,
                             &mut observations,
-                        ))?,
-                        OpenCodeAssistantContent::Reasoning => {}
+                        )),
+                        OpenCodeAssistantContent::Reasoning => Ok(()),
                         OpenCodeAssistantContent::Tool(tool) => {
-                            admit(context.tool(tool, child, &mut observations))?;
+                            admit(context.tool(tool, entry.child, &mut observations))
                         }
-                        OpenCodeAssistantContent::Unsupported => {
-                            return Err(mapping(
-                                "unknown_content_variant",
-                                "OpenCode assistant content variant is not supported",
-                            ));
+                        OpenCodeAssistantContent::Unsupported => Err(mapping(
+                            "unknown_content_variant",
+                            "OpenCode assistant content variant is not supported",
+                        )),
+                        OpenCodeAssistantContent::Unread(code) => {
+                            unread.insert(*code);
+                            Ok(())
                         }
+                    };
+                    match result {
+                        // A part is a row of its own: it is left out alone.
+                        Err(error) if entry.part => {
+                            observations.truncate(mapped);
+                            unread.insert(error.code());
+                        }
+                        result => result?,
                     }
                 }
             }
@@ -145,7 +154,7 @@ impl<'a> SessionMessageProjector<'a> {
         }
         Ok(match oversized {
             Some(error) => RowProjection::Quarantined(error),
-            None => RowProjection::Mapped(observations),
+            None => RowProjection::Mapped(observations, unread),
         })
     }
 }
@@ -207,26 +216,13 @@ impl Context<'_> {
         child: u32,
         observations: &mut Vec<CanonicalObservationV2>,
     ) -> Result<(), CanonicalError> {
-        let call_id = tool
-            .id
-            .as_deref()
-            .ok_or_else(|| mapping("missing_tool_id", "OpenCode tool entry has no source id"))?;
-        let name = tool
-            .name
-            .as_deref()
-            .ok_or_else(|| mapping("missing_tool_name", "OpenCode tool entry has no name"))?;
-        if tool.malformed {
-            return Err(mapping(
-                "invalid_tool_state",
-                "OpenCode tool entry state is malformed",
-            ));
-        }
-        if tool.status == OpenCodeToolStatus::Unsupported {
-            return Err(mapping(
-                "unknown_tool_status",
-                "OpenCode tool lifecycle status is not supported",
-            ));
-        }
+        let (call_id, name) = match (tool.defect(), &tool.id, &tool.name) {
+            (None, Some(id), Some(name)) => (id.as_str(), name.as_str()),
+            (defect, ..) => {
+                let (code, detail) = defect.expect("a call without an id or name is defective");
+                return Err(mapping(code, detail));
+            }
+        };
         let mut stages = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
         let reported_completion =
             tool.executed == Some(true) && tool.status.is_terminal() && tool.ran.is_some();

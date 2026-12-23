@@ -218,6 +218,7 @@ telltale:
         &source,
         &instance,
         AcquisitionBatch {
+            resume_stream: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
             message_overlap_from: None,

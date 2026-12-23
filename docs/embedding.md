@@ -1633,6 +1633,13 @@ source, return `None`.
   scan. A host that reports it as a coverage limitation rather than an error
   matches the variant; nothing in the store was read beyond its schema
   catalog.
+- A store with a `session_part` table issues `session_part:` and
+  `session_part_window:` tokens of the same form. A `session_message` token for
+  such a store still resumes: the scan starts at the store's earliest message,
+  reads only messages with parts below the checkpoint's overlap, and keeps the
+  checkpoint. These are the messages earlier releases read as empty. Scan again
+  with each returned token until it is no longer a window token. See
+  [message parts](opencode-live-ingestion.md#message-parts).
 - Token checkpoints remain nonnegative. A v2 raw cut instead preserves the
   native signed 64-bit integer `time_updated`, including negative values, and
   must not exceed its checkpoint. For example, checkpoint `0` can have an
@@ -1655,7 +1662,7 @@ source, return `None`.
   | `failure().acquisition_error()` | Cause | Host action |
   | --- | --- | --- |
   | `BoundedSourceRead(LimitExceeded)` | One whole `time_updated` group cannot fit a bounded window (ordinary larger selections return cut windows instead), or a read over the store's admission bounds: a selected cell or column name over 8 MiB (a message `data` cell over it is quarantined instead), or more than 128 MiB or 100,000 selected rows. | Do not advance the token. A tokenless bootstrap may abandon unevaluated history; it does not guarantee that an oversized group or row becomes readable. This recovery is for resumed reads only: a source read without a token, such as a JSONL or log source over its read limits, fails the same way again until it shrinks. |
-  | `ResumeRegressed` (`resume_regressed`) | No message with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
+  | `ResumeRegressed` (`resume_regressed`) | No message or part with an integer `time_updated` at or after the token's checkpoint remains: a restored or replaced database, or newest rows deleted (ordinary session deletion or undo can do this) | Recover the source snapshot, or explicitly accept bounded tokenless rebaselining and its history gap; deduplicate repeats with replay identity or coordinates. |
 
   Not detected: a replaced store whose newest row is at or after the checkpoint,
   and a clock rollback while rows at or after that checkpoint remain. Rows
@@ -1671,7 +1678,8 @@ source, return `None`.
   `PipelineError::InvalidResumeToken` before any source I/O.
 
 **Downgrade:** do not strip `continue_after_time_updated` while leaving
-`draining: true`, or rewrite a `session_message_window:` token into an older
+`draining: true`, or rewrite a `session_message_window:` or
+`session_part_window:` token into an older
 `session_message_drain:` token containing only the checkpoint. Older readers
 then continue strictly after that checkpoint and can skip unfinished overlap.
 Finish the drain with the new reader before downgrading, or restore a coordinated

@@ -579,15 +579,16 @@ impl std::fmt::Display for ResumeTokenError {
 impl std::error::Error for ResumeTokenError {}
 
 /// The selected stream's high-water, never earlier than a token of the same
-/// stream. A token for another stream does not bound the new one; when the
+/// stream or of one it supersedes. Another token does not bound it; when the
 /// selected stream reported nothing yet, the resumed token is returned unchanged.
 fn resume_token(
     source: &Source,
     progress: telltale_sources::acquisition::AcquisitionProgress,
+    stream: Option<&'static str>,
     resumed_from: Option<ResumePosition>,
 ) -> Option<ResumeToken> {
     let descriptor = resume_descriptor(source)?;
-    let stream = progress.stream()?;
+    let stream = stream?;
     let high_water = progress.high_water();
     let continue_after = if progress.is_cut() {
         Some(high_water?)
@@ -597,7 +598,9 @@ fn resume_token(
     // Only the checkpoint is clamped. A cut's raw continuation remains in its
     // position, including when it falls inside unfinished overlap below it.
     let prior = resumed_from
-        .filter(|resumed| resumed.stream == stream)
+        .filter(|resumed| {
+            resumed.stream == stream || descriptor.superseded_by(stream).contains(&resumed.stream)
+        })
         .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
         Some(checkpoint) => Some(ResumeToken::new(
@@ -851,7 +854,7 @@ impl SourceScan {
                 resume_token: if result.interruption.is_some() {
                     unchanged_resume_token(&source, resumed_from)
                 } else {
-                    resume_token(&source, result.progress, resumed_from)
+                    resume_token(&source, result.progress, result.resume_stream, resumed_from)
                 },
                 interruption: result.interruption,
                 source,

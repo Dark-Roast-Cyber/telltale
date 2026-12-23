@@ -459,7 +459,8 @@ fn opencode_rows(
             bound,
         };
         match projector.row(record).map_err(super::map_canonical_error)? {
-            RowProjection::Mapped(observations) => {
+            RowProjection::Mapped(observations, unread) => {
+                quarantined.extend(unread.into_iter().map(|code| unit(code, None)));
                 let positions = opencode_row_positions(record.seq, &observations)
                     .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
                 entries.extend(store_entries(positions, observations));

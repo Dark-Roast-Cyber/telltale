@@ -1832,3 +1832,5 @@ fn scanner_errors(events: &[Value]) -> Vec<String> {
         })
         .collect()
 }
+
+mod opencode_session_parts;

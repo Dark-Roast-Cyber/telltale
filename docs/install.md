@@ -1105,7 +1105,11 @@ plus one code for each kind of operational alert recorded after it
 (`source_parse_outage`, `unsupported_harness_format`,
 `scanner_error_threshold_exceeded`,
 `scan_duration_threshold_exceeded`, `sink_delivery_failure`, or
-`operational_alert` for any other type).
+`operational_alert` for any other type). `source_backlog_unfinished` comes from
+the scanner state instead: a session store still has older messages to read, so
+its newer activity is not evaluated yet. It clears when a scan with that state
+finishes the backlog. `telltale cursor list` shows which stored cursor is
+draining; if its store no longer exists, reset that cursor.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or

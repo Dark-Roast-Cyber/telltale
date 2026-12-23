@@ -462,6 +462,25 @@ impl ScanState {
             .map(|cursor| cursor.last_time_updated)
     }
 
+    /// Whether some source was left in the middle of its backlog. Backlogs
+    /// are read oldest first, so its newest activity is not evaluated yet.
+    pub(crate) fn has_unfinished_backlog(&self) -> bool {
+        self.sqlite_ingestion_cursors
+            .values()
+            .any(|cursor| cursor.draining)
+    }
+
+    /// [`Self::has_unfinished_backlog`] for one source.
+    pub(crate) fn source_backlog_unfinished(&self, source: &Source) -> bool {
+        telltale_sources::acquisition::resume_descriptor(source).is_some_and(|descriptor| {
+            descriptor.streams().iter().any(|stream| {
+                self.sqlite_ingestion_cursors
+                    .get(&sqlite_ingestion_cursor_key(source, stream))
+                    .is_some_and(|cursor| cursor.draining)
+            })
+        })
+    }
+
     pub(crate) fn sqlite_ingestion_continue_after(
         &self,
         source: &Source,
@@ -479,13 +498,7 @@ impl ScanState {
         last_time_updated: i64,
         observed_at_unix_ms: u64,
     ) {
-        let key = sqlite_ingestion_cursor_key(source, table);
-        let last_time_updated = self
-            .sqlite_ingestion_cursors
-            .get(&key)
-            .map_or(last_time_updated, |prior| {
-                last_time_updated.max(prior.last_time_updated)
-            });
+        let last_time_updated = self.take_over_checkpoint(source, table, last_time_updated);
         self.insert_sqlite_ingestion_cursor(
             source,
             table,
@@ -504,12 +517,7 @@ impl ScanState {
         observed_at_unix_ms: u64,
     ) {
         let cut = last_time_updated;
-        let last_time_updated = self
-            .sqlite_ingestion_cursors
-            .get(&sqlite_ingestion_cursor_key(source, table))
-            .map_or(last_time_updated, |prior| {
-                last_time_updated.max(prior.last_time_updated)
-            });
+        let last_time_updated = self.take_over_checkpoint(source, table, last_time_updated);
         self.insert_sqlite_ingestion_cursor(
             source,
             table,
@@ -517,6 +525,29 @@ impl ScanState {
             observed_at_unix_ms,
             Some(cut),
         );
+    }
+
+    /// The monotone checkpoint of a stream that moves to `last_time_updated`.
+    /// A stream that supersedes others starts from their checkpoint, and
+    /// their cursors end with it.
+    fn take_over_checkpoint(
+        &mut self,
+        source: &Source,
+        table: &str,
+        last_time_updated: i64,
+    ) -> i64 {
+        let superseded = telltale_sources::acquisition::resume_descriptor(source)
+            .map_or(&[][..], |descriptor| descriptor.superseded_by(table));
+        let mut checkpoint = self
+            .sqlite_ingestion_cursor_time_updated(source, table)
+            .map_or(last_time_updated, |prior| prior.max(last_time_updated));
+        for stream in superseded {
+            let key = sqlite_ingestion_cursor_key(source, stream);
+            if let Some(prior) = self.sqlite_ingestion_cursors.remove(&key) {
+                checkpoint = checkpoint.max(prior.last_time_updated);
+            }
+        }
+        checkpoint
     }
 
     fn insert_sqlite_ingestion_cursor(
@@ -730,7 +761,10 @@ fn validate_state_families(value: &Value) -> Result<(), Box<dyn std::error::Erro
                         .any(|source| {
                             value["client"] == source.client().as_str()
                                 && value["source_id"] == source.source_id()
-                                && value["table"] == source.windowed_stream()
+                                && source
+                                    .windowed_streams()
+                                    .iter()
+                                    .any(|stream| value["table"] == *stream)
                         });
                 if !valid || value["draining"] != true || !windowed {
                     return Err(INVALID_STATE.into());

@@ -5,8 +5,11 @@
 //! `packages/schema/src/session-message.ts`, and `packages/core/src/session/projector.ts`.
 //! A message row keeps `id` and `type` in columns and every other field in `data`;
 //! `seq` orders a session and `time_updated` changes on every in-place update.
+//! Newer releases keep an assistant message's content in `session_part` rows
+//! instead, which [`super::session_part`] reads; everything after decoding is
+//! the same for both shapes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
@@ -15,13 +18,14 @@ use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
 use telltale_schema::record::RecordKind;
 
 use super::native::{
-    OpenCodeSqliteReadOptions, SQLITE_CELL_BYTES, SqliteAdmission, part_read_error,
+    SQLITE_CELL_BYTES, SQLITE_ENVELOPE_BYTES, SQLITE_ROWS, SqliteAdmission, part_read_error,
     source_time_field, sqlite_table_exists, stream_sqlite_rows,
 };
+use super::session_part::{self, EffectiveKeys, PartReader};
 use crate::acquisition::{
-    AcquisitionError, SessionMetadata, TranscriptOrderBudget, session_identity,
+    AcquisitionError, SessionMetadata, SourceRead, TranscriptOrderBudget, session_identity,
 };
-use crate::source_read::{SourceReadError, collect_string_values, limit_error};
+use crate::source_read::{SourceReadError, collect_string_values};
 use crate::sources::sqlite_session::{
     compares_bytes, is_reported_as_stored, stored_session_id, unfound_by_hash,
 };
@@ -48,38 +52,64 @@ fn keyed_row() -> String {
     )
 }
 
-/// The rows for the rowids `keys` selects, in the order it selects them, with
-/// `stream_sqlite_rows`'s `remaining` contract. Only the keys are ordered and
-/// limited: a page never sorts the payloads of rows it does not return (on a
-/// large store without a `time_updated` index that would read the whole table
-/// for every page), and no payload passes through an SQLite sorter, which
-/// spills to a temporary file once it outgrows the page cache. That file
-/// would copy source content to disk, and fails to open where SQLite resolves
-/// no writable temporary directory (Windows without `TEMP` or `TMP`).
-fn stream_keyed_rows<P: rusqlite::Params>(
-    conn: &Connection,
-    keys: &mut rusqlite::Statement<'_>,
-    params: P,
-    admission: &mut SqliteAdmission,
-    remaining: Option<i64>,
-    mut consume: impl FnMut(Value) -> Result<(), SourceReadError>,
-) -> Result<usize, SourceReadError> {
-    let keys = keys
-        .query_map(params, |row| row.get::<_, i64>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut row = conn.prepare(&keyed_row())?;
-    let mut delivered = 0usize;
-    for key in keys {
-        if remaining.is_some_and(|remaining| delivered as i64 >= remaining) {
-            return Err(limit_error());
-        }
-        // The same snapshot selected the key, so its row is there.
-        if stream_sqlite_rows(&mut row, [key], admission, None, &mut consume)? != 1 {
-            return Err(part_read_error("missing keyed message row"));
-        }
-        delivered += 1;
+/// Reads one message at a time by rowid, with its parts. Only keys are ever
+/// ordered and limited: a page never sorts the payloads of rows it does not
+/// return (on a large store without a `time_updated` index that would read the
+/// whole table for every page), and no payload passes through an SQLite
+/// sorter, which spills to a temporary file once it outgrows the page cache.
+/// That file would copy source content to disk, and fails to open where SQLite
+/// resolves no writable temporary directory (Windows without `TEMP` or `TMP`).
+struct MessageReader<'conn> {
+    row: rusqlite::Statement<'conn>,
+    parts: Option<PartReader<'conn>>,
+}
+
+impl<'conn> MessageReader<'conn> {
+    fn new(conn: &'conn Connection, parts: bool) -> Result<Self, SourceReadError> {
+        Ok(Self {
+            row: conn.prepare(&keyed_row())?,
+            parts: parts.then(|| PartReader::new(conn)).transpose()?,
+        })
     }
-    Ok(delivered)
+
+    /// The message at `rowid`, selected by the coordinate `time_updated`, or
+    /// `None` when `fits` refuses its stored bytes and part count. No part
+    /// payload is loaded before `fits` accepts.
+    fn read(
+        &mut self,
+        (time_updated, rowid): (i64, i64),
+        admission: &mut SqliteAdmission,
+        fits: impl FnOnce(usize, usize) -> bool,
+    ) -> Result<Option<OpenCodeSessionMessageRecord>, SourceReadError> {
+        let mut stored = None;
+        stream_sqlite_rows(&mut self.row, [rowid], admission, None, |value| {
+            stored = Some(value);
+            Ok(())
+        })?;
+        // The same snapshot selected the key, so its row is there.
+        let stored = stored.ok_or_else(|| part_read_error("missing keyed message row"))?;
+        let bytes = stored
+            .get("data")
+            .and_then(Value::as_str)
+            .map_or(0, str::len);
+        let outline = match &mut self.parts {
+            Some(parts) => Some(parts.outline(rowid)?),
+            None => None,
+        };
+        let (part_bytes, part_count) = outline
+            .as_ref()
+            .map_or((0, 0), |outline| (outline.bytes, outline.len()));
+        if !fits(bytes.saturating_add(part_bytes), part_count) {
+            return Ok(None);
+        }
+        let (parts, calls) = match (&mut self.parts, outline) {
+            (Some(reader), Some(outline)) => reader.read(rowid, outline, admission)?,
+            _ => Default::default(),
+        };
+        let mut record = decode_row(stored, parts, &calls)?;
+        record.time_updated = time_updated;
+        Ok(Some(record))
+    }
 }
 // The literal in `SELECT` is the admission cell limit.
 const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
@@ -90,7 +120,8 @@ const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
 /// unsupported: nothing else is read in their place, and an older store never
 /// reads as empty. The one exception is an unambiguous older store (see
 /// [`is_retired_message_part_store`]), which fails as the retired format.
-pub(super) fn require_session_message_schema(conn: &Connection) -> Result<(), SourceReadError> {
+/// Returns whether the store also keeps content in `session_part`.
+pub(super) fn require_session_message_schema(conn: &Connection) -> Result<bool, SourceReadError> {
     if !(sqlite_table_exists(conn, "session_message")? && sqlite_table_exists(conn, "session_v2")?)
     {
         return Err(if is_retired_message_part_store(conn)? {
@@ -100,7 +131,8 @@ pub(super) fn require_session_message_schema(conn: &Connection) -> Result<(), So
         });
     }
     require_columns(conn, "session_message", SESSION_MESSAGE_COLUMNS)?;
-    require_columns(conn, "session_v2", SESSION_COLUMNS)
+    require_columns(conn, "session_v2", SESSION_COLUMNS)?;
+    session_part::has_part_table(conn)
 }
 
 /// Columns every older OpenCode `message` and `part` table has.
@@ -140,7 +172,11 @@ fn require_columns(
     }
 }
 
-fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> Result<bool, SourceReadError> {
+pub(super) fn has_columns(
+    conn: &Connection,
+    table: &str,
+    required: &[&str],
+) -> Result<bool, SourceReadError> {
     let mut stmt = conn.prepare("select lower(name) from pragma_table_info(?1)")?;
     let present = stmt
         .query_map([table], |row| row.get::<_, String>(0))?
@@ -152,13 +188,16 @@ fn has_columns(conn: &Connection, table: &str, required: &[&str]) -> Result<bool
 
 #[derive(Debug)]
 pub(crate) struct OpenCodeSessionMessageExtraction {
-    /// Ascending by `(time_updated, rowid)`: the order windows are cut in.
+    /// Ascending by `(time_updated, rowid)`: the order windows are cut in,
+    /// where a message with a newer part counts by that part.
     /// Evaluation reorders admitted rows by source session and `seq`.
     pub(crate) records: Vec<OpenCodeSessionMessageRecord>,
     /// More rows matched than the row limit selected.
     pub(crate) truncated: bool,
     /// When truncated, the first unselected row's `time_updated`.
     pub(crate) next_time_updated: Option<i64>,
+    /// The store has a `session_part` table, so this read covered it.
+    pub(crate) parts: bool,
     /// See [`ordered_sessions`]; empty unless the caller asked for it.
     pub(crate) ordered_sessions: BTreeSet<String>,
     /// Of those, the ones whose transcript read does not reach them.
@@ -170,7 +209,8 @@ pub(crate) struct OpenCodeSessionMessageRecord {
     pub(crate) source_id: Option<String>,
     pub(crate) session_id: Option<String>,
     pub(crate) seq: u64,
-    /// The update coordinate this row was selected by.
+    /// The update coordinate this row was selected by: the newest of its own
+    /// and its parts'.
     pub(crate) time_updated: i64,
     pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
     pub(crate) occurrence_time: Option<String>,
@@ -183,8 +223,8 @@ pub(crate) enum OpenCodeSessionMessageBody {
         text: Option<String>,
     },
     Assistant {
-        /// `None` when `content` is not an array.
-        content: Option<Vec<OpenCodeAssistantContent>>,
+        /// `None` when `content` is not an array and the message has no parts.
+        content: Option<Vec<OpenCodeAssistantEntry>>,
     },
     Shell(OpenCodeShell),
     /// A recognized message without canonical meaning in this adapter
@@ -197,13 +237,31 @@ pub(crate) enum OpenCodeSessionMessageBody {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct OpenCodeAssistantEntry {
+    /// The entry's place in the message, which identity uses: its index in an
+    /// inline `content` array, or its `session_part` ordinal.
+    pub(crate) child: u32,
+    /// Stored as its own `session_part` row, so it fails by itself.
+    pub(crate) part: bool,
+    pub(crate) content: OpenCodeAssistantContent,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum OpenCodeAssistantContent {
     Text(Option<String>),
     /// Recognized; raw reasoning is not retained.
     Reasoning,
     Tool(OpenCodeAssistantTool),
     Unsupported,
+    /// Evidence the store holds, or must hold, that was not read, by its
+    /// quarantine code. The rest of the message is mapped.
+    Unread(&'static str),
 }
+
+/// Quarantine code of a finished step that ended to run tools in a message
+/// that holds no tool call. OpenCode stores the calls with the step, so they
+/// are somewhere this reader does not look.
+const TOOL_CALLS_NOT_FOUND: &str = "tool_calls_not_found";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OpenCodeToolStatus {
@@ -243,6 +301,29 @@ pub(crate) struct OpenCodeAssistantTool {
     /// Settlement the `shell` tool reported in its completed metadata.
     pub(crate) shell_settlement: Option<Box<OpenCodeShellSettlement>>,
     pub(crate) malformed: bool,
+}
+
+impl OpenCodeAssistantTool {
+    /// Why the entry cannot be mapped, as a stable code and its detail.
+    pub(crate) fn defect(&self) -> Option<(&'static str, &'static str)> {
+        if self.id.is_none() {
+            Some(("missing_tool_id", "OpenCode tool entry has no source id"))
+        } else if self.name.is_none() {
+            Some(("missing_tool_name", "OpenCode tool entry has no name"))
+        } else if self.malformed {
+            Some((
+                "invalid_tool_state",
+                "OpenCode tool entry state is malformed",
+            ))
+        } else if self.status == OpenCodeToolStatus::Unsupported {
+            Some((
+                "unknown_tool_status",
+                "OpenCode tool lifecycle status is not supported",
+            ))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -361,12 +442,12 @@ impl OpenCodeShell {
 }
 
 fn assistant_tools(
-    content: Option<&[OpenCodeAssistantContent]>,
+    content: Option<&[OpenCodeAssistantEntry]>,
 ) -> impl Iterator<Item = &OpenCodeAssistantTool> {
     content
         .unwrap_or_default()
         .iter()
-        .filter_map(|entry| match entry {
+        .filter_map(|entry| match &entry.content {
             OpenCodeAssistantContent::Tool(tool) => Some(tool),
             _ => None,
         })
@@ -374,9 +455,14 @@ fn assistant_tools(
 
 pub(super) fn extract_session_messages(
     conn: &Connection,
-    options: OpenCodeSqliteReadOptions,
+    read: SourceRead,
+    parts: bool,
     admission: &mut SqliteAdmission,
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
+    let options = read.options;
+    let late = parts
+        .then(|| session_part::late_messages(conn))
+        .transpose()?;
     if let Some(high_water) = options.message_resume_high_water {
         // Same snapshot, before selection. Newest rowids are
         // scanned first and non-integer coordinates never count.
@@ -387,7 +473,10 @@ pub(super) fn extract_session_messages(
                 |_| Ok(()),
             )
             .optional()?
-            .is_some();
+            .is_some()
+            || late
+                .as_ref()
+                .is_some_and(|late| late.values().any(|time| *time >= high_water));
         if !reaches_high_water {
             return Err(SourceReadError::ResumeRegressed);
         }
@@ -396,18 +485,29 @@ pub(super) fn extract_session_messages(
     let (records, truncated, next_time_updated) = match options.message_min_time_updated {
         Some(min_time_updated) => extract_incremental_messages(
             conn,
-            min_time_updated,
-            limit,
-            crate::acquisition::SQLITE_PART_LIMIT,
+            &IncrementalSelection {
+                late: late.as_ref(),
+                // The unread messages have parts, which is what selects them
+                // below the position; where they start is not known.
+                min_time_updated: if parts && read.finds_unread_parts {
+                    i64::MIN
+                } else {
+                    min_time_updated
+                },
+                parts_only_below: read.parts_only_below,
+                limit,
+                page_size: crate::acquisition::SQLITE_PART_LIMIT,
+                read_bytes: window_read_bytes(options.message_window_bytes),
+            },
             admission,
-            window_read_bytes(options.message_window_bytes),
         )?,
-        None => extract_bootstrap_messages(conn, limit, admission)?,
+        None => extract_bootstrap_messages(conn, limit, late, admission)?,
     };
     Ok(OpenCodeSessionMessageExtraction {
         records,
         truncated,
         next_time_updated,
+        parts,
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
     })
@@ -417,23 +517,78 @@ pub(super) fn extract_session_messages(
 /// and then the first unselected row's `time_updated`.
 type Selected = (Vec<OpenCodeSessionMessageRecord>, bool, Option<i64>);
 
+/// The newest `limit` messages. In a store with parts the sample also ends
+/// where it would fill half the admission envelope: parts are many small
+/// rows, and a newest sample that cannot be read would report nothing.
 fn extract_bootstrap_messages(
     conn: &Connection,
     limit: i64,
+    late: Option<HashMap<i64, i64>>,
     admission: &mut SqliteAdmission,
 ) -> Result<Selected, SourceReadError> {
-    let mut keys = conn.prepare(
-        "select key from (select rowid as key, time_updated from session_message \
-           order by time_updated desc, rowid desc limit ?1) \
-         order by time_updated, key",
-    )?;
-    let mut records = Vec::new();
-    stream_keyed_rows(conn, &mut keys, [limit], admission, None, |value| {
-        records.push(decode_row(value)?);
-        Ok(())
-    })?;
+    let mut keys = conn
+        .prepare(
+            "select time_updated, rowid from session_message \
+             order by time_updated desc, rowid desc limit ?1",
+        )?
+        .query_map([limit], |row| {
+            Ok((
+                match row.get_ref(0)? {
+                    rusqlite::types::ValueRef::Integer(time) => Some(time),
+                    _ => None,
+                },
+                row.get(1)?,
+            ))
+        })?
+        .map(|key: rusqlite::Result<(Option<i64>, i64)>| {
+            let (time, rowid) = key?;
+            time.map(|time| (time, rowid))
+                .ok_or_else(|| part_read_error("invalid message continuation time"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut reader = MessageReader::new(conn, late.is_some())?;
+    if let Some(mut late) = late {
+        for key in &mut keys {
+            key.0 = late.remove(&key.1).unwrap_or(key.0);
+        }
+        keys.extend(late.into_iter().map(|(rowid, time)| (time, rowid)));
+        keys.sort_unstable_by(|left, right| right.cmp(left));
+        keys.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        keys.truncate(newest_that_fit(conn, &keys)?);
+    }
+    keys.reverse();
+    let mut records = Vec::with_capacity(keys.len());
+    for key in keys {
+        records.extend(reader.read(key, admission, |_, _| true)?);
+    }
     // Bootstrap samples the newest rows by design; it is not a cut backlog.
     Ok((records, false, None))
+}
+
+/// How many of `keys`, newest first, fit half the envelope with their parts;
+/// at least one.
+fn newest_that_fit(conn: &Connection, keys: &[(i64, i64)]) -> Result<usize, SourceReadError> {
+    let mut weigh = conn.prepare(
+        "select octet_length(m.data) + (select ifnull(sum(octet_length(p.data)), 0) \
+           from session_part p where p.message_id = m.id), \
+         1 + (select count(*) from session_part p where p.message_id = m.id) \
+         from session_message m where m.rowid = ?1",
+    )?;
+    let (mut bytes, mut rows) = (0i64, 0i64);
+    for (index, key) in keys.iter().enumerate() {
+        let (stored, count) = weigh.query_row([key.1], |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                row.get::<_, i64>(1)?,
+            ))
+        })?;
+        bytes = bytes.saturating_add(stored);
+        rows = rows.saturating_add(count);
+        if bytes > SQLITE_ENVELOPE_BYTES as i64 / 2 || rows > SQLITE_ROWS as i64 / 2 {
+            return Ok(index.max(1));
+        }
+    }
+    Ok(keys.len())
 }
 
 /// Stored `data` bytes one incremental read takes for a window of this
@@ -448,121 +603,78 @@ fn window_read_bytes(window_bytes: Option<usize>) -> usize {
         .saturating_mul(2)
 }
 
+/// One incremental read: every message whose effective coordinate is at least
+/// `min_time_updated`, in ascending order.
+pub(super) struct IncrementalSelection<'late> {
+    /// See [`session_part::late_messages`]; `None` in a store without parts.
+    pub(super) late: Option<&'late HashMap<i64, i64>>,
+    pub(super) min_time_updated: i64,
+    /// Below this coordinate only messages with parts are selected.
+    pub(super) parts_only_below: Option<i64>,
+    pub(super) limit: i64,
+    pub(super) page_size: i64,
+    pub(super) read_bytes: usize,
+}
+
 pub(super) fn extract_incremental_messages(
     conn: &Connection,
-    min_time_updated: i64,
-    limit: i64,
-    page_size: i64,
+    selection: &IncrementalSelection,
     admission: &mut SqliteAdmission,
-    read_bytes: usize,
 ) -> Result<Selected, SourceReadError> {
-    limit
-        .checked_add(1)
-        .ok_or_else(|| part_read_error("message limit overflow"))?;
-    let mut keys = conn.prepare(
-        "select rowid as key from session_message where time_updated >= ?1 \
-           and (?2 is null or (time_updated, rowid) > (?2, ?3)) \
-         order by time_updated, rowid limit ?4",
+    let mut keys = EffectiveKeys::new(
+        conn,
+        selection.late,
+        selection.min_time_updated,
+        selection.parts_only_below,
+        selection.page_size,
     )?;
-    let mut records = Vec::new();
-    let mut remaining = limit;
-    let mut after: Option<(i64, i64)> = None;
+    let mut reader = MessageReader::new(conn, selection.late.is_some())?;
+    let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
-    let mut full = false;
-    loop {
-        let query_limit = page_size.min(remaining + 1);
-        let delivered = stream_keyed_rows(
-            conn,
-            &mut keys,
-            rusqlite::params![
-                min_time_updated,
-                after.map(|key| key.0),
-                after.map(|key| key.1),
-                query_limit,
-            ],
-            admission,
-            Some(remaining),
-            |value| {
-                let key = continuation_key(&value)?;
-                if key.0 < min_time_updated || after.is_some_and(|previous| key <= previous) {
-                    return Err(part_read_error("invalid message continuation order"));
-                }
-                // The first row is always taken, so every read advances.
-                let bytes = value
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .map_or(0, str::len);
-                // A reduced evaluation target cannot divide the first
-                // timestamp group: the cursor has no within-group coordinate.
-                // Keep that group readable up to the unchanged production
-                // read budget, so evaluation can quarantine it if necessary.
-                let first_group =
-                    records
-                        .first()
-                        .is_some_and(|record: &OpenCodeSessionMessageRecord| {
-                            record.time_updated == key.0
-                        });
-                if !records.is_empty()
-                    && read.saturating_add(bytes) > read_bytes
-                    && (!first_group || read.saturating_add(bytes) > window_read_bytes(None))
-                {
-                    full = true;
-                    return Err(limit_error());
-                }
-                read += bytes;
-                records.push(decode_row(value)?);
-                remaining -= 1;
-                after = Some(key);
-                Ok(())
-            },
-        );
-        let delivered = match delivered {
-            // The row cap fires before a lookahead row is admitted, and the
-            // read budget before a row that would exceed it: more rows exist,
-            // and the caller rolls to the next window.
-            Err(SourceReadError::Bounded(crate::source_read::BoundedReadError::LimitExceeded))
-                if remaining == 0 || full =>
-            {
-                // Only the next coordinate, never its payload: it tells the
-                // caller whether the cut splits a `time_updated` group.
-                let (time, rowid) = after.expect("a full selection has a last row");
-                let next = conn.query_row(
-                    "select time_updated from session_message \
-                     where (time_updated, rowid) > (?1, ?2) \
-                     order by time_updated, rowid limit 1",
-                    [time, rowid],
-                    |row| row.get::<_, i64>(0),
-                )?;
-                return Ok((records, true, Some(next)));
-            }
-            other => other?,
-        };
-        let exhausted = delivered
-            < usize::try_from(query_limit)
-                .map_err(|_| part_read_error("message page limit overflow"))?;
-        if exhausted {
-            return Ok((records, false, None));
+    let mut part_rows = 0usize;
+    while let Some(key) = keys.next()? {
+        // The row limit and the read budget end the read before this row is
+        // decoded; its coordinate tells the caller whether the cut splits a
+        // `time_updated` group, and the caller rolls to the next window.
+        if records.len() as i64 >= selection.limit {
+            return Ok((records, true, Some(key.0)));
         }
-        #[cfg(test)]
-        super::native::run_incremental_page_callback();
+        // A reduced evaluation target cannot divide the first timestamp
+        // group: the cursor has no within-group coordinate. Keep that group
+        // readable up to the unchanged production read budget, so evaluation
+        // can quarantine it if necessary.
+        let first = records.is_empty();
+        let first_group = records
+            .first()
+            .is_some_and(|record| record.time_updated == key.0);
+        let record = reader.read(key, admission, |bytes, parts| {
+            let total = read.saturating_add(bytes);
+            // The first row is always taken, so every read advances.
+            let fits = first
+                || total <= selection.read_bytes
+                || first_group && total <= window_read_bytes(None);
+            if fits {
+                read = total;
+                part_rows += parts;
+            }
+            fits && (first || first_group || part_rows <= SQLITE_ROWS / 2)
+        })?;
+        match record {
+            Some(record) => records.push(record),
+            None => return Ok((records, true, Some(key.0))),
+        }
     }
+    Ok((records, false, None))
 }
 
-/// Integer `(time_updated, rowid)`; anything else rejects the whole source.
-fn continuation_key(value: &Value) -> Result<(i64, i64), SourceReadError> {
-    Ok((
-        value
-            .get("time_updated")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| part_read_error("invalid message continuation time"))?,
-        value
-            .get("__telltale_rowid")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| part_read_error("invalid message continuation rowid"))?,
-    ))
-}
-
-fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadError> {
+/// Decodes a message row, whose assistant content is `parts` and then its
+/// inline entries (see [`super::session_part`]). `calls` is the stored form of
+/// the tool calls among the parts.
+fn decode_row(
+    row: Value,
+    parts: Vec<OpenCodeAssistantEntry>,
+    calls: &[Value],
+) -> Result<OpenCodeSessionMessageRecord, SourceReadError> {
     let Value::Object(mut row) = row else {
         return Err(invalid_message());
     };
@@ -627,10 +739,7 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
                 .map(ToOwned::to_owned),
         },
         "assistant" => OpenCodeSessionMessageBody::Assistant {
-            content: data
-                .get("content")
-                .and_then(Value::as_array)
-                .map(|content| content.iter().map(decode_content).collect()),
+            content: assistant_content(&data, parts, calls),
         },
         "shell" => OpenCodeSessionMessageBody::Shell(decode_shell(&data)),
         "agent-switched" | "model-switched" | "location-switched" => {
@@ -650,6 +759,53 @@ fn decode_row(row: Value) -> Result<OpenCodeSessionMessageRecord, SourceReadErro
         occurrence_time,
         body,
     })
+}
+
+fn assistant_content(
+    data: &Map<String, Value>,
+    parts: Vec<OpenCodeAssistantEntry>,
+    calls: &[Value],
+) -> Option<Vec<OpenCodeAssistantEntry>> {
+    let inline = match data.get("content").and_then(Value::as_array) {
+        Some(inline) => inline.as_slice(),
+        None if parts.is_empty() => return None,
+        None => &[],
+    };
+    let first = parts
+        .iter()
+        .filter(|entry| entry.child != u32::MAX)
+        .map(|entry| entry.child + 1)
+        .max()
+        .unwrap_or(0);
+    let mut content = parts;
+    content.extend(
+        inline
+            .iter()
+            .zip(first..)
+            // A call stored in both shapes is one call.
+            .filter(|(entry, _)| !calls.contains(entry))
+            .map(|(entry, child)| OpenCodeAssistantEntry {
+                child,
+                part: false,
+                content: decode_content(entry),
+            }),
+    );
+    let holds_call = content.iter().any(|entry| {
+        matches!(
+            entry.content,
+            OpenCodeAssistantContent::Tool(_)
+                | OpenCodeAssistantContent::Unsupported
+                | OpenCodeAssistantContent::Unread(_)
+        )
+    });
+    if data.get("finish").and_then(Value::as_str) == Some("tool-calls") && !holds_call {
+        content.push(OpenCodeAssistantEntry {
+            child: u32::MAX,
+            part: false,
+            content: OpenCodeAssistantContent::Unread(TOOL_CALLS_NOT_FOUND),
+        });
+    }
+    Some(content)
 }
 
 fn invalid_message() -> SourceReadError {
@@ -707,7 +863,7 @@ fn agent_model_metadata(
     Ok(metadata)
 }
 
-fn decode_content(entry: &Value) -> OpenCodeAssistantContent {
+pub(super) fn decode_content(entry: &Value) -> OpenCodeAssistantContent {
     match entry.get("type").and_then(Value::as_str) {
         Some("text") => OpenCodeAssistantContent::Text(
             entry
@@ -941,7 +1097,7 @@ pub(crate) struct SessionTranscriptRows {
     pub(crate) records: Vec<OpenCodeSessionMessageRecord>,
     /// Rows of the session follow the last record.
     pub(crate) more: bool,
-    /// Stored `data` bytes the window loaded.
+    /// Stored `data` bytes the window loaded, parts included.
     pub(crate) bytes: usize,
 }
 
@@ -1075,9 +1231,10 @@ pub(crate) fn read_session_transcript(
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     let snapshot = conn.transaction()?;
-    require_session_message_schema(&snapshot)?;
+    let parts = require_session_message_schema(&snapshot)?;
     let transcript = session_transcript_rows(
         &snapshot,
+        parts,
         session,
         from_seq,
         limit,
@@ -1090,6 +1247,7 @@ pub(crate) fn read_session_transcript(
 
 fn session_transcript_rows(
     conn: &Connection,
+    parts: bool,
     session: &str,
     from_seq: u64,
     limit: usize,
@@ -1137,34 +1295,27 @@ fn session_transcript_rows(
         more: keyed.len() > limit,
         ..empty
     };
-    let mut row = conn.prepare(&keyed_row())?;
+    let mut reader = MessageReader::new(conn, parts)?;
     let mut admission = SqliteAdmission::default();
     for (key, _) in keyed.into_iter().take(limit) {
-        let mut over_budget = false;
-        let delivered = stream_sqlite_rows(&mut row, [key], &mut admission, None, |value| {
-            let bytes = value
-                .get("data")
-                .and_then(Value::as_str)
-                .map_or(0, str::len);
-            let cap = if rows.records.is_empty() {
-                read_bytes
-            } else {
-                read_bytes.min(window_bytes)
-            };
-            if rows.bytes.saturating_add(bytes) > cap {
-                over_budget = true;
-                return Ok(());
-            }
-            rows.bytes += bytes;
-            rows.records.push(decode_row(value)?);
-            Ok(())
+        let cap = if rows.records.is_empty() {
+            read_bytes
+        } else {
+            read_bytes.min(window_bytes)
+        };
+        let loaded = rows.bytes;
+        // A transcript is ordered by `seq`, so the coordinate is unused.
+        let record = reader.read((0, key), &mut admission, |bytes, _| {
+            rows.bytes = loaded.saturating_add(bytes);
+            rows.bytes <= cap
         })?;
-        if delivered != 1 {
-            return Err(part_read_error("missing keyed message row"));
-        }
-        if over_budget {
-            rows.more = true;
-            break;
+        match record {
+            Some(record) => rows.records.push(record),
+            None => {
+                rows.bytes = loaded;
+                rows.more = true;
+                break;
+            }
         }
     }
     Ok(SessionTranscript::Rows(rows))

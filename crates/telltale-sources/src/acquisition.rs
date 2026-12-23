@@ -59,6 +59,12 @@ pub use transcript::{
 pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
     pub progress: AcquisitionProgress,
+    /// The cursor stream `progress` advances. Store a position under this name,
+    /// not under [`AcquisitionProgress::stream`], which cannot tell an OpenCode
+    /// store read with its parts from one without: a position of the messages
+    /// alone does not prove that parts were read, so resuming from it reads the
+    /// store's older parts again.
+    pub resume_stream: Option<&'static str>,
     pub accounting: SourceAccounting,
     /// Native units wholly or partly excluded by the adapter. Progress still
     /// covers these units.
@@ -101,6 +107,13 @@ pub struct QuarantinedUnit {
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
     /// exceeded evaluation work or projection capacity).
+    ///
+    /// An OpenCode message whose content is stored in part rows is listed once
+    /// per code for the parts that were left out of it, and its other parts
+    /// are evaluated: `unknown_content_variant`, `invalid_native_part`,
+    /// `oversized_native_cell`, `conflicting_session_ownership` or a mapping
+    /// code. `tool_calls_not_found` marks a message that ended to run tools
+    /// and holds no tool call.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -435,26 +448,41 @@ pub struct ResumePosition {
 /// callers. Its adapter builds it from stored positions and interprets it;
 /// callers only schedule windows through its methods.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct SourceRead(pub(crate) OpenCodeSqliteReadOptions);
+pub struct SourceRead {
+    pub(crate) options: OpenCodeSqliteReadOptions,
+    /// Below this coordinate only messages that have parts are selected.
+    pub(crate) parts_only_below: Option<i64>,
+    /// Start at the earliest message, whatever the lower bound, when the store
+    /// has parts.
+    pub(crate) finds_unread_parts: bool,
+}
 
 impl SourceRead {
+    pub(crate) const fn new(options: OpenCodeSqliteReadOptions) -> Self {
+        Self {
+            options,
+            parts_only_below: None,
+            finds_unread_parts: false,
+        }
+    }
+
     /// The controls this read carries, for inspection only; a read is built
     /// by its adapter's [`ResumeDescriptor`].
     #[doc(hidden)]
     pub fn options(self) -> OpenCodeSqliteReadOptions {
-        self.0
+        self.options
     }
 }
 
 /// A source whose progress resumes from stored positions: its exact identity,
-/// its cursor streams (one of them read in bounded windows), and its
+/// its cursor streams (some of them read in bounded windows), and its
 /// adapter's read construction and token position codec. Callers keep state,
 /// locking, staging, delivery and window scheduling.
 pub struct ResumeDescriptor {
     source: NativeSource,
     kind: SourceKind,
     streams: &'static [&'static str],
-    windowed_stream: &'static str,
+    windowed_streams: &'static [&'static str],
     bootstrap: fn() -> SourceRead,
     history: fn() -> SourceRead,
     resume: fn(&[ResumePosition]) -> SourceRead,
@@ -480,7 +508,7 @@ impl ResumeDescriptor {
         source: NativeSource,
         kind: SourceKind,
         streams: &'static [&'static str],
-        windowed_stream: &'static str,
+        windowed_streams: &'static [&'static str],
         bootstrap: fn() -> SourceRead,
         history: fn() -> SourceRead,
         resume: fn(&[ResumePosition]) -> SourceRead,
@@ -491,7 +519,7 @@ impl ResumeDescriptor {
             source,
             kind,
             streams,
-            windowed_stream,
+            windowed_streams,
             bootstrap,
             history,
             resume,
@@ -519,10 +547,25 @@ impl ResumeDescriptor {
         self.streams
     }
 
-    /// The stream read in bounded windows, whose cut may continue below its
-    /// checkpoint.
+    /// The first of [`Self::windowed_streams`]. Kept for API stability.
     pub fn windowed_stream(&self) -> &'static str {
-        self.windowed_stream
+        self.windowed_streams[0]
+    }
+
+    /// The streams read in bounded windows, whose cut may continue below their
+    /// checkpoint, oldest first. They measure the same coordinate; a later
+    /// one reads everything an earlier one reads, and more.
+    pub fn windowed_streams(&self) -> &'static [&'static str] {
+        self.windowed_streams
+    }
+
+    /// The streams whose position `stream` takes over: its checkpoint starts
+    /// from theirs, and they are done once it has a position.
+    pub fn superseded_by(&self, stream: &str) -> &'static [&'static str] {
+        self.windowed_streams
+            .iter()
+            .position(|windowed| *windowed == stream)
+            .map_or(&[], |index| &self.windowed_streams[..index])
     }
 
     /// The bounded bootstrap read, for a source without stored positions.
@@ -530,7 +573,7 @@ impl ResumeDescriptor {
         (self.bootstrap)()
     }
 
-    /// A forensic read of the windowed stream from its earliest entry.
+    /// A forensic read of the windowed streams from their earliest entry.
     pub fn history(&self) -> SourceRead {
         (self.history)()
     }
@@ -559,7 +602,7 @@ pub fn acquire_resumable(
     options: AcquisitionOptions,
     read: SourceRead,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_opencode_sqlite(source, options, read.0)
+    acquire_opencode_read(source, options, read)
 }
 
 #[derive(Clone)]
@@ -1063,6 +1106,7 @@ fn acquire_source_impl(
         },
         observations,
         progress: AcquisitionProgress::None,
+        resume_stream: None,
         // Quarantined units were counted as records but not as activity.
         accounting,
         quarantined,
@@ -1173,6 +1217,14 @@ pub fn acquire_opencode_sqlite(
     options: AcquisitionOptions,
     read: OpenCodeSqliteReadOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
+    acquire_opencode_read(source, options, SourceRead::new(read))
+}
+
+fn acquire_opencode_read(
+    source: &Source,
+    options: AcquisitionOptions,
+    read: SourceRead,
+) -> Result<AcquisitionBatch, AcquisitionError> {
     if source.client != ClientId::OpenCode || source.source_id != "opencode.sqlite" {
         return Err(AcquisitionError::UnsupportedSourceIdentity);
     }
@@ -1205,7 +1257,7 @@ pub fn acquire_opencode_sqlite(
             // boundary where retained semantics would exceed the
             // source-wide budget. Later rows roll to the next window.
             let window_bytes = read
-                .message_window_bytes
+                .window_bytes()
                 .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
                     bytes.min(MAX_CANONICAL_RETAINED_BYTES)
                 });
@@ -1216,7 +1268,7 @@ pub fn acquire_opencode_sqlite(
             for record in &extraction.records {
                 let tools = record.tool_accounting();
                 let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
-                    RowProjection::Mapped(observations) => {
+                    RowProjection::Mapped(observations, unread) => {
                         // A row with replaced values takes no part in
                         // contribution accounting.
                         let replaced = bounded_records(record.seq, &observations);
@@ -1237,7 +1289,7 @@ pub fn acquire_opencode_sqlite(
                                 &mut keys,
                             )
                         }) {
-                            Ok(()) => Ok((observations, replaced)),
+                            Ok(()) => Ok((observations, replaced, unread)),
                             Err(AcquisitionError::InvalidContribution) => {
                                 Err(("invalid_native_contribution", None))
                             }
@@ -1247,7 +1299,7 @@ pub fn acquire_opencode_sqlite(
                     RowProjection::Quarantined(error) => Err((error.code(), error.bound_context())),
                     RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
                 };
-                if let Ok((observations, _)) = &outcome {
+                if let Ok((observations, ..)) = &outcome {
                     let bytes = observations
                         .iter()
                         .map(CanonicalObservationV2::retained_byte_len)
@@ -1309,8 +1361,8 @@ pub fn acquire_opencode_sqlite(
                 // Whole `time_updated` groups from the end, while they
                 // hold at most half of this window's rows and of what it
                 // retained.
-                let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _), _>| {
-                    outcome.as_ref().map_or(0, |(observations, _)| {
+                let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _, _), _>| {
+                    outcome.as_ref().map_or(0, |(observations, ..)| {
                         observations
                             .iter()
                             .map(CanonicalObservationV2::retained_byte_len)
@@ -1358,8 +1410,16 @@ pub fn acquire_opencode_sqlite(
                     &kinds,
                     kind_tool_calls(&kinds),
                 )?;
+                let unit = |code, bound| QuarantinedUnit {
+                    session_id: record.session_id.clone(),
+                    native_id: record.source_id.clone().unwrap_or_default(),
+                    source_sequence: record.seq,
+                    code,
+                    bound,
+                };
                 match outcome {
-                    Ok((observations, replaced)) => {
+                    Ok((observations, replaced, unread)) => {
+                        quarantined.extend(unread.into_iter().map(|code| unit(code, None)));
                         let activity = if replaced.is_empty() { &tools[..] } else { &[] };
                         for tool in tools.iter().filter(|_| !replaced.is_empty()) {
                             accounting.check_tool_usage(
@@ -1408,13 +1468,7 @@ pub fn acquire_opencode_sqlite(
                                 .map_err(|error| map_canonical_error(error.into()))?;
                         }
                     }
-                    Err((code, bound)) => quarantined.push(QuarantinedUnit {
-                        session_id: record.session_id.clone(),
-                        native_id: record.source_id.clone().unwrap_or_default(),
-                        source_sequence: record.seq,
-                        code,
-                        bound,
-                    }),
+                    Err((code, bound)) => quarantined.push(unit(code, bound)),
                 }
             }
             (
@@ -1426,6 +1480,9 @@ pub fn acquire_opencode_sqlite(
             )
         };
 
+        let resume_stream = Some(crate::sources::opencode::resume::windowed_stream(
+            extraction.parts,
+        ));
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
         let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
@@ -1433,6 +1490,7 @@ pub fn acquire_opencode_sqlite(
         Ok(AcquisitionBatch {
             observations,
             progress,
+            resume_stream,
             quarantined,
             bounded,
             message_overlap_from,
@@ -1709,7 +1767,7 @@ pub(crate) fn mapping(code: &'static str, detail: &'static str) -> CanonicalErro
 }
 
 impl CanonicalError {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "opencode-sqlite"))]
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Mapping { code, .. } => code,

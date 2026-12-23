@@ -2,27 +2,43 @@
 //! positions resume, how a position is written in a resume token, and what
 //! each progress variant means for them.
 //!
-//! Only the OpenCode v2 `session_message` stream resumes. The `part` stream
-//! belonged to the retired legacy `message`/`part` store: its stored
-//! positions and tokens still decode, so existing state stays readable, but
-//! they resume nothing, and no read advances them.
+//! An OpenCode v2 store has one of two streams. `session_message` is the
+//! position of a store without a `session_part` table, by the messages'
+//! `time_updated`. `session_part` is the position of a store with one, by the
+//! newest `time_updated` of a message and its parts, so a part updated after
+//! its message moves the message ahead of the position and is read again.
+//!
+//! A `session_message` position does not prove that parts were read: releases
+//! that did not know the table read such messages as empty and moved past
+//! them. Resuming one in a store with parts therefore starts at the
+//! earliest message, and below the position's overlap selects only messages that
+//! have parts; the rest was read then and is not repeated. The position's
+//! checkpoint carries over, so the `session_part` position that follows, cut
+//! or complete, keeps both rules without further state.
+//!
+//! The `part` stream belonged to the retired legacy `message`/`part` store:
+//! its stored positions and tokens still decode, so existing state stays
+//! readable, but they resume nothing, and no read advances them.
 
 use telltale_schema::clients::{NativeSource, SourceKind};
 
 use crate::acquisition::{
-    AcquisitionProgress, OpenCodeSqliteReadOptions, ResumeDescriptor, ResumePosition, SourceRead,
+    AcquisitionProgress, OPENCODE_SQLITE_RESUME_OVERLAP_MS, OpenCodeSqliteReadOptions,
+    ResumeDescriptor, ResumePosition, SourceRead,
 };
 
 /// Retired legacy `message`/`part` store: a part `time_updated` high-water.
 const PART: &str = "part";
 /// OpenCode v2 `session_v2`/`session_message` store, read in bounded windows.
 const SESSION_MESSAGE: &str = "session_message";
+/// The same store once it has a `session_part` table.
+const SESSION_PART: &str = "session_part";
 
 pub(crate) const DESCRIPTOR: ResumeDescriptor = ResumeDescriptor::new(
     NativeSource::OPENCODE_SQLITE,
     SourceKind::Sqlite,
-    &[PART, SESSION_MESSAGE],
-    SESSION_MESSAGE,
+    &[PART, SESSION_MESSAGE, SESSION_PART],
+    &[SESSION_MESSAGE, SESSION_PART],
     bootstrap,
     history,
     resume,
@@ -30,7 +46,10 @@ pub(crate) const DESCRIPTOR: ResumeDescriptor = ResumeDescriptor::new(
     decode,
 );
 
-/// Token position words. A legacy part position is a bare checkpoint.
+/// Token position words. A legacy part position is a bare checkpoint. Readers
+/// that do not know `session_part` reject its words.
+const SESSION_PART_COORDINATE: &str = "session_part:";
+const SESSION_PART_WINDOW_COORDINATE: &str = "session_part_window:";
 const SESSION_MESSAGE_COORDINATE: &str = "session_message:";
 /// Older cut tokens lack the raw cut; replay their overlap on upgrade.
 const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
@@ -38,35 +57,60 @@ const SESSION_MESSAGE_DRAIN_COORDINATE: &str = "session_message_drain:";
 /// Older readers reject this coordinate rather than skip unfinished overlap.
 const SESSION_MESSAGE_WINDOW_COORDINATE: &str = "session_message_window:";
 
+/// The stream a read of a store with or without parts advances.
+#[cfg(feature = "opencode-sqlite")]
+pub(crate) const fn windowed_stream(parts: bool) -> &'static str {
+    if parts { SESSION_PART } else { SESSION_MESSAGE }
+}
+
 fn bootstrap() -> SourceRead {
-    SourceRead(OpenCodeSqliteReadOptions::default())
+    SourceRead::new(OpenCodeSqliteReadOptions::default())
 }
 
 fn history() -> SourceRead {
-    SourceRead(OpenCodeSqliteReadOptions::default().session_message_history())
+    SourceRead::new(OpenCodeSqliteReadOptions::default().session_message_history())
 }
 
-/// A stored `session_message` position resumes with the shared overlap,
-/// incremental limit and regression check. A cut window continues strictly
-/// after its raw cut; an older drain without one replays the overlap. A
-/// retired `part` position is ignored.
+/// A stored position resumes with the shared overlap, incremental limit and
+/// regression check. A cut window continues strictly after its raw cut; an
+/// older drain without one replays the overlap. A retired `part` position is
+/// ignored.
+///
+/// With positions of both v2 streams (an older release ran again after this
+/// one), the `session_part` position says how far parts were read and the
+/// higher checkpoint how far messages were.
 fn resume(positions: &[ResumePosition]) -> SourceRead {
-    let mut read = OpenCodeSqliteReadOptions::default();
-    if let Some(message) = positions
-        .iter()
-        .find(|position| position.stream == SESSION_MESSAGE)
-    {
-        read = read.resume_session_messages_after(message.checkpoint);
-        if let Some(cut) = message.continue_after {
-            read = read.continue_session_messages_after(cut);
-        }
+    let find = |stream| {
+        positions
+            .iter()
+            .find(|position| position.stream == stream)
+            .copied()
+    };
+    let (messages, parts) = (find(SESSION_MESSAGE), find(SESSION_PART));
+    let Some(position) = parts.or(messages) else {
+        return bootstrap();
+    };
+    let checkpoint = messages.map_or(position.checkpoint, |messages| {
+        position.checkpoint.max(messages.checkpoint)
+    });
+    let mut options =
+        OpenCodeSqliteReadOptions::default().resume_session_messages_after(position.checkpoint);
+    if let Some(cut) = position.continue_after {
+        options = options.continue_session_messages_after(cut);
     }
-    SourceRead(read)
+    options.message_resume_high_water = Some(checkpoint);
+    SourceRead {
+        options,
+        parts_only_below: Some(checkpoint.saturating_sub(OPENCODE_SQLITE_RESUME_OVERLAP_MS)),
+        finds_unread_parts: parts.is_none(),
+    }
 }
 
 fn encode(position: ResumePosition) -> String {
     let checkpoint = position.checkpoint;
     match (position.stream, position.continue_after) {
+        (SESSION_PART, Some(cut)) => format!("{SESSION_PART_WINDOW_COORDINATE}{checkpoint}:{cut}"),
+        (SESSION_PART, None) => format!("{SESSION_PART_COORDINATE}{checkpoint}"),
         (SESSION_MESSAGE, Some(cut)) => {
             format!("{SESSION_MESSAGE_WINDOW_COORDINATE}{checkpoint}:{cut}")
         }
@@ -86,39 +130,47 @@ fn decode(text: &str) -> Option<ResumePosition> {
             .ok()
             .filter(|value| text == value.to_string())
     };
-    let (stream, draining, rest) =
-        if let Some(rest) = text.strip_prefix(SESSION_MESSAGE_WINDOW_COORDINATE) {
-            (SESSION_MESSAGE, true, rest)
-        } else if let Some(rest) = text.strip_prefix(SESSION_MESSAGE_COORDINATE) {
-            (SESSION_MESSAGE, false, rest)
-        } else if let Some(rest) = text.strip_prefix(SESSION_MESSAGE_DRAIN_COORDINATE) {
-            (SESSION_MESSAGE, true, rest)
-        } else {
-            (PART, false, text)
-        };
-    let (checkpoint, cut) = if text.starts_with(SESSION_MESSAGE_WINDOW_COORDINATE) {
-        let (checkpoint, cut) = rest.split_once(':')?;
-        (checkpoint, Some(cut))
-    } else {
-        (rest, None)
+    // The word, its stream, and whether a raw cut follows the checkpoint;
+    // `None` is an older drain, which has none.
+    let words = [
+        (SESSION_PART_WINDOW_COORDINATE, SESSION_PART, Some(true)),
+        (SESSION_PART_COORDINATE, SESSION_PART, Some(false)),
+        (
+            SESSION_MESSAGE_WINDOW_COORDINATE,
+            SESSION_MESSAGE,
+            Some(true),
+        ),
+        (SESSION_MESSAGE_DRAIN_COORDINATE, SESSION_MESSAGE, None),
+        (SESSION_MESSAGE_COORDINATE, SESSION_MESSAGE, Some(false)),
+        ("", PART, Some(false)),
+    ];
+    let (rest, stream, cut) = words
+        .into_iter()
+        .find_map(|(word, stream, cut)| Some((text.strip_prefix(word)?, stream, cut)))?;
+    let (checkpoint, continue_after) = match cut {
+        Some(true) => {
+            let (checkpoint, cut) = rest.split_once(':')?;
+            (checkpoint, Some(canonical(cut)?))
+        }
+        _ => (rest, None),
     };
     let checkpoint = canonical(checkpoint).filter(|value| *value >= 0)?;
-    let continue_after = match cut {
-        Some(cut) => Some(canonical(cut).filter(|cut| *cut <= checkpoint)?),
-        None => None,
-    };
+    if continue_after.is_some_and(|cut| cut > checkpoint) {
+        return None;
+    }
     Some(ResumePosition {
         stream,
         checkpoint,
-        draining,
+        draining: cut != Some(false),
         continue_after,
     })
 }
 
 /// What OpenCode progress means to a caller that schedules reads.
 impl AcquisitionProgress {
-    /// The cursor stream this progress advances; `None` for a source without
-    /// resumable progress.
+    /// The cursor stream of this coordinate space; `None` for a source without
+    /// resumable progress. An OpenCode store with parts resumes under
+    /// [`AcquisitionBatch::resume_stream`](crate::acquisition::AcquisitionBatch::resume_stream).
     pub fn stream(self) -> Option<&'static str> {
         match self {
             Self::None => None,
@@ -167,28 +219,29 @@ impl SourceRead {
     /// Retained-semantics budget of one window; `None` uses the source-wide
     /// budget.
     pub fn window_bytes(self) -> Option<usize> {
-        self.0.message_window_bytes
+        self.options.message_window_bytes
     }
 
-    pub fn with_window_bytes(self, bytes: Option<usize>) -> Self {
-        Self(OpenCodeSqliteReadOptions {
-            message_window_bytes: bytes,
-            ..self.0
-        })
+    pub fn with_window_bytes(mut self, bytes: Option<usize>) -> Self {
+        self.options.message_window_bytes = bytes;
+        self
     }
 
     /// Continue strictly after a cut window's raw high-water, keeping any
     /// higher checkpoint as the regression floor.
     pub fn continue_after(self, cut: i64) -> Self {
-        Self(self.0.continue_session_messages_after(cut))
+        Self {
+            options: self.options.continue_session_messages_after(cut),
+            // The first window already started at the earliest message.
+            finds_unread_parts: false,
+            ..self
+        }
     }
 
     /// Re-read the window from `from`, inclusive.
-    pub fn reread_from(self, from: i64) -> Self {
-        Self(OpenCodeSqliteReadOptions {
-            message_min_time_updated: Some(from),
-            ..self.0
-        })
+    pub fn reread_from(mut self, from: i64) -> Self {
+        self.options.message_min_time_updated = Some(from);
+        self
     }
 }
 

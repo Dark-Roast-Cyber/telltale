@@ -27,6 +27,8 @@ pub struct SourceResult {
     pub action_findings: Vec<telltale_detect::v2::ActionFinding>,
     pub semantic_provenance: telltale_detect::v2::SemanticProvenance,
     pub progress: AcquisitionProgress,
+    /// See [`AcquisitionBatch::resume_stream`]; `None` when interrupted.
+    pub resume_stream: Option<&'static str>,
     pub completion: EvaluationCompletion,
     pub visibility_limits: Vec<telltale_detect::v2::VisibilityLimit>,
     pub accounting: SourceAccounting,
@@ -422,6 +424,7 @@ fn stopped_without_findings(
         action_findings: Vec::new(),
         semantic_provenance: semantic_provenance(context, detailed),
         progress,
+        resume_stream: None,
         completion: EvaluationCompletion::VisibilityLimited,
         visibility_limits: vec![stop.visibility_limit()],
         accounting: SourceAccounting {
@@ -710,6 +713,7 @@ fn finish_batch_with_work(
         completion: projected.completion,
         visibility_limits: evaluation.visibility_limits().iter().copied().collect(),
         progress: batch.progress,
+        resume_stream: batch.resume_stream,
         accounting: batch.accounting,
         baseline_replacement: activity.replacement,
         policy_accounting,

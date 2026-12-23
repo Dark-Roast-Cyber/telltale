@@ -246,7 +246,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   corrupt, truncated or fails its checksum), `compressed_native_cell` (an
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary) or
-  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  `evaluation_capacity_exceeded`. An OpenCode message with parts that cannot be
+  read is listed once per reason, under the codes in
+  [message parts](opencode-live-ingestion.md#message-parts), and its other parts
+  are evaluated. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
@@ -379,6 +382,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   `--fail-on-source-errors`. `unsupported_harness_format`
   (`classification=coverage_limitation`, `basis=source_processing`) reports
   a retired harness format and does not change the exit status either.
+  `source_backlog_unfinished` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports that a selected source has an unfinished
+  backlog: it is read oldest first, and its newer activity has not been
+  evaluated yet. That is a source counted in `incomplete_window_source_count`,
+  or one whose saved backlog this scan failed to continue. `scan` and `watch` also print it as a warning on
+  stderr, `telltale status` lists it in `attention_reasons` until a scan
+  finishes the backlog, and it does not change the exit status.
   Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,

@@ -733,3 +733,76 @@ fn opencode_relocation_channel_roots_do_not_follow_symlink_components() {
         );
     }
 }
+
+/// OpenCode completes a tool call by updating its `session_part` row alone.
+/// Watch must wake for that commit and read the message again, although the
+/// message row and its time are unchanged and far behind the cursor.
+#[test]
+fn opencode_watch_reads_a_part_update_that_leaves_its_message_untouched() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, work) = (root.join("home"), root.join("work"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let database = root.join("store/custom-store.sqlite");
+    let writer = seed_relocated_opencode(&database);
+    writer
+        .execute_batch(
+            r#"PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT, PRIMARY KEY (message_id, ordinal));
+             INSERT INTO session_message VALUES ('synthetic-step', 'synthetic-relocation', 'assistant', 0, 1791840000000,
+                 '{"agent":"build","model":{"id":"m","providerID":"p"},"content":[],"time":{"created":1791840000000}}');
+             INSERT INTO session_part VALUES ('synthetic-step', 'synthetic-relocation', 0, 'tool', 'call', 1791840000000, 1791840000000,
+                 '{"type":"tool","id":"call","name":"bash","executed":false,"time":{"created":1791840000000},
+                   "state":{"status":"running","input":{"command":"ls"},"metadata":{}}}');"#,
+        )
+        .unwrap();
+    let mut command = relocated_opencode_command(&home, &work, "watch");
+    command
+        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+        .env("OPENCODE_DB", &database)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout).lines() {
+            if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                let _ = send.send(summary);
+            }
+        }
+    });
+    let (ready, stderr_lines) = watch_ready_line(&mut child);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready
+            .recv_timeout(Duration::from_secs(60))
+            .expect("watch must report readiness");
+        writer
+            .execute_batch(
+                r#"UPDATE session_part SET time_updated = 1791859600000, data = json_set(data, '$.state',
+                   json('{"status":"completed","input":{"command":"ls"},"content":[{"type":"text","text":"ok"}]}'));"#,
+            )
+            .unwrap();
+        // A scan woken before SQLite publishes the commit still reads the old
+        // snapshot; the one after it reads the result.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let summary = receive.recv_timeout(left).expect("the result is read");
+            if summary["source_processing"]["record_kind_counts"]["tool_result"] == 1 {
+                break;
+            }
+        }
+    }));
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let stderr = stderr_lines.join().unwrap().join("\n");
+    if let Err(panic) = result {
+        eprintln!("child status: {status:?}; stderr: {stderr}");
+        std::panic::resume_unwind(panic);
+    }
+}

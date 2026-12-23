@@ -1,0 +1,187 @@
+{
+  "description": "An OpenCode v2.6.6 database: the assistant message has an empty content array and its reasoning, tool call and text are session_part rows, ordered by ordinal. The tool part was completed after its message row was last written.",
+  "harness": "opencode",
+  "upstream": [
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/database/schema.gen.ts#L356-L368",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/sql.ts#L115-L136",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/schema/src/session-message.ts#L138-L216",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/history.ts#L134-L162",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/projector.ts#L636-L696"
+  ],
+  "status": "supported",
+  "note": "Default from v2.4.0; written on request from v2.2.6. Tables are reduced to the columns session history needs. Raw reasoning is recognized and not retained.",
+  "acquire": {
+    "source_id": "opencode.sqlite",
+    "sqlite": {
+      "schema": [
+        "CREATE TABLE project (id text PRIMARY KEY, worktree text NOT NULL, vcs text, name text, time_created integer NOT NULL, time_updated integer NOT NULL)",
+        "CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, workspace_id text, parent_id text, slug text NOT NULL, directory text NOT NULL, path text, title text, version text NOT NULL, agent text, model text, time_created integer NOT NULL, time_updated integer NOT NULL)",
+        "CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL)",
+        "CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq)",
+        "CREATE TABLE session_part (message_id text NOT NULL REFERENCES session_message(id) ON DELETE CASCADE, session_id text NOT NULL REFERENCES session_v2(id) ON DELETE CASCADE, ordinal integer NOT NULL, type text NOT NULL, call_id text, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL, CONSTRAINT session_part_pk PRIMARY KEY (message_id, ordinal))",
+        "CREATE INDEX session_part_session_message_idx ON session_part (session_id, message_id, ordinal)"
+      ],
+      "rows": {
+        "project": [
+          {
+            "id": "prj_synthetic",
+            "worktree": "/synthetic/work",
+            "vcs": "git",
+            "name": null,
+            "time_created": 1791849600000,
+            "time_updated": 1791849604000
+          }
+        ],
+        "session_v2": [
+          {
+            "id": "ses_synthetic",
+            "project_id": "prj_synthetic",
+            "slug": "synthetic",
+            "directory": "/synthetic/work",
+            "title": "Synthetic session",
+            "version": "2.6.6",
+            "agent": "build",
+            "model": {
+              "id": "synthetic-model",
+              "providerID": "synthetic"
+            },
+            "time_created": 1791849600000,
+            "time_updated": 1791849604000
+          }
+        ],
+        "session_message": [
+          {
+            "id": "msg_0001",
+            "session_id": "ses_synthetic",
+            "type": "user",
+            "seq": 1,
+            "time_created": 1791849601000,
+            "time_updated": 1791849601000,
+            "data": {
+              "time": {
+                "created": 1791849601000
+              },
+              "text": "List the synthetic workspace.",
+              "files": [],
+              "agents": [],
+              "skills": []
+            }
+          },
+          {
+            "id": "msg_0002",
+            "session_id": "ses_synthetic",
+            "type": "assistant",
+            "seq": 2,
+            "time_created": 1791849602000,
+            "time_updated": 1791849604000,
+            "data": {
+              "time": {
+                "created": 1791849602000,
+                "completed": 1791849604000
+              },
+              "agent": "build",
+              "native": {},
+              "model": {
+                "id": "synthetic-model",
+                "providerID": "synthetic"
+              },
+              "content": [],
+              "finish": "tool-calls"
+            }
+          },
+          {
+            "id": "msg_0003",
+            "session_id": "ses_synthetic",
+            "type": "compaction",
+            "seq": 3,
+            "time_created": 1791849605000,
+            "time_updated": 1791849605000,
+            "data": {
+              "time": {
+                "created": 1791849605000
+              },
+              "status": "completed",
+              "reason": "auto",
+              "summary": "Synthetic workspace listing completed.",
+              "native": {}
+            }
+          }
+        ],
+        "session_part": [
+          {
+            "message_id": "msg_0002",
+            "session_id": "ses_synthetic",
+            "ordinal": 0,
+            "type": "reasoning",
+            "time_created": 1791849602000,
+            "time_updated": 1791849603000,
+            "data": {
+              "type": "reasoning",
+              "text": "Synthetic reasoning.",
+              "time": {
+                "created": 1791849602000
+              }
+            }
+          },
+          {
+            "message_id": "msg_0002",
+            "session_id": "ses_synthetic",
+            "ordinal": 1,
+            "type": "tool",
+            "time_created": 1791849602000,
+            "time_updated": 1791849604500,
+            "data": {
+              "type": "tool",
+              "id": "call_0001",
+              "name": "bash",
+              "executed": true,
+              "native": {},
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "ls /synthetic/work",
+                  "description": "Run shell command"
+                },
+                "metadata": {
+                  "exit": 0
+                },
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "README.md"
+                  }
+                ]
+              },
+              "time": {
+                "created": 1791849602000,
+                "ran": 1791849602000,
+                "completed": 1791849603000
+              }
+            },
+            "call_id": "call_0001"
+          },
+          {
+            "message_id": "msg_0002",
+            "session_id": "ses_synthetic",
+            "ordinal": 2,
+            "type": "text",
+            "time_created": 1791849602000,
+            "time_updated": 1791849603000,
+            "data": {
+              "type": "text",
+              "text": "The workspace has a README.",
+              "native": {}
+            }
+          }
+        ]
+      }
+    }
+  },
+  "expect": {
+    "min_observations": 2,
+    "min_families": {
+      "tool": 1,
+      "message": 1
+    }
+  }
+}

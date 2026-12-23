@@ -1,12 +1,13 @@
 {
-  "description": "An OpenCode v2.1.2 database: session_v2 and session_message rows, with a bash tool call and its result as content[] entries of the assistant message, optional native replay metadata, and a completed compaction without the retired recent/providerContext fields.",
+  "description": "An OpenCode v2 database with inline content: session_v2 and session_message rows, with a bash tool call and its result as content[] entries of the assistant message, optional native replay metadata, and a completed compaction. Releases before v2.4.0 write this shape, later ones with experimental.part_rows disabled, and rows written before an upgrade keep it.",
   "harness": "opencode",
   "upstream": [
-    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/database/schema.gen.ts#L148-L224",
-    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/core/src/session/sql.ts#L22-L94",
-    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/schema/src/session-message.ts#L38-L45",
-    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/schema/src/session-message.ts#L142-L240",
-    "https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/schema/src/session-message.ts#L258-L268"
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/database/schema.gen.ts#L344-L353",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/sql.ts#L31-L113",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/schema/src/session-message.ts#L42-L45",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/schema/src/session-message.ts#L138-L216",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/schema/src/session-message.ts#L268-L303",
+    "https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/core/src/session/history.ts#L134-L162"
   ],
   "status": "supported",
   "note": "Tables are reduced to the columns session history needs. Empty native objects exercise the published optional replay-data fields without inventing provider-specific keys. Compaction is recognized bookkeeping, not a new conversation turn; this case does not claim replay of native.messages.",
