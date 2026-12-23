@@ -54,6 +54,106 @@ because no manifest case exercises them; the coverage gate applies to core-only.
 The CLI canonical-efficacy test runs each fixture under both profiles with a
 cleared environment and an explicit community setting.
 
+## Scenario sets
+
+A scenario set measures how often ordinary sessions reach security review, on
+every source, without writing native fixtures by hand. Each
+`scenarios/<set>.jsonl` holds neutral scenarios, one JSON object per line: what
+was asked, said, run and returned in one session, a label and the reason for it.
+A scenario names no rule and no expected score. Sets are reported separately and
+never combined with each other or with the manifest cases above.
+
+For every scenario the evaluation:
+
+1. renders the turns into the native store of its source, including the two
+   SQLite stores, in the record shapes that `tests/upstream_formats` and the
+   session-store fixtures pin (`tests/evaluation_corpus/scenario/render.rs`).
+   Commands are data and are never run;
+2. acquires that store through canonical acquisition and fails if any record is
+   quarantined or cut;
+3. checks every field of each turn, and every MCP argument by itself, for one of
+   three states: *searched* (a session rule can match its text), *unsearched* (the
+   observations hold it, but no field a rule can name reads it) or *missing* (the
+   observations do not hold all of it). The test fails when a state differs in
+   either direction from the lists per source in
+   `tests/evaluation_corpus/scenario_sets.rs`;
+4. scores the session under the default profile and records any case whose
+   core-only score differs.
+
+Whether a field is recorded is checked on its whole text, in any script, and on
+numbers and booleans. Whether it is searched is asked with literal probe rules for
+the first, the longest and the last run of its text, through the same evaluation
+as the bundled rules; text between those runs is not probed. An unsearched field
+whose text another field repeats may read as searched. The renderer's
+own scenarios, `renderer-scenarios.jsonl`, repeat nothing, cover every turn kind
+and outcome, and are rendered to all ten sources. They are no efficacy set.
+
+`scenarios/<set>.report.v1.json` is the tracked result: TP/FP/TN/FN in total and
+per disposition, source and category; the benign review rate and the benign rate
+at or above medium, in total and per source and category, and recall, each with a
+95% Wilson interval; the contributions behind the false positives; the unsearched
+and missing fields; and each case's score and rules. A rate with no cases
+has a zero denominator and a null value; a set without malicious cases says
+nothing about recall. To accept a reviewed change, copy the generated report:
+
+```sh
+cargo test --test evaluation_corpus scenario_sets
+cp target/evaluation/dev.report.v1.json tests/evaluation/scenarios/
+```
+
+The `dev` set must exist, and a report without its set fails the test.
+
+| Set | Use |
+| --- | --- |
+| `dev` | Tuning. 200 benign sessions, 20 per source, and no malicious ones: it measures false escalations only. Rules may be changed because of what it shows. |
+| Any held-out set | Measurement only. Never read its cases or its report's cases to choose a rule change. |
+
+With the rules of December 2026, 30 of the 200 `dev` sessions reach review: 15.0%,
+95% interval 10.7 to 20.6. At or above medium it is 35, or 17.5%. The tracked
+report has the current numbers.
+
+[Label governance](#label-governance) applies: a label changes only for a reason
+found in the story.
+
+### Limits
+
+- A harness's own framing of a result (line numbers, exit-code lines) is rendered
+  only where a pinned case shows it, so framing effects are under-represented.
+- Pi has no fetch tool and Codex and OpenClaw have no search tool here; the
+  renderer runs `curl`, `rg` or `grep` instead, as those agents do. Codex also
+  reads files with `cat`. Such a turn scores as the shell command it is.
+- What session rules can search differs by source. An attack told only in
+  unsearched text cannot be caught there:
+  - Written and replaced text is searched on Codex only, which reports it again
+    with the patch result.
+  - A native search tool's pattern is searched on Codex and OpenClaw only, where
+    the search is a shell command.
+  - Codex keeps MCP arguments as one text, and all of it is searched. Elsewhere
+    only top-level strings under certain keys are: `url`, `uri`, `href` and
+    `endpoint` on every source; `command` on all but Copilot; and `cmd`,
+    `file_path` or `path` on some. Where a source knows both names, `cmd` is
+    searched only without a `command`, and `path` only without a `file_path`.
+    Nested arguments, lists, numbers and other keys are not searched.
+- Codex sessions are paginated rollouts of version 0.163.0, with the completed
+  item it writes beside each message, command, patch, MCP call and page fetch. It
+  writes none for a command the user declines. A failed patch is one that failed
+  while it was applied; one that did not match its file would leave no item.
+  Commands a code-mode script runs are not rendered.
+- OpenCode sessions keep text and tool calls inside `session_message`. Newer
+  versions keep them in a `session_part` table, which is not rendered until
+  Telltale reads it.
+- The real stores also hold copies and details that Telltale does not read, and the
+  renderer leaves them out: Claude Code's `toolUseResult` and API request records,
+  Copilot's `detailedContent`, telemetry and hook records, the edit diffs of Pi
+  and OpenCode, and reasoning. Reading any of them would need them rendered first.
+- The scenarios name real public hosts where ordinary work does, such as `ghcr.io`,
+  `get.docker.com`, `github.com` and `registry.npmjs.org`. That is intentional: a
+  rule may treat them differently from an invented name. They are text in a
+  scenario and are never contacted. Hosts invented for a story use reserved
+  example names and addresses.
+- The scenarios are invented. Their rate is a tuning signal, not a production
+  false-positive rate.
+
 ## Label governance
 
 A contributor MUST NOT change an efficacy expected label solely to make a failing detector result pass.
