@@ -12,6 +12,7 @@ use crate::tool_operation::ToolSpec;
 pub(crate) const TOOLS: &[ToolSpec] = &[
     // The command is an argv array.
     ToolSpec::new("shell", Shell).commands(&["command"]),
+    ToolSpec::new("local_shell", Shell).commands(&["command"]),
     ToolSpec::new("shell_command", Shell).commands(&["command"]),
     ToolSpec::new("exec_command", Shell).commands(&["cmd"]),
     // A patch arrives as freeform text or under one of these keys.

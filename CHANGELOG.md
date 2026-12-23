@@ -9,6 +9,8 @@
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage.
+- Fixed, sources: rules now see the command of a Codex `local_shell_call`, and
+  its output is linked to it. Before, the call was quarantined.
 - Fixed, detection: text in a tool result that also holds an image or another
   non-text part is now read by `tool.result` rules, from every session source
   that keeps such a result. Before, only a result made of text alone was read.

@@ -474,6 +474,13 @@ Codex adapter notes:
   selectors such as `message.user_text` read from separate parts, under the
   same message text budgets. A message with any other part kind keeps the
   part limit.
+- A `local_shell_call`, the Responses API's own shell tool, maps to a requested
+  Tool observation named `local_shell` with its `call_id`: the reported action
+  as arguments, also as JSON text, and its argv as a shell-quoted command. Its
+  `function_call_output` is the result. It is one call beside a completed
+  command with the same id. An action other than an `exec` with an argv is
+  quarantined by itself. `tool_search_call` and `tool_search_output` stay
+  quarantined.
 - Code-mode `exec` and freeform `apply_patch` string inputs get the
   authored-text budget. An all-text `custom_tool_call_output` array is joined
   into one direct result, and a completed command's `aggregated_output` is the

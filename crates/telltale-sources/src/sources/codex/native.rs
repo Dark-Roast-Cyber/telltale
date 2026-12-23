@@ -347,8 +347,11 @@ pub(crate) fn extract_codex_native_records_with_limits(
                 .flatten()
                 .map(|blocks| blocks.iter().map(codex_content_block).collect())
         };
+        let local_shell = !auxiliary && discriminator.as_deref() == Some("local_shell_call");
         let (tool, quarantine) = if web_search {
             web_search_fields(semantic_value).map_err(drift)?
+        } else if local_shell {
+            local_shell_fields(semantic_value)
         } else if auxiliary || legacy_message || inter_agent {
             (
                 CodexToolFields::default(),
@@ -390,6 +393,8 @@ pub(crate) fn extract_codex_native_records_with_limits(
                     .as_ref()
                     .map(collect_string_values)
                     .unwrap_or_default()
+            } else if local_shell {
+                argument_contributions(&tool)
             } else if is_tool_call {
                 collect_string_values(record_value)
             } else {
@@ -483,6 +488,34 @@ fn web_search_fields(
         }
         None => Ok((tool, Some("unknown_discriminator"))),
     }
+}
+
+/// A call of the Responses API's own shell tool. It names no tool, so it gets
+/// the name of the tool's type; its arguments are the reported action, whose
+/// `command` is an argv array. Codex writes the output as a
+/// `function_call_output` under the same call id. An action that is no command
+/// quarantines the record by itself.
+fn local_shell_fields(value: &Value) -> (CodexToolFields, Option<&'static str>) {
+    let mut tool = CodexToolFields {
+        call_id: value
+            .get("call_id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        ..CodexToolFields::default()
+    };
+    let action = value.get("action").filter(|action| {
+        action.get("type").and_then(Value::as_str) == Some("exec")
+            && action
+                .get("command")
+                .and_then(Value::as_array)
+                .is_some_and(|argv| !argv.is_empty() && argv.iter().all(Value::is_string))
+    });
+    let Some(action) = action else {
+        return (tool, Some("unknown_discriminator"));
+    };
+    tool.name = Some("local_shell".to_owned());
+    tool.arguments = Some(action.clone());
+    (tool, None)
 }
 
 /// The actions of a hosted `web_search_call` and the fields each carries.
@@ -1287,7 +1320,8 @@ fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
     }
 }
 
-/// The argument strings of a request read from its completed item. One with a
+/// The argument strings of a request whose arguments are a value, not JSON
+/// text: one read from its completed item, or a local shell call. One with a
 /// control character other than white space is left out: accounting would
 /// reject the token holding it, and with it the item's result.
 fn argument_contributions(tool: &CodexToolFields) -> Vec<String> {
@@ -1473,7 +1507,13 @@ fn codex_accounting_kind(
             .any(|block| matches!(block, CodexContentBlock::ToolUse { .. }))
     }) || matches!(
         discriminator,
-        Some("tool_call" | "function_call" | "custom_tool_call" | "web_search_call")
+        Some(
+            "tool_call"
+                | "function_call"
+                | "custom_tool_call"
+                | "web_search_call"
+                | "local_shell_call"
+        )
     ) {
         return RecordKind::ToolCall;
     }
@@ -1549,6 +1589,7 @@ pub(crate) fn is_known_codex_discriminator(kind: &str) -> bool {
             | "message"
             | "tool_call"
             | "web_search_call"
+            | "local_shell_call"
             | "tool_result"
             | "custom_tool_call"
             | "custom_tool_call_output"

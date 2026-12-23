@@ -215,7 +215,10 @@ fn project_record(
             let body = build_message_body(record, canonical_role(record)?, &[])?;
             emit_message_body(record, options, body, &mut child_ordinal, observations)
         }
-        Some("tool_call" | "custom_tool_call" | "function_call" | "web_search_call") => emit_tool(
+        Some(
+            "tool_call" | "custom_tool_call" | "function_call" | "web_search_call"
+            | "local_shell_call",
+        ) => emit_tool(
             record,
             options,
             record.tool.clone(),
@@ -636,6 +639,7 @@ fn tool_observation(
 
     let generic = record.discriminator.as_deref() == Some("tool");
     let hosted_search = record.discriminator.as_deref() == Some("web_search_call");
+    let local_shell = record.discriminator.as_deref() == Some("local_shell_call");
     let requested = stage == ObservationStage::ToolRequested;
     let source_error =
         !hosted_search && (fields.error_present || fields.status.as_deref() == Some("error"));
@@ -665,7 +669,7 @@ fn tool_observation(
         body = body.with_name(name)?;
         paths.push((
             "tool.name",
-            if hosted_search || fields.completed_search {
+            if hosted_search || local_shell || fields.completed_search {
                 FactProvenance::Parsed
             } else if fields.completed_mcp {
                 FactProvenance::Derived
@@ -726,8 +730,9 @@ fn tool_observation(
         }
     }
     // A direct call's arguments are JSON text, which argument text rules read.
-    // An item holds them as a value, so its request carries that text as well.
-    if fields.requested_by_item
+    // An item and a local shell call hold them as a value, so such a request
+    // carries that text as well.
+    if (fields.requested_by_item || local_shell)
         && requested
         && !replaced_in(&body, BoundedTarget::Arguments)
         && let Some(arguments) = &fields.arguments
@@ -871,20 +876,24 @@ fn tool_observation(
             .fact_metadata("resource.path", FactMetadata::parsed()?);
     }
 
-    // Completed commands report argv only. A shell-quoted rendering gives
-    // command selectors a view of it; argv stays structured, and a rendering
-    // that does not fit the bounds is omitted rather than rejecting the result.
-    let derived = if fields.completed_command && !has_command && arguments_whole {
-        fields
-            .arguments
-            .as_ref()
-            .and_then(shell_quoted_argv)
-            .and_then(|text| {
-                builder
-                    .clone()
-                    .facet("command.text", SemanticFacet::new(JsonValue::string(text)))
-                    .ok()
-            })
+    // Completed commands and local shell calls report argv only. A shell-quoted
+    // rendering gives command selectors a view of it; argv stays structured,
+    // and a rendering that does not fit the bounds is omitted rather than
+    // rejecting the record.
+    let argv = fields.arguments.as_ref().and_then(|arguments| {
+        if local_shell {
+            arguments.get("command")
+        } else {
+            fields.completed_command.then_some(arguments)
+        }
+    });
+    let derived = if !has_command && arguments_whole {
+        argv.and_then(shell_quoted_argv).and_then(|text| {
+            builder
+                .clone()
+                .facet("command.text", SemanticFacet::new(JsonValue::string(text)))
+                .ok()
+        })
     } else {
         None
     };
