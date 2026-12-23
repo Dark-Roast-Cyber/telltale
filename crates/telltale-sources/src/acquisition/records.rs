@@ -1,13 +1,19 @@
-//! Acquires a per-record source in passes, with one native record at a time in
-//! memory: the source is read to its end and closed, its records are mapped
-//! and counted, and only then projected and accounted.
+//! Acquires a per-record source in passes, so that its values and records are
+//! not all in memory at once: the source is read to its end and closed, its
+//! records are mapped and counted, and only then are they mapped again,
+//! projected and accounted. The two later passes take one record after another
+//! (adjacent messages that decide together are projected together).
 //!
 //! A failure of an earlier pass wins over any failure of a later one, wherever
 //! in the source each is. So a source that fails to read, map or count never
 //! holds an observation, and what only the whole source tells (its size, its
 //! owner, which messages it repeats) is known before the first one is made.
-//! Between the passes only the source's values are held, compactly (see
+//! Between the passes the values are held compactly (see
 //! [`crate::source_read::HeldValues`]).
+//!
+//! What a record names outside its source, such as a spilled tool result, is
+//! read when the record is mapped again: after the source is closed, in source
+//! order, and between projections rather than all before the first one.
 
 use std::collections::BTreeMap;
 
@@ -23,7 +29,7 @@ use super::{
     QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess, account_unit,
     map_canonical_error, map_source_read, unit_tool_calls,
 };
-use crate::source_read::{SourceReadError, hold_jsonl_values};
+use crate::source_read::{HeldValues, SourceReadError, each_jsonl_value};
 use crate::sources::claude::native::ClaudeNativeRecord;
 use crate::sources::codex::native::CodexNativeRecord;
 use crate::sources::envelope::native::EnvelopeRecord;
@@ -35,10 +41,11 @@ use crate::sources::pi::native::PiNativeRecord;
 pub(crate) trait RecordReader {
     type Record: NativeRecord;
 
-    /// Sees a value while the source is read, before the first pass.
-    fn observe(&mut self, _value: &Value) {}
+    /// Sees each value while the source is read, before the first pass, and may
+    /// empty what no pass reads, so that it is not held for them.
+    fn observe(&mut self, _value: &mut Value) {}
 
-    fn read(&mut self, value: Value) -> Result<Self::Record, SourceReadError>;
+    fn read(&mut self, value: &Value) -> Result<Self::Record, SourceReadError>;
 
     /// Ends the first pass over a source of `bytes` bytes with the checks only
     /// the whole source allows, and prepares the second.
@@ -62,9 +69,15 @@ pub(crate) trait NativeRecord {
     /// The record's own coordinate, built only to report the record.
     fn native_id(&self) -> String;
 
-    /// Whether the record is projected together with the adjacent records of
+    /// Whether the record may be projected together with adjacent records of
     /// which this is true as well.
     fn joins_run(&self) -> bool {
+        false
+    }
+
+    /// Whether the two adjacent records are known not to be projected
+    /// together, though each may be with others.
+    fn parts_from(&self, _next: &Self) -> bool {
         false
     }
 
@@ -114,6 +127,10 @@ impl NativeRecord for CodexNativeRecord {
 
     fn joins_run(&self) -> bool {
         CodexNativeRecord::joins_run(self)
+    }
+
+    fn parts_from(&self, next: &Self) -> bool {
+        CodexNativeRecord::parts_from(self, next)
     }
 }
 
@@ -188,14 +205,22 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
     let read_error = |error| map_source_read(error, access);
-    let (values, bytes) =
-        hold_jsonl_values(source, access, |value| reader.observe(value)).map_err(read_error)?;
+    let mut values = HeldValues::default();
+    let bytes = each_jsonl_value(source, access, |mut value| {
+        reader.observe(&mut value);
+        values.push(&value);
+    })
+    .map_err(read_error)?;
     let mut accounting = AccountingBuilder::default();
     let mut counted = Ok(());
     for value in values.iter() {
-        let record = reader.read(value).map_err(read_error)?;
+        let record = reader.read(&value).map_err(read_error)?;
+        // A failure to map wins, so the rest is still mapped.
         if counted.is_ok() {
             counted = count(&mut accounting, &record);
+            if counted.is_err() {
+                accounting = AccountingBuilder::default();
+            }
         }
     }
     reader.rewind(bytes).map_err(read_error)?;
@@ -204,7 +229,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     let mut run = RecordRun::new(accounting, limit, project);
     for value in values.into_values() {
-        run.record(reader.read(value).map_err(read_error)?)?;
+        run.record(reader.read(&value).map_err(read_error)?)?;
     }
     Ok((run.finish()?, scale))
 }
@@ -277,6 +302,9 @@ where
 
     fn record(&mut self, record: R) -> Result<(), AcquisitionError> {
         if record.joins_run() {
+            if self.run.last().is_some_and(|last| last.parts_from(&record)) {
+                self.close_run()?;
+            }
             self.run.push(record);
             return Ok(());
         }
@@ -385,14 +413,14 @@ pub(crate) fn read_native_records<T: RecordReader>(
     source: &Source,
     mut reader: T,
 ) -> Result<Vec<T::Record>, SourceReadError> {
-    let (values, bytes) =
-        hold_jsonl_values(source, SourceAccess::ByName, |value| reader.observe(value))?;
-    for value in values.iter() {
+    let mut values = Vec::new();
+    let bytes = each_jsonl_value(source, SourceAccess::ByName, |mut value| {
+        reader.observe(&mut value);
+        values.push(value);
+    })?;
+    for value in &values {
         reader.read(value)?;
     }
     reader.rewind(bytes)?;
-    values
-        .into_values()
-        .map(|value| reader.read(value))
-        .collect()
+    values.iter().map(|value| reader.read(value)).collect()
 }

@@ -157,27 +157,10 @@ pub(crate) fn read_jsonl_values_with_limits(
     Ok((values, bytes))
 }
 
-/// Reads a source to its end, shows each value to `observe`, and holds the
-/// values for the passes to come, with the number of bytes read. The source is
-/// closed when this returns, so whatever happens to it later, every pass sees
-/// the same values.
-pub(crate) fn hold_jsonl_values(
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-    mut observe: impl FnMut(&Value),
-) -> Result<(HeldValues, usize), SourceReadError> {
-    let mut held = HeldValues::default();
-    let bytes = each_jsonl_value(source, access, |value| {
-        observe(&value);
-        held.push(&value);
-    })?;
-    Ok((held, bytes))
-}
-
 /// Reads a source to its end, passes on each value, and returns the number of
 /// bytes read. The source is closed when this returns. A failure ends the
 /// read: the caller discards what it was passed.
-fn each_jsonl_value(
+pub(crate) fn each_jsonl_value(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
     mut visit: impl FnMut(Value),
@@ -214,6 +197,8 @@ fn each_jsonl_value(
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
+/// The line buffer kept from one line to the next.
+const KEPT_LINE_BYTES: usize = 1024 * 1024;
 /// The native unit floor; JSONL session sources scale it by bytes read.
 pub(crate) const PRODUCTION_NATIVE_UNITS: usize = 100_000;
 
@@ -243,8 +228,9 @@ fn read_production_jsonl(
             result => result?,
         };
         if read == 0 {
-            if !record.is_empty() {
-                decode_production_record(&record, &mut count, units, &mut visit)?;
+            if let Some(value) = decode_production_record(&record, &mut count, units)? {
+                drop(record);
+                visit(value);
             }
             return Ok(total);
         }
@@ -263,8 +249,13 @@ fn read_production_jsonl(
                 .ok_or_else(limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
-                decode_production_record(&record, &mut count, units, &mut visit)?;
+                let value = decode_production_record(&record, &mut count, units)?;
                 record.clear();
+                // The value of a large line stands for it from here.
+                record.shrink_to(KEPT_LINE_BYTES);
+                if let Some(value) = value {
+                    visit(value);
+                }
             }
         }
     }
@@ -274,18 +265,17 @@ fn decode_production_record(
     record: &[u8],
     count: &mut usize,
     units: usize,
-    visit: &mut impl FnMut(Value),
-) -> Result<(), SourceReadError> {
+) -> Result<Option<Value>, SourceReadError> {
     let line = std::str::from_utf8(record)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSONL UTF-8"))?;
-    if !line.trim().is_empty() {
-        *count = count
-            .checked_add(1)
-            .filter(|count| *count <= units)
-            .ok_or_else(limit_error)?;
-        visit(serde_json::from_str(line)?);
+    if line.trim().is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    *count = count
+        .checked_add(1)
+        .filter(|count| *count <= units)
+        .ok_or_else(limit_error)?;
+    Ok(Some(serde_json::from_str(line)?))
 }
 
 // Validate the opened object, not a pathname precheck. Nonblocking open avoids

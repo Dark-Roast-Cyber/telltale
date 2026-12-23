@@ -560,21 +560,64 @@ fn nothing_is_projected_before_the_whole_source_is_counted() {
     }
 }
 
-/// Only a rollout with legacy events has messages that decide together with
-/// their neighbors; a paginated one never holds more than one record.
+/// Only a legacy event and the raw response it repeats decide together, so
+/// raw responses without events between them are never held together.
 #[test]
-fn paginated_codex_responses_are_projected_one_at_a_time() {
-    for (mode, expected) in [("paginated", vec![1; 51]), ("legacy", vec![1, 50])] {
-        let mut lines = vec![
-            json!({"type":"session_meta","payload":{"id":"s","history_mode":mode}}).to_string(),
-        ];
-        lines.extend(
-            (0..50).map(|index| codex_message(&format!("m{index}"), None, &["text"]).to_string()),
-        );
-        assert_eq!(
-            projections(ClientId::Codex, "codex.sessions", &lines, None),
-            (Ok(()), expected),
-            "{mode}"
-        );
+fn codex_messages_are_held_together_only_around_legacy_events() {
+    let raw = |index: usize| codex_message(&format!("m{index}"), None, &["text"]).to_string();
+    let event = || codex_event("text").to_string();
+    let runs = |mode: &str, messages: Vec<String>| {
+        let meta = json!({"type":"session_meta","payload":{"id":"s","history_mode":mode}});
+        let lines = [vec![meta.to_string()], messages].concat();
+        let (result, runs) = projections(ClientId::Codex, "codex.sessions", &lines, None);
+        result.unwrap();
+        runs
+    };
+    for mode in ["paginated", "legacy"] {
+        assert_eq!(runs(mode, (0..50).map(raw).collect()), [1; 51], "{mode}");
     }
+    assert_eq!(
+        runs(
+            "legacy",
+            vec![event(), event(), raw(0), raw(1), event(), raw(2), raw(3)]
+        ),
+        [1, 3, 3, 1]
+    );
+}
+
+/// The second pass sees a Claude record without the copy of its tool result
+/// that is not mapped, and must not take it for another record.
+#[test]
+fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
+    let directory = tempdir().unwrap();
+    let source = jsonl_source(
+        ClientId::Claude,
+        "claude.projects",
+        directory.path().join("synthetic.jsonl"),
+    );
+    let mut lines = vec![
+        // A tag is told by its exact keys, so this is not one.
+        json!({"type":"tag","tag":"t","sessionId":"s"}),
+        json!({"type":"user","sessionId":"s","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"c","content":"mapped"}]}}),
+        json!({"type":"assistant","sessionId":"s","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"c","name":"Bash","input":{"command":"ls"}}]}}),
+    ];
+    let outcome = |lines: &[Value]| {
+        let text = lines.iter().map(|line| format!("{line}\n"));
+        std::fs::write(&source.path, text.collect::<String>()).unwrap();
+        let batch = acquire_source(&source, options()).unwrap();
+        (batch.observations.len(), batch.quarantined.len())
+    };
+    assert_eq!(outcome(&lines), (3, 0));
+    for line in &mut lines {
+        line["toolUseResult"] = json!({"stdout":"https://copy.example.test/"});
+    }
+    assert_eq!(outcome(&lines), (3, 1));
+    let batch = acquire_source(&source, options()).unwrap();
+    let hosts = &batch.accounting.sessions[0]
+        .counts
+        .contributions
+        .network_hosts;
+    assert_eq!(hosts.len(), 1, "a call contributes all of its strings");
 }

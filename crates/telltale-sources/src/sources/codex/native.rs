@@ -128,7 +128,7 @@ pub(crate) struct CodexReader<'a> {
     inherited_root_id: Option<String>,
     paginated: bool,
     import_turns: BTreeMap<Option<String>, bool>,
-    owners: Owners,
+    owner: Option<OwnerKey>,
     calls: PrecedingCalls,
     completed: CompletedMessages,
     /// Whether `completed` holds the whole rollout: the second pass.
@@ -145,7 +145,7 @@ impl<'a> CodexReader<'a> {
             inherited_root_id: None,
             paginated: false,
             import_turns: BTreeMap::new(),
-            owners: Owners::default(),
+            owner: None,
             calls: PrecedingCalls::new(),
             completed: CompletedMessages::default(),
             settled: false,
@@ -164,18 +164,21 @@ impl<'a> CodexReader<'a> {
 impl RecordReader for CodexReader<'_> {
     type Record = CodexNativeRecord;
 
-    fn read(&mut self, value: Value) -> Result<CodexNativeRecord, SourceReadError> {
+    fn read(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let mut record = self.record(value)?;
-        let owner = record
-            .effective_session_id
-            .as_deref()
-            .map(|owner| self.owners.index(owner));
+        let Some(owner) = record.effective_session_id.as_deref() else {
+            return Ok(record);
+        };
+        if self.owner.as_ref().is_none_or(|last| last.id != owner) {
+            self.owner = Some(OwnerKey::new(owner));
+        }
+        let Some(OwnerKey { key: owner, .. }) = &self.owner else {
+            return Ok(record);
+        };
         if self.settled {
             record.mirrored = self.completed.mirrors(owner, &record);
-        } else {
-            self.completed
-                .observe(owner, &record)
-                .map_err(|detail| self.drift(detail))?;
+        } else if let Err(detail) = self.completed.observe(owner, &record) {
+            return Err(self.drift(detail));
         }
         resolve_completed_duplicates(&mut self.calls, owner, &mut record);
         Ok(record)
@@ -185,8 +188,9 @@ impl RecordReader for CodexReader<'_> {
         self.ordinals
             .finish()
             .map_err(|detail| self.drift(detail))?;
+        let assistant = &mut self.completed.assistant;
+        assistant.retain(|_, item| item.completed.is_some());
         *self = Self {
-            owners: std::mem::take(&mut self.owners),
             completed: std::mem::take(&mut self.completed),
             settled: true,
             ..Self::new(self.source)
@@ -196,12 +200,12 @@ impl RecordReader for CodexReader<'_> {
 }
 
 impl CodexReader<'_> {
-    fn record(&mut self, value: Value) -> Result<CodexNativeRecord, SourceReadError> {
+    fn record(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
         let position = self.position;
         self.position += 1;
         let (source_sequence, inherited_unit) = self
             .ordinals
-            .observe(&value, position)
+            .observe(value, position)
             .map_err(|detail| self.drift(detail))?;
         let Self {
             source,
@@ -220,7 +224,7 @@ impl CodexReader<'_> {
             });
         }
 
-        let record_value = codex_record_value(&value);
+        let record_value = codex_record_value(value);
         let drift = |detail| SourceReadError::SchemaDrift {
             client: source.client,
             source_id: source.source_id.clone(),
@@ -246,10 +250,10 @@ impl CodexReader<'_> {
                 None,
             ));
         }
-        let auxiliary = is_codex_auxiliary(&value).map_err(drift)?;
-        if !auxiliary && codex_discriminator(&value) == Some("item_completed") {
+        let auxiliary = is_codex_auxiliary(value).map_err(drift)?;
+        if !auxiliary && codex_discriminator(value) == Some("item_completed") {
             return completed_record(
-                &value,
+                value,
                 source,
                 source_sequence,
                 inherited_session_id.as_deref(),
@@ -258,8 +262,8 @@ impl CodexReader<'_> {
             )
             .map_err(drift);
         }
-        let envelope = codex_envelope(&value);
-        let semantic_value = codex_semantic_value(&value, envelope);
+        let envelope = codex_envelope(value);
+        let semantic_value = codex_semantic_value(value, envelope);
         let response_message = envelope == CodexEnvelope::ResponseItem
             && value
                 .get("payload")
@@ -275,10 +279,10 @@ impl CodexReader<'_> {
                     && p.get("payload").is_none()
             });
         let legacy_message = !inter_agent
-            && [&value, record_value]
+            && [value, record_value]
                 .into_iter()
                 .any(|value| codex_discriminator(value) == Some("agent_message"));
-        let web_search = [&value, record_value]
+        let web_search = [value, record_value]
             .into_iter()
             .any(|value| codex_discriminator(value) == Some("web_search_call"));
         for (selected, kind, wrapper) in [
@@ -342,15 +346,13 @@ impl CodexReader<'_> {
                     ),
             )
         } else {
-            session_identity(
-                codex_envelopes(&value, semantic_value)
-                    .into_iter()
-                    .flat_map(|envelope| {
-                        ["session_id", "sessionID", "sessionId"]
-                            .into_iter()
-                            .filter_map(move |key| envelope.get(key))
-                    }),
-            )
+            session_identity(codex_envelopes(value, semantic_value).into_iter().flat_map(
+                |envelope| {
+                    ["session_id", "sessionID", "sessionId"]
+                        .into_iter()
+                        .filter_map(move |key| envelope.get(key))
+                },
+            ))
         };
         let session_id = ownership.as_ref().ok().cloned().flatten();
         let discriminator = codex_discriminator(record_value).map(ToOwned::to_owned);
@@ -373,7 +375,7 @@ impl CodexReader<'_> {
             .copied()
             .unwrap_or(false);
         if response_message || legacy_message || web_search {
-            for envelope in [&value, semantic_value] {
+            for envelope in [value, semantic_value] {
                 if let Some(thread) = envelope.get("thread_id")
                     && (thread.as_str().is_none_or(|id| id.trim().is_empty())
                         || effective_session_id
@@ -385,7 +387,7 @@ impl CodexReader<'_> {
             }
         }
         let response_turn_id = if response_message {
-            raw_message_turn_id(&value, semantic_value).map_err(drift)?
+            raw_message_turn_id(value, semantic_value).map_err(drift)?
         } else {
             None
         };
@@ -422,17 +424,17 @@ impl CodexReader<'_> {
         } else if auxiliary || web_search || inter_agent {
             None
         } else {
-            codex_role(&value, semantic_value)
+            codex_role(value, semantic_value)
         };
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;
         let native = CodexNativeRecord {
-            attestation: ownership.and_then(|_| codex_attestation(&value, semantic_value)),
+            attestation: ownership.and_then(|_| codex_attestation(value, semantic_value)),
             source_sequence,
             adapter_id: source.source_id.clone(),
             effective_session_id,
-            timestamp: nested_string_field(&value, "timestamp"),
+            timestamp: nested_string_field(value, "timestamp"),
             discriminator,
             envelope,
             message_phase,
@@ -1231,19 +1233,32 @@ fn object_key(path: &str) -> Option<String> {
     }
 }
 
-/// The sessions a rollout names, each held once: an owner can be long, and
-/// every record repeats it.
-#[derive(Default)]
-struct Owners(BTreeMap<String, usize>);
+/// Stands for a session, or for a turn, item or call of one. What is compared
+/// across a rollout is held under such a digest and not under the IDs, which
+/// the rollout chooses and can make long. No two are known to share one.
+type Key = [u8; 32];
 
-impl Owners {
-    fn index(&mut self, owner: &str) -> usize {
-        if let Some(index) = self.0.get(owner) {
-            return *index;
+fn key(owner: &Key, ids: &[&str]) -> Key {
+    let mut digest = Sha256::new_with_prefix(owner);
+    for id in ids {
+        digest.update((id.len() as u64).to_le_bytes());
+        digest.update(id);
+    }
+    digest.finalize().into()
+}
+
+/// The session of the last record that named one, and its key.
+struct OwnerKey {
+    id: String,
+    key: Key,
+}
+
+impl OwnerKey {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            key: Sha256::digest(id).into(),
         }
-        let index = self.0.len();
-        self.0.insert(owner.to_owned(), index);
-        index
     }
 }
 
@@ -1253,28 +1268,24 @@ impl Owners {
 #[derive(Default)]
 struct CompletedMessages {
     /// Assistant messages by owner, turn and item.
-    assistant: BTreeMap<(usize, String, String), MirroredTexts>,
+    assistant: BTreeMap<Key, MirroredTexts>,
     /// Owner and turn of each completed user message of a paginated rollout.
-    user_turns: BTreeSet<(usize, String)>,
+    user_turns: BTreeSet<Key>,
 }
 
 /// Digests of the texts that the completed messages and the raw responses of
 /// one item hold.
 #[derive(Default)]
 struct MirroredTexts {
-    completed: Option<[u8; 32]>,
-    raw: Option<[u8; 32]>,
+    completed: Option<Key>,
+    raw: Option<Key>,
     raw_differ: bool,
 }
 
 impl CompletedMessages {
     /// Fails once a completed message disagrees with another one of its item
     /// or with a raw response it mirrors.
-    fn observe(
-        &mut self,
-        owner: Option<usize>,
-        record: &CodexNativeRecord,
-    ) -> Result<(), &'static str> {
+    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) -> Result<(), &'static str> {
         if let Some(key) = record.mirror_key(owner) {
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
@@ -1282,14 +1293,13 @@ impl CompletedMessages {
             return item.check_mirror();
         }
         // A quarantined completed message cannot stand in for its raw mirror.
-        let (Some(coords), Some(owner), None) = (&record.completed, owner, record.quarantine)
-        else {
+        let (Some(coords), None) = (&record.completed, record.quarantine) else {
             return Ok(());
         };
         if record.role.as_deref() == Some("assistant")
             && record.discriminator.as_deref() == Some("assistant_message")
         {
-            let key = (owner, coords.turn_id.clone(), coords.item_id.clone());
+            let key = key(owner, &[&coords.turn_id, &coords.item_id]);
             let texts = message_texts_digest(record);
             let item = self.assistant.entry(key).or_default();
             if item
@@ -1302,22 +1312,23 @@ impl CompletedMessages {
             return item.check_mirror();
         }
         if record.role.as_deref() == Some("user") && record.paginated {
-            self.user_turns.insert((owner, coords.turn_id.clone()));
+            self.user_turns.insert(key(owner, &[&coords.turn_id]));
         }
         Ok(())
     }
 
-    fn mirrors(&self, owner: Option<usize>, record: &CodexNativeRecord) -> bool {
+    fn mirrors(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
+        if self.assistant.is_empty() && self.user_turns.is_empty() {
+            return false;
+        }
         if let Some(key) = record.mirror_key(owner) {
-            return self
-                .assistant
-                .get(&key)
-                .is_some_and(|item| item.completed.is_some());
+            return self.assistant.contains_key(&key);
         }
         record.may_be_mirrored()
-            && owner
-                .zip(record.response_turn_id.clone())
-                .is_some_and(|turn| self.user_turns.contains(&turn))
+            && record
+                .response_turn_id
+                .as_deref()
+                .is_some_and(|turn| self.user_turns.contains(&key(owner, &[turn])))
     }
 }
 
@@ -1334,7 +1345,7 @@ impl MirroredTexts {
 }
 
 /// A digest of the texts of a message that holds only text blocks.
-fn message_texts_digest(record: &CodexNativeRecord) -> [u8; 32] {
+fn message_texts_digest(record: &CodexNativeRecord) -> Key {
     let mut digest = Sha256::new();
     for block in record.blocks.iter().flatten() {
         if let CodexContentBlock::Text { text: Some(text) } = block {
@@ -1366,25 +1377,21 @@ fn message_texts_digest(record: &CodexNativeRecord) -> [u8; 32] {
 /// call of the model shares.
 fn resolve_completed_duplicates(
     calls: &mut PrecedingCalls,
-    owner: Option<usize>,
+    owner: &Key,
     record: &mut CodexNativeRecord,
 ) {
     if record.quarantine.is_some() {
         return;
     }
-    let Some(owner) = owner else {
-        return;
-    };
-    let item = record
+    let preceding = record
         .completed
         .as_ref()
-        .map(|c| (owner, c.item_id.clone()));
-    let preceding = item.as_ref().and_then(|item| calls.get(item));
+        .and_then(|completed| calls.get(&key(owner, &[&completed.item_id])));
     if record.envelope == CodexEnvelope::ResponseItem
         && record.discriminator.as_deref() == Some("function_call")
-        && let Some(call) = record.tool.call_id.clone()
+        && let Some(call) = record.tool.call_id.as_deref()
     {
-        let call = calls.entry((owner, call)).or_default();
+        let call = calls.entry(key(owner, &[call])).or_default();
         if record.tool.web_run_call {
             call.web_run = true;
         }
@@ -1397,7 +1404,7 @@ fn resolve_completed_duplicates(
 }
 
 /// The function calls read so far, by session and call id.
-type PrecedingCalls = BTreeMap<(usize, String), PrecedingCall>;
+type PrecedingCalls = BTreeMap<Key, PrecedingCall>;
 
 /// A `function_call` seen earlier in the session under one call id.
 #[derive(Debug, Default)]
@@ -1502,7 +1509,8 @@ pub(crate) fn codex_record_value(value: &Value) -> &Value {
 impl CodexNativeRecord {
     /// Whether the record and its neighbors decide together which of them is
     /// projected: legacy events and the raw response they repeat (see
-    /// [`legacy_message_group`]). A paginated rollout has no legacy events.
+    /// [`legacy_message_group`]). A raw response of a paginated rollout is
+    /// told by its IDs, not by its neighbors.
     pub(crate) fn joins_run(&self) -> bool {
         self.is_legacy_agent_message()
             || !self.paginated
@@ -1510,6 +1518,12 @@ impl CodexNativeRecord {
                 && self.envelope == CodexEnvelope::ResponseItem
                 && self.role.as_deref() == Some("assistant")
                 && self.has_only_message_text()
+    }
+
+    /// Whether no legacy event is between this record and the next one of its
+    /// run. A group has one raw response, so it ends between two of them.
+    pub(crate) fn parts_from(&self, next: &Self) -> bool {
+        !self.is_legacy_agent_message() && !next.is_legacy_agent_message()
     }
 
     /// Whether a completed message may repeat this raw response.
@@ -1526,15 +1540,15 @@ impl CodexNativeRecord {
 
     /// Owner, turn and item of a raw assistant response that a completed
     /// message may repeat.
-    fn mirror_key(&self, owner: Option<usize>) -> Option<(usize, String, String)> {
+    fn mirror_key(&self, owner: &Key) -> Option<Key> {
         if !self.may_be_mirrored() || self.role.as_deref() != Some("assistant") {
             return None;
         }
-        Some((
-            owner?,
-            self.response_turn_id.clone()?,
-            self.response_id.clone()?,
-        ))
+        let ids = [
+            self.response_turn_id.as_deref()?,
+            self.response_id.as_deref()?,
+        ];
+        Some(key(owner, &ids))
     }
 
     fn has_only_message_text(&self) -> bool {

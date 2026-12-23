@@ -31,16 +31,17 @@ pub(crate) struct HeldValues {
 }
 
 impl HeldValues {
-    pub(super) fn push(&mut self, value: &Value) {
-        if self
-            .segments
-            .last()
-            .is_none_or(|segment| segment.len() >= SEGMENT_BYTES)
-        {
+    pub(crate) fn push(&mut self, value: &Value) {
+        let full = |segment: &Vec<u8>| segment.len() >= SEGMENT_BYTES;
+        if self.segments.last().is_none_or(full) {
             self.segments.push(Vec::new());
         }
-        if let Some(segment) = self.segments.last_mut() {
-            encode(value, segment);
+        if let Some(open) = self.segments.last_mut() {
+            encode(value, open);
+            if full(open) {
+                // It grew by doubling.
+                open.shrink_to_fit();
+            }
         }
     }
 
@@ -173,7 +174,8 @@ fn length(from: &[u8], at: &mut usize) -> u64 {
 
 fn text(from: &[u8], at: &mut usize) -> String {
     let end = length(from, at) as usize + *at;
-    let text = String::from_utf8_lossy(&from[*at..end]).into_owned();
+    // Encoded from text, so this never fails.
+    let text = String::from_utf8(from[*at..end].to_vec()).unwrap_or_default();
     *at = end;
     text
 }

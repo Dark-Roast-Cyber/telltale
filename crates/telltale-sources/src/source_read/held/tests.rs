@@ -72,3 +72,19 @@ fn no_value_is_held_in_more_bytes_than_it_takes_parsed() {
     encode(&json!("\u{1}".repeat(1000)), &mut out);
     assert_eq!(out.len(), 1003);
 }
+
+#[test]
+fn full_segments_take_no_more_than_they_hold() {
+    let values = [
+        json!("a".repeat(SEGMENT_BYTES * 3 / 5)),
+        json!("b".repeat(SEGMENT_BYTES * 3 / 5)),
+        json!("c".repeat(3 * SEGMENT_BYTES)),
+        json!("d"),
+    ];
+    let held = held(&values);
+    let (open, full) = held.segments.split_last().unwrap();
+    assert_eq!((full.len(), open.len()), (2, 3));
+    for segment in full {
+        assert!(segment.capacity() < segment.len() + segment.len() / 8);
+    }
+}

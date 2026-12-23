@@ -122,7 +122,7 @@ impl<'a> PiReader<'a> {
 impl RecordReader for PiReader<'_> {
     type Record = PiNativeRecord;
 
-    fn observe(&mut self, value: &Value) {
+    fn observe(&mut self, value: &mut Value) {
         self.objects &= value.is_object();
         if value.get("type").and_then(Value::as_str) == Some("session")
             && let Ok(owner) = &self.ownership
@@ -132,7 +132,7 @@ impl RecordReader for PiReader<'_> {
         }
     }
 
-    fn read(&mut self, value: Value) -> Result<PiNativeRecord, SourceReadError> {
+    fn read(&mut self, value: &Value) -> Result<PiNativeRecord, SourceReadError> {
         if !self.objects {
             return Err(not_an_object(self.source));
         }
@@ -171,7 +171,7 @@ pub(crate) fn pi_native_records(
     values
         .into_iter()
         .zip(first_sequence..)
-        .map(|(value, sequence)| pi_native_record(source, value, ownership.clone(), sequence))
+        .map(|(value, sequence)| pi_native_record(source, &value, ownership.clone(), sequence))
         .collect()
 }
 
@@ -185,7 +185,7 @@ fn not_an_object(source: &Source) -> SourceReadError {
 
 fn pi_native_record(
     source: &Source,
-    value: Value,
+    value: &Value,
     ownership: Result<Option<String>, AcquisitionError>,
     source_sequence: u64,
 ) -> Result<PiNativeRecord, SourceReadError> {
@@ -247,7 +247,7 @@ fn pi_native_record(
     }
 
     Ok(PiNativeRecord {
-        attestation: ownership.and_then(|_| attestation(discriminator, &value, message)),
+        attestation: ownership.and_then(|_| attestation(discriminator, value, message)),
         source_sequence,
         native_id: value
             .get("id")

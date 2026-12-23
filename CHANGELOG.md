@@ -6,10 +6,12 @@
 
 ## Unreleased
 
-- Changed, sources: scans of Claude, Codex, OpenClaw JSONL, Qwen and Pi session
-  files use less memory and CPU. A file is still read completely before any of
-  it is used, but it is held in a compact form and its records are mapped one
-  at a time. Results and failures are unchanged.
+- Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
+  session files takes less CPU, and long files take less memory. A file is now
+  read completely, held in a compact form and mapped one record at a time.
+  Files made up almost only of content Telltale skips, or of very long IDs, can
+  take somewhat more CPU or slightly more memory than before. Results and
+  failures are unchanged.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

@@ -94,7 +94,7 @@ impl<'a> EnvelopeReader<'a> {
 impl RecordReader for EnvelopeReader<'_> {
     type Record = EnvelopeRecord;
 
-    fn read(&mut self, value: Value) -> Result<EnvelopeRecord, SourceReadError> {
+    fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
         let (adapter, source) = (self.adapter, self.source);
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
@@ -104,11 +104,11 @@ impl RecordReader for EnvelopeReader<'_> {
             });
         }
 
-        let selected_envelope = selected_envelope(&value);
+        let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
-        let ownership = canonical_session_id(&value);
+        let ownership = canonical_session_id(value);
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let blocks = content_blocks(&value)
+        let blocks = content_blocks(value)
             .map(|blocks| {
                 blocks
                     .iter()
@@ -118,9 +118,9 @@ impl RecordReader for EnvelopeReader<'_> {
             .or_else(|| {
                 selected_envelope.and_then(|envelope| (adapter.message_blocks)(envelope.value))
             });
-        let tool_calls = record_tool_calls(adapter, &value);
-        let tool = record_tool_fields(adapter, &value);
-        let role = record_role(&value);
+        let tool_calls = record_tool_calls(adapter, value);
+        let tool = record_tool_fields(adapter, value);
+        let role = record_role(value);
         let kind = accounting_kind(
             adapter,
             discriminator.as_deref(),
@@ -145,17 +145,17 @@ impl RecordReader for EnvelopeReader<'_> {
                 )
             }),
             source_sequence: self.source_sequence,
-            native_id: message_native_id(&value, discriminator.as_deref()),
+            native_id: message_native_id(value, discriminator.as_deref()),
             kind,
             session_id,
             source_timestamp: selected_envelope
                 .and_then(|envelope| selected_string_field(envelope.value, "timestamp")),
             discriminator,
-            payload_discriminator: has_payload_discriminator(&value),
+            payload_discriminator: has_payload_discriminator(value),
             role,
-            message_content: message_content(adapter, &value),
+            message_content: message_content(adapter, value),
             contribution_strings: if kind == RecordKind::ToolCall {
-                collect_string_values(&value)
+                collect_string_values(value)
             } else {
                 Vec::new()
             },

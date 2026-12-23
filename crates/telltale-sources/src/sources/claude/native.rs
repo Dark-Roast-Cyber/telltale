@@ -92,7 +92,22 @@ impl<'a> ClaudeReader<'a> {
 impl RecordReader for ClaudeReader<'_> {
     type Record = ClaudeNativeRecord;
 
-    fn read(&mut self, value: Value) -> Result<ClaudeNativeRecord, SourceReadError> {
+    /// Claude writes a tool's result twice: in the message, which is mapped,
+    /// and in the tool's own form beside it. Only a record that makes a call
+    /// contributes all of its strings. The key stays, because some records are
+    /// told by their exact keys.
+    fn observe(&mut self, value: &mut Value) {
+        let calls = content_blocks(value).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        });
+        if !calls && let Some(copy) = value.get_mut("toolUseResult") {
+            *copy = Value::Null;
+        }
+    }
+
+    fn read(&mut self, value: &Value) -> Result<ClaudeNativeRecord, SourceReadError> {
         let source = self.source;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
@@ -115,14 +130,14 @@ impl RecordReader for ClaudeReader<'_> {
             &["session_id", "sessionID", "sessionId"]
         };
         let ownership = session_identity(
-            claude_envelopes(&value)
+            claude_envelopes(value)
                 .into_iter()
                 .flat_map(|envelope| keys.iter().filter_map(move |key| envelope.get(*key))),
         );
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let discriminator = claude_discriminator(&value);
+        let discriminator = claude_discriminator(value);
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
-        let source_blocks = conversational.then(|| content_blocks(&value)).flatten();
+        let source_blocks = conversational.then(|| content_blocks(value)).flatten();
         // Only mapped records interpret these arrays as content-block envelopes.
         // Skipped bookkeeping and unknown record payloads remain opaque.
         if source_blocks.is_some_and(|blocks| {
@@ -151,22 +166,22 @@ impl RecordReader for ClaudeReader<'_> {
                 .any(|block| matches!(block, ClaudeContentBlock::ToolUse { .. }))
         });
         let native = ClaudeNativeRecord {
-            attestation: ownership.and_then(|_| claude_attestation(&value)),
+            attestation: ownership.and_then(|_| claude_attestation(value)),
             source_sequence: self.source_sequence,
             native_id: value
                 .get("uuid")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
             session_id,
-            timestamp: nested_string_field(&value, "timestamp"),
+            timestamp: nested_string_field(value, "timestamp"),
             discriminator: discriminator.map(ToOwned::to_owned),
             is_bookkeeping: is_claude_bookkeeping(envelope, discriminator),
-            role: nested_string_field(&value, "role"),
+            role: nested_string_field(value, "role"),
             message_content: (conversational && blocks.as_ref().is_none_or(Vec::is_empty))
-                .then(|| claude_message_content(&value))
+                .then(|| claude_message_content(value))
                 .flatten(),
             contribution_strings: if is_tool_call {
-                collect_string_values(&value)
+                collect_string_values(value)
             } else {
                 Vec::new()
             },
