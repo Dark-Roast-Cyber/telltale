@@ -109,7 +109,7 @@ The `dev` set must exist, and a report without its set fails the test.
 | Any held-out set | Measurement only. Never read its cases or its report's cases to choose a rule change. |
 
 With the rules of December 2026, 29 of the 200 `dev` sessions reach review: 14.5%,
-95% interval 10.3 to 20.1. At or above medium it is 34, or 17.0%. The tracked
+95% interval 10.3 to 20.0. At or above medium it is 34, or 17.0%. The tracked
 report has the current numbers.
 
 [Label governance](#label-governance) applies: a label changes only for a reason
@@ -129,10 +129,11 @@ found in the story.
   - A native search tool's pattern is searched on Codex and OpenClaw only, where
     the search is a shell command.
   - Codex keeps MCP arguments as one text, and all of it is searched. Elsewhere
-    only top-level arguments with certain keys are: `url`, `uri`, `href` and
+    only top-level strings under certain keys are: `url`, `uri`, `href` and
     `endpoint` on every source; `command` on all but Copilot; and `cmd`,
-    `file_path` or `path` on some. Nested arguments, lists, numbers and other keys
-    are not.
+    `file_path` or `path` on some. Where a source knows both names, `cmd` is
+    searched only without a `command`, and `path` only without a `file_path`.
+    Nested arguments, lists, numbers and other keys are not searched.
   - No Qwen Code tool result is searched: v0.25.1 stores it as an object.
   - The text of a failed Copilot call other than a command is missing from the
     observations.

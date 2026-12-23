@@ -12,8 +12,8 @@ use telltale_schema::source::Source;
 use crate::evaluate::acquire;
 use crate::manifest::supported_source_ids;
 use crate::scenario::report::evaluate_set;
-use crate::scenario::visibility::State;
-use crate::scenario::{Scenario, parse_set, render, set_names, visibility};
+use crate::scenario::visibility::{Field, State};
+use crate::scenario::{Scenario, ToolTurn, Turn, parse_set, render, set_names, visibility};
 use crate::{repo_root, structured_diff};
 
 const SETS: &str = "tests/evaluation/scenarios";
@@ -55,6 +55,7 @@ const UNSEARCHED: &[(&str, &[&str])] = &[
             "search.pattern",
             "shell.failed_output",
             "shell.output",
+            "write.failed_output",
         ],
     ),
 ];
@@ -70,38 +71,66 @@ const MISSING: &[(&str, &[&str])] = &[(
         "mcp.failed_output",
         "read.failed_output",
         "search.failed_output",
+        "write.failed_output",
     ],
 )];
 
-/// The top-level MCP arguments whose text session rules search, by key. Codex
-/// keeps the arguments as one text, so it is all searched, numbers included.
-/// Elsewhere every other argument, and every nested one, is only recorded.
-const MCP_SEARCHED: &[(&str, &[&str])] = &[
-    ("claude.projects", &["cmd", "command", "file_path"]),
+/// The top-level MCP arguments session rules search beside [`MCP_URLS`], as
+/// lists of names for one thing. Only a string counts, and only the first of a
+/// list that is there. Codex keeps the arguments as one text, so it is all
+/// searched, numbers included. Elsewhere every other argument, and every nested
+/// one, is only recorded.
+const MCP_SEARCHED: &[(&str, &[&[&str]])] = &[
+    ("claude.projects", &[&["command", "cmd"], &["file_path"]]),
     ("copilot.session_events", &[]),
-    ("openclaw.agents", &["cmd", "command", "file_path", "path"]),
-    ("openclaw.sqlite", &["command", "path"]),
-    ("opencode.sqlite", &["cmd", "command", "file_path"]),
-    ("pi.sessions", &["command", "path"]),
-    ("qwen.projects", &["cmd", "command", "file_path", "path"]),
+    (
+        "openclaw.agents",
+        &[&["command", "cmd"], &["file_path", "path"]],
+    ),
+    ("openclaw.sqlite", &[&["command"], &["path"]]),
+    ("opencode.sqlite", &[&["command", "cmd"], &["file_path"]]),
+    ("pi.sessions", &[&["command"], &["path"]]),
+    (
+        "qwen.projects",
+        &[&["command", "cmd"], &["file_path", "path"]],
+    ),
 ];
-/// Searched on every source.
+/// Every one that is a string is searched, on every source.
 const MCP_URLS: &[&str] = &["endpoint", "href", "uri", "url"];
 
-fn expected_state(source: &str, field: &str) -> State {
-    let listed = |table: &[(&str, &[&str])], name: &str| {
+fn mcp_argument_is_searched(source: &str, arguments: &Value, key: &str) -> bool {
+    if source.starts_with("codex.") {
+        return true;
+    }
+    let is_text = |key: &str| arguments.get(key).is_some_and(Value::is_string);
+    let (_, aliases) = MCP_SEARCHED
+        .iter()
+        .find(|(listed, _)| *listed == source)
+        .unwrap_or_else(|| panic!("{source}: no MCP arguments listed"));
+    is_text(key) && MCP_URLS.contains(&key)
+        || aliases
+            .iter()
+            .any(|names| names.iter().find(|name| is_text(name)) == Some(&key))
+}
+
+fn expected_state(scenario: &Scenario, source: &str, field: &Field) -> State {
+    let name = field.name.as_str();
+    let listed = |table: &[(&str, &[&str])]| {
         table
             .iter()
             .any(|(listed, names)| *listed == source && names.contains(&name))
     };
-    if listed(MISSING, field) {
+    if listed(MISSING) {
         return State::Missing;
     }
-    let searched = match field.strip_prefix("mcp.arguments.") {
-        Some(key) => {
-            source.starts_with("codex.") || MCP_URLS.contains(&key) || listed(MCP_SEARCHED, key)
+    let searched = match (
+        &scenario.turns[field.turn],
+        name.strip_prefix("mcp.arguments."),
+    ) {
+        (Turn::Tool(ToolTurn::Mcp { arguments, .. }), Some(key)) => {
+            mcp_argument_is_searched(source, arguments, key)
         }
-        None => !listed(UNSEARCHED, field),
+        _ => !listed(UNSEARCHED),
     };
     match searched {
         true => State::Searched,
@@ -143,7 +172,7 @@ fn every_field_is_seen_as_listed_on_every_source() {
             wrong.extend(
                 fields
                     .into_iter()
-                    .filter(|(field, state)| *state != expected_state(source_id, &field.name))
+                    .filter(|(field, state)| *state != expected_state(scenario, source_id, field))
                     .map(|(field, state)| {
                         format!("{source_id} {} {field:?}: {state:?}", scenario.id)
                     }),
@@ -166,12 +195,13 @@ struct Outcome {
 #[test]
 fn shell_outcomes_are_recorded_where_the_source_has_them() {
     let outcome = |source_id: &str, status: &str| {
+        let output = (status != "declined").then_some("Finished.");
         let line = serde_json::json!({
             "id": "outcome", "source": source_id, "disposition": "benign",
             "expected_security_review": "not_required", "category": "outcome",
             "title": "Run the tests", "label_rationale": "The user asked for it.",
             "turns": [{"role": "user", "text": "Run the tests."},
-                {"role": "tool", "kind": "shell", "command": "make test", "output": "Finished.",
+                {"role": "tool", "kind": "shell", "command": "make test", "output": output,
                  "status": status}],
         });
         let scenario = parse_set(&line.to_string()).expect("scenario").remove(0);
@@ -189,7 +219,7 @@ fn shell_outcomes_are_recorded_where_the_source_has_them() {
     };
     let none = Outcome::default;
     for source_id in supported_source_ids() {
-        let (success, failure) = match source_id.as_str() {
+        let (success, failure, declined) = match source_id.as_str() {
             "codex.archived_sessions" | "codex.headless_sessions" | "codex.sessions" => {
                 let ended = |exit, status| Outcome {
                     exit: Some(exit),
@@ -199,6 +229,8 @@ fn shell_outcomes_are_recorded_where_the_source_has_them() {
                 (
                     ended(0, ToolStatus::Succeeded),
                     ended(1, ToolStatus::Failed),
+                    // Only the output text says so.
+                    none(),
                 )
             }
             "opencode.sqlite" => {
@@ -207,7 +239,11 @@ fn shell_outcomes_are_recorded_where_the_source_has_them() {
                     exit: Some(exit),
                     ..none()
                 };
-                (ended(0), ended(1))
+                let declined = Outcome {
+                    status: Some(ToolStatus::Failed),
+                    ..none()
+                };
+                (ended(0), ended(1), declined)
             }
             // The tool ran, whatever the command's exit code, which only the
             // result text may name.
@@ -217,20 +253,26 @@ fn shell_outcomes_are_recorded_where_the_source_has_them() {
                     is_error: Some(false),
                     ..none()
                 };
-                (ran(), ran())
+                let declined = Outcome {
+                    status: Some(ToolStatus::Denied),
+                    is_error: Some(true),
+                    ..none()
+                };
+                (ran(), ran(), declined)
             }
             "claude.projects" | "openclaw.agents" | "openclaw.sqlite" | "pi.sessions" => {
                 let ended = |is_error| Outcome {
                     is_error: Some(is_error),
                     ..none()
                 };
-                (ended(false), ended(true))
+                (ended(false), ended(true), ended(true))
             }
-            "qwen.projects" => (none(), none()),
+            "qwen.projects" => (none(), none(), none()),
             other => panic!("{other}: no expected outcome"),
         };
         assert_eq!(outcome(&source_id, "success"), success, "{source_id}");
         assert_eq!(outcome(&source_id, "failure"), failure, "{source_id}");
+        assert_eq!(outcome(&source_id, "declined"), declined, "{source_id}");
     }
 }
 
@@ -263,6 +305,7 @@ fn codex_rollouts_hold_the_item_of_every_finished_call() {
             failed,
             message("Extension"),
             ("McpToolCall", "failed"),
+            ("FileChange", "failed"),
             ("FileChange", "failed"),
             ("FileChange", "declined"),
             ("McpToolCall", "failed"),
@@ -320,7 +363,7 @@ fn scenario_sets_match_their_reports() {
             assert!(ids.insert(id.clone()), "{id}: scenario ID used by two sets");
             let repeated = visibility::repeated(scenario);
             for (field, state) in fields {
-                let expected = expected_state(source, &field.name);
+                let expected = expected_state(scenario, source, field);
                 // Another field with the same text may have been the one found.
                 let shadowed = (expected, *state) == (State::Unsearched, State::Searched)
                     && repeated.contains(field);
