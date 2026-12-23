@@ -178,7 +178,8 @@ impl ScanState {
             // is not routine is identified by all of its matches instead: a new
             // match emits it again whether shown or not, and showing others does
             // not. Both kinds record their matches, so that a detection which
-            // starts or stops showing all of them is not a new one.
+            // starts or stops showing all of them is not a new one. An event cut
+            // to its size records nothing about the matches it does not show.
             let every_match = matches.and_then(|matches| {
                 detection_matches_fingerprint(
                     event,
@@ -187,16 +188,14 @@ impl ScanState {
                     matches,
                 )
             });
-            let hides = |matches: &DetectionMatches| {
-                matches.limited
-                    && event.evidence.iter().any(|evidence| {
-                        evidence.field == EVIDENCE_OMITTED_FIELD
-                            && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
-                    })
-            };
+            let hides = event.evidence.iter().any(|evidence| {
+                evidence.field == EVIDENCE_OMITTED_FIELD
+                    && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
+            });
             let (hidden, shown) = ("detection_matches_limited", "detection_matches_shown");
             if let Some(every_match) = &every_match
-                && matches.is_some_and(hides)
+                && hides
+                && matches.is_some_and(|matches| matches.limited)
             {
                 let known = self.has_posture(&source_fingerprint, event, shown, every_match);
                 return self.should_emit_posture(source_fingerprint, event, hidden, every_match)
@@ -205,7 +204,14 @@ impl ScanState {
             let posture =
                 detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
             let known = every_match.is_some_and(|every_match| {
-                self.should_emit_posture(source_fingerprint.clone(), event, shown, &every_match);
+                if !hides {
+                    self.should_emit_posture(
+                        source_fingerprint.clone(),
+                        event,
+                        shown,
+                        &every_match,
+                    );
+                }
                 self.has_posture(&source_fingerprint, event, hidden, &every_match)
             });
             return self.should_emit_posture(

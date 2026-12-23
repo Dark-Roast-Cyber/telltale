@@ -537,15 +537,19 @@ from every observation. A source within them is unchanged. Running out of
 evaluation work, or of room for process-chain results, is different: either
 still [loses the whole source](#sources-that-still-fail).
 
-- Evidence: 1,024 matches per MiB read (at most 65,536) keep their evidence and
-  timeline anchor. Every session keeps the match that contributes most to it.
+- Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
+  evidence and timeline anchor. A match counts every field it matched in, two
+  for most shell calls, so about 512 of those are kept. Every session keeps the
+  match that contributes most to it.
   Then the first match of each rule and the matches a linked chain rests on are
   kept in the order of what the rule or chain contributes, its severity before
   its score, across all sessions. Then each rule keeps its last match and more
-  from both ends, every rule equally deep. Only the first download that is run,
-  and the first completion of any other linked chain, is kept this way: a
-  later one is among the ordinary matches and may not be shown, though the
-  session is scored as before. A detection event marks what it lost with
+  from both ends, every rule equally deep. Of a download that is run, only the
+  download is sure to be shown, not the command that runs it. Of several
+  downloads that are run, and of several completions of any other linked chain,
+  this holds for the first only: a later one is among the ordinary matches and
+  may not be shown, though the session is scored as before. A detection event
+  marks what it lost with
   `evidence_omitted`, which counts evidence items;
   `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
 - Actions: up to 65,536 keep their record, chosen the same way, and a kept
@@ -562,9 +566,11 @@ still [loses the whole source](#sources-that-still-fail).
 ### Sources that still fail
 
 Any scan, `scan_sessions` and `telltale scan` included, can still lose a source
-as a whole, with no findings or detections, in one of four ways. The numbers are
-for a file of up to 1 MiB and grow with the bytes read, up to 64 MiB. They are
-measured examples, not guarantees: they depend on the commands and the rules.
+as a whole, with no findings or detections. Beside a source that the
+[limits on its size and records](#source-size) or its reader refuse, that
+happens in these ways. Unless noted, the numbers are for a file of up to 1 MiB
+and grow with the bytes read, up to 64 MiB. They are measured examples, not
+guarantees: they depend on the commands and the rules.
 
 **Text that is costly to redact.** Redaction charges a long unbroken word, such
 as an encoded payload or a chain of hyphenated words, for up to the square of
@@ -584,12 +590,16 @@ session:
 | Downloads (`curl -o file`) | works at 2,000, fails at 3,000 | works at 4,000 |
 
 **Many process-chain results.** With process chains on, as in `telltale scan`,
-their results are never left out, and must fit 4,096 retained items on their
-own, whatever the work budget. A match takes two items before repeats are
-suppressed, so more than 2,048 matches fail: 2,000 calls of `whoami` in an hour
-work and 2,100 fail. A result that is reported takes about a dozen: 80 sessions
+their results are never left out, and must fit 4,096 retained items and 4 MiB of
+text on their own, whatever the work budget. A match takes two items before
+repeats are suppressed, so more than 2,048 matches fail: 2,000 calls of `whoami`
+in an hour work and 2,100 fail. A result that is reported takes about a dozen: 80 sessions
 that each run `hostname` and `whoami` work and 90 fail, as do 400 calls of
 `whoami` hours apart, where 300 work.
+
+**Many long tool names.** Session activity keeps the distinct tool names of
+every session, within 4 MiB in all whatever the size of the source. 1,500 calls
+to tools with distinct names of 4,000 bytes fail.
 
 **Other bounds.** The search for linked chains reaches its limit, or what is
 left after the limits above exceeds the source's bounds by 256 MiB.

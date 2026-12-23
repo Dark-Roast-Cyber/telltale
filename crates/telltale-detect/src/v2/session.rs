@@ -79,6 +79,8 @@ pub struct EvaluationWorkBudget {
     scale: SourceScale,
     probe: ControlProbe,
     limits_output: bool,
+    #[cfg(test)]
+    pub(crate) set_bounds: Option<fn(&mut SourceBounds)>,
 }
 
 impl EvaluationWorkBudget {
@@ -125,6 +127,8 @@ impl EvaluationWorkBudget {
             scale: self.scale,
             probe: ControlProbe::default(),
             limits_output: self.limits_output,
+            #[cfg(test)]
+            set_bounds: self.set_bounds,
         }
     }
 
@@ -702,6 +706,10 @@ fn evaluate_source_inner(
         .transpose()?;
     let mut budget =
         RetentionBudget::with_work(work.used.clone(), work.scale).limiting(work.limits_output);
+    #[cfg(test)]
+    if let Some(set) = work.set_bounds {
+        set(&mut budget.bounds);
+    }
     budget.tokenized = tokens.is_some();
     budget.retain_text(input.source_id)?;
     if let Some(instance) = input.source_instance {

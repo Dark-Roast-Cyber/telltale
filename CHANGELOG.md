@@ -36,8 +36,10 @@
   (more than about 2,000 matching calls, or 90 short sessions with three results
   each), and in `Pipeline::scan_sources_detailed` and the resuming and
   controlled scans when a session has several thousand matching uploads or
-  downloads. When a session holds more than it shows, only the first download
-  that is run is sure to be among the evidence, not later ones. See
+  downloads. A source of any size is also lost when its distinct tool names
+  exceed 4 MiB. When a session holds more than it shows, the first download
+  that is run is sure to be among the evidence, but neither the command that
+  runs it nor a later such download is. See
   [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
