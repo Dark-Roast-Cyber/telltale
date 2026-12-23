@@ -144,7 +144,7 @@ that watermark. Scans keep such a cursor; `telltale cursor reset` can discard it
 
 ## Supported text
 
-Direct `tool.result` strings share the existing message-text budget: 65,536 UTF-8
+Direct `tool.result` strings have a text budget of 65,536 UTF-8
 bytes, checked before and after NFC normalization. OpenCode uses this for output
 and error text.
 Nested result strings retain ordinary bounds; objects are not converted to prose.
@@ -192,16 +192,18 @@ instead of blinding the scan.
 
 Both fields remain subject to the unchanged **65,536 encoded semantic bytes per
 observation**, including other facts and facets. JSON quotes, escaping and NFC
-matter. A result-only observation accepts 65,534 ASCII bytes; a `bash` result with
-no other facts accepts 65,528. Passing conversion does not imply the assembled
+matter. A message observation may hold 262,144 instead. A result-only observation
+accepts 65,534 ASCII bytes; a `bash` result with no other facts accepts 65,528.
+Passing conversion does not imply the assembled
 observation fits. These are field policies, not limits tailored to an installation.
 
 | Boundary | Limit |
 | --- | --- |
 | Ordinary structured string / encoded value | 4,096 UTF-8 bytes / 16,384 JSON bytes |
 | Structured depth / array items / object members / key bytes | 6 / 64 / 32 / 64 |
-| Direct message/result text and exact patch text | 65,536 raw UTF-8 bytes; aggregate can be tighter |
-| Semantic body and facet aggregate | 65,536 encoded bytes per observation |
+| Direct result text and exact patch text | 65,536 raw UTF-8 bytes; aggregate can be tighter |
+| Direct message text | 262,144 raw UTF-8 bytes; aggregate can be tighter |
+| Semantic body and facet aggregate | 65,536 encoded bytes per observation; 262,144 for a message |
 | Retained canonical semantics | 8 MiB per acquisition, checked before retention |
 | SQLite cell / selected envelope / rows | 8 MiB / 128 MiB / 100,000; joined and unused columns count |
 | Session attestations / contribution keys | 4,096 / 4,096 per acquisition |

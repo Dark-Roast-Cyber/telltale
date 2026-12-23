@@ -90,7 +90,7 @@ fn bound_error_debug_and_display_are_content_free() {
         assert!(!rendered.contains(marker), "controlled content leaked");
     }
     // Message text over its budget still fails its record.
-    let value = format!("{marker}{}", "x".repeat(65_537));
+    let value = format!("{marker}{}", "x".repeat(262_145));
     let input = serde_json::json!({"type":"user", "session_id":marker, "content":value});
     let (_directory, source) = temp_source("codex.sessions", SourceKind::Jsonl, &input.to_string());
     let records = super::super::native::extract_codex_native_records(&source).unwrap();

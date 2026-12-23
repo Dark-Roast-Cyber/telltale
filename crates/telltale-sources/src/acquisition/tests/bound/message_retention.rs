@@ -19,7 +19,7 @@ fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
             kind,
             path: directory.path().join("synthetic-long.log"),
         };
-        for (bytes, accepted) in [(9_000, true), (65_537, false)] {
+        for (bytes, accepted) in [(9_000, true), (200_000, true), (262_145, false)] {
             let text = format!("{}suffix", "x".repeat(bytes - 6));
             let input = format!(
                 "{}\n",
@@ -176,7 +176,12 @@ fn copilot_session_events_keep_long_messages_and_quarantine_oversized_ones() {
         kind: SourceKind::Jsonl,
         path: directory.path().join("events.jsonl"),
     };
-    for (bytes, accepted) in [(9_000, true), (65_536, false), (65_537, false)] {
+    for (bytes, accepted) in [
+        (9_000, true),
+        (200_000, true),
+        (262_144, false),
+        (262_145, false),
+    ] {
         let text = format!("{}private-suffix", "x".repeat(bytes - 14));
         let rows = [
             json!({"type":"session.start","id":"start","data":{"sessionId":"synthetic","version":1}}),

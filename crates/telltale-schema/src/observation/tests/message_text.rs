@@ -31,7 +31,7 @@ fn message_text_exact_aggregate_float_spelling_preserves_ordinary_sizing() {
         value.encoded_byte_len().unwrap(),
         canonical_identity_json(&value).unwrap().len()
     );
-    for (size, accepted) in [(65_523, true), (65_524, false)] {
+    for (size, accepted) in [(262_131, true), (262_132, false)] {
         let builder = message_text_builder(
             MessageObservation::new(MessageRole::User)
                 .with_content(JsonValue::string("x".repeat(size))),
@@ -80,7 +80,7 @@ fn message_text_aggregate_parts_and_facets_fail_closed() {
     let parts = (0..2).fold(MessageObservation::new(MessageRole::User), |message, _| {
         message.with_content_part(ContentPart::new(
             ContentPartKind::Text,
-            JsonValue::string("x".repeat(33_000)),
+            JsonValue::string("x".repeat(132_000)),
         ))
     });
     let builder = message_text_builder(parts);
@@ -97,7 +97,7 @@ fn message_text_aggregate_parts_and_facets_fail_closed() {
     );
     let builder = message_text_builder(
         MessageObservation::new(MessageRole::User)
-            .with_content(JsonValue::string("x".repeat(64_000))),
+            .with_content(JsonValue::string("x".repeat(260_608))),
     )
     .facet(
         "message.extra",
@@ -113,13 +113,13 @@ fn message_text_aggregate_parts_and_facets_fail_closed() {
 
 #[test]
 fn message_text_source_raw_utf8_limit_and_nfc_order() {
-    let exact = "é".repeat(32_768);
+    let exact = "é".repeat(131_072);
     let converted = JsonValue::try_from_source_message_content(&serde_json::json!(exact)).unwrap();
     assert_eq!(converted, JsonValue::string(&exact));
     let part = ContentPart::try_from_source_value(ContentPartKind::Text, &serde_json::json!(exact))
         .unwrap();
     assert_eq!(part.value(), &converted);
-    for text in [format!("{exact}x"), "e\u{301}".repeat(21_846)] {
+    for text in [format!("{exact}x"), "e\u{301}".repeat(87_382)] {
         assert_eq!(
             JsonValue::try_from_source_message_content(&serde_json::json!(text))
                 .unwrap_err()
@@ -133,7 +133,7 @@ fn message_text_source_raw_utf8_limit_and_nfc_order() {
             Some(BoundDimension::StringBytes)
         );
     }
-    let decomposed = "e\u{301}".repeat(21_846);
+    let decomposed = "e\u{301}".repeat(87_382);
     message_text_builder(
         MessageObservation::new(MessageRole::User).with_content(JsonValue::String(decomposed)),
     )
@@ -159,10 +159,10 @@ fn message_text_source_raw_utf8_limit_and_nfc_order() {
 fn message_text_exact_encoded_aggregate_and_conversion_builder_parity() {
     // Sum of encoded values: role = 6, scalar quotes = 2.
     for (text, accepted) in [
-        ("x".repeat(65_528), true),
-        ("x".repeat(65_529), false),
-        ("\n".repeat(32_764), true),
-        ("\n".repeat(32_765), false),
+        ("x".repeat(262_136), true),
+        ("x".repeat(262_137), false),
+        ("\n".repeat(131_068), true),
+        ("\n".repeat(131_069), false),
     ] {
         let converted =
             JsonValue::try_from_source_message_content(&serde_json::json!(text)).unwrap();
@@ -183,7 +183,7 @@ fn message_text_exact_encoded_aggregate_and_conversion_builder_parity() {
         );
     }
     // role = 6, array = 2, part wrapper + kind + quotes = 26.
-    for (size, accepted) in [(65_502, true), (65_503, false)] {
+    for (size, accepted) in [(262_110, true), (262_111, false)] {
         let part = ContentPart::try_from_source_value(
             ContentPartKind::Text,
             &serde_json::json!("x".repeat(size)),
@@ -344,11 +344,11 @@ fn message_text_allowance_does_not_escape_into_structured_or_local_values() {
 #[test]
 fn message_text_mixed_scalar_parts_and_facet_exact_aggregate() {
     for (size, accepted) in [(1_498, true), (1_499, false)] {
-        // role(6) + scalar(64002) + parts([{"kind":"text","value":""}])(28)
-        // + facet(size + 2) = 65536 at the exact boundary.
+        // role(6) + scalar(260610) + parts([{"kind":"text","value":""}])(28)
+        // + facet(size + 2) = 262144 at the exact boundary.
         let builder = message_text_builder(
             MessageObservation::new(MessageRole::User)
-                .with_content(JsonValue::string("x".repeat(64_000)))
+                .with_content(JsonValue::string("x".repeat(260_608)))
                 .with_content_part(ContentPart::new(
                     ContentPartKind::Text,
                     JsonValue::string(""),
@@ -460,7 +460,7 @@ fn message_text_assignment_preflight_and_replay_share_complete_validation() {
     );
     let mut oversized = message_text_builder(
         MessageObservation::new(MessageRole::User)
-            .with_content(JsonValue::string("x".repeat(65_529))),
+            .with_content(JsonValue::string("x".repeat(262_137))),
     );
     oversized.source = source;
     assert_eq!(

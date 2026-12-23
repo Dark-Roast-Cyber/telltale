@@ -156,7 +156,7 @@ fn over_budget_message_text_is_quarantined_with_its_bound() {
         BoundDimension, CanonicalBoundContext, CanonicalFieldCategory,
     };
 
-    let text = "x".repeat(65_537);
+    let text = "x".repeat(262_145);
     let part = format!(
         r#"{{"type":"user","sessionId":"s","message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#
     );

@@ -1280,8 +1280,11 @@ authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
-replaced. A replaced value marks the record. A message over 64 KiB of text is
-not returned at all; it is counted in `quarantined_units()`.
+replaced. A replaced value marks the record. A message over 256 KiB is not
+returned at all; it is counted in `quarantined_units()`. The bound is on the
+message as JSON text, where a line break or a quote takes two bytes. Rules read
+messages under the same bound. In `qwen.projects` and `openclaw.agents` such a
+message fails the read of the whole session as `unbounded_value`.
 
 Each read of a JSONL or log source parses it whole, as above; a cursor only
 decides which records are returned and redacted. Polling an unchanged or

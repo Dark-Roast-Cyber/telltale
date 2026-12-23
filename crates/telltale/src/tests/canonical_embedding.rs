@@ -504,7 +504,7 @@ fn canonical_embedding_bound_context_survives_without_event3_changes() {
     let marker = "SYNTHETIC-PRIVATE-BOUND-";
     let prefix =
         serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":"ok"});
-    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(65_537))});
+    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(262_145))});
     std::fs::write(&path, format!("{prefix}\n{rejected}\n")).unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     for (source_id, kind) in [
@@ -593,7 +593,7 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
             "unknown_content_block",
         ),
         (
-            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(65_537)}),
+            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(262_145)}),
             "unbounded_value",
         ),
         (

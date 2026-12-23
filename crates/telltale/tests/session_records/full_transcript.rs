@@ -351,7 +351,65 @@ fn long_commands_are_whole_for_every_identity() {
     }
 }
 
-/// A message longer than the source read keeps (64 KiB of text) is left out
+/// A message of a few hundred KiB, such as a pasted log, is returned whole. A
+/// secret across the former 64 KiB bound and one at the end are redacted.
+#[test]
+fn a_long_message_is_returned_whole_for_every_identity() {
+    const FORMER_BOUND: usize = 65_536;
+    let line = "synthetic log line, all well.\n";
+    let token = secret();
+    let lines = |count: usize| line.repeat(count);
+    let mut text = lines(FORMER_BOUND / line.len() - 1);
+    text.push_str(&" ".repeat(FORMER_BOUND - token.len() / 2 - text.len()));
+    text.push_str(&token);
+    text.push('\n');
+    text.push_str(&lines(4_000));
+    text.push_str("closing synthetic words ");
+    text.push_str(&token);
+    let encoded = Value::from(text.as_str()).to_string();
+    for case in cases() {
+        let prompt = Value::from(format!("deploy with token {token}")).to_string();
+        assert!(case.body.contains(&prompt), "{}: prompt in body", case.id);
+        let root = tempfile::tempdir().unwrap();
+        let path = write(
+            root.path(),
+            case.relative,
+            &case.body.replace(&prompt, &encoded),
+        );
+        let source = source(case.client, case.source_id, case.kind, path);
+        let page = read(&source, &full(None)).unwrap_or_else(|code| panic!("{}: {code}", case.id));
+        assert_eq!(kinds(&page), case.expected, "{}: kinds", case.id);
+        assert_eq!(page.quarantined_units(), 0, "{}: quarantined", case.id);
+        let record = page
+            .records()
+            .iter()
+            .find(|record| record.kind() == SessionRecordKind::UserMessage)
+            .unwrap();
+        assert!(!record.truncated(), "{}: truncated", case.id);
+        assert_eq!(
+            record.text().matches("all well.").count(),
+            text.matches("all well.").count(),
+            "{}: lines",
+            case.id
+        );
+        assert!(
+            record
+                .text()
+                .ends_with("closing synthetic words [redacted-secret]"),
+            "{}: end",
+            case.id
+        );
+        assert_eq!(
+            record.text().matches("[redacted-secret]").count(),
+            2,
+            "{}: redactions",
+            case.id
+        );
+        assert!(!record.text().contains(SECRET_TAIL), "{}: secret", case.id);
+    }
+}
+
+/// A message longer than the source read keeps (256 KiB of text) is left out
 /// of the read and counted, never returned cut.
 #[test]
 fn messages_over_the_source_read_bound_are_counted_not_returned() {
@@ -360,7 +418,7 @@ fn messages_over_the_source_read_bound_are_counted_not_returned() {
         root.path(),
         ".claude/projects/synthetic/huge.jsonl",
         &jsonl(&[
-            json!({"type":"user","sessionId":"synthetic-claude","uuid":"u1","timestamp":"2026-11-20T10:00:01Z","message":{"role":"user","content":"synthetic words ".repeat(5_000)}}),
+            json!({"type":"user","sessionId":"synthetic-claude","uuid":"u1","timestamp":"2026-11-20T10:00:01Z","message":{"role":"user","content":"synthetic words ".repeat(17_000)}}),
             json!({"type":"user","sessionId":"synthetic-claude","uuid":"u2","timestamp":"2026-11-20T10:00:02Z","message":{"role":"user","content":"after the long prompt"}}),
         ]),
     );

@@ -17,12 +17,18 @@ pub const LOCAL_MAX_STRING_BYTES: usize = 4_096;
 pub const LOCAL_MAX_ARRAY_ITEMS: usize = 64;
 pub const LOCAL_MAX_OBJECT_MEMBERS: usize = 32;
 pub const LOCAL_MAX_SEARCHABLE_BYTES: usize = 1_024;
-pub const MESSAGE_MAX_TEXT_BYTES: usize = 65_536;
-/// Direct textual tool results share the message text budget. Nested result
-/// strings and ordinary arguments keep their structured bounds; only argument
-/// fields a source declares as authored text ([`ArgumentText`]) get this budget.
-pub const TOOL_RESULT_MAX_TEXT_BYTES: usize = MESSAGE_MAX_TEXT_BYTES;
-pub const TOOL_PATCH_MAX_TEXT_BYTES: usize = MESSAGE_MAX_TEXT_BYTES;
+/// Text of one message. A message has no replaceable parts, so one over its
+/// bounds is left out whole, from detection and transcripts alike; the bound is
+/// what the session-text redactor reads of one record.
+pub const MESSAGE_MAX_TEXT_BYTES: usize = 262_144;
+/// Encoded semantic bytes of one message observation.
+pub const MESSAGE_MAX_TOTAL_BYTES: usize = MESSAGE_MAX_TEXT_BYTES;
+/// Direct text of a tool result. Nested result strings and ordinary arguments
+/// keep their structured bounds; only argument fields a source declares as
+/// authored text ([`ArgumentText`]) get this budget as well.
+pub const TOOL_RESULT_MAX_TEXT_BYTES: usize = 65_536;
+pub const TOOL_PATCH_MAX_TEXT_BYTES: usize = TOOL_RESULT_MAX_TEXT_BYTES;
+/// Encoded semantic bytes of one observation that is no message.
 pub const SEMANTIC_MAX_TOTAL_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,7 +108,7 @@ impl JsonValue {
         value: &serde_json::Value,
     ) -> Result<Self, ObservationError> {
         if let serde_json::Value::String(text) = value {
-            Self::try_from_source_message_text(text)
+            Self::try_from_source_tool_text(text)
         } else {
             Self::try_from_source_value(value)
         }
@@ -153,14 +159,14 @@ impl JsonValue {
             };
             for field in fields {
                 let text = members[field].as_str().expect("selected text field");
-                converted.insert(field.into(), Self::try_from_source_message_text(text)?);
+                converted.insert(field.into(), Self::try_from_source_tool_text(text)?);
             }
             return Ok(Self::Object(converted));
         }
         if let serde_json::Value::String(whole) = value
             && text.whole
         {
-            return Self::try_from_source_message_text(whole);
+            return Self::try_from_source_tool_text(whole);
         }
         Self::try_from_source_value(value)
     }
@@ -223,7 +229,7 @@ impl JsonValue {
                 let mut pointer = String::new();
                 push_segment(&mut pointer, &nfc(key));
                 let item = match item.as_str().filter(|_| fields.contains(&key.as_str())) {
-                    Some(source) => match Self::try_from_source_message_text(source) {
+                    Some(source) => match Self::try_from_source_tool_text(source) {
                         Ok(text) => text,
                         Err(error) if error.bound_dimension().is_some() => {
                             bounder.replace(&pointer, BoundDimension::StringBytes, source.len())
@@ -250,9 +256,18 @@ impl JsonValue {
     }
 
     pub fn try_from_source_message_text(text: &str) -> Result<Self, ObservationError> {
-        bounded_message_text_bytes(text)?;
+        Self::direct_text(text, MESSAGE_MAX_TEXT_BYTES)
+    }
+
+    /// Direct text of a tool value.
+    fn try_from_source_tool_text(text: &str) -> Result<Self, ObservationError> {
+        Self::direct_text(text, TOOL_RESULT_MAX_TEXT_BYTES)
+    }
+
+    fn direct_text(text: &str, limit: usize) -> Result<Self, ObservationError> {
+        bounded_text_bytes(text, limit)?;
         let text = nfc(text);
-        bounded_message_text_bytes(&text)?;
+        bounded_text_bytes(&text, limit)?;
         Ok(Self::String(text))
     }
 
@@ -704,7 +719,15 @@ pub(crate) fn bounded_json_bytes(
 }
 
 pub(crate) fn bounded_message_text_bytes(text: &str) -> Result<usize, ObservationError> {
-    if text.len() > MESSAGE_MAX_TEXT_BYTES {
+    bounded_text_bytes(text, MESSAGE_MAX_TEXT_BYTES)
+}
+
+pub(crate) fn bounded_tool_text_bytes(text: &str) -> Result<usize, ObservationError> {
+    bounded_text_bytes(text, TOOL_RESULT_MAX_TEXT_BYTES)
+}
+
+fn bounded_text_bytes(text: &str, limit: usize) -> Result<usize, ObservationError> {
+    if text.len() > limit {
         return Err(ObservationError::bound(BoundDimension::StringBytes));
     }
     Ok(escaped_string_bytes(text))
@@ -739,7 +762,7 @@ pub(crate) fn bounded_tool_arguments_bytes(
             let item_bytes = match item {
                 JsonValue::String(text) if fields.contains(&key.as_str()) => {
                     text_bytes = text_bytes
-                        .checked_add(bounded_message_text_bytes(text)?)
+                        .checked_add(bounded_tool_text_bytes(text)?)
                         .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
                     4
                 }
@@ -759,7 +782,7 @@ pub(crate) fn bounded_tool_arguments_bytes(
     if let JsonValue::String(text) = value
         && declared.whole
     {
-        return bounded_message_text_bytes(text);
+        return bounded_tool_text_bytes(text);
     }
     let bytes = bounded_json_bytes(value, 1)?;
     if bytes > LOCAL_MAX_VALUE_BYTES {
@@ -1073,7 +1096,7 @@ impl Bounder {
 
     /// A whole field that is direct text: kept whole or replaced whole.
     fn text(&mut self, text: &str) -> Result<JsonValue, ObservationError> {
-        match JsonValue::try_from_source_message_text(text) {
+        match JsonValue::try_from_source_tool_text(text) {
             Ok(JsonValue::String(converted))
                 if escaped_string_bytes(&converted) <= BOUNDED_AGGREGATE_BYTES =>
             {

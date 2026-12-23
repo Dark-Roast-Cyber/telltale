@@ -108,7 +108,7 @@ fn system_records_and_gemini_parts_are_read_only_for_qwen() {
 fn a_message_bound_failure_names_its_field_only_for_qwen() {
     let record = format!(
         r#"{{"type":"user","sessionId":"s","content":"{}"}}"#,
-        "x".repeat(65_537)
+        "x".repeat(262_145)
     );
     let bound = |harness: Harness| match harness.project_lines(&[&record]).unwrap_err() {
         CanonicalError::Observation(error) => {

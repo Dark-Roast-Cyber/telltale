@@ -44,8 +44,9 @@ pub use value::{
     ArgumentText, BoundedTarget, BoundedValue, JsonValue, LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_DEPTH,
     LOCAL_MAX_ENTRIES, LOCAL_MAX_KEY_BYTES, LOCAL_MAX_OBJECT_MEMBERS, LOCAL_MAX_SEARCHABLE_BYTES,
     LOCAL_MAX_STRING_BYTES, LOCAL_MAX_TOTAL_BYTES, LOCAL_MAX_VALUE_BYTES, LocalEvidence,
-    LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet,
-    TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES, TOOL_RESULT_MAX_TEXT_BYTES,
+    LocalReference, LocalValue, MESSAGE_MAX_TEXT_BYTES, MESSAGE_MAX_TOTAL_BYTES,
+    SEMANTIC_MAX_TOTAL_BYTES, SemanticFacet, TOOL_MAX_BOUNDED_VALUES, TOOL_PATCH_MAX_TEXT_BYTES,
+    TOOL_RESULT_MAX_TEXT_BYTES,
 };
 
 pub const OTHER_REGISTRY_VERSION: &str = "other-v1";
@@ -1931,7 +1932,7 @@ fn validate_semantic_json_bounds(
                 value::bounded_message_text_bytes(text)
             }
             (ObservationBody::Tool(_), "tool.result", JsonValue::String(text)) => {
-                value::bounded_message_text_bytes(text)
+                value::bounded_tool_text_bytes(text)
             }
             (ObservationBody::Tool(tool), "tool.arguments", value) => {
                 // A replaced declared text field is `null`, not a string.
@@ -1988,7 +1989,7 @@ fn validate_semantic_json_bounds(
             _ => None,
         };
         let bytes = match (&command, facet.value()) {
-            (Some(_), JsonValue::String(text)) => value::bounded_message_text_bytes(text),
+            (Some(_), JsonValue::String(text)) => value::bounded_tool_text_bytes(text),
             _ => bounded_semantic_value_bytes(facet.value()),
         }
         .map_err(|error| error.with_bound_category(category))?;
@@ -2006,8 +2007,12 @@ fn validate_semantic_json_bounds(
             .checked_add(if repeated { encoded } else { 0 })
             .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
     }
+    let limit = match body {
+        ObservationBody::Message(_) => MESSAGE_MAX_TOTAL_BYTES,
+        _ => SEMANTIC_MAX_TOTAL_BYTES,
+    };
     for (category, bytes) in sizes {
-        total = add_semantic_bytes(total, bytes)
+        total = add_semantic_bytes(total, bytes, limit)
             .map_err(|error| error.with_bound_category(category))?;
     }
     total
@@ -2023,10 +2028,10 @@ fn bounded_semantic_value_bytes(value: &JsonValue) -> Result<usize, ObservationE
     Ok(bytes)
 }
 
-fn add_semantic_bytes(total: usize, bytes: usize) -> Result<usize, ObservationError> {
+fn add_semantic_bytes(total: usize, bytes: usize, limit: usize) -> Result<usize, ObservationError> {
     let total = total
         .checked_add(bytes)
-        .filter(|total| *total <= SEMANTIC_MAX_TOTAL_BYTES)
+        .filter(|total| *total <= limit)
         .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
     Ok(total)
 }

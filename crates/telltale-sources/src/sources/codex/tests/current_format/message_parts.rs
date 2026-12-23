@@ -7,7 +7,7 @@ use super::*;
 use crate::acquisition::QuarantinedUnit;
 use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalFieldCategory, ContentPartKind, LOCAL_MAX_ARRAY_ITEMS,
-    MessageObservation, MessageRole, SEMANTIC_MAX_TOTAL_BYTES,
+    MESSAGE_MAX_TOTAL_BYTES, MessageObservation, MessageRole,
 };
 
 fn user_parts(parts: Vec<Value>) -> Value {
@@ -100,7 +100,7 @@ fn text_parts_over_the_part_limit_keep_the_message_text_budget() {
     // observation budget is the text as encoded JSON, where each newline
     // joining two parts takes two bytes. This is the longest text it keeps.
     let budget =
-        SEMANTIC_MAX_TOTAL_BYTES - r#""user""#.len() - r#"[{"kind":"text","value":""}]"#.len();
+        MESSAGE_MAX_TOTAL_BYTES - r#""user""#.len() - r#"[{"kind":"text","value":""}]"#.len();
     let newlines = 99;
     each(|source| {
         let at = split(100, budget - newlines);
@@ -122,7 +122,7 @@ fn text_parts_over_the_part_limit_keep_the_message_text_budget() {
         }
 
         // Text past the message text bound itself.
-        let unit = project(source, texts(&split(111, 111_000))).unwrap_err();
+        let unit = project(source, texts(&split(111, 300_000))).unwrap_err();
         assert_eq!(
             bound(&unit),
             ("unbounded_value", parts_bound(BoundDimension::StringBytes))
@@ -181,7 +181,7 @@ fn a_legacy_raw_message_over_the_part_limit_still_stands_for_its_events() {
     };
     each(|source| {
         // Each part fits on its own; joined, the second set is over the text bound.
-        for (parts, fits) in [(parts(0), true), (parts(1_100), false)] {
+        for (parts, fits) in [(parts(0), true), (parts(4_100), false)] {
             let raw = assistant(&parts.iter().map(String::as_str).collect::<Vec<_>>());
             let events = parts.iter().map(|text| agent_message(text));
             for reversed in [false, true] {

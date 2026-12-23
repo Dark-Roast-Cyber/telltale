@@ -18,6 +18,11 @@
   did not see it and full transcripts showed nothing. New detections can appear
   on existing sessions. The `record_key` of such a transcript record changes, so
   a cursor saved on one reports `session_record_cursor_changed`.
+- Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
+  scanned and returned in transcripts for every client. Before, they were left
+  out whole, and in Qwen and OpenClaw JSONL sessions one of them left out the
+  whole session. New detections can appear. Ordinals after such a message move
+  up, so a cursor saved past one reports `session_record_cursor_changed`.
 - Fixed, sources: one tool argument over 4 KiB no longer makes a whole Qwen or
   OpenClaw JSONL session unreadable.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when

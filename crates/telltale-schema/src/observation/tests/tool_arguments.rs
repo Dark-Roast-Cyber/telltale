@@ -231,7 +231,7 @@ fn authored_text_arguments_are_exact_tool_field_pairs() {
     }
     // A bare command string keeps the direct-text maximum, and only as the
     // v2 `shell` tool's arguments.
-    let over = serde_json::json!("z".repeat(MESSAGE_MAX_TEXT_BYTES + 1));
+    let over = serde_json::json!("z".repeat(TOOL_RESULT_MAX_TEXT_BYTES + 1));
     assert!(JsonValue::try_from_source_tool_arguments(&declared("shell"), &over).is_err());
     let bare = serde_json::json!(long);
     for name in ["read", "bash"] {

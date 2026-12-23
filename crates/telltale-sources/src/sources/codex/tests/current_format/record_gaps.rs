@@ -141,7 +141,7 @@ fn exec_scripts_and_text_array_outputs_keep_the_direct_text_budget() {
 
         // Past the direct-text budget each value is replaced and recorded;
         // both records are admitted and the source reads as partly evaluated.
-        let over = "x".repeat(65_537);
+        let over = "x".repeat(262_145);
         let values = vec![
             meta(json!({})),
             json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-b","name":"exec","input":over,"status":"completed"}}),
@@ -262,7 +262,7 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
         let mut large_search = search;
         large_search["payload"]["action"]["query"] = json!("x".repeat(4097));
         let mut large_plan = plan;
-        large_plan["payload"]["item"]["text"] = json!("x".repeat(65_537));
+        large_plan["payload"]["item"]["text"] = json!("x".repeat(262_145));
         let batch = acquire(
             source,
             &[
@@ -271,7 +271,7 @@ fn record_gaps_keep_malformed_bounds_and_unknown_failures_visible() {
                 future,
                 large_search,
                 large_plan,
-                agent_message(&"x".repeat(65_537)),
+                agent_message(&"x".repeat(262_145)),
             ],
         )
         .unwrap();
