@@ -414,6 +414,134 @@ fn calls_around_a_quarantined_record_and_a_replaced_argument_are_linked() {
     }
 }
 
+/// A Qwen or OpenClaw message over the message bound is left out by itself
+/// and takes no ordinal: the calls around it are found, placed and linked.
+#[test]
+fn calls_around_an_oversized_message_are_linked() {
+    let huge = "z".repeat(300_000);
+    let time = "2026-11-20T10:00:01Z";
+    let qwen_call = |id: &str, command: &str| {
+        json!({"uuid":id,"parentUuid":null,"sessionId":"s","timestamp":time,"type":"assistant","message":{"role":"model","parts":[
+        {"functionCall":{"id":id,"name":"run_shell_command","args":{"command":command}}}]}})
+    };
+    let openclaw_call = |id: &str, command: &str| json!({"type":"tool_call","sessionId":"s","timestamp":time,"name":"exec","tool_call_id":id,"input":{"command":command}});
+    let cases = [
+        (
+            ClientId::Qwen,
+            [
+                qwen_call("c1", "echo needle one"),
+                json!({"uuid":"u1","parentUuid":null,"sessionId":"s","timestamp":time,"type":"user","message":{"role":"user","parts":[{"text":huge}]}}),
+                qwen_call("c2", "echo needle last"),
+            ],
+            // Each record is a message and its call.
+            [1, 3],
+        ),
+        (
+            ClientId::OpenClaw,
+            [
+                openclaw_call("c1", "echo needle one"),
+                json!({"type":"user","sessionId":"s","timestamp":time,"content":huge}),
+                openclaw_call("c2", "echo needle last"),
+            ],
+            [0, 1],
+        ),
+    ];
+    for (client, lines, [first, last]) in cases {
+        let case = cases_of(client);
+        let root = tempfile::tempdir().unwrap();
+        let path = write(root.path(), case.relative, &jsonl(&lines));
+        let source = source(case.client, case.source_id, case.kind, path);
+        let scan = scan(&source);
+        let [unit] = scan.quarantined() else {
+            panic!("{}: one quarantined unit", case.id)
+        };
+        assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 1));
+        assert_eq!(
+            placed(&source, &scan),
+            places(&[("s", "c1", first), ("s", "c2", last)]),
+            "{}",
+            case.id
+        );
+        let calls = calls(&source, &transcript(None));
+        for (action, word) in actions(&scan, COMMAND).iter().zip(["one", "last"]) {
+            assert!(joined(action, &calls).contains(word), "{}", case.id);
+        }
+        let page = read(&source, &transcript(None)).unwrap();
+        assert_eq!(page.quarantined_units(), 1, "{}", case.id);
+    }
+}
+
+/// A call that loses more arguments than it records keeps its command, and
+/// its finding still names its record. A path and a URL are kept as well, and
+/// the record is marked.
+#[test]
+fn a_call_with_too_many_oversized_arguments_keeps_its_operands_and_link() {
+    let time = "2026-11-20T10:00:01Z";
+    for count in [16, 17, 200] {
+        for prefix in ["a", "z"] {
+            let with = |key: &str| {
+                let mut arguments = json!({key: "echo needle one", "path": "notes.txt", "url": "https://host.example.invalid/x"});
+                for index in 0..count {
+                    arguments[format!("{prefix}{index:03}")] = json!("other words ".repeat(420));
+                }
+                arguments
+            };
+            for (client, lines) in [
+                (
+                    ClientId::Claude,
+                    vec![
+                        json!({"type":"assistant","sessionId":"s","uuid":"a1","timestamp":time,"message":{"role":"assistant","content":[
+                            {"type":"tool_use","id":"c1","name":"Bash","input":with("command")}]}}),
+                    ],
+                ),
+                (
+                    ClientId::Codex,
+                    vec![
+                        json!({"type":"session_meta","timestamp":time,"payload":{"id":"s","session_id":"s"}}),
+                        json!({"type":"response_item","timestamp":time,"payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":with("cmd").to_string()}}),
+                    ],
+                ),
+                (
+                    ClientId::OpenClaw,
+                    vec![
+                        json!({"type":"tool_call","sessionId":"s","timestamp":time,"name":"exec","tool_call_id":"c1","input":with("command")}),
+                    ],
+                ),
+            ] {
+                let case = cases_of(client);
+                let label = format!("{} {count} {prefix}", case.id);
+                let root = tempfile::tempdir().unwrap();
+                let path = write(root.path(), case.relative, &jsonl(&lines));
+                let source = source(case.client, case.source_id, case.kind, path);
+                let scan = scan(&source);
+                assert!(scan.quarantined().is_empty(), "{label}");
+                assert_eq!(scan.bounded_units().len(), 1, "{label}");
+                let actions = actions(&scan, COMMAND);
+                assert_eq!(actions.len(), 1, "{label}");
+                let calls = calls(&source, &transcript(None));
+                let text = joined(actions[0], &calls);
+                for kept in ["echo needle one", "notes.txt"] {
+                    assert!(text.contains(kept), "{label}: {kept}");
+                }
+                let page = read(&source, &SessionRecordOptions::full_transcript()).unwrap();
+                let call = page
+                    .records()
+                    .iter()
+                    .find(|record| record.kind() == SessionRecordKind::ToolCall)
+                    .unwrap();
+                assert!(call.truncated(), "{label}: marked");
+            }
+        }
+    }
+}
+
+fn cases_of(client: ClientId) -> Case {
+    cases()
+        .into_iter()
+        .find(|case| case.client == client)
+        .unwrap()
+}
+
 /// The key is computed over redacted text, so both sides have to redact a
 /// credential directly after an escape alike.
 #[test]

@@ -7,6 +7,7 @@ use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
 use telltale_schema::record::RecordKind;
 
+use super::contributions::{ContributionBudget, is_label};
 use super::{AcquisitionError, ActivityContributions};
 
 /// Bounds metadata-only sessions too: these need not emit any observations.
@@ -275,47 +276,16 @@ pub(crate) struct AccountingBuilder {
     // All insertion is SourceReported; no second, origin-less public session key.
     sessions: BTreeMap<String, SessionAccounting>,
     unscoped: NativeCounts,
-    contribution_keys: usize,
-    tool_usage_keys: usize,
+    contributions: ContributionBudget,
+    tool_usage: ContributionBudget,
+    /// Every fact of a call must be countable ([`Self::for_hook_journal`]).
+    requires_facts: bool,
     tool_order: u64,
 }
 
 impl AccountingBuilder {
-    /// The checks `tool_usage` makes of a call's name and time, without
-    /// counting it: a unit with replaced values takes no part in accounting
-    /// but keeps the outcome of its labels.
-    pub(super) fn check_tool_usage(
-        &self,
-        session: Option<&str>,
-        kind: RecordKind,
-        name: Option<&str>,
-        timestamp: Option<&str>,
-    ) -> Result<(), AcquisitionError> {
-        let (true, Some(session), Some(name)) = (kind == RecordKind::ToolCall, session, name)
-        else {
-            return Ok(());
-        };
-        if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
-            return Err(AcquisitionError::InvalidContribution);
-        }
-        let counts = &self
-            .sessions
-            .get(session)
-            .ok_or(AcquisitionError::InvalidAttestation)?
-            .counts;
-        let first_unset = counts
-            .tool_usage
-            .get(name)
-            .is_none_or(|usage| usage.first_timestamp.is_none());
-        if first_unset
-            && let Some(timestamp) = timestamp
-            && (timestamp.len() > LOCAL_MAX_STRING_BYTES || timestamp.chars().any(char::is_control))
-        {
-            return Err(AcquisitionError::InvalidContribution);
-        }
-        Ok(())
-    }
-
+    /// Counts one call under its name. A name or time accounting cannot hold,
+    /// and a new name past the bound, is skipped and counted as such.
     pub(super) fn tool_usage(
         &mut self,
         session: Option<&str>,
@@ -336,19 +306,17 @@ impl AccountingBuilder {
         let Some(name) = name else {
             return Ok(());
         };
-        if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
-            return Err(AcquisitionError::InvalidContribution);
+        if !is_label(name) {
+            self.tool_usage.skip();
+            return Ok(());
         }
         let counts = &mut self
             .sessions
             .get_mut(session)
             .ok_or(AcquisitionError::InvalidAttestation)?
             .counts;
-        if !counts.tool_usage.contains_key(name) {
-            if self.tool_usage_keys >= super::MAX_CONTRIBUTION_KEYS {
-                return Err(AcquisitionError::ContributionCapacity);
-            }
-            self.tool_usage_keys += 1;
+        if !counts.tool_usage.contains_key(name) && !self.tool_usage.take() {
+            return Ok(());
         }
         let usage = counts.tool_usage.entry(name.to_owned()).or_default();
         if usage.count == 0 {
@@ -361,10 +329,11 @@ impl AccountingBuilder {
         if usage.first_timestamp.is_none()
             && let Some(timestamp) = timestamp
         {
-            if timestamp.len() > LOCAL_MAX_STRING_BYTES || timestamp.chars().any(char::is_control) {
-                return Err(AcquisitionError::InvalidContribution);
+            if is_label(timestamp) {
+                usage.first_timestamp = Some((self.tool_order, timestamp.to_owned()));
+            } else {
+                self.tool_usage.skip();
             }
-            usage.first_timestamp = Some((self.tool_order, timestamp.to_owned()));
         }
         Ok(())
     }
@@ -430,16 +399,47 @@ impl AccountingBuilder {
         };
         counts
             .contributions
-            .observe(name, arguments, content, &mut self.contribution_keys)
+            .observe(name, arguments, content, &mut self.contributions)
     }
 
-    pub(super) fn finish(self, coverage: AccountingCoverage) -> SourceAccounting {
-        SourceAccounting {
-            coverage,
+    /// Accounting for a hook journal: a call with a fact that cannot be counted
+    /// is excluded, and a journal with too many facts fails. The hooks runtime
+    /// then projects the call and gives it at least `on_unevaluable`; a call
+    /// read whole would be left with its own score.
+    pub(super) fn for_hook_journal() -> Self {
+        Self {
+            requires_facts: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn requires_facts(&self) -> bool {
+        self.requires_facts
+    }
+
+    /// Whether a fact was left out because the source holds too many.
+    pub(super) fn out_of_room(&self) -> bool {
+        self.contributions.full || self.tool_usage.full
+    }
+
+    /// The counts, and how many facts were left out of them. Any such fact
+    /// makes the coverage partial.
+    pub(super) fn finish(self, coverage: AccountingCoverage) -> (SourceAccounting, u64) {
+        let skipped = self
+            .contributions
+            .skipped
+            .saturating_add(self.tool_usage.skipped);
+        let accounting = SourceAccounting {
+            coverage: if skipped == 0 {
+                coverage
+            } else {
+                AccountingCoverage::PartialSource
+            },
             sessions: self.sessions.into_values().collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
-        }
+        };
+        (accounting, skipped)
     }
 }
 

@@ -243,6 +243,8 @@ pub(crate) struct OpenCodeAssistantTool {
     /// Settlement the `shell` tool reported in its completed metadata.
     pub(crate) shell_settlement: Option<Box<OpenCodeShellSettlement>>,
     pub(crate) malformed: bool,
+    /// The input has a type its status does not allow; the rest is as expected.
+    pub(crate) invalid_input: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -748,7 +750,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
     };
     let input = state.and_then(|state| state.get("input")).cloned();
     // Streaming input is the raw string; called states carry the input object.
-    malformed |= !matches!(
+    let invalid_input = !matches!(
         (status, &input),
         (OpenCodeToolStatus::Streaming, Some(Value::String(_)))
             | (
@@ -811,6 +813,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
         completed: time_field("completed"),
         shell_settlement,
         malformed,
+        invalid_input,
     }
 }
 

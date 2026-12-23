@@ -17,6 +17,7 @@ pub(crate) const ADAPTER: EnvelopeAdapter = EnvelopeAdapter {
     call_object_id: |call| first_string(call, CALL_ID_KEYS),
     result_block_call_id: |block| first_string(block, RESULT_CALL_ID_KEYS),
     result_part_call_id_key: "tool_use_id",
+    injected: |_| None,
     attributes_message_bounds: false,
 };
 

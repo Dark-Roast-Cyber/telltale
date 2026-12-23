@@ -64,6 +64,11 @@ pub(crate) struct ToolSpec {
     text: &'static [&'static str],
     /// The whole argument may be one authored string.
     whole_text: bool,
+    /// More `text` keys, read in session stores only. See
+    /// [`ToolSpec::session_text`].
+    session_text: &'static [&'static str],
+    /// [`ToolSpec::whole_text`], in session stores only.
+    session_whole_text: bool,
     /// A `text` key holding anything but a string makes the arguments invalid.
     strict_text: bool,
     /// A tool whose argument is a script that calls other tools: the source's
@@ -90,6 +95,8 @@ impl ToolSpec {
             optional: false,
             text: &[],
             whole_text: false,
+            session_text: &[],
+            session_whole_text: false,
             strict_text: false,
             script: None,
         }
@@ -114,6 +121,22 @@ impl ToolSpec {
         self
     }
 
+    /// Keys whose value is authored text in a session store, while a hook
+    /// journal keeps the structured bound. A call over a bound of its journal is
+    /// projected and never gets less than `on_unevaluable`; a wider bound there
+    /// would turn that stop into the call's own score.
+    pub(crate) const fn session_text(mut self, keys: &'static [&'static str]) -> Self {
+        self.session_text = keys;
+        self
+    }
+
+    /// [`ToolSpec::whole_text`] in a session store only, as
+    /// [`ToolSpec::session_text`].
+    pub(crate) const fn session_whole_text(mut self) -> Self {
+        self.session_whole_text = true;
+        self
+    }
+
     pub(crate) const fn strict_text(mut self) -> Self {
         self.strict_text = true;
         self
@@ -122,7 +145,12 @@ impl ToolSpec {
     /// The authored-text declaration of this row: keys, whole, strict.
     #[cfg(test)]
     pub(crate) fn text_declaration(&self) -> (&'static [&'static str], bool, bool) {
-        (self.text, self.whole_text, self.strict_text)
+        let keys = match (self.text, self.session_text) {
+            (keys, []) | ([], keys) => keys,
+            _ => panic!("{}: one row declares its text once", self.name),
+        };
+        let whole = self.whole_text || self.session_whole_text;
+        (keys, whole, self.strict_text)
     }
 
     pub(crate) const fn optional(mut self) -> Self {
@@ -282,7 +310,7 @@ pub(crate) fn declare_in(
         .name()
         .filter(|name| !mcp_shaped(name))
         .and_then(|name| table.iter().find(|spec| spec.name == name))
-        .map(|spec| spec.operation(body.arguments(), namespace.is_none()));
+        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
     match operation {
         Some(operation) => body.with_operation(operation),
         None => body,
@@ -292,31 +320,59 @@ pub(crate) fn declare_in(
 /// The authored text declared for a call named `name`: its row in `table`
 /// together with every registered table's row of that exact name, so a name
 /// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). A name no table lists, and a name MCP
-/// servers give their tools, declare none: their arguments keep the structured
-/// bounds.
-pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentText {
+/// under another harness's spelling). Another harness's row only widens a
+/// bound: what makes the arguments invalid is `table`'s own to say. A name no
+/// table lists, and a name MCP servers give their tools, declare none: their
+/// arguments keep the structured bounds.
+///
+/// A hook journal is read under [`ValueBounds::Strict`]. It gets no
+/// [`ToolSpec::session_text`], and there any row's strict key is strict.
+pub(crate) fn argument_text(
+    table: &[ToolSpec],
+    name: Option<&str>,
+    bounds: ValueBounds,
+) -> ArgumentText {
+    let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
     let Some(name) = name.filter(|name| !mcp_shaped(name)) else {
         return declared;
     };
-    let registered = ClientId::ALL
+    let own = table.iter().map(|spec| (spec, true));
+    let shared = ClientId::ALL
         .iter()
-        .filter_map(|client| self::table(*client));
-    for spec in std::iter::once(table)
-        .chain(registered)
+        .filter_map(|client| self::table(*client))
         .flatten()
-        .filter(|spec| spec.name == name)
-    {
-        for key in spec.text {
-            declared = declared.with_key(*key);
+        .map(|spec| (spec, false));
+    let mut strict = false;
+    for (spec, own) in own.chain(shared).filter(|(spec, _)| spec.name == name) {
+        strict |= journal && spec.strict_text;
+        let session_text = if journal { &[] } else { spec.session_text };
+        for key in spec.text.iter().chain(session_text) {
+            declared = if own && spec.strict_text {
+                declared.with_strict_key(*key)
+            } else {
+                declared.with_key(*key)
+            };
         }
-        if spec.whole_text {
+        if spec.whole_text || spec.session_whole_text && !journal {
             declared = declared.with_whole();
         }
-        if spec.strict_text {
-            declared = declared.with_strict();
+        for key in [spec.written, spec.read, spec.urls].into_iter().flatten() {
+            declared = declared.with_operand_key(*key);
         }
+        // Nothing of a journal is replaced, so nothing there needs an order.
+        if own && !journal {
+            let patch = spec.patch.unwrap_or(&[]);
+            for key in [spec.commands, patch, spec.written, spec.read, spec.urls]
+                .into_iter()
+                .flatten()
+            {
+                declared = declared.with_own_operand_key(*key);
+            }
+        }
+    }
+    if strict {
+        declared = declared.with_strict();
     }
     declared
 }
@@ -331,12 +387,14 @@ pub(crate) enum ValueBounds {
     /// [`ValueBounds::Replace`], and omit a derived searchable text over its
     /// bound, recording it ([`with_searchable_text`]), so the values are
     /// kept. Only [`build_fitted`] asks for it, after the call's observation
-    /// failed a value bound; [`ValueBounds::Fit`] and [`ValueBounds::Whole`]
-    /// omit such a text as well.
+    /// failed a value bound; the attempts after it omit such a text as well.
     OmitText,
     /// [`ValueBounds::OmitText`], then fit the arguments and result together
-    /// into the room the rest of the observation leaves
-    /// ([`ToolObservation::with_fitted_values`]).
+    /// into this many bytes, the room the rest of the observation leaves
+    /// ([`ToolObservation::with_values_fitted_to`]).
+    FitTo(usize),
+    /// [`ValueBounds::FitTo`] with a fixed allowance, for an observation whose
+    /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
     /// [`ValueBounds::OmitText`], then replace the arguments and the result
     /// whole ([`ToolObservation::with_replaced_values`]): [`build_fitted`]'s
@@ -350,29 +408,61 @@ pub(crate) enum ValueBounds {
 /// `bounds`. When that fails on a value bound and `bounds` replaces values,
 /// build it again with a derived searchable text over its bound omitted
 /// ([`ValueBounds::OmitText`]), so the values themselves are kept. Should that
-/// fail on a bound too, build it with the values fitted ([`ValueBounds::Fit`]):
-/// each value may be admitted on its own and still overflow the observation
-/// together with the other value, the tool name or the facets. Should that
+/// fail on a bound too, build it with the values fitted: each value may be
+/// admitted on its own and still overflow the observation together with the
+/// other value, the tool name or the facets. The failed attempt says how much
+/// room they have ([`ValueBounds::FitTo`]); recording what was replaced takes
+/// some of it, so this is measured up to [`FIT_ATTEMPTS`] times. Where the room
+/// is not known, a fixed allowance is tried ([`ValueBounds::Fit`]). Should that
 /// fail on a bound as well, a last attempt replaces both values whole
 /// ([`ValueBounds::Whole`]). A call that builds takes exactly its first
 /// attempt; one that no attempt builds keeps the first attempt's error.
 /// `bound` names a value-bound failure in the adapter's error.
 pub(crate) fn build_fitted<T, E>(
     bounds: ValueBounds,
-    bound: impl Fn(&E) -> bool,
+    bound: impl Fn(&E) -> Option<ValueBound>,
     mut build: impl FnMut(ValueBounds) -> Result<T, E>,
 ) -> Result<T, E> {
     let error = match build(bounds) {
-        Err(error) if bounds == ValueBounds::Replace && bound(&error) => error,
+        Err(error) if bounds == ValueBounds::Replace && bound(&error).is_some() => error,
         outcome => return outcome,
     };
-    for retry in [ValueBounds::OmitText, ValueBounds::Fit] {
-        match build(retry) {
-            Err(failed) if bound(&failed) => {}
-            outcome => return outcome.map_err(|_| error),
-        }
+    let mut retry = ValueBounds::OmitText;
+    let mut fits = 0;
+    loop {
+        let failed = match build(retry) {
+            Err(failed) => bound(&failed),
+            outcome => return outcome,
+        };
+        retry = match (failed, retry) {
+            (None, _) | (_, ValueBounds::Whole) => return Err(error),
+            (_, ValueBounds::Fit) => ValueBounds::Whole,
+            (Some(ValueBound { room: Some(room) }), _) if fits < FIT_ATTEMPTS => {
+                fits += 1;
+                ValueBounds::FitTo(room)
+            }
+            _ => ValueBounds::Fit,
+        };
     }
-    build(ValueBounds::Whole).map_err(|_| error)
+}
+
+/// How often [`build_fitted`] fits a call's values to a measured room.
+const FIT_ATTEMPTS: usize = 3;
+
+/// A value-bound failure as [`build_fitted`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ValueBound {
+    /// What the rest of the observation leaves the call's values, when it was
+    /// their total that failed ([`ObservationError::tool_value_room`]).
+    pub(crate) room: Option<usize>,
+}
+
+impl ValueBound {
+    pub(crate) fn of(error: &ObservationError) -> Option<Self> {
+        error.bound_dimension().map(|_| Self {
+            room: error.tool_value_room(),
+        })
+    }
 }
 
 /// What a tool part of a message repeats of its call. The arguments and the
@@ -413,7 +503,7 @@ pub(crate) fn with_searchable_text(
 ) -> Result<ToolObservation, ObservationError> {
     let omit = matches!(
         bounds,
-        ValueBounds::OmitText | ValueBounds::Fit | ValueBounds::Whole
+        ValueBounds::OmitText | ValueBounds::FitTo(_) | ValueBounds::Fit | ValueBounds::Whole
     );
     match (target, omit) {
         (BoundedTarget::SearchableArguments, false) => body.with_searchable_arguments(text),
@@ -445,17 +535,7 @@ pub(crate) fn with_source_arguments(
     arguments: &serde_json::Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    with_declared_arguments(argument_text(table, name), body, arguments, bounds)
-}
-
-/// Convert a call's native arguments under `declared` (no declaration keeps
-/// every argument on the structured bounds). See [`bounded_or_strict`].
-pub(crate) fn with_declared_arguments(
-    declared: ArgumentText,
-    body: ToolObservation,
-    arguments: &serde_json::Value,
-    bounds: ValueBounds,
-) -> Result<ToolObservation, ObservationError> {
+    let declared = argument_text(table, name, bounds);
     let (value, replaced) = bounded_or_strict(
         JsonValue::try_from_source_tool_arguments(&declared, arguments),
         bounds,
@@ -465,14 +545,16 @@ pub(crate) fn with_declared_arguments(
     fitted(
         body.with_arguments(value)
             .with_argument_text(declared)
-            .with_bounded_values(replaced),
+            .with_bounded_values(replaced)
+            .with_operands_of(arguments),
         bounds,
     )
 }
 
-/// The body as converted, or with its values fitted under [`ValueBounds::Fit`].
+/// The body as converted, or with its values fitted or replaced as `bounds` says.
 fn fitted(body: ToolObservation, bounds: ValueBounds) -> Result<ToolObservation, ObservationError> {
     match bounds {
+        ValueBounds::FitTo(room) => body.with_values_fitted_to(room),
         ValueBounds::Fit => body.with_fitted_values(),
         ValueBounds::Whole => body.with_replaced_values(),
         ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Strict => Ok(body),

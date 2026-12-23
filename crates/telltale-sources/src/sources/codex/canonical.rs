@@ -644,7 +644,7 @@ fn fitted_tool_observation(
 ) -> Result<CanonicalObservationV2, CanonicalError> {
     build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let view = CommandView::Quoted;
             tool_observation(record, options, fields, stage, child_ordinal, bounds, view)

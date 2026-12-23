@@ -20,7 +20,7 @@ fn codex_developer_input_text_canonical_string_bound_quarantines_the_record() {
             kind,
             path: directory.path().join("synthetic.jsonl"),
         };
-        for bytes in [65_497, 65_537] {
+        for bytes in [262_105, 262_145] {
             let text = format!("{marker}{}", "x".repeat(bytes - marker.len()));
             assert_eq!(text.len(), bytes);
             let instruction = serde_json::json!({"type":"response_item","payload":{
@@ -29,7 +29,7 @@ fn codex_developer_input_text_canonical_string_bound_quarantines_the_record() {
             }});
             std::fs::write(&source.path, format!("{prefix}{instruction}\n")).unwrap();
             let result = acquire_source(&source, options());
-            if bytes == 65_497 {
+            if bytes == 262_105 {
                 let batch = result.unwrap();
                 assert_eq!(batch.observations.len(), 2);
                 let ObservationBody::Message(message) = batch.observations[1].body() else {

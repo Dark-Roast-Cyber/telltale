@@ -16,7 +16,7 @@ use telltale_schema::source::Source;
 use super::EnvelopeAdapter;
 use super::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
 use super::native::{EnvelopeRecord, extract_envelope_records};
-use crate::acquisition::CanonicalError;
+use crate::acquisition::{CanonicalError, RecordProjection};
 use crate::source_read::SourceReadError;
 
 pub(crate) const OBSERVED_AT: &str = "2026-09-04T12:00:00Z";
@@ -55,10 +55,7 @@ impl Harness {
         extract_envelope_records(self.adapter, source)
     }
 
-    pub(crate) fn try_project(
-        self,
-        source: &Source,
-    ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
+    pub(crate) fn try_project(self, source: &Source) -> Result<RecordProjection, CanonicalError> {
         project_envelope_records(
             &self.extract(source).unwrap(),
             &EnvelopeCanonicalOptions::new(self.adapter, ObservedAt::new(OBSERVED_AT).unwrap()),
@@ -66,8 +63,11 @@ impl Harness {
     }
 
     pub(crate) fn project(self, path: std::path::PathBuf) -> Vec<CanonicalObservationV2> {
-        self.try_project(&self.source(path))
-            .expect("canonical observations")
+        let projection = self
+            .try_project(&self.source(path))
+            .expect("canonical observations");
+        assert!(projection.quarantined.is_empty());
+        projection.observations
     }
 
     /// Projects `records` written as one JSONL file.
@@ -75,6 +75,12 @@ impl Harness {
         self,
         records: &[&str],
     ) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
+        let projection = self.try_project_lines(records)?;
+        assert!(projection.quarantined.is_empty());
+        Ok(projection.observations)
+    }
+
+    fn try_project_lines(self, records: &[&str]) -> Result<RecordProjection, CanonicalError> {
         let directory = tempdir().unwrap();
         let path = directory.path().join("records.jsonl");
         fs::write(&path, records.join("\n")).unwrap();

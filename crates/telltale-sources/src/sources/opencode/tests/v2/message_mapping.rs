@@ -409,10 +409,10 @@ fn contributions_count_requests_not_returned_payloads() {
     assert_eq!(counts.tool_calls, 4);
     assert_eq!(counts.record_counts.tool_call, 4);
 
-    // The contribution bound still applies to request input: the row is
-    // quarantined with the bound's code instead of being counted.
-    let rejected = Store::v2();
-    rejected.message(
+    // The contribution bound still applies to request input: the long word is
+    // skipped, and the row is evaluated and counted.
+    let long = Store::v2();
+    long.message(
         "msg_tools",
         1,
         T0 + 3_000,
@@ -427,17 +427,12 @@ fn contributions_count_requests_not_returned_payloads() {
             T0,
         ),
     );
-    let batch = rejected.acquire_default();
-    assert!(batch.observations.is_empty());
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
-    assert!(
-        batch.accounting.sessions[0]
-            .counts
-            .contributions
-            .tool_calls
-            .is_empty()
-    );
+    let batch = long.acquire_default();
+    assert!(!batch.observations.is_empty());
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.skipped_contributions, 1);
+    let contributions = &batch.accounting.sessions[0].counts.contributions;
+    assert_eq!(contributions.tool_calls["write"], 1);
 }
 
 /// Both v2 mapping sites declare operations from the shared OpenCode table:

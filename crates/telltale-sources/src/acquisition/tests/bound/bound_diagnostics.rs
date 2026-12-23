@@ -49,35 +49,40 @@ fn qwen_acquisition_preserves_assembled_message_bound_context() {
             kind,
             path: directory.path().join("synthetic-bound.log"),
         };
-        for bytes in [65_536, 65_537] {
+        for bytes in [262_144, 262_145] {
             let text = format!("{}private-suffix", "x".repeat(bytes - 14));
             let input = format!(
-                "{}\n",
-                json!({"type":"user", "sessionId":"synthetic", "content":text})
+                "{}\n{}\n",
+                json!({"type":"user", "sessionId":"synthetic", "content":text}),
+                json!({"type":"user", "sessionId":"synthetic", "content":"ok"})
             );
             std::fs::write(&source.path, input).unwrap();
-            let error = acquire_source(&source, options())
-                .err()
-                .expect("bound failure must not return a partial batch");
-            assert_eq!(error.code(), "unbounded_value");
-            assert_eq!(error.to_string(), "unbounded_value");
-            // 65_536 passes direct-text conversion and fails assembled encoded size.
-            // 65_537 fails at pre-assembly conversion; category must not change dimension.
+            // The oversized message is left out by itself.
+            let batch = acquire_source(&source, options()).unwrap();
+            assert_eq!(batch.observations.len(), 1);
+            assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+            let [unit] = &batch.quarantined[..] else {
+                panic!("one quarantined unit")
+            };
+            assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 0));
+            // 262_144 passes direct-text conversion and fails assembled encoded size.
+            // 262_145 fails at pre-assembly conversion; category must not change dimension.
             let dimension = match bytes {
-                65_536 => BoundDimension::EncodedBytes,
-                65_537 => BoundDimension::StringBytes,
+                262_144 => BoundDimension::EncodedBytes,
+                262_145 => BoundDimension::StringBytes,
                 _ => unreachable!("only the two boundary sizes are exercised"),
             };
             assert_eq!(
-                error.bound_context(),
+                unit.bound,
                 Some(CanonicalBoundContext {
                     category,
                     dimension,
                 }),
                 "{client:?}, {bytes} bytes"
             );
-            let diagnostic = format!("{error:?} {error}");
-            for forbidden in ["private-suffix", "synthetic", "output_text"] {
+            // The unit names its session by design, and never its content.
+            let diagnostic = format!("{unit:?}");
+            for forbidden in ["private-suffix", "xxxx", "output_text"] {
                 assert!(!diagnostic.contains(forbidden));
             }
         }
@@ -87,10 +92,10 @@ fn qwen_acquisition_preserves_assembled_message_bound_context() {
 #[test]
 fn qwen_conversion_sites_report_field_category_and_dimension() {
     let directory = tempfile::tempdir().unwrap();
-    // Direct message text uses the 65_536 budget. Nested conversion uses the
+    // Direct message text uses the 262_144 budget. Nested conversion uses the
     // ordinary 4_096 string bound and must keep that dimension. `read_file`
     // declares no authored text, so its arguments keep that bound.
-    let over_text = format!("{}private-suffix", "x".repeat(65_537 - 14));
+    let over_text = format!("{}private-suffix", "x".repeat(262_145 - 14));
     let over_structured = format!("{}private-suffix", "x".repeat(4_097 - 14));
     let object_members = Value::Object(
         (0..33)
@@ -176,7 +181,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
         std::fs::write(&source.path, &input).unwrap();
         // A tool call's over-bound value is replaced and recorded wherever the
         // record carries the call; the call and its message are admitted.
-        // Message text keeps the source-level failure.
+        // A message over its bound is quarantined by itself.
         if matches!(
             category,
             CanonicalFieldCategory::ToolArguments | CanonicalFieldCategory::ToolResult
@@ -211,23 +216,24 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             );
             continue;
         }
-        let error = acquire_source(&source, options())
-            .err()
-            .expect("bound failure must not return a partial batch");
-        assert_eq!(error.code(), "unbounded_value", "{label}");
-        assert_eq!(error.to_string(), "unbounded_value", "{label}");
+        let batch = acquire_source(&source, options()).unwrap();
+        assert!(batch.observations.is_empty(), "{label}");
+        let [unit] = &batch.quarantined[..] else {
+            panic!("{label}: one quarantined unit")
+        };
+        assert_eq!(unit.code, "unbounded_value", "{label}");
         assert_eq!(
-            error.bound_context(),
+            unit.bound,
             Some(CanonicalBoundContext {
                 category,
                 dimension,
             }),
             "{label}"
         );
-        let diagnostic = format!("{error:?} {error}");
+        let diagnostic = format!("{unit:?}");
         for forbidden in [
             "private-suffix",
-            "synthetic",
+            "xxxx",
             "output_text",
             "tool_use",
             "tool_result",
@@ -376,7 +382,7 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
         }
         for (record, category, dimension) in [
             (
-                json!({"type":"assistant", "session_id":"synthetic", "content":vec![json!({"type":"text", "text":"x".repeat(4096)});16]}),
+                json!({"type":"assistant", "session_id":"synthetic", "content":vec![json!({"type":"text", "text":"x".repeat(4096)});64]}),
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::EncodedBytes,
             ),
@@ -452,7 +458,7 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
         );
         assert_eq!(
             quarantined(
-                json!({"type":"user", "session_id":"synthetic", "content":"e\u{301}".repeat(21_846)})
+                json!({"type":"user", "session_id":"synthetic", "content":"e\u{301}".repeat(87_382)})
             ),
             Some(CanonicalBoundContext {
                 category: CanonicalFieldCategory::MessageContent,

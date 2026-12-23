@@ -145,10 +145,10 @@ fn a_row_with_two_calls_counts_once_and_names_each_call() {
     assert_eq!(hosts, [("synthetic.example", 1)]);
 }
 
-/// A rejected name on a row's later call quarantines that row alone; the
-/// store's other rows are still read.
+/// A name accounting cannot hold on a row's later call is skipped alone; every
+/// row is still read.
 #[test]
-fn a_rejected_later_call_name_quarantines_one_row() {
+fn a_later_call_name_accounting_cannot_hold_leaves_every_row() {
     let (_directory, source) = fixture(&rows(
         SESSION,
         vec![
@@ -169,15 +169,16 @@ fn a_rejected_later_call_name_quarantines_one_row() {
         ],
     ));
     let batch = acquire_source(&source, options()).unwrap();
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "invalid_native_contribution");
-    assert_eq!(batch.quarantined[0].source_sequence, 1);
-    assert!(!batch.observations.is_empty());
-    assert!(
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.skipped_contributions, 2);
+    assert_eq!(
         batch
             .observations
             .iter()
-            .all(|observation| observation.source().source_sequence() == Some(2))
+            .filter(|observation| observation.stage() == ObservationStage::ToolRequested)
+            .map(|observation| observation.source().source_sequence().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 1, 2]
     );
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.record_counts.tool_call, 2);
@@ -188,7 +189,7 @@ fn a_rejected_later_call_name_quarantines_one_row() {
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["exec"]
+        ["exec", "ls"]
     );
 }
 

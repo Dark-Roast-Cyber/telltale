@@ -637,3 +637,38 @@ fn many_calls_under_one_id_are_all_read() {
         assert_eq!(requested(&batch).len(), 800);
     });
 }
+
+/// What the activity counts cannot hold costs no call: neither a session with
+/// more hosts than they hold nor a word longer than they take.
+#[test]
+fn more_hosts_or_longer_words_than_the_counts_hold_cost_no_request() {
+    each(|source| {
+        let shell = |id: String, word: String| {
+            json!({"type":"response_item","payload":{"type":"local_shell_call","call_id":id,
+                "status":"completed","action":{"type":"exec","command":["curl", word]}}})
+        };
+        let mut records = vec![meta()];
+        for index in 0..2_100 {
+            let mut item = mcp_call("srv", "read");
+            let fields = &mut item["payload"]["item"];
+            fields["id"] = json!(format!("call-{index}"));
+            fields["arguments"] = json!({"url": format!("https://m{index}.synthetic.invalid/a")});
+            records.push(item);
+            let url = format!("https://s{index}.synthetic.invalid/a");
+            records.push(shell(format!("shell-{index}"), url));
+        }
+        let long = format!("/{}", "x".repeat(5_000));
+        let mut item = mcp_call("srv", "read");
+        item["payload"]["item"]["id"] = json!("long");
+        item["payload"]["item"]["arguments"] = json!({"path": long, "query": "kept"});
+        records.push(item);
+        let batch = acquire(source, &records).unwrap();
+        assert!(batch.quarantined.is_empty());
+        let requests = batch
+            .observations
+            .iter()
+            .filter(|o| o.stage() == ObservationStage::ToolRequested);
+        assert_eq!(requests.count(), 4_201);
+        assert_eq!(batch.bounded.len(), 1);
+    });
+}

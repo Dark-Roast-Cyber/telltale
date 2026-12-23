@@ -7,6 +7,7 @@ use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use serde_json::Value;
 use std::ops::Range;
 
+use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     SourceReadError, collect_request_strings, collect_string_values, nested_string_field,
 };
@@ -119,6 +120,8 @@ pub(crate) struct CodexNativeRecord {
     /// A record this adapter recognizes as a unit but cannot map; projection
     /// quarantines it by itself with this code.
     pub(crate) quarantine: Option<&'static str>,
+    /// Codex wrote this user message.
+    pub(crate) injected: Option<InjectedText>,
 }
 
 #[cfg(test)]
@@ -440,6 +443,9 @@ pub(crate) fn extract_codex_native_records_with_limits(
             paginated,
             mirrored: false,
             quarantine,
+            injected: response_message
+                .then(|| super::injected::injected(semantic_value, role.as_deref()))
+                .flatten(),
         };
 
         if session_metadata
@@ -786,6 +792,7 @@ fn foreign_record(
         paginated,
         mirrored: false,
         quarantine: Some("foreign_thread_item"),
+        injected: None,
     }
 }
 
@@ -1019,6 +1026,8 @@ fn completed_record(
         paginated,
         mirrored: false,
         quarantine,
+        // Codex completes a user message item only for a real prompt.
+        injected: None,
     })
 }
 

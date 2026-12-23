@@ -35,6 +35,7 @@ use telltale_schema::clients::NativeSource;
 use telltale_schema::source::Source;
 
 use crate::acquisition::QuarantinedUnit;
+use crate::acquisition::transcript::InjectedText;
 use crate::compression::{ZstdError, decode_zstd_metered};
 use crate::source_read::{
     PRODUCTION_NATIVE_UNITS, PRODUCTION_RECORD_BYTES, PRODUCTION_SOURCE_BYTES, SourceReadError,
@@ -470,8 +471,11 @@ fn session_window(
             Ok(entry) => {
                 window.bytes += entry.len();
                 let value = serde_json::from_slice::<Value>(&entry)?;
+                let injected = injected(&value);
                 let mut records = pi_native_records(source, vec![value], Some(&stored), seq)?;
-                Ok(records.pop().expect("one entry maps to one record"))
+                let mut record = records.pop().expect("one entry maps to one record");
+                record.injected = injected;
+                Ok(record)
             }
             Err(code) => Err(code),
         };
@@ -484,6 +488,16 @@ fn session_window(
         }
     }
     Ok(SessionTranscript::Rows(window))
+}
+
+/// A user message OpenClaw marked as another session's or its own
+/// (`InputProvenance`, src/sessions/input-provenance.ts at b8952d47).
+fn injected(entry: &Value) -> Option<InjectedText> {
+    let message = entry.get("message")?;
+    let kind = message.get("provenance")?.get("kind")?.as_str()?;
+    (message.get("role").and_then(Value::as_str) == Some("user")
+        && matches!(kind, "inter_session" | "internal_system"))
+    .then_some(InjectedText::Marked)
 }
 
 /// A synthetic agent store with the pinned `transcript_events` columns and

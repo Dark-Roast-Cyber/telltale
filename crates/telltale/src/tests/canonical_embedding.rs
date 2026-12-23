@@ -504,7 +504,7 @@ fn canonical_embedding_bound_context_survives_without_event3_changes() {
     let marker = "SYNTHETIC-PRIVATE-BOUND-";
     let prefix =
         serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":"ok"});
-    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(65_537))});
+    let rejected = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":format!("{marker}{}", "x".repeat(262_145))});
     std::fs::write(&path, format!("{prefix}\n{rejected}\n")).unwrap();
     let pipeline = Pipeline::builder().build().unwrap();
     for (source_id, kind) in [
@@ -593,12 +593,8 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
             "unknown_content_block",
         ),
         (
-            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(65_537)}),
+            serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(262_145)}),
             "unbounded_value",
-        ),
-        (
-            serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]}),
-            "invalid_native_contribution",
         ),
     ] {
         std::fs::write(&source.path, format!("{prefix}\n{excluded}\n")).unwrap();
@@ -641,6 +637,22 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         );
         assert_eq!(tree_snapshot(dir.path()), before);
     }
+
+    // A tool name accounting cannot hold is left out of the counts alone.
+    let named = serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]});
+    std::fs::write(&source.path, format!("{prefix}\n{named}\n")).unwrap();
+    let scanned = pipeline.scan_canonical_sources(std::slice::from_ref(&source), clock());
+    let result = scanned.unwrap().remove(0).1.unwrap();
+    assert!(result.quarantined.is_empty());
+    assert_eq!(result.skipped_contributions, 2);
+    assert_eq!(
+        result.accounting.coverage,
+        AccountingCoverage::PartialSource
+    );
+    assert_eq!(
+        result.baseline_replacement,
+        BaselineReplacement::NoReplacement
+    );
 
     use telltale_sources::acquisition::AcquisitionError;
     for (invalid, expected) in [

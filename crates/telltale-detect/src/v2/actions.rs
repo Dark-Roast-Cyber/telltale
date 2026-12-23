@@ -1300,7 +1300,7 @@ fn read_arguments(
 ) -> Result<ArgumentReading, ProcessingError> {
     let operation = tool.operation().filter(|_| declared);
     let mut reading = ArgumentReading::declared(operation);
-    match tool.arguments() {
+    match tool.arguments_or_operands() {
         Some(JsonValue::Object(input)) => reading.read(input),
         Some(JsonValue::String(text)) => {
             // Some native envelopes carry an encoded object as a string.

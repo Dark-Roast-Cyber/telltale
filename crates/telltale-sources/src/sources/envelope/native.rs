@@ -5,6 +5,7 @@ use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use serde_json::Value;
 
 use super::EnvelopeAdapter;
+use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{SourceReadError, collect_request_strings};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
@@ -68,6 +69,8 @@ pub(crate) struct EnvelopeRecord {
     pub(crate) tool_calls: Vec<ToolFields>,
     pub(crate) tool: ToolFields,
     pub(crate) contribution_strings: Vec<String>,
+    /// The harness wrote this user message.
+    pub(crate) injected: Option<InjectedText>,
 }
 
 #[cfg(test)]
@@ -154,6 +157,7 @@ pub(crate) fn extract_envelope_records_with_limits(
             blocks,
             tool_calls,
             tool,
+            injected: selected_envelope.and_then(|envelope| (adapter.injected)(envelope.value)),
         };
         records.push(native);
     }

@@ -9,11 +9,11 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
-    replaced_arguments, with_declared_arguments, with_source_result,
+    replaced_arguments, with_source_arguments, with_source_result,
 };
 
 use super::EnvelopeAdapter;
@@ -54,15 +54,30 @@ impl EnvelopeCanonicalOptions {
     }
 }
 
+/// Map each record on its own. A record whose own values exceed a canonical
+/// bound, such as an oversized message, is quarantined so one record cannot
+/// blind the whole session. Unknown shapes, integrity failures and the
+/// source-wide retained budget still fail the source.
 pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
-) -> Result<Vec<CanonicalObservationV2>, CanonicalError> {
-    let mut observations = crate::acquisition::CanonicalCollector::scaled(options.scale);
+) -> Result<RecordProjection, CanonicalError> {
+    let mut projector = RecordProjector::new(options.scale, quarantine_code);
     for record in records {
-        project_record(record, options, &mut observations)?;
+        projector.record(record.source_sequence, |unit| {
+            project_record(record, options, unit)
+        })?;
     }
-    Ok(observations.finish())
+    Ok(projector.finish())
+}
+
+fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
+    match error {
+        CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
+            Some("unbounded_value")
+        }
+        _ => None,
+    }
 }
 
 fn project_record(
@@ -506,7 +521,7 @@ fn emit_tool(
 
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
             let mut metadata = Vec::new();
@@ -515,8 +530,9 @@ fn emit_tool(
                 metadata.push(("tool.name", FactProvenance::Reported));
             }
             if let Some(arguments) = &fields.arguments {
-                body = with_declared_arguments(
-                    telltale_schema::observation::ArgumentText::new(),
+                body = with_source_arguments(
+                    options.adapter.tools,
+                    fields.name.as_deref(),
                     body,
                     arguments,
                     bounds,

@@ -8,6 +8,7 @@
 
 use serde_json::Value;
 
+use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
@@ -95,6 +96,9 @@ pub(crate) struct PiNativeRecord {
     /// Source strings scanned for tool-call activity contributions. Empty unless
     /// this unit is an accounting tool call.
     pub(crate) contribution_strings: Vec<String>,
+    /// The harness wrote this user message. Pi keeps such text in entries of
+    /// their own; a store that holds Pi entries sets this from its own fields.
+    pub(crate) injected: Option<InjectedText>,
 }
 
 pub(crate) fn extract_pi_native_records_with_limits(
@@ -212,6 +216,7 @@ pub(crate) fn pi_native_records(
             tool_result,
             bash,
             contribution_strings,
+            injected: None,
         };
         records.push(native);
     }

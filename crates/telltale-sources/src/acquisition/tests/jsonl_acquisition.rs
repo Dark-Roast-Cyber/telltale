@@ -256,7 +256,7 @@ fn bounded_acquisition_keeps_its_jsonl_only_subset() {
 fn codex_bound_diagnostic_quarantines_the_late_record() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("synthetic-bound.jsonl");
-    let oversized = "x".repeat(65_537);
+    let oversized = "x".repeat(262_145);
     let input = format!(
         "{}\n{}\n",
         serde_json::json!({"type":"user", "session_id":"synthetic", "content":"ok"}),

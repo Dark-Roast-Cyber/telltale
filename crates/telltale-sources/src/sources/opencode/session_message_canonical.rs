@@ -11,11 +11,11 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use telltale_schema::clients::NativeSource;
 use telltale_schema::observation::{
-    CanonicalObservationV2, CapabilityAvailability, CapabilityContext, CapabilityId, CorrelationId,
-    CorrelationIds, FactMetadata, FactProvenance, Fidelity, IngestionMode, JsonValue,
-    MessageObservation, MessageRole, ObservationBody, ObservationBuilder, ObservationError,
-    ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp,
-    ToolObservation, ToolStatus,
+    CanonicalBoundContext, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
+    CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
+    IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
+    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
+    SourceTimestamp, ToolObservation, ToolStatus,
 };
 
 use crate::tool_operation::{
@@ -34,13 +34,19 @@ use crate::acquisition::{CanonicalError, mapping};
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
 const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 
+/// The quarantine code of a row whose tool input is neither an object nor, while
+/// streaming, text.
+const INVALID_TOOL_INPUT: &str = "invalid_tool_input";
+
 /// The mapping of one native row. A row whose own values exceed a canonical
-/// size bound or cannot be represented is quarantined as a unit; integrity
+/// size bound, cannot be represented, or are a tool input of a wrong type is
+/// quarantined as a unit; integrity
 /// failures (missing identity, malformed or unknown variants) still fail the
 /// whole source.
 pub(crate) enum RowProjection {
     Mapped(Vec<CanonicalObservationV2>),
-    Quarantined(ObservationError),
+    /// The code and the bound, when a value was over one.
+    Quarantined(&'static str, Option<CanonicalBoundContext>),
     /// The row's `data` cell was too large to read at all.
     OversizedCell,
 }
@@ -85,10 +91,18 @@ impl<'a> SessionMessageProjector<'a> {
         let mut observations = Vec::new();
         // Every entry is still checked after a value failure, so quarantine can
         // never hide a malformed or unknown entry later in the same row.
-        let mut oversized = None;
+        let mut rejected = None;
         let mut admit = |result: Result<(), CanonicalError>| match result {
             Err(CanonicalError::Observation(error)) if is_row_value_failure(&error) => {
-                oversized.get_or_insert(error);
+                rejected.get_or_insert((error.code(), error.bound_context()));
+                Ok(())
+            }
+            // One call's input is a value of this row, not the store's format.
+            Err(CanonicalError::Mapping {
+                code: code @ INVALID_TOOL_INPUT,
+                ..
+            }) => {
+                rejected.get_or_insert((code, None));
                 Ok(())
             }
             other => other,
@@ -143,8 +157,8 @@ impl<'a> SessionMessageProjector<'a> {
                 ));
             }
         }
-        Ok(match oversized {
-            Some(error) => RowProjection::Quarantined(error),
+        Ok(match rejected {
+            Some((code, bound)) => RowProjection::Quarantined(code, bound),
             None => RowProjection::Mapped(observations),
         })
     }
@@ -227,6 +241,12 @@ impl Context<'_> {
                 "OpenCode tool lifecycle status is not supported",
             ));
         }
+        if tool.invalid_input {
+            return Err(mapping(
+                INVALID_TOOL_INPUT,
+                "OpenCode tool entry input has a type its status does not allow",
+            ));
+        }
         let mut stages = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
         let reported_completion =
             tool.executed == Some(true) && tool.status.is_terminal() && tool.ran.is_some();
@@ -251,7 +271,7 @@ impl Context<'_> {
             );
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = ToolObservation::new().with_name(name)?;
                     let mut metadata = vec![("tool.name", FactProvenance::Reported)];
@@ -418,7 +438,7 @@ impl Context<'_> {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = arguments(
                         ToolObservation::new().with_name(SHELL_TOOL_NAME)?,

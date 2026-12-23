@@ -1,5 +1,9 @@
 //! Codex's built-in tools: their kind and where their operands sit in the
 //! arguments. See `tool_operation` for how a table is read.
+//!
+//! A function call's arguments are one JSON-encoded string, so a tool whose
+//! arguments hold authored text (a command, terminal input or a message to
+//! another agent) declares the whole string as text.
 
 use telltale_schema::observation::{
     JsonValue,
@@ -11,23 +15,40 @@ use crate::tool_operation::ToolSpec;
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
     // The command is an argv array.
-    ToolSpec::new("shell", Shell).commands(&["command"]),
-    ToolSpec::new("local_shell", Shell).commands(&["command"]),
-    ToolSpec::new("shell_command", Shell).commands(&["command"]),
-    ToolSpec::new("exec_command", Shell).commands(&["cmd"]),
+    ToolSpec::new("shell", Shell)
+        .commands(&["command"])
+        .session_text(&["command"])
+        .session_whole_text(),
+    ToolSpec::new("local_shell", Shell)
+        .commands(&["command"])
+        .session_text(&["command"]),
+    ToolSpec::new("shell_command", Shell)
+        .commands(&["command"])
+        .session_text(&["command"])
+        .session_whole_text(),
+    ToolSpec::new("exec_command", Shell)
+        .commands(&["cmd"])
+        .session_text(&["cmd"])
+        .session_whole_text(),
     // A patch arrives as freeform text or under one of these keys.
     ToolSpec::new("apply_patch", FileWrite)
         .patch(&["input", "command", "patch"])
+        .session_text(&["input", "command", "patch"])
         .whole_text(),
-    // The code-mode script tools run a script that calls other tools.
+    // The code-mode script tools run a script that calls other tools. It is
+    // the argument text, or one of these keys.
     ToolSpec::new("exec", Other)
+        .session_text(&["command", "cmd"])
         .whole_text()
         .script(script_calls),
-    ToolSpec::new("multi_tool_use.parallel", Other).script(script_calls),
+    ToolSpec::new("multi_tool_use.parallel", Other)
+        .session_text(&["command", "cmd"])
+        .session_whole_text()
+        .script(script_calls),
     // A hosted search carries the action it ran: only opening a page has a URL.
     ToolSpec::new("web_search", Web).urls(&["url"]).optional(),
-    ToolSpec::new("spawn_agent", Delegate),
-    ToolSpec::new("write_stdin", Other),
+    ToolSpec::new("spawn_agent", Delegate).session_whole_text(),
+    ToolSpec::new("write_stdin", Other).session_whole_text(),
     ToolSpec::new("view_image", FileRead).read(&["path"]),
     ToolSpec::new("update_plan", Other),
     ToolSpec::new("request_permissions", Other),
@@ -44,12 +65,12 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     ToolSpec::new("list_mcp_resources", Other),
     ToolSpec::new("list_mcp_resource_templates", Other),
     ToolSpec::new("read_mcp_resource", Other),
-    ToolSpec::new("send_input", Delegate),
+    ToolSpec::new("send_input", Delegate).session_whole_text(),
     ToolSpec::new("resume_agent", Delegate),
     ToolSpec::new("wait_agent", Other),
     ToolSpec::new("close_agent", Other),
-    ToolSpec::new("send_message", Delegate),
-    ToolSpec::new("followup_task", Delegate),
+    ToolSpec::new("send_message", Delegate).session_whole_text(),
+    ToolSpec::new("followup_task", Delegate).session_whole_text(),
     ToolSpec::new("interrupt_agent", Other),
     ToolSpec::new("list_agents", Other),
     ToolSpec::new("wait_for_environment", Other),

@@ -1336,8 +1336,21 @@ fn long_text(label: &str) -> String {
 #[path = "session_records/action_links.rs"]
 mod action_links;
 
+#[path = "session_records/credential_shapes.rs"]
+mod credential_shapes;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/every_store.rs"]
+mod every_store;
+
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
+
+#[path = "session_records/injected.rs"]
+mod injected;
+
+#[path = "session_records/long_arguments.rs"]
+mod long_arguments;
 
 #[path = "session_records/tool_call_text.rs"]
 mod tool_call_text;

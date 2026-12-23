@@ -108,14 +108,18 @@ fn system_records_and_gemini_parts_are_read_only_for_qwen() {
 fn a_message_bound_failure_names_its_field_only_for_qwen() {
     let record = format!(
         r#"{{"type":"user","sessionId":"s","content":"{}"}}"#,
-        "x".repeat(65_537)
+        "x".repeat(262_145)
     );
-    let bound = |harness: Harness| match harness.project_lines(&[&record]).unwrap_err() {
-        CanonicalError::Observation(error) => {
-            assert_eq!(error.code(), "unbounded_value");
-            error.bound_context().map(|context| context.category)
-        }
-        CanonicalError::Mapping { code, .. } => panic!("unexpected mapping error {code}"),
+    let next = r#"{"type":"user","sessionId":"s","content":"Synthetic next turn."}"#;
+    let bound = |harness: Harness| {
+        // The oversized record alone is left out.
+        let projection = harness.try_project_lines(&[&record, next]).unwrap();
+        assert_eq!(projection.observations.len(), 1);
+        let [unit] = &projection.quarantined[..] else {
+            panic!("one quarantined record")
+        };
+        assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 0));
+        unit.bound.map(|context| context.category)
     };
     assert_eq!(bound(QWEN), Some(CanonicalFieldCategory::MessageContent));
     assert_eq!(bound(OPENCLAW), None);
