@@ -94,8 +94,9 @@ impl SessionRecordKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SessionRecordInjection {
-    /// The harness marked the stored message in a field of its own, which
-    /// text a user types cannot set.
+    /// The store has a field beside the message that says the harness wrote
+    /// it, which text a user types cannot set. This repeats the store and does
+    /// not authenticate it: whoever can write the store can set the field.
     Marked,
     /// The stored message carries no such mark, and its whole text has a form
     /// the harness writes. A user can type the same text, so do not treat the

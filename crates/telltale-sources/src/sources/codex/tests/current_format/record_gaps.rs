@@ -1,3 +1,5 @@
+use telltale_schema::observation::TOOL_RESULT_MAX_TEXT_BYTES;
+
 use super::*;
 
 #[test]
@@ -141,7 +143,7 @@ fn exec_scripts_and_text_array_outputs_keep_the_direct_text_budget() {
 
         // Past the direct-text budget each value is replaced and recorded;
         // both records are admitted and the source reads as partly evaluated.
-        let over = "x".repeat(262_145);
+        let over = "x".repeat(TOOL_RESULT_MAX_TEXT_BYTES + 1);
         let values = vec![
             meta(json!({})),
             json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-b","name":"exec","input":over,"status":"completed"}}),

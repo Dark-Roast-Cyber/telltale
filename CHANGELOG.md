@@ -16,12 +16,18 @@
   Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
   they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
   did not see it and full transcripts showed nothing. New detections can appear
-  on existing sessions. The `record_key` of such a transcript record changes, so
-  a cursor saved on one reports `session_record_cursor_changed`.
+  on existing sessions. The `record_key` of such a transcript record can change,
+  so a cursor saved on one with its key can report
+  `session_record_cursor_changed`.
 - Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
   scanned and returned in transcripts for every client. Before, they were left
-  out whole. New detections can appear. Ordinals after such a message move
-  up, so a cursor saved past one reports `session_record_cursor_changed`.
+  out whole. New detections can appear. In JSONL sessions the ordinals after such
+  a message move up, so a cursor saved past one with its key can report
+  `session_record_cursor_changed`; ordinals in `opencode.sqlite` and
+  `openclaw.sqlite` stay. A cursor saved without a key is not checked. No cursor
+  brings back text an earlier version dropped before it: to recover it, [read
+  the affected sessions again from the
+  start](docs/embedding.md#session-records).
 - Fixed, sources: one oversized message, or one tool argument over 4 KiB, no
   longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
   left out and counted, the source is reported as partial, and the rest is

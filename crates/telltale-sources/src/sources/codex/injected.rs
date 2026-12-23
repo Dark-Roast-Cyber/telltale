@@ -31,39 +31,80 @@ const FRAGMENTS: &[(&str, &str)] = &[
     ("<hook_prompt hook_run_id=\"", "</hook_prompt>"),
 ];
 
-/// Whether Codex wrote the `message` response item `payload`. Its own record
-/// of what each content part is decides where it covers every part; Codex
-/// reads the kinds the same way to tell what the user authorized. Otherwise
-/// only the text form is left to go by.
-pub(super) fn injected(payload: &Value) -> Option<InjectedText> {
-    if payload.get("role").and_then(Value::as_str) != Some("user") {
+/// What Codex 0.179 calls the content it adds itself (`content_item_kinds`).
+/// A kind of any other name, such as `user.text`, `unknown`, a failed image
+/// or audio conversion, or the output of a command the user ran, is not taken
+/// as Codex's: it may be the user's.
+const KINDS: &[&str] = &[
+    "agent_message_board.notification",
+    "agents_md.instructions",
+    "apps.instructions",
+    "compaction.auto_fallback_prompt",
+    "compaction.prompt",
+    "current_time.reminder",
+    "current_time.unavailable",
+    "environments.environment_context",
+    "environments.instructions",
+    "extension.internal_context",
+    "generic.content_filter_guidance",
+    "generic.developer_instructions",
+    "generic.turn_aborted",
+    "goal.internal_context",
+    "hooks.additional_context",
+    "managed_config.developer_instructions",
+    "memories.instructions",
+    "model.instructions",
+    "model_switch.instructions",
+    "multi_agent.inter_agent_completion_message",
+    "multi_agent.inter_agent_message",
+    "multi_agent.mode_instructions",
+    "multi_agent.model_catalog",
+    "multi_agent.model_catalog_change",
+    "multi_agent.subagent_notification",
+    "multi_agent.usage_hint",
+    "permissions.approved_command_prefix_saved",
+    "permissions.instructions",
+    "persistent_mode.instructions",
+    "persistent_mode.turn_budget",
+    "plugins.instructions",
+    "plugins.recommendations",
+    "plugins.usage_instructions",
+    "rollout_budget.remaining_tokens",
+    "skills.catalog",
+    "skills.selected_skill_instructions",
+    "token_budget.context_window",
+    "token_budget.context_window_guidance",
+    "token_budget.remaining_tokens",
+    "token_budget.reminder",
+];
+
+/// Whether Codex wrote the `message` response item `payload`, read in `role`.
+/// Its own record of what each content part is decides where there is one;
+/// otherwise only the text form is left to go by. Both are about
+/// `payload.content`, so an item whose text is read from a nested `message`
+/// has no label, and neither has one whose kinds do not fit its content.
+pub(super) fn injected(payload: &Value, role: Option<&str>) -> Option<InjectedText> {
+    if role != Some("user")
+        || payload.get("role").and_then(Value::as_str) != Some("user")
+        || payload.get("message").is_some()
+    {
         return None;
     }
     let content = payload.get("content").and_then(Value::as_array)?;
     let kinds = payload
         .get("internal_chat_message_metadata_passthrough")
         .and_then(|metadata| metadata.get("content_item_kinds"))
-        .and_then(Value::as_array)
-        .filter(|kinds| !kinds.is_empty() && kinds.len() == content.len());
+        .filter(|kinds| !kinds.is_null() && kinds.as_array().is_none_or(|all| !all.is_empty()));
     if let Some(kinds) = kinds {
-        return (!kinds.iter().any(may_be_authored)).then_some(InjectedText::Marked);
+        let kinds = kinds.as_array()?;
+        return (kinds.len() == content.len() && kinds.iter().all(is_codex_kind))
+            .then_some(InjectedText::Marked);
     }
     holds_all_text(content, is_fragment).then_some(InjectedText::TextForm)
 }
 
-/// Codex counts these kinds as the user's: its `user.` kinds, an unknown one,
-/// and a failed conversion of an image or audio part the user sent.
-fn may_be_authored(kind: &Value) -> bool {
-    kind.as_str().is_none_or(|kind| {
-        kind.starts_with("user.")
-            || matches!(
-                kind,
-                "" | "unknown"
-                    | "images.preparation_error"
-                    | "images.unsupported"
-                    | "audio.unsupported"
-            )
-    })
+fn is_codex_kind(kind: &Value) -> bool {
+    kind.as_str().is_some_and(|kind| KINDS.contains(&kind))
 }
 
 fn is_fragment(text: &str) -> bool {

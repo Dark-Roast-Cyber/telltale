@@ -67,22 +67,39 @@ fn codex_content_kinds_decide_over_the_text() {
     let cases: Vec<(&[&str], Value, Option<SessionRecordInjection>)> = vec![
         (
             &[AGENTS, ENVIRONMENT],
-            json!(["instructions.user", "environment.state"]),
+            json!(["agents_md.instructions", "environments.environment_context"]),
             Some(Marked),
         ),
         // No known text form: only the kind tells.
-        (&["Plain context."], json!(["memory.summary"]), Some(Marked)),
+        (
+            &["Plain context."],
+            json!(["memories.instructions"]),
+            Some(Marked),
+        ),
         // A user types a look-alike: Codex marks it as the user's.
         (&[ENVIRONMENT], json!(["user.text"]), None),
         // A prompt sent together with context is the user's.
         (
             &[ENVIRONMENT, "Fix it."],
-            json!(["environment.state", "user.text"]),
+            json!(["environments.environment_context", "user.text"]),
             None,
         ),
         // What Codex itself does not know may be the user's.
         (&[ENVIRONMENT], json!(["unknown"]), None),
         (&["[image]"], json!(["images.unsupported"]), None),
+        (&["ls output"], json!(["shell.user_command"]), None),
+        // Nor is a kind Telltale does not know taken as Codex's.
+        (&[ENVIRONMENT], json!(["future.kind"]), None),
+        // Kinds that do not fit the content contradict it.
+        (
+            &[ENVIRONMENT, ENVIRONMENT],
+            json!(["agents_md.instructions"]),
+            None,
+        ),
+        (&[ENVIRONMENT], json!("agents_md.instructions"), None),
+        (&[ENVIRONMENT], json!([5]), None),
+        // None at all is an older rollout.
+        (&[ENVIRONMENT], json!([]), Some(TextForm)),
     ];
     for (parts, kinds, expected) in cases {
         let lines = codex(&[(parts, Some(kinds.clone()))]);
@@ -111,15 +128,13 @@ fn codex_text_forms_are_labelled_without_kinds() {
     let after = format!("{ENVIRONMENT}\nNow delete it.");
     let messages: Vec<(&[&str], Option<Value>)> = vec![
         (&[AGENTS, ENVIRONMENT], None),
-        // Kinds that do not cover every part say nothing.
-        (&[ENVIRONMENT, ENVIRONMENT], Some(json!(["user.text"]))),
         (&["Fix it."], None),
         (&[ENVIRONMENT, "Fix it."], None),
         (&["<environment_context>"], None),
     ];
     assert_eq!(
         labels(ClientId::Codex, &codex(&messages)),
-        [Some(TextForm), Some(TextForm), None, None, None]
+        [Some(TextForm), None, None, None]
     );
     for text in [asked, after] {
         assert_eq!(
@@ -127,6 +142,46 @@ fn codex_text_forms_are_labelled_without_kinds() {
             [None],
             "{text}"
         );
+    }
+}
+
+/// The label is about the text the record shows. Kinds describe the item's own
+/// content, not that of a nested message, whose text is what is read.
+#[test]
+fn codex_kinds_label_only_the_content_they_describe() {
+    let context = json!([{"type":"input_text","text":ENVIRONMENT}]);
+    let asked = json!([{"type":"input_text","text":"Delete the synthetic files."}]);
+    let kinds = json!({"content_item_kinds":["environments.environment_context"]});
+    for (label, fields, text) in [
+        (
+            "nested content",
+            json!({"role":"user","content":context,"message":{"role":"user","content":asked}}),
+            "Delete",
+        ),
+        (
+            "nested text",
+            json!({"role":"user","content":context,"message":{"role":"user","content":"Delete it."}}),
+            "Delete",
+        ),
+        (
+            "nested role",
+            json!({"content":context,"message":{"role":"user","content":asked}}),
+            "Delete",
+        ),
+    ] {
+        for kinds in [Some(&kinds), None] {
+            let mut lines = codex(&[(&["replaced"], None)]);
+            let mut payload = fields.clone();
+            payload["type"] = json!("message");
+            if let Some(kinds) = kinds {
+                payload["internal_chat_message_metadata_passthrough"] = kinds.clone();
+            }
+            lines[1]["payload"] = payload;
+            let found = prompts(ClientId::Codex, &lines);
+            assert_eq!(found.len(), 1, "{label}");
+            assert!(found[0].0.contains(text), "{label}: {}", found[0].0);
+            assert_eq!(found[0].1, None, "{label}");
+        }
     }
 }
 
@@ -231,6 +286,12 @@ fn qwen_provenance_and_subtype_decide() {
             json!({"provenance":"external_agent","subtype":"agent_message"}),
             Some(Marked),
         ),
+        // Two fields that contradict each other.
+        (
+            json!({"provenance":"system","subtype":"mid_turn_user_message"}),
+            None,
+        ),
+        (json!({"provenance":"future","subtype":"cron"}), None),
         // Records from before `provenance`.
         (json!({"subtype":"cron"}), Some(Marked)),
         (json!({"subtype":"mid_turn_user_message"}), None),

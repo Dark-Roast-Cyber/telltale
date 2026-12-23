@@ -1073,10 +1073,16 @@ record's index among the source's readable records; for `opencode.sqlite` and
 that key, which reports a store that was truncated, replaced, or rewritten at
 the cursor. The key covers that one record, as redacted: an upgrade that
 changes redaction can change its key, and so fail a read that resumes from it,
-while its source row is unchanged. A change before the cursor that
+while its source row is unchanged. So can an upgrade that reads more of a record,
+or reads records it left out before: in a JSONL or log source those move the
+ordinals after them. A change before the cursor that
 leaves an equal record at the cursor's ordinal, and a store row added with a
 lower `seq`, are not detected, and continuing does not return what they added.
-Without a key nothing is checked. A caller that reads a store something else
+Without a key nothing is checked. Neither kind of cursor returns text an earlier
+version dropped before it. To recover that text after an upgrade, read the
+affected sessions again from the start without a cursor, and reconcile the
+records you stored, and the action links that name them, by `ordinal` and
+`record_key`. A caller that reads a store something else
 may rewrite starts again from the beginning. One page of a store read per
 session is read in windows, each in its own read transaction, so a page is not
 one snapshot of a store that changes during the read.
@@ -1159,11 +1165,14 @@ is known not to be the user's:
 
 | Value | Meaning | Where |
 | --- | --- | --- |
-| `Marked` | The harness marked the stored message in a field of its own, which typed text cannot set. | Codex content kinds, Claude `isMeta` and `isCompactSummary`, Qwen `provenance` and `subtype`, `openclaw.sqlite` `provenance`, Copilot autopilot continuations |
+| `Marked` | The store has a field beside the message that says the harness wrote it, which typed text cannot set. | Codex content kinds, Claude `isMeta` and `isCompactSummary`, Qwen `provenance` and `subtype`, `openclaw.sqlite` `provenance`, Copilot autopilot continuations |
 | `TextForm` | No such field; all of the message's text has a form the harness writes, such as `<environment_context>…</environment_context>`. A user can type the same text. | Codex messages without content kinds, Claude |
 
 Where the harness's field says the user wrote a message, its text is not
-considered, so a typed look-alike is not labelled. Treat `TextForm` as a hint:
+considered, so a typed look-alike is not labelled. A value Telltale does not
+know, and fields that contradict each other or the content shown, give no label.
+`Marked` repeats what the store says and does not authenticate it: whoever can
+write the store can set the field, so do not base a trust decision on it. Treat `TextForm` as a hint:
 fold such a record or show it apart, but do not drop it. `None` means only that
 the store gives no evidence. Any message in `opencode.sqlite`, `pi.sessions` and
 `openclaw.agents` has no label. Neither has the prompt in a Claude subagent

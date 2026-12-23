@@ -413,7 +413,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             mirrored: false,
             quarantine,
             injected: response_message
-                .then(|| super::injected::injected(semantic_value))
+                .then(|| super::injected::injected(semantic_value, role.as_deref()))
                 .flatten(),
         };
 

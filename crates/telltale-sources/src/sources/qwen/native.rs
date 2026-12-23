@@ -27,14 +27,17 @@ pub(crate) const ADAPTER: EnvelopeAdapter = EnvelopeAdapter {
 
 /// A user record Qwen Code wrote: a notification, a scheduled or goal prompt,
 /// or another agent's message. Its `ChatRecord` says so in `provenance`, and
-/// in `subtype` where an older version wrote no provenance.
+/// in `subtype` where an older version wrote no provenance. A `subtype` that
+/// says the user wrote it contradicts such a provenance, and leaves no label.
 fn injected(record: &Value) -> Option<InjectedText> {
     let field = |key| record.get(key).and_then(Value::as_str);
     let harness = match field("provenance") {
-        Some(provenance) => matches!(
-            provenance,
-            "system" | "goal_control" | "goal_runtime" | "external_agent"
-        ),
+        Some(provenance) => {
+            matches!(
+                provenance,
+                "system" | "goal_control" | "goal_runtime" | "external_agent"
+            ) && field("subtype") != Some("mid_turn_user_message")
+        }
         None => matches!(
             field("subtype"),
             Some("notification" | "cron" | "goal_runtime" | "agent_message" | "agent_mention")
