@@ -3,7 +3,7 @@
 //! parser.
 
 use crate::acquisition::{
-    AcquisitionError, DirectRead, SessionMetadata, SourceAccess, session_identity,
+    AcquisitionError, DirectRead, RecordReader, SessionMetadata, SourceAccess, session_identity,
 };
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -65,30 +65,46 @@ pub(crate) struct ClaudeNativeRecord {
 pub(crate) fn extract_claude_native_records(
     source: &Source,
 ) -> Result<Vec<ClaudeNativeRecord>, SourceReadError> {
-    extract_claude_native_records_with_limits(source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    crate::acquisition::read_native_records(source, |length| {
+        ClaudeReader::new(source, SourceAccess::ByName, length)
+    })
 }
 
-pub(crate) fn extract_claude_native_records_with_limits(
-    source: &Source,
-    access: SourceAccess<'_>,
-) -> Result<(Vec<ClaudeNativeRecord>, usize), SourceReadError> {
-    let (values, bytes) =
-        crate::source_read::read_jsonl_mapped_with_limits(source, access, |value, line| {
-            (value, line)
-        })?;
-    let mut records = Vec::with_capacity(values.len());
-    // Spilled results share the source's byte budget with the transcript.
-    let mut spill_budget = match access {
-        SourceAccess::Direct(direct) => direct.limits.bytes,
-        SourceAccess::Anchored(anchored) => anchored.max_bytes,
-        SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
-    }
-    .saturating_sub(bytes);
+/// Reads one record from each value; no record depends on another.
+pub(crate) struct ClaudeReader<'a> {
+    source: &'a Source,
+    access: SourceAccess<'a>,
+    /// Spilled results share the source's byte budget with the transcript.
+    spill_budget: usize,
+    source_sequence: u64,
+}
 
-    let mut extracted = ParsedValueRun::default();
-    for (source_sequence, (value, line_bytes)) in values.into_iter().enumerate() {
-        extracted.make_room(line_bytes);
+impl<'a> ClaudeReader<'a> {
+    /// `length` is the transcript's length in bytes.
+    pub(crate) fn new(source: &'a Source, access: SourceAccess<'a>, length: usize) -> Self {
+        Self {
+            source,
+            access,
+            spill_budget: match access {
+                SourceAccess::Direct(direct) => direct.limits.bytes,
+                SourceAccess::Anchored(anchored) => anchored.max_bytes,
+                SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
+            }
+            .saturating_sub(length),
+            source_sequence: 0,
+        }
+    }
+}
+
+impl RecordReader for ClaudeReader<'_> {
+    type Record = ClaudeNativeRecord;
+
+    fn read(
+        &mut self,
+        value: Value,
+        records: &mut Vec<ClaudeNativeRecord>,
+    ) -> Result<(), SourceReadError> {
+        let source = self.source;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -134,7 +150,13 @@ pub(crate) fn extract_claude_native_records_with_limits(
         let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(claude_content_block).collect::<Vec<_>>());
         if let (Some(blocks), Some(session_id)) = (blocks.as_mut(), session_id.as_deref()) {
-            resolve_spilled_results(source, access, session_id, blocks, &mut spill_budget);
+            resolve_spilled_results(
+                source,
+                self.access,
+                session_id,
+                blocks,
+                &mut self.spill_budget,
+            );
         }
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
@@ -143,7 +165,7 @@ pub(crate) fn extract_claude_native_records_with_limits(
         });
         let native = ClaudeNativeRecord {
             attestation: ownership.and_then(|_| claude_attestation(&value)),
-            source_sequence: source_sequence as u64,
+            source_sequence: self.source_sequence,
             native_id: value
                 .get("uuid")
                 .and_then(Value::as_str)
@@ -164,48 +186,8 @@ pub(crate) fn extract_claude_native_records_with_limits(
             blocks,
         };
         records.push(native);
-        extracted.keep(value, line_bytes);
-    }
-
-    Ok((records, bytes))
-}
-
-// On dense Claude scans with glibc, releasing values in runs was faster than
-// releasing each value immediately; releasing the whole source raised peak
-// RSS. The budget is small because records built during a run cannot reuse
-// its parsed memory, and it is an input proxy, not a heap bound: a value can
-// be many times its line.
-pub(super) const PARSED_VALUE_DROP_RUN: usize = 1024;
-pub(super) const PARSED_VALUE_DROP_BYTES: usize = 256 * 1024;
-
-/// Parsed values whose records are built, released together. While a record
-/// is built, the run and its line stay within both limits, except that a line
-/// over the byte budget is built with the run empty and then dropped.
-#[derive(Default)]
-pub(super) struct ParsedValueRun {
-    pub(super) values: Vec<Value>,
-    pub(super) bytes: usize,
-}
-
-impl ParsedValueRun {
-    /// Before a line's record is built: release the run if it is full or the
-    /// line would take it over the byte budget.
-    pub(super) fn make_room(&mut self, line_bytes: usize) {
-        if self.values.len() == PARSED_VALUE_DROP_RUN
-            || self.bytes.saturating_add(line_bytes) > PARSED_VALUE_DROP_BYTES
-        {
-            self.values.clear();
-            self.bytes = 0;
-        }
-    }
-
-    /// After the record is built: keep the value for the run, or drop it now
-    /// if its line alone is over the byte budget.
-    pub(super) fn keep(&mut self, value: Value, line_bytes: usize) {
-        if line_bytes <= PARSED_VALUE_DROP_BYTES {
-            self.values.push(value);
-            self.bytes += line_bytes;
-        }
+        self.source_sequence += 1;
+        Ok(())
     }
 }
 

@@ -113,7 +113,7 @@ fn production_jsonl_native_units_scale_with_bytes_read() {
 }
 
 #[test]
-fn mapped_jsonl_lengths_exclude_line_feeds_on_production_and_direct_reads() {
+fn production_and_direct_reads_pass_on_the_same_values_and_bytes() {
     use crate::acquisition::{DirectRead, DirectReadLimits, SourceAccess};
     let dir = tempfile::tempdir().unwrap();
     let source = source(dir.path().join("synthetic.jsonl"));
@@ -131,16 +131,18 @@ fn mapped_jsonl_lengths_exclude_line_feeds_on_production_and_direct_reads() {
         },
     });
     for access in [SourceAccess::ByName, direct] {
-        let (records, bytes) =
-            read_jsonl_mapped_with_limits(&source, access, |value, line| (value, line)).unwrap();
+        let input = JsonlInput::open(&source, access).unwrap();
+        assert_eq!(input.len(), text.len());
+        let mut records = Vec::new();
+        let bytes = input.each(|value| records.push(value)).unwrap();
         assert_eq!(bytes, text.len());
         assert_eq!(
             records,
             [
-                (serde_json::json!({"a": 1}), 7),
-                (serde_json::json!({"b": "xy"}), 11),
-                (serde_json::json!({"p": "x".repeat(20_000)}), long.len()),
-                (serde_json::json!({"c": [1, 2]}), 11),
+                serde_json::json!({"a": 1}),
+                serde_json::json!({"b": "xy"}),
+                serde_json::json!({"p": "x".repeat(20_000)}),
+                serde_json::json!({"c": [1, 2]}),
             ]
         );
     }
@@ -302,7 +304,7 @@ fn production_jsonl_reads_growth_after_opened_file_metadata() {
     let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writer.write_all(&vec![b' '; RECORD_BYTES + 1]).unwrap();
     assert!(matches!(
-        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value, _| value),
+        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |_| {}),
         Err(SourceReadError::Bounded(BoundedReadError::LimitExceeded))
     ));
 }
@@ -326,8 +328,11 @@ fn production_jsonl_short_reads_interruption_and_utf8_boundary() {
         bytes: std::io::Cursor::new("\u{2003}\r\n\"é中\"\r\n{}".as_bytes().to_vec()),
         interrupted: false,
     };
+    let mut values = Vec::new();
+    let bytes =
+        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value| values.push(value)).unwrap();
     assert_eq!(
-        read_production_jsonl(reader, PRODUCTION_SOURCE_BYTES, |value, _| value).unwrap(),
+        (values, bytes),
         (vec![serde_json::json!("é中"), serde_json::json!({})], 16)
     );
 }

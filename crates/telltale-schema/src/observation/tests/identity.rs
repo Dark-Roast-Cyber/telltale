@@ -381,3 +381,26 @@ fn canonical_identity_encoding_normalizes_unicode_and_sorts_objects() {
         "obs:v2:sha256:81ad3e8e171654579fde3de76a7a9f56bddefa04322928035445932410c4a21c"
     );
 }
+
+/// Normalization returns ASCII text as it is. That is exact because no ASCII
+/// character changes under NFC, alone or beside another.
+#[test]
+fn ascii_text_is_its_own_normal_form() {
+    use unicode_normalization::UnicodeNormalization;
+    for first in 0u8..128 {
+        for second in 0u8..128 {
+            let text = String::from_utf8(vec![first, second, first]).unwrap();
+            assert_eq!(text.nfc().collect::<String>(), text);
+            assert_eq!(crate::observation::value::nfc(&text), text);
+        }
+        // Text with any other character is still normalized.
+        let first = char::from(first);
+        for other in ["e\u{301}", "\u{301}", "\u{212b}"] {
+            let text = format!("{first}{other}{first}");
+            assert_eq!(
+                crate::observation::value::nfc(&text),
+                text.nfc().collect::<String>()
+            );
+        }
+    }
+}

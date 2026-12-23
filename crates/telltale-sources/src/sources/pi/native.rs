@@ -8,7 +8,7 @@
 
 use serde_json::Value;
 
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{AcquisitionError, RecordReader, SessionMetadata, session_identity};
 use crate::source_read::{SourceReadError, collect_string_values};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
@@ -97,32 +97,81 @@ pub(crate) struct PiNativeRecord {
     pub(crate) contribution_strings: Vec<String>,
 }
 
-pub(crate) fn extract_pi_native_records_with_limits(
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-) -> Result<(Vec<PiNativeRecord>, usize), SourceReadError> {
-    let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
-    Ok((pi_native_records(source, values, None, 0)?, bytes))
+/// Reads the entries of one session file. The `session` header names the
+/// session of every entry, so an entry before it waits for it.
+pub(crate) struct PiReader<'a> {
+    source: &'a Source,
+    source_sequence: u64,
+    /// The headers' session ID, or the first failure among them.
+    ownership: Result<Option<Value>, AcquisitionError>,
+    before_header: Vec<PiNativeRecord>,
 }
 
-/// The entries of one Pi session, in order. `owner` is a session ID the store
-/// reports outside the entries (a database column): it joins the `session`
-/// headers' IDs, and any disagreement is conflicting ownership. Entry
-/// `source_sequence` values start at `first_sequence`.
+impl<'a> PiReader<'a> {
+    pub(crate) fn new(source: &'a Source) -> Self {
+        Self {
+            source,
+            source_sequence: 0,
+            ownership: Ok(None),
+            before_header: Vec::new(),
+        }
+    }
+}
+
+impl RecordReader for PiReader<'_> {
+    type Record = PiNativeRecord;
+
+    fn read(
+        &mut self,
+        value: Value,
+        records: &mut Vec<PiNativeRecord>,
+    ) -> Result<(), SourceReadError> {
+        if value.get("type").and_then(Value::as_str) == Some("session")
+            && let Ok(owner) = &self.ownership
+        {
+            self.ownership = session_identity(owner.iter().chain(value.get("id")))
+                .map(|owner| owner.map(Value::String));
+        }
+        let owner = self.ownership.as_ref().ok().and_then(Option::as_ref);
+        let owner = owner.and_then(Value::as_str).map(ToOwned::to_owned);
+        let named = owner.is_some();
+        self.before_header.push(pi_native_record(
+            self.source,
+            value,
+            Ok(owner.clone()),
+            self.source_sequence,
+        )?);
+        self.source_sequence += 1;
+        if named {
+            for mut record in self.before_header.drain(..) {
+                record.session_id.clone_from(&owner);
+                records.push(record);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, records: &mut Vec<PiNativeRecord>) -> Result<(), SourceReadError> {
+        records.append(&mut self.before_header);
+        Ok(())
+    }
+
+    fn ownership(&self) -> Result<(), AcquisitionError> {
+        self.ownership.as_ref().map(|_| ()).map_err(|error| *error)
+    }
+}
+
+/// The entries of one session of a store, in order. `owner` is the session ID
+/// the store reports outside the entries (a database column): it joins the
+/// `session` headers' IDs, and any disagreement is conflicting ownership.
+/// Entry `source_sequence` values start at `first_sequence`.
+#[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
 pub(crate) fn pi_native_records(
     source: &Source,
     values: Vec<Value>,
     owner: Option<&str>,
     first_sequence: u64,
 ) -> Result<Vec<PiNativeRecord>, SourceReadError> {
-    if values.iter().any(|value| !value.is_object()) {
-        return Err(SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail: "JSONL record envelope must be an object",
-        });
-    }
-
     let owner = owner.map(|owner| Value::String(owner.to_owned()));
     let ownership = session_identity(
         owner.iter().chain(
@@ -132,91 +181,100 @@ pub(crate) fn pi_native_records(
                 .filter_map(|header| header.get("id")),
         ),
     );
+    values
+        .into_iter()
+        .zip(first_sequence..)
+        .map(|(value, sequence)| pi_native_record(source, value, ownership.clone(), sequence))
+        .collect()
+}
+
+fn pi_native_record(
+    source: &Source,
+    value: Value,
+    ownership: Result<Option<String>, AcquisitionError>,
+    source_sequence: u64,
+) -> Result<PiNativeRecord, SourceReadError> {
+    if !value.is_object() {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "JSONL record envelope must be an object",
+        });
+    }
     let session_id = ownership.as_ref().ok().cloned().flatten();
+    let discriminator = value.get("type").and_then(Value::as_str);
+    let message = (discriminator == Some("message"))
+        .then(|| value.get("message"))
+        .flatten()
+        .filter(|message| message.is_object());
+    let role = message
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str);
+    let conversational = matches!(role, Some("user" | "assistant"));
+    let source_blocks = conversational
+        .then(|| message.and_then(|message| message.get("content")))
+        .flatten()
+        .and_then(Value::as_array);
+    // Only mapped messages interpret this array as content blocks.
+    // Metadata entries and injected-context roles remain opaque.
+    if source_blocks.is_some_and(|blocks| {
+        blocks
+            .iter()
+            .any(|block| block.get("type").and_then(Value::as_str).is_none())
+    }) {
+        return Err(SourceReadError::SchemaDrift {
+            client: source.client,
+            source_id: source.source_id.clone(),
+            detail: "Pi content block must be an object with a string type",
+        });
+    }
+    let blocks = source_blocks.map(|blocks| blocks.iter().map(content_block).collect::<Vec<_>>());
+    let message_content = conversational
+        .then(|| message.and_then(|message| message.get("content")))
+        .flatten()
+        .filter(|content| content.is_string())
+        .cloned();
+    let tool_result = message
+        .filter(|_| role == Some("toolResult"))
+        .map(tool_result);
+    let bash = message
+        .filter(|_| role == Some("bashExecution"))
+        .map(bash_execution);
 
-    let mut records = Vec::with_capacity(values.len());
-    for (index, value) in values.into_iter().enumerate() {
-        let source_sequence = first_sequence + index as u64;
-        let discriminator = value.get("type").and_then(Value::as_str);
-        let message = (discriminator == Some("message"))
-            .then(|| value.get("message"))
-            .flatten()
-            .filter(|message| message.is_object());
-        let role = message
-            .and_then(|message| message.get("role"))
-            .and_then(Value::as_str);
-        let conversational = matches!(role, Some("user" | "assistant"));
-        let source_blocks = conversational
-            .then(|| message.and_then(|message| message.get("content")))
-            .flatten()
-            .and_then(Value::as_array);
-        // Only mapped messages interpret this array as content blocks.
-        // Metadata entries and injected-context roles remain opaque.
-        if source_blocks.is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| block.get("type").and_then(Value::as_str).is_none())
-        }) {
-            return Err(SourceReadError::SchemaDrift {
-                client: source.client,
-                source_id: source.source_id.clone(),
-                detail: "Pi content block must be an object with a string type",
-            });
+    let mut contribution_strings = Vec::new();
+    for block in blocks.iter().flatten() {
+        if let PiContentBlock::ToolCall {
+            name, arguments, ..
+        } = block
+        {
+            contribution_strings.extend(name.iter().cloned());
+            contribution_strings.extend(arguments.iter().flat_map(collect_string_values));
         }
-        let blocks =
-            source_blocks.map(|blocks| blocks.iter().map(content_block).collect::<Vec<_>>());
-        let message_content = conversational
-            .then(|| message.and_then(|message| message.get("content")))
-            .flatten()
-            .filter(|content| content.is_string())
-            .cloned();
-        let tool_result = message
-            .filter(|_| role == Some("toolResult"))
-            .map(tool_result);
-        let bash = message
-            .filter(|_| role == Some("bashExecution"))
-            .map(bash_execution);
-
-        let mut contribution_strings = Vec::new();
-        for block in blocks.iter().flatten() {
-            if let PiContentBlock::ToolCall {
-                name, arguments, ..
-            } = block
-            {
-                contribution_strings.extend(name.iter().cloned());
-                contribution_strings.extend(arguments.iter().flat_map(collect_string_values));
-            }
-        }
-        if let Some(command) = bash.as_ref().and_then(|bash| bash.command.as_ref()) {
-            contribution_strings.push(command.clone());
-        }
-
-        let native = PiNativeRecord {
-            attestation: ownership
-                .clone()
-                .and_then(|_| attestation(discriminator, &value, message)),
-            source_sequence,
-            native_id: value
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            session_id: session_id.clone(),
-            timestamp: value
-                .get("timestamp")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
-            discriminator: discriminator.map(ToOwned::to_owned),
-            role: role.map(ToOwned::to_owned),
-            message_content,
-            blocks,
-            tool_result,
-            bash,
-            contribution_strings,
-        };
-        records.push(native);
+    }
+    if let Some(command) = bash.as_ref().and_then(|bash| bash.command.as_ref()) {
+        contribution_strings.push(command.clone());
     }
 
-    Ok(records)
+    Ok(PiNativeRecord {
+        attestation: ownership.and_then(|_| attestation(discriminator, &value, message)),
+        source_sequence,
+        native_id: value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        session_id,
+        timestamp: value
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned),
+        discriminator: discriminator.map(ToOwned::to_owned),
+        role: role.map(ToOwned::to_owned),
+        message_content,
+        blocks,
+        tool_result,
+        bash,
+        contribution_strings,
+    })
 }
 
 impl PiNativeRecord {

@@ -149,46 +149,81 @@ pub(crate) fn read_jsonl_values_with_limits(
     source: &Source,
     access: crate::acquisition::SourceAccess<'_>,
 ) -> Result<(Vec<Value>, usize), SourceReadError> {
-    read_jsonl_mapped_with_limits(source, access, |value, _| value)
+    let mut values = Vec::new();
+    let bytes = JsonlInput::open(source, access)?.each(|value| values.push(value))?;
+    Ok((values, bytes))
 }
 
-/// [`read_jsonl_values_with_limits`], mapping each value with the length of
-/// its line in bytes, without the line feed (a carriage return counts).
-pub(crate) fn read_jsonl_mapped_with_limits<T>(
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-    mut map: impl FnMut(Value, usize) -> T,
-) -> Result<(Vec<T>, usize), SourceReadError> {
-    use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
-    match access {
-        SourceAccess::Direct(DirectRead { root, limits }) => {
-            let bytes = confined_file_bytes(root, &source.path, limits.bytes)
-                .map_err(SourceReadError::Bounded)?;
-            check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
-            let mut values = Vec::new();
-            for line in bytes
-                .split(|b| *b == b'\n')
-                .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-            {
-                if values.len() == limits.records {
-                    return Err(limit_error());
-                }
-                values.push(map(serde_json::from_slice(line)?, line.len()));
+/// An opened JSONL source, read one value at a time.
+pub(crate) struct JsonlInput {
+    content: JsonlContent,
+    len: usize,
+}
+
+enum JsonlContent {
+    /// A bounded direct read, with its record limit.
+    Direct(Vec<u8>, usize),
+    /// A production read, with its source byte limit.
+    Production(fs::File, usize),
+}
+
+impl JsonlInput {
+    pub(crate) fn open(
+        source: &Source,
+        access: crate::acquisition::SourceAccess<'_>,
+    ) -> Result<Self, SourceReadError> {
+        use crate::acquisition::{AnchoredRead, DirectRead, SourceAccess};
+        let (file, max_bytes) = match access {
+            SourceAccess::Direct(DirectRead { root, limits }) => {
+                let bytes = confined_file_bytes(root, &source.path, limits.bytes)
+                    .map_err(SourceReadError::Bounded)?;
+                check_json_depth(&bytes, limits.json_depth).map_err(|_| limit_error())?;
+                return Ok(Self {
+                    len: bytes.len(),
+                    content: JsonlContent::Direct(bytes, limits.records),
+                });
             }
-            Ok((values, bytes.len()))
-        }
-        SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => read_production_jsonl(
-            open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
-            max_bytes,
-            map,
-        ),
-        SourceAccess::Resolved => read_production_jsonl(
-            open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
-            PRODUCTION_SOURCE_BYTES,
-            map,
-        ),
-        SourceAccess::ByName => {
-            read_production_jsonl(fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES, map)
+            SourceAccess::Anchored(AnchoredRead { root, max_bytes }) => (
+                open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
+                max_bytes,
+            ),
+            SourceAccess::Resolved => (
+                open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
+                PRODUCTION_SOURCE_BYTES,
+            ),
+            SourceAccess::ByName => (fs::File::open(&source.path)?, PRODUCTION_SOURCE_BYTES),
+        };
+        Ok(Self {
+            len: usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX),
+            content: JsonlContent::Production(file, max_bytes),
+        })
+    }
+
+    /// The source's length when it was opened. A source that grows while it
+    /// is read can hold more; limits apply to the bytes read.
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Passes on each value and returns the number of bytes read. A failure
+    /// ends the read: the caller discards what it was passed.
+    pub(crate) fn each(self, mut visit: impl FnMut(Value)) -> Result<usize, SourceReadError> {
+        match self.content {
+            JsonlContent::Direct(bytes, records) => {
+                let lines = bytes
+                    .split(|b| *b == b'\n')
+                    .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
+                for (index, line) in lines.enumerate() {
+                    if index == records {
+                        return Err(limit_error());
+                    }
+                    visit(serde_json::from_slice(line)?);
+                }
+                Ok(bytes.len())
+            }
+            JsonlContent::Production(file, max_bytes) => {
+                read_production_jsonl(file, max_bytes, visit)
+            }
         }
     }
 }
@@ -207,17 +242,17 @@ pub(crate) fn limit_error() -> SourceReadError {
 // including blank records and terminators, not a potentially stale file length.
 // The native unit limit scales with the bytes read so far. A transcript read
 // may lower the source byte bound; every other bound is the production one.
-// Parsed values remain retained; this is not an allocator or process RSS budget.
-fn read_production_jsonl<T>(
+// One value is parsed at a time; what the caller keeps of it is its own budget.
+fn read_production_jsonl(
     mut reader: impl Read,
     source_bytes: usize,
-    mut map: impl FnMut(Value, usize) -> T,
-) -> Result<(Vec<T>, usize), SourceReadError> {
+    mut visit: impl FnMut(Value),
+) -> Result<usize, SourceReadError> {
     let mut chunk = [0u8; 8192];
     let mut record = Vec::new();
     let mut total = 0usize;
     let mut units = PRODUCTION_NATIVE_UNITS;
-    let mut values = Vec::new();
+    let mut count = 0usize;
     loop {
         let read = match reader.read(&mut chunk) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -225,9 +260,9 @@ fn read_production_jsonl<T>(
         };
         if read == 0 {
             if !record.is_empty() {
-                decode_production_record(&record, &mut values, units, &mut map)?;
+                decode_production_record(&record, &mut count, units, &mut visit)?;
             }
-            return Ok((values, total));
+            return Ok(total);
         }
         total = total
             .checked_add(read)
@@ -242,29 +277,27 @@ fn read_production_jsonl<T>(
                 .ok_or_else(limit_error)?;
             record.extend_from_slice(part);
             if part.last() == Some(&b'\n') {
-                decode_production_record(&record, &mut values, units, &mut map)?;
+                decode_production_record(&record, &mut count, units, &mut visit)?;
                 record.clear();
             }
         }
     }
 }
 
-fn decode_production_record<T>(
+fn decode_production_record(
     record: &[u8],
-    values: &mut Vec<T>,
+    count: &mut usize,
     units: usize,
-    map: &mut impl FnMut(Value, usize) -> T,
+    visit: &mut impl FnMut(Value),
 ) -> Result<(), SourceReadError> {
     let line = std::str::from_utf8(record)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid JSONL UTF-8"))?;
     if !line.trim().is_empty() {
-        values
-            .len()
+        *count = count
             .checked_add(1)
             .filter(|count| *count <= units)
             .ok_or_else(limit_error)?;
-        let length = record.len() - usize::from(record.last() == Some(&b'\n'));
-        values.push(map(serde_json::from_str(line)?, length));
+        visit(serde_json::from_str(line)?);
     }
     Ok(())
 }

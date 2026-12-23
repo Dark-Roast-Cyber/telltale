@@ -1,7 +1,7 @@
 //! Envelope record structures and their extraction from JSONL. A known schema
 //! failure is terminal; there is no fallback parser.
 
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{AcquisitionError, RecordReader, SessionMetadata, session_identity};
 use serde_json::Value;
 
 use super::EnvelopeAdapter;
@@ -68,22 +68,38 @@ pub(crate) struct EnvelopeRecord {
 
 #[cfg(test)]
 pub(crate) fn extract_envelope_records(
-    adapter: &EnvelopeAdapter,
+    adapter: &'static EnvelopeAdapter,
     source: &Source,
 ) -> Result<Vec<EnvelopeRecord>, SourceReadError> {
-    extract_envelope_records_with_limits(adapter, source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    crate::acquisition::read_native_records(source, |_| EnvelopeReader::new(adapter, source))
 }
 
-pub(crate) fn extract_envelope_records_with_limits(
-    adapter: &EnvelopeAdapter,
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-) -> Result<(Vec<EnvelopeRecord>, usize), SourceReadError> {
-    let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
-    let mut records = Vec::with_capacity(values.len());
+/// Reads one record from each value; no record depends on another.
+pub(crate) struct EnvelopeReader<'a> {
+    adapter: &'static EnvelopeAdapter,
+    source: &'a Source,
+    source_sequence: u64,
+}
 
-    for (source_sequence, value) in values.into_iter().enumerate() {
+impl<'a> EnvelopeReader<'a> {
+    pub(crate) fn new(adapter: &'static EnvelopeAdapter, source: &'a Source) -> Self {
+        Self {
+            adapter,
+            source,
+            source_sequence: 0,
+        }
+    }
+}
+
+impl RecordReader for EnvelopeReader<'_> {
+    type Record = EnvelopeRecord;
+
+    fn read(
+        &mut self,
+        value: Value,
+        records: &mut Vec<EnvelopeRecord>,
+    ) -> Result<(), SourceReadError> {
+        let (adapter, source) = (self.adapter, self.source);
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -132,7 +148,7 @@ pub(crate) fn extract_envelope_records_with_limits(
                     },
                 )
             }),
-            source_sequence: source_sequence as u64,
+            source_sequence: self.source_sequence,
             native_id: message_native_id(&value, discriminator.as_deref()),
             kind,
             session_id,
@@ -152,9 +168,9 @@ pub(crate) fn extract_envelope_records_with_limits(
             tool,
         };
         records.push(native);
+        self.source_sequence += 1;
+        Ok(())
     }
-
-    Ok((records, bytes))
 }
 
 impl EnvelopeRecord {

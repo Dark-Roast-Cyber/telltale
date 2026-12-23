@@ -6,6 +6,11 @@
 
 ## Unreleased
 
+- Changed, sources: Claude, Codex, OpenClaw JSONL, Qwen and Pi session files
+  are read, mapped and released one record at a time instead of being held
+  parsed in memory. Results and failures are the same, including which failure
+  is reported for a file with several. Scans use less memory and CPU, most of
+  all for lines that hold very many small JSON values and for long tool output.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

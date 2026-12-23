@@ -603,6 +603,11 @@ impl Default for LocalEvidence {
 }
 
 pub(crate) fn nfc(value: &str) -> String {
+    // ASCII text is in NFC already: no ASCII character decomposes, composes
+    // with another, or has a combining class to reorder by.
+    if value.is_ascii() {
+        return value.to_owned();
+    }
     value.nfc().collect()
 }
 
