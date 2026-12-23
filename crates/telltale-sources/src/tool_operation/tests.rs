@@ -368,9 +368,8 @@ fn qwen_declares_its_authored_text_arguments() {
     assert_eq!(text_rows(qwen::tools::TOOLS), expected);
 }
 
-/// What makes a harness's arguments invalid is its own row's to say. Another
-/// harness's strict key only names authored text, so a call that happens to
-/// hold it with another type stays an ordinary call.
+/// What makes a harness's arguments invalid is its own row's to say: another
+/// harness's strict key only names authored text.
 #[test]
 fn strictness_stays_with_the_row_that_declares_it() {
     for client in ClientId::ALL {

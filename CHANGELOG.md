@@ -45,8 +45,7 @@
   tool names no longer fails whole. Every call is evaluated. What the activity
   counts cannot hold is left out of them alone, counted in the scan summary as
   `source_processing.skipped_activity_facts`, and makes the source partial.
-  `SourceAccounting` has the new field `skipped_contributions`. New detections
-  can appear.
+  New detections can appear.
 - Fixed, sources: one tool call with an argument of an unexpected type no longer
   makes a whole session unreadable: `patchText` that is no text, in any client
   but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves

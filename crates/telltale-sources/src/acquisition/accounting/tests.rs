@@ -53,8 +53,8 @@ fn tool_usage_is_bounded_checked_and_private() {
     }
     assert_eq!(builder.tool_usage.skipped, 2);
     assert_eq!(builder.sessions["s"].counts.tool_usage.len(), 1);
-    let accounting = builder.finish(AccountingCoverage::CompleteSource);
-    assert_eq!(accounting.skipped_contributions, 2);
+    let (accounting, skipped) = builder.finish(AccountingCoverage::CompleteSource);
+    assert_eq!(skipped, 2);
     assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
 }
 

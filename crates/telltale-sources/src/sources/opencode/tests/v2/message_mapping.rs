@@ -430,7 +430,7 @@ fn contributions_count_requests_not_returned_payloads() {
     let batch = long.acquire_default();
     assert!(!batch.observations.is_empty());
     assert!(batch.quarantined.is_empty());
-    assert_eq!(batch.accounting.skipped_contributions, 1);
+    assert_eq!(batch.skipped_contributions, 1);
     let contributions = &batch.accounting.sessions[0].counts.contributions;
     assert_eq!(contributions.tool_calls["write"], 1);
 }

@@ -1802,10 +1802,10 @@ fn source_processing_accounting(
                 .tool_operand_drift
                 .checked_add(source.tool_table.tool_operand_drift)
                 .ok_or(RiskAccountingError::Overflow)?;
-            accounting.skipped_activity_facts = accounting
-                .skipped_activity_facts
-                .saturating_add(source.skipped_contributions);
         }
+        accounting.skipped_activity_facts = accounting
+            .skipped_activity_facts
+            .saturating_add(result.skipped_contributions);
         accounting.evaluated_window_count += result.accounting.len();
         if result.accounting.is_empty() {
             accounting.parse_error_source_count += 1;

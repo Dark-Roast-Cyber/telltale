@@ -250,7 +250,7 @@ fn a_call_name_accounting_cannot_hold_leaves_every_call_of_its_event() {
         ["call-a", "call-bad", "call-b"]
     );
     assert!(batch.quarantined.is_empty());
-    assert_eq!(batch.accounting.skipped_contributions, 2);
+    assert_eq!(batch.skipped_contributions, 2);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.record_counts.tool_call, 1);
     // Every requested call stays in the per-call total, so attributed MCP

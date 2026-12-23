@@ -269,10 +269,6 @@ pub struct SourceAccounting {
     pub sessions: Vec<SessionAccounting>,
     pub unscoped: NativeCounts,
     pub tool_table: ToolTableCounts,
-    /// Activity facts (tool names, path classes, hosts, call times) left out
-    /// of the counts because they could not be read or had no room. The records
-    /// they come from are evaluated; any skipped fact makes `coverage` partial.
-    pub skipped_contributions: u64,
 }
 
 #[derive(Default)]
@@ -404,22 +400,24 @@ impl AccountingBuilder {
             .observe(name, arguments, content, &mut self.contributions)
     }
 
-    pub(super) fn finish(self, coverage: AccountingCoverage) -> SourceAccounting {
+    /// The counts, and how many facts were left out of them. Any such fact
+    /// makes the coverage partial.
+    pub(super) fn finish(self, coverage: AccountingCoverage) -> (SourceAccounting, u64) {
         let skipped = self
             .contributions
             .skipped
             .saturating_add(self.tool_usage.skipped);
-        SourceAccounting {
+        let accounting = SourceAccounting {
             coverage: if skipped == 0 {
                 coverage
             } else {
                 AccountingCoverage::PartialSource
             },
-            skipped_contributions: skipped,
             sessions: self.sessions.into_values().collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
-        }
+        };
+        (accounting, skipped)
     }
 }
 

@@ -59,7 +59,7 @@ fn acquisition_accounts_and_bounds_an_envelope_source() {
 
         let accounting = &batch.accounting;
         assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
-        assert_eq!(accounting.skipped_contributions, 2, "{source_id}");
+        assert_eq!(batch.skipped_contributions, 2, "{source_id}");
         assert_eq!(accounting.unscoped, NativeCounts::default(), "{source_id}");
         assert_eq!(
             accounting.tool_table.unclassified_tool_calls, unclassified_tool_calls,

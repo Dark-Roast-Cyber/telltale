@@ -17,6 +17,7 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
         AcquisitionBatch {
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             message_overlap_from: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
@@ -71,6 +72,7 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
         AcquisitionBatch {
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             message_overlap_from: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
@@ -141,6 +143,7 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
             AcquisitionBatch {
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
+                skipped_contributions: 0,
                 message_overlap_from: None,
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
@@ -204,6 +207,7 @@ fn activity_failure_discards_successful_source_output() {
         AcquisitionBatch {
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             message_overlap_from: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
@@ -265,6 +269,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             AcquisitionBatch {
                 quarantined: Vec::new(),
                 bounded: Vec::new(),
+                skipped_contributions: 0,
                 message_overlap_from: None,
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
@@ -300,6 +305,7 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         AcquisitionBatch {
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             message_overlap_from: None,
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,

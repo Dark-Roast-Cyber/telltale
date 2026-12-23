@@ -638,16 +638,13 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         assert_eq!(tree_snapshot(dir.path()), before);
     }
 
-    // A tool name accounting cannot hold is left out of the counts alone. The
-    // call is evaluated; incomplete counts replace no baseline either.
+    // A tool name accounting cannot hold is left out of the counts alone.
     let named = serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]});
     std::fs::write(&source.path, format!("{prefix}\n{named}\n")).unwrap();
-    let result = pipeline
-        .scan_canonical_sources(std::slice::from_ref(&source), clock())
-        .unwrap();
-    let result = result[0].1.as_ref().unwrap();
+    let scanned = pipeline.scan_canonical_sources(std::slice::from_ref(&source), clock());
+    let result = scanned.unwrap().remove(0).1.unwrap();
     assert!(result.quarantined.is_empty());
-    assert_eq!(result.accounting.skipped_contributions, 2);
+    assert_eq!(result.skipped_contributions, 2);
     assert_eq!(
         result.accounting.coverage,
         AccountingCoverage::PartialSource

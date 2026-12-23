@@ -30,6 +30,8 @@ pub struct SourceResult {
     pub completion: EvaluationCompletion,
     pub visibility_limits: Vec<telltale_detect::v2::VisibilityLimit>,
     pub accounting: SourceAccounting,
+    /// See [`AcquisitionBatch::skipped_contributions`].
+    pub skipped_contributions: u64,
     pub baseline_replacement: BaselineReplacement,
     pub policy_accounting: Option<Result<PolicyMatchAccounting, PolicyMatchAccountingError>>,
     /// Native units excluded for exceeding a size bound; the rest were evaluated.
@@ -431,6 +433,7 @@ fn stopped_without_findings(
         baseline_replacement: BaselineReplacement::NoReplacement,
         policy_accounting: None,
         quarantined: Vec::new(),
+        skipped_contributions: 0,
         bounded: Vec::new(),
         window_bytes: None,
         message_overlap_from: None,
@@ -711,6 +714,7 @@ fn finish_batch_with_work(
         visibility_limits: evaluation.visibility_limits().iter().copied().collect(),
         progress: batch.progress,
         accounting: batch.accounting,
+        skipped_contributions: batch.skipped_contributions,
         baseline_replacement: activity.replacement,
         policy_accounting,
         quarantined: batch.quarantined,

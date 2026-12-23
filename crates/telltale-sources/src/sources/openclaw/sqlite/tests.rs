@@ -170,7 +170,7 @@ fn a_later_call_name_accounting_cannot_hold_leaves_every_row() {
     ));
     let batch = acquire_source(&source, options()).unwrap();
     assert!(batch.quarantined.is_empty());
-    assert_eq!(batch.accounting.skipped_contributions, 2);
+    assert_eq!(batch.skipped_contributions, 2);
     assert_eq!(
         batch
             .observations

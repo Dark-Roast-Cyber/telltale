@@ -16,13 +16,13 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
                     unclassified_tool_calls,
                     tool_operand_drift,
                 },
-                skipped_contributions: skipped,
                 ..Default::default()
             }],
             baseline_replacement: BaselineReplacement::NoReplacement,
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: skipped,
             unsupported_format: None,
             retired_after_current_read: None,
         }
@@ -61,6 +61,7 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         accounting: vec![SourceAccounting::default()],
         baseline_replacement: BaselineReplacement::NoReplacement,
         policy_accounting: None,
+        skipped_contributions: 0,
         quarantined: Vec::new(),
         bounded: entries.clone(),
         unsupported_format: None,
@@ -124,6 +125,7 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        skipped_contributions: 0,
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -415,6 +417,7 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        skipped_contributions: 0,
         unsupported_format: None,
         retired_after_current_read: None,
     }])

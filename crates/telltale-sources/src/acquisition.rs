@@ -60,6 +60,11 @@ pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
     pub progress: AcquisitionProgress,
     pub accounting: SourceAccounting,
+    /// Activity facts (tool names, path classes, hosts, call times) left out
+    /// of `accounting` because they could not be read or had no room. The
+    /// records they come from are evaluated; any such fact makes the
+    /// accounting partial.
+    pub skipped_contributions: u64,
     /// Native units wholly or partly excluded by the adapter. Progress still
     /// covers these units.
     pub quarantined: Vec<QuarantinedUnit>,
@@ -627,7 +632,7 @@ pub enum AcquisitionError {
     /// A native record names more than one session.
     ConflictingSessionOwnership,
     /// A native contribution is not valid. No longer returned: such a fact is
-    /// skipped and counted in [`SourceAccounting::skipped_contributions`].
+    /// skipped and counted in [`AcquisitionBatch::skipped_contributions`].
     InvalidContribution,
     /// Native contributions exceed capacity. No longer returned: a fact without
     /// room is skipped and counted in the same way.
@@ -1059,13 +1064,15 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
-    let mut accounting = accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
-        AccountingCoverage::CompleteSource
-    } else {
-        AccountingCoverage::PartialSource
-    });
+    let (mut accounting, skipped_contributions) =
+        accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
+            AccountingCoverage::CompleteSource
+        } else {
+            AccountingCoverage::PartialSource
+        });
     accounting.tool_table = crate::tool_operation::count(source.client, &observations);
     Ok(AcquisitionBatch {
+        skipped_contributions,
         // Hook journals are not transcripts.
         transcript_positions: if options.transcript_positions.is_none() || hook_journal {
             TranscriptPositions::Unknown
@@ -1416,13 +1423,15 @@ pub fn acquire_opencode_sqlite(
 
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
-        let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
+        let (mut accounting, skipped_contributions) =
+            accounting.finish(AccountingCoverage::PartialSource);
         accounting.tool_table = crate::tool_operation::count(ClientId::OpenCode, &observations);
         Ok(AcquisitionBatch {
             observations,
             progress,
             quarantined,
             bounded,
+            skipped_contributions,
             message_overlap_from,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,

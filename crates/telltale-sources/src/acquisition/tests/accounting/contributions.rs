@@ -194,7 +194,7 @@ fn a_call_name_accounting_cannot_hold_leaves_the_record() {
             .count(),
         2
     );
-    assert_eq!(batch.accounting.skipped_contributions, 2);
+    assert_eq!(batch.skipped_contributions, 2);
     assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.tool_usage.keys().collect::<Vec<_>>(), ["ls"]);
@@ -291,7 +291,7 @@ fn a_call_label_or_time_accounting_cannot_hold_leaves_every_record() {
                 calls_source(client, &[(&names, time), (&["write"], VALID_TIME)]);
             let batch = acquire_source(&source, options()).unwrap();
             assert!(batch.quarantined.is_empty(), "{label}");
-            assert_eq!(batch.accounting.skipped_contributions, 2, "{label}");
+            assert_eq!(batch.skipped_contributions, 2, "{label}");
             assert_eq!(
                 batch.accounting.coverage,
                 AccountingCoverage::PartialSource,
@@ -541,7 +541,7 @@ fn native_contribution_failures_stay_private() {
     let batch = acquire_source(&source, options()).unwrap();
     assert!(!batch.observations.is_empty());
     assert!(batch.quarantined.is_empty());
-    assert_eq!(batch.accounting.skipped_contributions, 1);
+    assert_eq!(batch.skipped_contributions, 1);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.native_units, 1);
     assert_eq!(counts.contributions.tool_calls["shell"], 1);
@@ -596,7 +596,7 @@ fn multi_record_contribution_budget_is_acquisition_wide() {
         2046
     );
 
-    assert_eq!(batch.accounting.skipped_contributions, 0);
+    assert_eq!(batch.skipped_contributions, 0);
     assert_eq!(
         batch.accounting.coverage,
         AccountingCoverage::CompleteSource
@@ -610,7 +610,7 @@ fn multi_record_contribution_budget_is_acquisition_wide() {
     let batch = acquire_source(&source, options()).unwrap();
     assert!(batch.quarantined.is_empty());
     assert_eq!(batch.observations.len(), 2 * 5);
-    assert_eq!(batch.accounting.skipped_contributions, 2);
+    assert_eq!(batch.skipped_contributions, 2);
     assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
     let counted = |index: usize| &batch.accounting.sessions[index].counts.contributions;
     assert_eq!(counted(0).tool_calls["shell"], 3);
@@ -640,7 +640,7 @@ fn a_codex_tool_result_contributes_no_activity_fact() {
     .unwrap();
     let batch = acquire_source(&source, options()).unwrap();
     assert_eq!(batch.quarantined.len(), 0);
-    assert_eq!(batch.accounting.skipped_contributions, 0);
+    assert_eq!(batch.skipped_contributions, 0);
     assert_eq!(batch.observations.len(), 1);
 }
 
