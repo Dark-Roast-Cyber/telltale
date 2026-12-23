@@ -357,6 +357,9 @@ fn a_session_outside_the_window_decides_an_ambiguous_id() {
         (Some(others[1]), others[0], false),
         (Some(others[0]), exact.as_str(), true),
         (Some("ses_unrelated"), others[0], true),
+        // The id stored as reported can be plain ASCII.
+        (Some("ses_K"), "ses_\u{212a}", false),
+        (Some("ses_\u{212a}"), "ses_K", true),
         (None, others[0], true),
     ] {
         let store = Store::v2();

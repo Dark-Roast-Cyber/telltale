@@ -42,6 +42,27 @@ fn records_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
         assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
         assert_eq!(batch.observations.len(), 2, "{source_id}");
 
+        // A look-alike of a plain ASCII id cannot displace it.
+        for sessions in [["\u{212a}1", "K1"], ["K1", "\u{212a}1"]] {
+            let records = sessions.map(|session| {
+                format!(
+                    "{{\"type\":\"user\",\"session_id\":\"{session}\",\"content\":\"synthetic\"}}\n"
+                )
+            });
+            std::fs::write(&source.path, records.concat()).unwrap();
+            let batch = acquire_source(&source, options()).unwrap();
+            let [unit] = batch.quarantined.as_slice() else {
+                panic!("{source_id}: {:?}", batch.quarantined)
+            };
+            assert_eq!(unit.session_id.as_deref(), Some("\u{212a}1"), "{source_id}");
+            assert_eq!(unit.code, "ambiguous_session_identity", "{source_id}");
+            let [session] = batch.accounting.sessions.as_slice() else {
+                panic!("{source_id}: one session")
+            };
+            assert_eq!(session.session_id.value(), "K1", "{source_id}");
+            assert_eq!(batch.observations.len(), 1, "{source_id}");
+        }
+
         // None is stored as reported, so none is evaluated.
         let ambiguous = ["\u{212b}\u{327}", "A\u{30a}\u{327}"];
         for sessions in [ambiguous, [ambiguous[1], ambiguous[0]]] {
