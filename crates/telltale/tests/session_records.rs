@@ -1339,6 +1339,10 @@ mod action_links;
 #[path = "session_records/credential_shapes.rs"]
 mod credential_shapes;
 
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/every_store.rs"]
+mod every_store;
+
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
 

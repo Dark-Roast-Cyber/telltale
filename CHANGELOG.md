@@ -33,6 +33,14 @@
   than 32 arguments, no longer hides its command, paths and URLs from rules.
   Before, such a call lost every argument. It is still reported as partly read,
   and a full transcript shows the arguments kept. New detections can appear.
+- Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
+  minified file, or a control character in a tool name or URL host no longer
+  leaves the call out, and a session with more than 4,096 distinct hosts and
+  tool names no longer fails whole. Every call is evaluated. What the activity
+  counts cannot hold is left out of them alone, counted in the scan summary as
+  `source_processing.skipped_activity_facts`, and makes the source partial.
+  `SourceAccounting` has the new field `skipped_contributions`. New detections
+  can appear.
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.

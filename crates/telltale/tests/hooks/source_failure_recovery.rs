@@ -2,8 +2,9 @@
 //!
 //! Telltale fails a source as a whole, and the hook scans one source: the
 //! session's recent journal plus the pending call. Keys that collide under NFC
-//! (`DuplicateObjectKey`) and floods of plain command text
-//! (`MAX_CONTRIBUTION_KEYS`, the evaluation budget) failed that source, so the
+//! (`DuplicateObjectKey`) and floods of plain command text (the activity
+//! facts of a source, which no longer fail it, and the evaluation budget)
+//! failed that source, so the
 //! call and every later call in the window got the failure policy instead of a
 //! rule verdict, until the line left the window (about call 257). Everything
 //! here runs through the real runtime and Telltale.
@@ -98,10 +99,8 @@ fn colliding_nested(text: &str) -> Value {
     json!({"command": text, "meta": Value::Object(colliding_keys())})
 }
 
-/// Calls of [`host_flood`] that keep the window past 4,096 contribution keys.
-/// The source first fails around the 18th call, when the pending call is whole
-/// and history is cut at 4,000 bytes per string; 20 stay past it afterwards,
-/// when the pending call is small.
+/// Calls of [`host_flood`] that keep the window past the 4,096 activity facts
+/// one source counts.
 const FLOOD_CALLS: usize = 20;
 
 fn echo_hosts(seed: usize, count: usize) -> String {
@@ -445,7 +444,9 @@ fn a_call_with_no_finding_keeps_its_plain_verdict_after_history_loss() {
             let record = h.decision_for("plain");
             assert_eq!(record["decision"]["verdict"], "allow", "{label}");
             assert_eq!(record["decision"]["basis"], "no_finding", "{label}");
-            assert!(limits(&record).iter().any(|l| l == HISTORY_LOST), "{label}");
+            // Hosts past what is counted cost no history.
+            let lost = limits(&record).iter().any(|l| l == HISTORY_LOST);
+            assert_eq!(lost, shape != "host-flood", "{label}");
             let later = pre(&mut h, can_ask, "later", command(EXFIL));
             assert_eq!(
                 rule_deny_failure(&label, &h.decision_for("later"), &later),
@@ -606,9 +607,8 @@ fn recovery_cost_is_bounded_at_the_window_limits() {
 
 /// A check, on Telltale's public API alone: the
 /// same pipeline excludes one native record for one problem and fails the whole
-/// source for another, taking every other record's finding with it. A host can
-/// already tell capacity from a line's fault through `failure()`; the last part
-/// pins that, because `Engine::evaluate` relies on it. The source is the hook
+/// source for another, taking every other record's finding with it. More hosts
+/// than a source counts do neither. The source is the hook
 /// journal the engine scans: a session source replaces an over-bound tool
 /// value instead of excluding its record.
 #[test]
@@ -669,17 +669,17 @@ fn upstream_one_record_fails_a_whole_source_where_a_bound_only_excludes_it() {
         failure.acquisition_error()
     );
 
-    // Capacity used up across lines has the same code, and names itself.
+    // Hosts past what one source counts are left out of the counts alone.
     let lines: String = (0..30)
-        .map(|n| format!("{}\n", line(n, command(&echo_hosts(n, 200)))))
+        .map(|n| command(&echo_hosts(n, 200)))
+        .chain([command(EXFIL)])
+        .enumerate()
+        .map(|(n, input)| format!("{}\n", line(n, input)))
         .collect();
     let flood = scan_text(lines);
-    let failure = flood.failure().expect("the source fails");
-    assert_eq!(failure.code(), "canonical_acquisition_failed");
-    assert_eq!(
-        failure.acquisition_error(),
-        Some(AcquisitionError::ContributionCapacity)
-    );
+    assert!(flood.failure().is_none(), "{:?}", flood.failure());
+    assert!(flood.quarantined().is_empty());
+    assert!(!flood.action_records().is_empty());
 }
 
 /// Claude Code's real payload path, adapter included: what its parser does with

@@ -368,11 +368,10 @@ fn chunks(text: &str) -> (Vec<&str>, bool) {
     }
 }
 
-/// Telltale refuses a call holding a URL whose host has a control character
-/// (`invalid_native_contribution`), so such a token is rewritten with `_`
-/// in place of each control character. A token is what Telltale reads as
-/// one: a run between whitespace. The rewrite never makes a text longer,
-/// escaped. Returns whether anything was rewritten.
+/// A URL whose host has a control character names no host Telltale can hold,
+/// so such a token is rewritten with `_` in place of each control character. A
+/// token is what Telltale reads as one: a run between whitespace. The rewrite
+/// never makes a text longer, escaped. Returns whether anything was rewritten.
 fn rewrite_refused_urls(text: &mut String) -> bool {
     let refused = |token: &str| {
         host_from_url_token(token.trim_matches(|c: char| c.is_ascii_control()))

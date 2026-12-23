@@ -1648,6 +1648,9 @@ struct SourceProcessingAccounting {
     /// names. Counts only, never a name or an argument.
     unclassified_tool_calls: u64,
     tool_operand_drift: u64,
+    /// Activity facts left out of the counts baselines are built from. The
+    /// records they come from are evaluated.
+    skipped_activity_facts: u64,
     /// Sources whose last evaluated window was still cut when the scan
     /// stopped draining, at the per-scan window limit or a failed window;
     /// the next scan continues from the advanced cursor.
@@ -1799,6 +1802,9 @@ fn source_processing_accounting(
                 .tool_operand_drift
                 .checked_add(source.tool_table.tool_operand_drift)
                 .ok_or(RiskAccountingError::Overflow)?;
+            accounting.skipped_activity_facts = accounting
+                .skipped_activity_facts
+                .saturating_add(source.skipped_contributions);
         }
         accounting.evaluated_window_count += result.accounting.len();
         if result.accounting.is_empty() {
@@ -2422,6 +2428,7 @@ impl SourceProcessingAccounting {
             "bounded_value_units": self.bounded_value_units,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
+            "skipped_activity_facts": self.skipped_activity_facts,
             "unsupported_formats": self.unsupported_formats.json(),
         });
         if let Some(admission) = self.admission.json() {

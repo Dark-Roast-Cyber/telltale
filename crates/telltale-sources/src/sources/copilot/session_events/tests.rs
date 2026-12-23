@@ -228,7 +228,7 @@ fn child_unknown_and_orphan_evidence_is_accounted_without_user_attribution() {
 }
 
 #[test]
-fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
+fn a_call_name_accounting_cannot_hold_leaves_every_call_of_its_event() {
     let batch = read(&[
         header(),
         event("assistant", "assistant.message", json!({
@@ -247,20 +247,14 @@ fn a_rejected_request_is_isolated_from_the_other_calls_of_its_event() {
             .iter()
             .map(|observation| observation.correlation().call_id().unwrap().value())
             .collect::<Vec<_>>(),
-        ["call-a", "call-b"]
+        ["call-a", "call-bad", "call-b"]
     );
-    assert_eq!(
-        batch
-            .quarantined
-            .iter()
-            .map(|unit| (unit.source_sequence, unit.native_id.as_str(), unit.code))
-            .collect::<Vec<_>>(),
-        [(1, "assistant", "invalid_native_contribution")]
-    );
+    assert!(batch.quarantined.is_empty());
+    assert_eq!(batch.accounting.skipped_contributions, 2);
     let counts = &batch.accounting.sessions[0].counts;
     assert_eq!(counts.record_counts.tool_call, 1);
     // Every requested call stays in the per-call total, so attributed MCP
-    // calls never exceed it and the rejected call remains unattributed.
+    // calls never exceed it and the skipped name remains unattributed.
     assert_eq!(counts.tool_calls, 3);
     assert_eq!(
         counts

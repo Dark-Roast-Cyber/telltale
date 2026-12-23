@@ -596,10 +596,6 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
             serde_json::json!({"type":"user","sessionId":"synthetic","content":"x".repeat(262_145)}),
             "unbounded_value",
         ),
-        (
-            serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]}),
-            "invalid_native_contribution",
-        ),
     ] {
         std::fs::write(&source.path, format!("{prefix}\n{excluded}\n")).unwrap();
         let before = tree_snapshot(dir.path());
@@ -641,6 +637,25 @@ fn canonical_embedding_claude_quarantine_is_no_replacement_not_source_failure() 
         );
         assert_eq!(tree_snapshot(dir.path()), before);
     }
+
+    // A tool name accounting cannot hold is left out of the counts alone. The
+    // call is evaluated; incomplete counts replace no baseline either.
+    let named = serde_json::json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","id":"synthetic-call","name":"Grep\u{7}","input":{"pattern":"synthetic"}}]});
+    std::fs::write(&source.path, format!("{prefix}\n{named}\n")).unwrap();
+    let result = pipeline
+        .scan_canonical_sources(std::slice::from_ref(&source), clock())
+        .unwrap();
+    let result = result[0].1.as_ref().unwrap();
+    assert!(result.quarantined.is_empty());
+    assert_eq!(result.accounting.skipped_contributions, 2);
+    assert_eq!(
+        result.accounting.coverage,
+        AccountingCoverage::PartialSource
+    );
+    assert_eq!(
+        result.baseline_replacement,
+        BaselineReplacement::NoReplacement
+    );
 
     use telltale_sources::acquisition::AcquisitionError;
     for (invalid, expected) in [

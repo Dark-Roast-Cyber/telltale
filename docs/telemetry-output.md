@@ -237,7 +237,7 @@ otherwise ambiguous zero-detection result without exposing session content:
   of them as `{source,
   session_id, native_id, source_sequence, code, bound_category,
   bound_dimension}`, where `code` is `unbounded_value`,
-  `invalid_native_contribution`, `invalid_body` (a value the canonical body
+  `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
   `oversized_native_cell` (a stored payload, or an OpenClaw agent-store zstd
   frame's declared window, declared content size or decoded size, over the
@@ -281,6 +281,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   argument) that the call does not carry. Both are plain counts across the
   selected sources, never a tool name or argument, and neither changes a
   verdict, score or event.
+  `skipped_activity_facts` counts the activity facts (tool names, path classes,
+  network hosts and call times) left out of the counts baselines are built from,
+  because one is over 4 KiB or holds a control character, or because the source
+  already has 4,096 distinct ones. The records they come from are evaluated.
+  Any skipped fact makes its source's accounting, and so
+  `selected_source_coverage`, partial, replaces no baseline of that source, and
+  changes no exit status.
   Development builds after RC1 additionally report
   `evaluation_complete_source_count`, `visibility_limited_source_count`,
   `accounting_complete_source_count`, and `accounting_partial_source_count`.

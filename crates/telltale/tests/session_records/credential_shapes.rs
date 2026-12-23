@@ -10,9 +10,9 @@ use telltale_schema::event::redact_multiline_full;
 const BODY: &str = "Zq3Wt9LmP2kR7vX4nB8cY1dF6hJ0sA5uE3iO";
 
 /// A credential as text holds it, and the part of it no output may show.
-struct Shape {
-    text: String,
-    secret: &'static str,
+pub(super) struct Shape {
+    pub(super) text: String,
+    pub(super) secret: &'static str,
 }
 
 impl Shape {
@@ -47,12 +47,12 @@ impl Shape {
     }
 
     /// Whether `output` shows the value or eight characters of it in a row.
-    fn shown_in(&self, output: &str) -> bool {
+    pub(super) fn shown_in(&self, output: &str) -> bool {
         (0..=self.secret.len() - 8).any(|at| output.contains(&self.secret[at..at + 8]))
     }
 }
 
-fn shapes() -> Vec<Shape> {
+pub(super) fn shapes() -> Vec<Shape> {
     let mut shapes = Vec::new();
     let mut add = |text: String, secret: &'static str| {
         assert!(text.contains(secret), "{text}");
@@ -157,7 +157,7 @@ fn shapes() -> Vec<Shape> {
 
 /// How the text around a value is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Form {
+pub(super) enum Form {
     /// Lines, as a prompt or a script has them.
     Plain,
     /// One line that holds JSON text: every line break and quote is an
@@ -181,7 +181,7 @@ const MARKER: &str = "synthetic-marker";
 
 /// Text of about `length` bytes that holds `value` at its start, around its
 /// middle, across each of `cuts` and as its last bytes.
-fn text_with(value: &str, form: Form, cuts: &[usize], length: usize) -> String {
+pub(super) fn text_with(value: &str, form: Form, cuts: &[usize], length: usize) -> String {
     let line = form.write("echo synthetic step, done\n");
     let lead = form.write(&format!("; echo {MARKER}\n"));
     let value = form.write(value);
@@ -326,7 +326,7 @@ fn full_options() -> SessionRecordOptions {
 
 /// Detections of the marker beside each value, whose evidence is the text
 /// around it.
-const RULES: &str = r#"
+pub(super) const RULES: &str = r#"
 title: Synthetic command
 id: 00000000-0000-4000-8000-000000000001
 name: synthetic.shape.command
@@ -404,27 +404,33 @@ fn no_event_or_action_shows_a_credential_of_any_shape() {
                     .scan_sources_detailed(std::slice::from_ref(&source), &options)
                     .unwrap()
                     .remove(0);
-                assert!(scan.failure().is_none(), "{label}: scan");
-                let events = serde_json::to_string(&scan.events).unwrap();
-                let mut actions = Vec::new();
-                for action in &scan.action_findings {
-                    actions.push(format!("{action:?}"));
-                    actions.extend(action.rule_ids().iter().cloned());
-                    let evidence = action.evidence().iter();
-                    actions.extend(evidence.map(|item| item.redacted_value().to_owned()));
-                    let context = action.context().iter();
-                    actions.extend(context.map(|entry| entry.redacted_text().to_owned()));
-                    let contributions = action.contributions().iter();
-                    actions.extend(contributions.map(|item| item.rationale().to_owned()));
-                }
-                let actions = actions.join("\n");
-                for (kind, output) in [("events", events), ("actions", actions)] {
-                    for rule in ["synthetic.shape.command", "synthetic.shape.prompt"] {
-                        assert!(output.contains(rule), "{label}: {kind}: {rule}");
-                    }
-                    assert!(!shape.shown_in(&output), "{label}: {kind}: shown");
-                }
+                check_evaluation(shape, &scan, &label);
             }
         }
     });
+}
+
+/// Both rules of [`RULES`] matched, and neither an event nor an action shows
+/// the value.
+pub(super) fn check_evaluation(shape: &Shape, scan: &telltale_core::SourceScan, label: &str) {
+    assert!(scan.failure().is_none(), "{label}: scan");
+    let events = serde_json::to_string(&scan.events).unwrap();
+    let mut actions = Vec::new();
+    for action in &scan.action_findings {
+        actions.push(format!("{action:?}"));
+        actions.extend(action.rule_ids().iter().cloned());
+        let evidence = action.evidence().iter();
+        actions.extend(evidence.map(|item| item.redacted_value().to_owned()));
+        let context = action.context().iter();
+        actions.extend(context.map(|entry| entry.redacted_text().to_owned()));
+        let contributions = action.contributions().iter();
+        actions.extend(contributions.map(|item| item.rationale().to_owned()));
+    }
+    let actions = actions.join("\n");
+    for (kind, output) in [("events", events), ("actions", actions)] {
+        for rule in ["synthetic.shape.command", "synthetic.shape.prompt"] {
+            assert!(output.contains(rule), "{label}: {kind}: {rule}");
+        }
+        assert!(!shape.shown_in(&output), "{label}: {kind}: shown");
+    }
 }

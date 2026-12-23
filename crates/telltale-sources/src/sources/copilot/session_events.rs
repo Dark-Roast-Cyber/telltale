@@ -18,7 +18,7 @@ use telltale_schema::record::RecordKind;
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, QuarantinedUnit, SessionMetadata,
-    account_activity, check_unit_contribution, map_observation_error, session_identity,
+    account_activity, map_observation_error, session_identity,
 };
 use crate::tool_operation::{
     ResultText, ValueBound, ValueBounds, build_fitted, declare, with_source_arguments,
@@ -191,22 +191,6 @@ pub(crate) fn project(
                             })
                             .collect();
                         let timestamp = observation.occurred_at().map(SourceTimestamp::as_str);
-                        // A rejected token quarantines this call alone, before
-                        // any of it is counted.
-                        match check_unit_contribution(
-                            accounting,
-                            Some(session.value()),
-                            &[tool.name()],
-                            timestamp,
-                            operands.iter().map(String::as_str).filter(|_| !replaced),
-                        ) {
-                            Ok(()) => {}
-                            Err(AcquisitionError::InvalidContribution) => {
-                                unit.quarantine("invalid_native_contribution", None);
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        }
                         account_activity(
                             accounting,
                             replaced,

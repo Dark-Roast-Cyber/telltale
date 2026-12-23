@@ -43,16 +43,19 @@ fn tool_usage_is_bounded_checked_and_private() {
         builder.tool_usage(Some("s"), RecordKind::ToolCall, Some("private-tool"), None),
         Err(AcquisitionError::AccountingOverflow)
     );
-    builder.tool_usage_keys = MAX_CONTRIBUTION_KEYS;
-    assert_eq!(
-        builder.tool_usage(
-            Some("s"),
-            RecordKind::ToolCall,
-            Some("new-private-tool"),
-            None
-        ),
-        Err(AcquisitionError::ContributionCapacity)
-    );
+    // Past the bound a new name is left out and counted, and so is a name or
+    // a time accounting cannot hold.
+    builder.tool_usage.keys = MAX_CONTRIBUTION_KEYS;
+    for name in ["new-private-tool", "bad\u{7}name"] {
+        builder
+            .tool_usage(Some("s"), RecordKind::ToolCall, Some(name), None)
+            .unwrap();
+    }
+    assert_eq!(builder.tool_usage.skipped, 2);
+    assert_eq!(builder.sessions["s"].counts.tool_usage.len(), 1);
+    let accounting = builder.finish(AccountingCoverage::CompleteSource);
+    assert_eq!(accounting.skipped_contributions, 2);
+    assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
 }
 
 #[test]
@@ -76,11 +79,11 @@ fn contribution_capacity_is_source_wide_including_unscoped() {
     builder
         .record(None, &Ok(SessionMetadata::default()), &[], 0)
         .unwrap();
-    assert_eq!(
-        builder.contribute(None, RecordKind::ToolCall, Some("synthetic"), None, []),
-        Err(AcquisitionError::ContributionCapacity)
-    );
-    assert_eq!(builder.contribution_keys, MAX_CONTRIBUTION_KEYS);
+    builder
+        .contribute(None, RecordKind::ToolCall, Some("synthetic"), None, [])
+        .unwrap();
+    assert_eq!(builder.contributions.keys, MAX_CONTRIBUTION_KEYS);
+    assert_eq!(builder.contributions.skipped, 1);
     assert!(builder.unscoped.contributions.tool_calls.is_empty());
 }
 

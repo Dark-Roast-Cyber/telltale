@@ -29,7 +29,7 @@ fn acquire(client: ClientId, source_id: &str) -> AcquisitionBatch {
         // An argument over the string bound: kept, with the value replaced.
         json!({"type":"tool_call","sessionId":"s","timestamp":"2026-09-04T10:00:02Z","call_id":"call-shell","name":"exec","arguments":{"command":"z ".repeat(40_000)}}),
         json!({"type":"tool_result","sessionId":"s","timestamp":"2026-09-04T10:00:03Z","call_id":"call-shell","content":"Synthetic result."}),
-        // A tool name that is not a valid contribution label: quarantined.
+        // A tool name accounting cannot hold: evaluated, and skipped there.
         json!({"type":"tool_call","sessionId":"s","timestamp":"2026-09-04T10:00:04Z","call_id":"call-label","name":"exec\u{1}tool","arguments":{"note":"synthetic"}}),
         json!({"type":"tool","sessionId":"s","timestamp":"2026-09-04T10:00:05Z","call_id":"call-state","tool":"web_fetch","state":{"input":{"url":"https://example.invalid/state"},"output":"Synthetic output."}}),
     ];
@@ -48,17 +48,18 @@ fn acquire(client: ClientId, source_id: &str) -> AcquisitionBatch {
 }
 
 #[test]
-fn acquisition_accounts_bounds_and_quarantines_an_envelope_source() {
-    // `read_file` has a row in one tool table only.
+fn acquisition_accounts_and_bounds_an_envelope_source() {
+    // `read_file` has a row in one tool table only; the bad name in neither.
     for (client, source_id, unclassified_tool_calls) in [
-        (ClientId::Qwen, "qwen.projects", 0),
-        (ClientId::OpenClaw, "openclaw.agents", 1),
+        (ClientId::Qwen, "qwen.projects", 1),
+        (ClientId::OpenClaw, "openclaw.agents", 2),
     ] {
         let batch = acquire(client, source_id);
         assert_eq!(batch.progress, AcquisitionProgress::None, "{source_id}");
 
         let accounting = &batch.accounting;
         assert_eq!(accounting.coverage, AccountingCoverage::PartialSource);
+        assert_eq!(accounting.skipped_contributions, 2, "{source_id}");
         assert_eq!(accounting.unscoped, NativeCounts::default(), "{source_id}");
         assert_eq!(
             accounting.tool_table.unclassified_tool_calls, unclassified_tool_calls,
@@ -76,7 +77,7 @@ fn acquisition_accounts_bounds_and_quarantines_an_envelope_source() {
             Some("synthetic-provider")
         );
 
-        // The quarantined and the replaced call stay in the unit counts.
+        // The badly named and the replaced call stay in the unit counts.
         let counts = &session.counts;
         assert_eq!(counts.native_units, 7, "{source_id}");
         assert_eq!(
@@ -165,26 +166,9 @@ fn acquisition_accounts_bounds_and_quarantines_an_envelope_source() {
             "{source_id}"
         );
 
-        let quarantined: Vec<_> = batch
-            .quarantined
-            .iter()
-            .map(|unit| {
-                (
-                    unit.session_id.as_deref(),
-                    unit.native_id.as_str(),
-                    unit.source_sequence,
-                    unit.code,
-                    unit.bound,
-                )
-            })
-            .collect();
-        assert_eq!(
-            quarantined,
-            [(Some("s"), "", 5, "invalid_native_contribution", None)],
-            "{source_id}"
-        );
+        assert!(batch.quarantined.is_empty(), "{source_id}");
 
-        // The quarantined unit is not evaluated; the replaced one is.
+        // The badly named call and the replaced one are evaluated.
         let observations: Vec<_> = batch
             .observations
             .iter()
@@ -204,6 +188,7 @@ fn acquisition_accounts_bounds_and_quarantines_an_envelope_source() {
                 (2, ObservationStage::ToolRequested),
                 (3, ObservationStage::ToolRequested),
                 (4, ObservationStage::ToolResultReturned),
+                (5, ObservationStage::ToolRequested),
                 (6, ObservationStage::ToolRequested),
                 (6, ObservationStage::ToolResultReturned),
             ],

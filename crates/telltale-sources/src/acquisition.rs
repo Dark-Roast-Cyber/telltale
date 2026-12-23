@@ -92,7 +92,6 @@ pub struct QuarantinedUnit {
     /// The unit's position in the source.
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
-    /// `invalid_native_contribution` (a request-input contribution bound) or
     /// `oversized_native_cell` (a stored payload, or a compressed payload's
     /// declared or decoded size, over the read cell limit, never read),
     /// `invalid_compressed_cell` (a compressed payload that is corrupt,
@@ -625,9 +624,11 @@ pub enum AcquisitionError {
     InvalidAttestation,
     /// A native record names more than one session.
     ConflictingSessionOwnership,
-    /// A native contribution is not valid.
+    /// A native contribution is not valid. No longer returned: such a fact is
+    /// skipped and counted in [`SourceAccounting::skipped_contributions`].
     InvalidContribution,
-    /// Native contributions exceed capacity.
+    /// Native contributions exceed capacity. No longer returned: a fact without
+    /// room is skipped and counted in the same way.
     ContributionCapacity,
     /// Session attestations exceed capacity.
     AttestationCapacity,
@@ -1235,29 +1236,7 @@ pub fn acquire_opencode_sqlite(
                         // A row with replaced values takes no part in
                         // contribution accounting.
                         let replaced = bounded_records(record.seq, &observations);
-                        // Check this row's request input alone before any
-                        // shared accounting changes, so a rejected token
-                        // quarantines the row instead of half-counting it.
-                        let mut keys = 0;
-                        // A row with replaced values keeps its label
-                        // checks but contributes no text.
-                        match tools.iter().try_for_each(|tool| {
-                            ActivityContributions::default().observe(
-                                tool.name,
-                                None,
-                                tool.contribution_strings
-                                    .iter()
-                                    .map(String::as_str)
-                                    .filter(|_| replaced.is_empty()),
-                                &mut keys,
-                            )
-                        }) {
-                            Ok(()) => Ok((observations, replaced)),
-                            Err(AcquisitionError::InvalidContribution) => {
-                                Err(("invalid_native_contribution", None))
-                            }
-                            Err(error) => return Err(error),
-                        }
+                        Ok((observations, replaced))
                     }
                     RowProjection::Quarantined(error) => Err((error.code(), error.bound_context())),
                     RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
@@ -1376,14 +1355,6 @@ pub fn acquire_opencode_sqlite(
                 match outcome {
                     Ok((observations, replaced)) => {
                         let activity = if replaced.is_empty() { &tools[..] } else { &[] };
-                        for tool in tools.iter().filter(|_| !replaced.is_empty()) {
-                            accounting.check_tool_usage(
-                                session,
-                                RecordKind::ToolCall,
-                                tool.name,
-                                tool.timestamp,
-                            )?;
-                        }
                         bounded.extend(replaced.into_iter().map(|replaced| {
                             BoundedUnit::new(
                                 record.session_id.clone(),
@@ -1465,8 +1436,7 @@ pub fn acquire_opencode_sqlite(
 /// projected as a whole, after every unit was counted and projection passed.
 /// Each of the unit's tool calls counts under its own name. The unit's
 /// request strings span all of its calls, so they count once, with its first
-/// call. A unit with replaced values is not counted, but its labels are
-/// checked exactly as when it is.
+/// call. A unit with replaced values is not counted.
 pub(crate) fn account_activity(
     accounting: &mut AccountingBuilder,
     replaced: bool,
@@ -1476,14 +1446,10 @@ pub(crate) fn account_activity(
     timestamp: Option<&str>,
     texts: &[String],
 ) -> Result<(), AcquisitionError> {
+    if replaced {
+        return Ok(());
+    }
     for (index, &tool_name) in tool_names.iter().enumerate() {
-        if replaced {
-            accounting.check_tool_usage(session, kind, tool_name, timestamp)?;
-            if kind == RecordKind::ToolCall {
-                contributions::check_name(tool_name)?;
-            }
-            continue;
-        }
         accounting.tool_usage(session, kind, tool_name, timestamp)?;
         let texts = if index == 0 { texts } else { &[] };
         accounting.contribute(
@@ -1535,39 +1501,17 @@ struct NativeUnit<'a, F> {
 }
 
 /// Accounts one native record after every record was counted and projection
-/// passed. A record already excluded, or whose names, time or request strings are
-/// rejected, is quarantined by itself and the source keeps reading. Checking
-/// the record alone first means a rejected token never half-counts it. A
-/// record with replaced values keeps its label checks but contributes no
-/// text. Returns whether the record was accounted.
+/// passed. A record already excluded is quarantined by itself and the source
+/// keeps reading. A record with replaced values contributes nothing. What
+/// accounting cannot read of a record never excludes it. Returns whether the
+/// record was accounted.
 fn account_unit<F: FnOnce() -> String>(
     accounting: &mut AccountingBuilder,
-    excluded: &mut Excluded,
+    excluded: &Excluded,
     quarantined: &mut Vec<QuarantinedUnit>,
     unit: NativeUnit<'_, F>,
 ) -> Result<bool, AcquisitionError> {
     let sequence = unit.source_sequence;
-    // Accounting counts only tool calls, so only they are checked.
-    if unit.kind == RecordKind::ToolCall
-        && !excluded.contains_key(&sequence)
-        && let Err(error) = check_unit_contribution(
-            accounting,
-            unit.session_id,
-            &unit.tool_names,
-            unit.timestamp,
-            unit.texts
-                .iter()
-                .map(String::as_str)
-                .filter(|_| !unit.replaced),
-        )
-    {
-        match error {
-            AcquisitionError::InvalidContribution => {
-                excluded.insert(sequence, ("invalid_native_contribution", None));
-            }
-            error => return Err(error),
-        }
-    }
     if let Some(&(code, bound)) = excluded.get(&sequence) {
         quarantined.push(QuarantinedUnit {
             session_id: unit.session_id.map(str::to_owned),
@@ -1626,7 +1570,7 @@ fn acquire_records<R>(
     }
     let projection = project().map_err(map_canonical_error)?;
     let replaced = replaced_by_sequence(projection.bounded);
-    let mut excluded = projection
+    let excluded = projection
         .quarantined
         .iter()
         .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
@@ -1644,7 +1588,7 @@ fn acquire_records<R>(
             texts: facts.texts,
             replaced: replaced_records.is_some(),
         };
-        if account_unit(accounting, &mut excluded, quarantined, unit)? {
+        if account_unit(accounting, &excluded, quarantined, unit)? {
             bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
                 BoundedUnit::new(
                     facts.session_id.map(str::to_owned),
@@ -1671,31 +1615,6 @@ fn without_excluded(
                 .is_none_or(|sequence| !excluded.contains_key(&sequence))
         })
         .collect()
-}
-
-/// The checks shared accounting makes of one tool-call unit's names, time
-/// and request strings, made alone so a rejected token quarantines the unit
-/// instead of half-counting it.
-pub(crate) fn check_unit_contribution<'a>(
-    accounting: &AccountingBuilder,
-    session: Option<&str>,
-    tool_names: &[Option<&str>],
-    timestamp: Option<&str>,
-    texts: impl IntoIterator<Item = &'a str>,
-) -> Result<(), AcquisitionError> {
-    let mut facts = ActivityContributions::default();
-    let mut keys = 0;
-    let mut texts = Some(texts);
-    for &tool_name in tool_names {
-        accounting.check_tool_usage(session, RecordKind::ToolCall, tool_name, timestamp)?;
-        facts.observe(
-            tool_name,
-            None,
-            texts.take().into_iter().flatten(),
-            &mut keys,
-        )?;
-    }
-    Ok(())
 }
 
 pub(crate) fn map_observation_error(

@@ -129,8 +129,8 @@ fn members_too_large_together_cannot_lower_a_deny() {
     assert_denied(&cases);
 }
 
-/// Telltale refuses a call holding a URL whose host has a control character.
-/// The projection kept that URL, so every variant was refused as well.
+/// Telltale used to refuse a call holding a URL whose host has a control
+/// character. The projection kept that URL, so every variant was refused as well.
 #[test]
 fn a_control_character_in_a_url_cannot_lower_a_deny() {
     let mut cases = Vec::new();
@@ -153,16 +153,20 @@ fn a_control_character_in_a_url_cannot_lower_a_deny() {
 }
 
 /// What was rewritten to be evaluated is not taken as an allow: with no
-/// finding, a call holding such a URL still gets `on_unevaluable`.
+/// finding, a projected call holding such a URL still gets `on_unevaluable`.
+/// One small enough to be evaluated whole is read as it is.
 #[test]
 fn a_rewritten_url_without_a_finding_is_floored() {
     let mut h = harness(|_| {});
     let command = "echo http://a\u{1}b.test/x";
-    let (verdict, basis) = decide(&mut h, "rewritten", json!({ "command": command }));
+    let (verdict, basis) = decide(&mut h, "whole", json!({ "command": command }));
+    assert_eq!((verdict.as_deref(), basis.as_str()), (None, "no_finding"));
+    let projected = json!({ "command": command, "notes": "p ".repeat(4000) });
+    let (verdict, basis) = decide(&mut h, "rewritten", projected.clone());
     assert_eq!(verdict.as_deref(), Some("ask"));
     assert_eq!(basis, "unevaluable_input");
     let mut h = harness(|c| c.on_unevaluable = OnError::Deny);
-    let (verdict, _) = decide(&mut h, "rewritten", json!({ "command": command }));
+    let (verdict, _) = decide(&mut h, "rewritten", projected);
     assert_eq!(verdict.as_deref(), Some("deny"));
 }
 

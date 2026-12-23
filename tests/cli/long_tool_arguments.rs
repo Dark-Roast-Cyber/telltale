@@ -302,6 +302,45 @@ fn no_number_of_oversized_siblings_hides_a_download() {
     }
 }
 
+/// What activity accounting cannot hold costs no call its verdict: a line of a
+/// minified file, whose dots and slashes look like a path, and more hosts than
+/// one source counts. The scan succeeds, says how many facts it left out and
+/// reports the source as partly accounted.
+#[test]
+fn what_accounting_leaves_out_does_not_hide_a_download() {
+    let minified = "function(a,b){return(a.b/b.a)};".repeat(300);
+    for store in stores(&format!("echo '{minified}'\n{DOWNLOAD}")) {
+        let (rules, processing) = scan(store.client, store.relative, &store.lines);
+        let label = store.label;
+        assert!(
+            rules.contains("chain.download_then_execute"),
+            "{label}: {rules:?} {processing}"
+        );
+        assert_eq!(processing["quarantined_unit_count"], 0, "{label}");
+        assert_ne!(processing["skipped_activity_facts"], 0, "{label}");
+        assert_eq!(processing["selected_source_coverage"], "partial", "{label}");
+    }
+
+    let flood = |index: u32| {
+        let hosts: String = (0..60)
+            .map(|host| format!(" https://h{index}-{host}.example.invalid/"))
+            .collect();
+        qwen_call(index, &format!("echo{hosts}"))
+    };
+    for place in [0, 80] {
+        let mut lines: Vec<Value> = (0..80).map(flood).collect();
+        lines.insert(place, qwen_call(100, DOWNLOAD));
+        let (rules, processing) = scan("qwen", QWEN_STORE, &lines);
+        assert!(
+            rules.contains("chain.download_then_execute"),
+            "{place}: {rules:?} {processing}"
+        );
+        assert_eq!(processing["parse_error_source_count"], 0, "{place}");
+        assert_ne!(processing["skipped_activity_facts"], 0, "{place}");
+        assert_eq!(processing["selected_source_coverage"], "partial");
+    }
+}
+
 /// A message over the message bound is left out by itself: a download before
 /// it, after it or on both sides is detected, and the source is partial.
 #[test]
