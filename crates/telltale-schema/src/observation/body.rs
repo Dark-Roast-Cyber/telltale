@@ -76,10 +76,13 @@ impl ObservationBody {
             Self::Tool(mut body) => {
                 body.arguments = body.arguments.map(JsonValue::canonicalize).transpose()?;
                 body.result = body.result.map(JsonValue::canonicalize).transpose()?;
+                body.operands = body
+                    .operands
+                    .map(|operands| operands.canonicalize().map(Box::new))
+                    .transpose()?;
                 if let Some(operation) = body.operation.take() {
                     let available = body
-                        .arguments
-                        .as_ref()
+                        .arguments_or_operands()
                         .map(JsonValue::encoded_byte_len)
                         .transpose()?
                         .unwrap_or(0);
@@ -463,6 +466,7 @@ pub struct ToolObservation {
     operation: Option<ToolOperation>,
     argument_text: Box<ArgumentText>,
     bounded_values: Vec<BoundedValue>,
+    operands: Option<Box<JsonValue>>,
 }
 
 impl ToolObservation {
@@ -479,6 +483,7 @@ impl ToolObservation {
             operation: None,
             argument_text: Box::default(),
             bounded_values: Vec::new(),
+            operands: None,
         }
     }
 
@@ -488,6 +493,7 @@ impl ToolObservation {
     }
     pub fn with_arguments(mut self, value: JsonValue) -> Self {
         self.arguments = Some(value);
+        self.operands = None;
         self
     }
     pub fn with_searchable_arguments(
@@ -609,15 +615,50 @@ impl ToolObservation {
     /// stays sorted and unique; validation checks that each entry names a
     /// replacement present in the field. Set the field first: when the two
     /// fields' entries together exceed the cap, the field with more entries
-    /// (ties: the arguments) is replaced whole and recorded by one entry.
+    /// (ties: the arguments) is replaced whole and recorded by one entry. The
+    /// call keeps the operands of such arguments
+    /// ([`Self::arguments_or_operands`]).
     pub fn with_bounded_values(mut self, values: impl IntoIterator<Item = BoundedValue>) -> Self {
         self.bounded_values.extend(values);
         super::value::cap_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
+            &self.argument_text,
+            &mut self.operands,
         );
         self
+    }
+    /// When a bounded conversion of `source` replaced the arguments whole, keep
+    /// the operands `source` holds within the ordinary bounds, so what else a
+    /// call carries cannot hide what it does. `source` is the arguments as the
+    /// harness sent them: an object, or the text of an encoded one. Set the
+    /// declaration and the replacements first; other arguments keep nothing.
+    pub fn with_operands_of(mut self, source: &serde_json::Value) -> Self {
+        let whole = self.arguments == Some(JsonValue::Null)
+            && self
+                .bounded_values
+                .iter()
+                .any(|entry| entry.target() == BoundedTarget::Arguments);
+        if whole {
+            self.operands = super::value::operands_of(
+                &self.argument_text,
+                source,
+                super::SEMANTIC_MAX_TOTAL_BYTES,
+            );
+        }
+        self
+    }
+    /// The operands kept of arguments that were replaced whole.
+    pub(crate) fn operands(&self) -> Option<&JsonValue> {
+        self.operands.as_deref()
+    }
+    /// The arguments, or, of arguments replaced whole, the operands the call
+    /// keeps: an object of the members that name its command, its paths and
+    /// URLs, and its declared text, each as sent. Read what a call does from
+    /// this; [`Self::arguments`] is the value reported, which is then `null`.
+    pub fn arguments_or_operands(&self) -> Option<&JsonValue> {
+        self.operands.as_deref().or(self.arguments.as_ref())
     }
     pub fn bounded_values(&self) -> &[BoundedValue] {
         &self.bounded_values
@@ -643,27 +684,36 @@ impl ToolObservation {
             &mut self.result,
             &mut self.bounded_values,
             &self.argument_text,
+            &mut self.operands,
             Some(room),
         )?;
         Ok(self)
     }
     /// Replace the arguments and the result whole by `null`, each recorded by
     /// one entry for its root: for a call whose observation fails its bounds
-    /// even with its values fitted.
+    /// even with its values fitted. No operand is kept.
     pub fn with_replaced_values(mut self) -> Result<Self, ObservationError> {
         super::value::fit_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
             &self.argument_text,
+            &mut self.operands,
             None,
         )?;
         Ok(self)
     }
     /// Whether a replacement covers the top-level member `key` of `target`,
     /// so nothing derived from that member (a command or path facet) may be
-    /// built from the source value.
+    /// built from the source value. An operand kept of arguments replaced whole
+    /// is not covered.
     pub fn bounded_member(&self, target: BoundedTarget, key: &str) -> bool {
+        if target == BoundedTarget::Arguments
+            && let Some(JsonValue::Object(operands)) = self.operands()
+            && operands.contains_key(key)
+        {
+            return false;
+        }
         let root = match target {
             BoundedTarget::Arguments => self.arguments.as_ref(),
             BoundedTarget::Result => self.result.as_ref(),

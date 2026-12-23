@@ -16,6 +16,7 @@
 //! Callers must not log these types. Nested types may retain `Debug`
 //! implementations that expose local or sensitive values when logged directly.
 
+pub mod argument_keys;
 mod body;
 mod identity;
 mod value;
@@ -1986,13 +1987,23 @@ fn validate_semantic_json_bounds(
             value.encoded_byte_len()?,
         ));
     }
+    // What a call keeps of arguments replaced whole is no field of its own, but
+    // it is content the observation holds.
+    if let ObservationBody::Tool(tool) = body
+        && let Some(operands) = tool.operands()
+    {
+        let category = CanonicalFieldCategory::ToolArguments;
+        value::bounded_tool_arguments_bytes(&tool.argument_text().lenient(), operands)
+            .map_err(|error| error.with_bound_category(category))?;
+        sizes.push((category, operands.encoded_byte_len()?));
+    }
     for (name, facet) in facets {
         // A command that is an authored-text argument keeps that budget here,
         // so detection sees the whole command it was parsed from.
         let category = CanonicalFieldCategory::facet(name);
         let command = match (category, body) {
             (CanonicalFieldCategory::CommandText, ObservationBody::Tool(tool)) => tool
-                .arguments()
+                .arguments_or_operands()
                 .and_then(|arguments| value::authored_command(tool.argument_text(), arguments)),
             _ => None,
         };

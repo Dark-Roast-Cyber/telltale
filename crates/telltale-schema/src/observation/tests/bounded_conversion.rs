@@ -469,6 +469,164 @@ fn entries_over_the_cap_replace_the_field_with_more_entries() {
     }
 }
 
+/// Arguments replaced whole, for whatever reason, stay `null` under one root
+/// entry, and the call keeps the operands that were within their bounds: the
+/// command, then paths and URLs, then other declared text.
+#[test]
+fn arguments_replaced_whole_leave_their_operands() {
+    use serde_json::json;
+    let declared = ArgumentText::new()
+        .with_key("cmd")
+        .with_key("body")
+        .with_operand_key("workdir");
+    let command = "echo needle ".repeat(4_000);
+    let named = json!({"cmd": command, "body": "text", "workdir": "/w", "url": "https://h.example/x",
+        "file_path": "/p", "note": "left out"});
+    let kept = ["body", "cmd", "file_path", "url", "workdir"];
+    let with = |count: usize, value: serde_json::Value| {
+        let mut source = named.clone();
+        for index in 0..count {
+            source[format!("m{index:03}")] = value.clone();
+        }
+        source
+    };
+    let mut over_bound_path = with(17, json!("x".repeat(4_097)));
+    over_bound_path["url"] = json!("u".repeat(4_097));
+    let nested = json!({"list": ["x".repeat(4_097)], "a": (0..17).map(|_| "x".repeat(4_097)).collect::<Vec<_>>()});
+    let mut nested_source = named.clone();
+    nested_source["options"] = nested;
+    let encoded = json!(with(17, json!("x".repeat(4_097))).to_string());
+    let whole = declared.clone().with_whole();
+    for (label, declared, source, kept) in [
+        (
+            "entries",
+            &declared,
+            with(17, json!("x".repeat(4_097))),
+            &kept[..],
+        ),
+        ("members", &declared, with(40, json!(1)), &kept[..]),
+        ("nested", &declared, nested_source, &kept[..]),
+        ("encoded", &whole, encoded, &kept[..]),
+        (
+            "an operand over its bound",
+            &declared,
+            over_bound_path,
+            &["body", "cmd", "file_path", "workdir"][..],
+        ),
+    ] {
+        let (arguments, entries) =
+            JsonValue::try_from_source_tool_arguments_bounded(declared, &source).unwrap();
+        assert_eq!(arguments, JsonValue::Null, "{label}");
+        let tool = ToolObservation::new()
+            .with_name("synthetic")
+            .unwrap()
+            .with_arguments(arguments)
+            .with_argument_text(declared.clone())
+            .with_bounded_values(entries)
+            .with_operands_of(&source);
+        assert_eq!(tool.arguments(), Some(&JsonValue::Null), "{label}");
+        assert_eq!(tool.bounded_values().len(), 1, "{label}");
+        let Some(JsonValue::Object(operands)) = tool.arguments_or_operands() else {
+            panic!("{label}: no operands")
+        };
+        assert_eq!(operands.keys().collect::<Vec<_>>(), kept, "{label}");
+        assert_eq!(operands["cmd"], JsonValue::string(&command), "{label}");
+        for key in ["cmd", "file_path"] {
+            assert!(
+                !tool.bounded_member(BoundedTarget::Arguments, key),
+                "{label}"
+            );
+        }
+        assert!(
+            tool.bounded_member(BoundedTarget::Arguments, "note"),
+            "{label}"
+        );
+        // The copy counts toward the observation, which still builds.
+        let built = build_with_provenance(
+            ObservationBody::Tool(tool.clone()),
+            ObservationStage::ToolRequested,
+            &TOOL_PATHS[..2],
+        )
+        .unwrap();
+        assert!(built.retained_byte_len() > command.len(), "{label}");
+        // Fitting gives up the operands last named first, the command last, and
+        // the last attempt keeps none.
+        let fitted = tool
+            .clone()
+            .with_values_fitted_to(command.len() + 40)
+            .unwrap();
+        let Some(JsonValue::Object(operands)) = fitted.arguments_or_operands() else {
+            panic!("{label}: no operands")
+        };
+        assert!(
+            operands.contains_key("cmd") && operands.len() < kept.len(),
+            "{label}"
+        );
+        let none = tool.with_replaced_values().unwrap();
+        assert_eq!(
+            none.arguments_or_operands(),
+            Some(&JsonValue::Null),
+            "{label}"
+        );
+    }
+    // Arguments that hold no operand, and arguments not replaced, keep nothing.
+    for source in [json!({"note": "x"}), named] {
+        let tool = ToolObservation::new()
+            .with_arguments(JsonValue::Null)
+            .with_operands_of(&source);
+        assert_eq!(tool.arguments_or_operands(), Some(&JsonValue::Null));
+    }
+}
+
+/// The result's entries, or an omitted searchable text's, can push the
+/// arguments over the cap after they were converted: the operands stay too.
+#[test]
+fn arguments_the_cap_replaces_later_leave_their_operands() {
+    use serde_json::json;
+    let members = |count: usize| {
+        let mut value = json!({"command": "echo needle", "path": "/p"});
+        for index in 0..count {
+            value[format!("k{index}")] = json!("z".repeat(4_097));
+        }
+        value
+    };
+    let (arguments, entries) = bounded(&members(TOOL_MAX_BOUNDED_VALUES));
+    let tool = ToolObservation::new()
+        .with_name("synthetic")
+        .unwrap()
+        .with_arguments(arguments)
+        .with_bounded_values(entries);
+    assert!(matches!(tool.arguments(), Some(JsonValue::Object(_))));
+    let (result, entries) =
+        JsonValue::try_from_source_value_bounded(BoundedTarget::Result, &members(1)).unwrap();
+    for (tool, count) in [
+        (
+            tool.clone()
+                .with_result(result)
+                .with_bounded_values(entries),
+            2,
+        ),
+        (
+            tool.with_bounded_searchable_arguments("y".repeat(4_097))
+                .unwrap(),
+            2,
+        ),
+    ] {
+        assert_eq!(tool.arguments(), Some(&JsonValue::Null));
+        assert_eq!(tool.bounded_values().len(), count);
+        assert_eq!(
+            tool.arguments_or_operands(),
+            Some(
+                &JsonValue::object([
+                    ("command".to_owned(), JsonValue::string("echo needle")),
+                    ("path".to_owned(), JsonValue::string("/p")),
+                ])
+                .unwrap()
+            )
+        );
+    }
+}
+
 /// The bounded conversion decides on the normalized text: a string or key
 /// within its bound at the source whose normalized form is over it is
 /// replaced or dropped and recorded, like one over it at the source.

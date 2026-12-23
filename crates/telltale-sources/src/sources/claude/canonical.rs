@@ -501,7 +501,7 @@ fn tool_body(
             if let Some(input) = input {
                 body = with_source_arguments(options.tools, Some(name), body, input, bounds)?;
                 facet = body
-                    .arguments()
+                    .arguments_or_operands()
                     .and_then(resource_path)
                     .map(ToOwned::to_owned);
                 paths.push(("tool.arguments", FactProvenance::Reported));

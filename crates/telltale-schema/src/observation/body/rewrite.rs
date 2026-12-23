@@ -352,6 +352,7 @@ fn rewrite_tool<R: ContentRewriter>(
         operation,
         argument_text,
         bounded_values,
+        operands,
     } = tool;
     let new_arguments = arguments
         .as_ref()
@@ -375,6 +376,10 @@ fn rewrite_tool<R: ContentRewriter>(
         rewriter,
         removed,
     )?;
+    let operands = operands
+        .as_ref()
+        .map(|value| rewrite_json(value, TokenFamily::ToolArguments, rewriter).map(Box::new))
+        .transpose()?;
     let operation = operation
         .as_ref()
         .map(|operation| rewrite_operation(operation, rewriter))
@@ -393,6 +398,7 @@ fn rewrite_tool<R: ContentRewriter>(
         operation,
         argument_text: Box::new(argument_text),
         bounded_values,
+        operands,
     })
 }
 
@@ -664,6 +670,7 @@ fn withhold_family(
                 "tool.searchable_arguments",
                 removed,
             );
+            tool.operands = None;
             if let Some(operation) = tool.operation.as_mut() {
                 operation.commands.clear();
                 operation.written_paths.clear();
@@ -773,6 +780,8 @@ fn settle_entries(tool: &mut ToolObservation) -> Capped {
         &mut tool.arguments,
         &mut tool.result,
         &mut tool.bounded_values,
+        &tool.argument_text,
+        &mut tool.operands,
     );
     Capped {
         arguments: before.0 && !held(&tool.arguments),

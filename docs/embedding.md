@@ -476,7 +476,11 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   values of a converted call's arguments and result until both fit a fixed
   allowance, `with_values_fitted_to` until they fit the room the observation
   leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
-  replaces both whole; each records its replacements the same way. A
+  replaces both whole; each records its replacements the same way. Arguments
+  replaced whole because they hold more than 16 replacements or more than 32
+  members are `null` in `tool.arguments`, as before, but the call keeps the
+  members that name its command, paths and URLs and its declared text
+  (`with_operands_of`, `arguments_or_operands`), and rules read those. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept

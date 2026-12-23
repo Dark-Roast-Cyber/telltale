@@ -228,6 +228,80 @@ fn an_oversized_sibling_does_not_hide_a_download() {
     }
 }
 
+/// More oversized arguments than one call records, or than one object holds,
+/// cost the call those arguments and never its command, wherever they stand.
+#[test]
+fn no_number_of_oversized_siblings_hides_a_download() {
+    let over = "other words ".repeat(420);
+    let siblings = |prefix: &str, count: usize| -> serde_json::Map<String, Value> {
+        (0..count)
+            .map(|index| (format!("{prefix}{index:03}"), Value::from(over.as_str())))
+            .collect()
+    };
+    let mut cases = Vec::new();
+    for count in [16, 17, 200] {
+        // Members are stored in key order: these stand before the command,
+        // and these after it.
+        cases.push((format!("{count} before"), siblings("a", count)));
+        cases.push((format!("{count} after"), siblings("z", count)));
+    }
+    let nested = Value::Object(siblings("n", 17));
+    cases.push((
+        "nested".to_owned(),
+        [("options".to_owned(), nested)].into_iter().collect(),
+    ));
+    for (label, siblings) in cases {
+        let with = |key: &str| {
+            let mut arguments = siblings.clone();
+            arguments.insert(key.to_owned(), DOWNLOAD.into());
+            Value::Object(arguments)
+        };
+        let claude = |tool: &str| {
+            serde_json::json!({"type": "assistant", "sessionId": "long", "uuid": "a1",
+                "timestamp": "2026-11-20T10:00:01Z", "message": {"role": "assistant",
+                    "content": [{"type": "tool_use", "id": "call-1", "name": tool,
+                        "input": with("command")}]}})
+        };
+        let codex = [
+            serde_json::json!({"type": "session_meta", "timestamp": "2026-11-20T10:00:00Z",
+                "payload": {"id": "long", "session_id": "long"}}),
+            serde_json::json!({"type": "response_item", "timestamp": "2026-11-20T10:00:01Z",
+                "payload": {"type": "function_call", "name": "exec_command",
+                    "call_id": "call-1", "arguments": with("cmd").to_string()}}),
+        ];
+        let mut qwen = qwen_call(1, "");
+        qwen["message"]["parts"][1]["functionCall"]["args"] = with("command");
+        for (client, relative, lines) in [
+            (
+                "claude",
+                "claude/projects/p/session.jsonl",
+                &[claude("Bash")][..],
+            ),
+            // A tool no table lists.
+            (
+                "claude",
+                "claude/projects/p/session.jsonl",
+                &[claude("site_shell")][..],
+            ),
+            (
+                "codex",
+                "codex/sessions/2026/11/20/rollout-long.jsonl",
+                &codex[..],
+            ),
+            ("qwen", QWEN_STORE, &[qwen][..]),
+        ] {
+            let (rules, processing) = scan(client, relative, lines);
+            assert!(
+                rules.contains("chain.download_then_execute"),
+                "{client} {label}: {rules:?} {processing}"
+            );
+            // What was lost is reported, once.
+            assert_eq!(processing["bounded_value_unit_count"], 1, "{processing}");
+            assert_eq!(processing["bounded_value_units"][0]["target"], "arguments");
+        }
+    }
+}
+
 /// A message over the message bound is left out by itself: a download before
 /// it, after it or on both sides is detected, and the source is partial.
 #[test]

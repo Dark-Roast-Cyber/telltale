@@ -29,6 +29,10 @@
 - Fixed, sources: other arguments, or a long result, no longer push a long
   command out of a tool call. A command over 48 KiB beside one oversized
   argument was dropped, so rules did not see it. New detections can appear.
+- Fixed, sources: a tool call with more than 16 oversized arguments, or more
+  than 32 arguments, no longer hides its command, paths and URLs from rules.
+  Before, such a call lost every argument. It is still reported as partly read,
+  and a full transcript shows the arguments kept. New detections can appear.
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.

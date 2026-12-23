@@ -961,6 +961,125 @@ impl ArgumentText {
     }
 }
 
+/// The members of a call's arguments that say what it does, as an object, for
+/// a call whose arguments are replaced whole: `keys` that name a command, then
+/// a path or URL, then other declared text, by the declaration or by their own
+/// name. `member` gives a key's value where it is held whole. Each is kept
+/// while they fit `room` and the bounds of arguments together.
+fn operands<'a>(
+    declared: &ArgumentText,
+    keys: impl Iterator<Item = &'a str>,
+    member: impl Fn(&str) -> Option<JsonValue>,
+    room: usize,
+) -> Option<Box<JsonValue>> {
+    use super::argument_keys::{
+        is_command_argument_key, is_file_argument_key, is_path_argument_key, is_url_argument_key,
+    };
+    let order = |key: &str| {
+        let holds = |keys: &[String]| keys.iter().any(|declared| declared == key);
+        if is_command_argument_key(key) {
+            Some(0)
+        } else if holds(&declared.operands)
+            || is_file_argument_key(key)
+            || is_path_argument_key(key)
+            || is_url_argument_key(key)
+        {
+            Some(1)
+        } else {
+            holds(&declared.keys).then_some(2)
+        }
+    };
+    let mut named: Vec<(u8, &str)> = keys
+        .filter_map(|key| order(key).map(|order| (order, key)))
+        .collect();
+    named.sort_unstable();
+    let declared = declared.lenient();
+    let mut kept = JsonValue::Object(BTreeMap::new());
+    for (_, key) in named {
+        let Some(value) = member(key).filter(|value| !matches!(value, JsonValue::Null)) else {
+            continue;
+        };
+        let insert = |kept: &mut JsonValue, value: Option<JsonValue>| {
+            if let JsonValue::Object(members) = kept {
+                match value {
+                    Some(value) => members.insert(key.to_owned(), value),
+                    None => members.remove(key),
+                };
+            }
+        };
+        insert(&mut kept, Some(value));
+        if !bounded_tool_arguments_bytes(&declared, &kept).is_ok_and(|bytes| bytes <= room) {
+            insert(&mut kept, None);
+        }
+    }
+    matches!(&kept, JsonValue::Object(members) if !members.is_empty()).then(|| Box::new(kept))
+}
+
+/// [`operands`] of arguments as the harness sent them: an object, or the text of
+/// an encoded one, whose members are decoded one by one so that no other member
+/// decides whether an operand is read.
+pub(crate) fn operands_of(
+    declared: &ArgumentText,
+    source: &serde_json::Value,
+    room: usize,
+) -> Option<Box<JsonValue>> {
+    let convert = |key: &str, value: serde_json::Value| {
+        let member = serde_json::Value::Object([(key.to_owned(), value)].into_iter().collect());
+        match JsonValue::try_from_source_tool_arguments(declared, &member) {
+            Ok(JsonValue::Object(mut members)) => members.remove(key),
+            _ => None,
+        }
+    };
+    match source {
+        serde_json::Value::Object(members) => operands(
+            declared,
+            members.keys().map(String::as_str),
+            |key| convert(key, members.get(key)?.clone()),
+            room,
+        ),
+        serde_json::Value::String(text) if text.trim_start().starts_with('{') => {
+            let members: BTreeMap<String, Box<serde_json::value::RawValue>> =
+                serde_json::from_str(text).ok()?;
+            operands(
+                declared,
+                members.keys().map(String::as_str),
+                |key| convert(key, serde_json::from_str(members.get(key)?.get()).ok()?),
+                room,
+            )
+        }
+        _ => None,
+    }
+}
+
+/// [`operands`] of converted arguments that are about to be replaced whole. A
+/// member that holds one of the recorded `entries` was not seen whole.
+fn operands_left(
+    declared: &ArgumentText,
+    arguments: &JsonValue,
+    entries: &[BoundedValue],
+    room: usize,
+) -> Option<Box<JsonValue>> {
+    match arguments {
+        JsonValue::Object(members) => operands(
+            declared,
+            members.keys().map(String::as_str),
+            |key| {
+                let mut pointer = String::new();
+                push_segment(&mut pointer, key);
+                let whole = !entries.iter().any(|entry| {
+                    entry.target == BoundedTarget::Arguments && within(&entry.pointer, &pointer)
+                });
+                members.get(key).filter(|_| whole).cloned()
+            },
+            room,
+        ),
+        JsonValue::String(text) => {
+            operands_of(declared, &serde_json::Value::String(text.clone()), room)
+        }
+        _ => None,
+    }
+}
+
 /// The declared authored-text fields present as strings in these arguments,
 /// or `None` when none apply. A non-string field keeps ordinary conversion
 /// unless the key is strict.
@@ -1378,16 +1497,19 @@ impl Bounder {
 /// replace top-level values of either field (a member, an item, or a field
 /// that is no container) by `null`, in the order of [`next_to_replace`] (ties:
 /// the arguments), until both fit, recording each replacement with the entries
-/// the fields already carry. Without `room`, each field is replaced whole
-/// instead. The entries then keep the cap ([`cap_tool_values`]).
+/// the fields already carry. Arguments replaced whole leave their operands in
+/// `kept`, which count toward the room. Without `room`, each field is replaced
+/// whole instead and nothing is kept. The entries then keep the cap ([`cap_tool_values`]).
 pub(crate) fn fit_tool_values(
     arguments: &mut Option<JsonValue>,
     result: &mut Option<JsonValue>,
     entries: &mut Vec<BoundedValue>,
     declared: &ArgumentText,
+    kept: &mut Option<Box<JsonValue>>,
     room: Option<usize>,
 ) -> Result<(), ObservationError> {
     let Some(room) = room else {
+        *kept = None;
         for (target, field) in [
             (BoundedTarget::Arguments, &mut *arguments),
             (BoundedTarget::Result, &mut *result),
@@ -1426,7 +1548,11 @@ pub(crate) fn fit_tool_values(
             .collect(),
     });
     loop {
-        let mut size = 0usize;
+        let held = match kept.as_ref() {
+            Some(kept) => kept.encoded_byte_len()?,
+            None => 0,
+        };
+        let mut size = held;
         let mut candidates = Vec::new();
         let mut places = Vec::new();
         for (index, (target, field)) in fields.iter().enumerate() {
@@ -1475,12 +1601,19 @@ pub(crate) fn fit_tool_values(
             break;
         }
         let Some(next) = next_to_replace(&candidates, size - room) else {
+            // Only the operands are left to give up.
+            *kept = kept.take().and_then(|kept| {
+                operands_left(declared, &kept, &[], room - (size - held).min(room))
+            });
             break;
         };
         let (bytes, (index, segment)) = (candidates[next].1, places.swap_remove(next));
         let bounder = &mut bounders[index];
         let field = fields[index].1.as_mut().expect("a candidate's field");
         let Some(segment) = segment else {
+            if bounder.target == BoundedTarget::Arguments {
+                *kept = operands_left(declared, field, &[], room);
+            }
             *field = bounder.replace("", BoundDimension::EncodedBytes, bytes);
             continue;
         };
@@ -1504,18 +1637,21 @@ pub(crate) fn fit_tool_values(
         entries.extend(bounder.entries);
     }
     let [(_, arguments), (_, result)] = fields;
-    cap_tool_values(arguments, result, entries);
+    cap_tool_values(arguments, result, entries, declared, kept);
     Ok(())
 }
 
 /// Keep one observation's entries within [`TOOL_MAX_BOUNDED_VALUES`] where
 /// the two fields' entries meet: while there are more, the field with more
 /// entries (ties: the arguments) is replaced whole and recorded by one entry
-/// for its root. Entries within the cap are only sorted.
+/// for its root. Arguments replaced here leave their operands in `kept`.
+/// Entries within the cap are only sorted.
 pub(crate) fn cap_tool_values(
     arguments: &mut Option<JsonValue>,
     result: &mut Option<JsonValue>,
     entries: &mut Vec<BoundedValue>,
+    declared: &ArgumentText,
+    kept: &mut Option<Box<JsonValue>>,
 ) {
     sort_entries(entries);
     while entries.len() > TOOL_MAX_BOUNDED_VALUES {
@@ -1540,6 +1676,9 @@ pub(crate) fn cap_tool_values(
             .and_then(|value| value.encoded_byte_len().ok())
             .unwrap_or(0);
         if let Some(value) = field.as_mut() {
+            if target == BoundedTarget::Arguments && !matches!(value, JsonValue::Null) {
+                *kept = operands_left(declared, value, entries, SEMANTIC_MAX_TOTAL_BYTES);
+            }
             *value = JsonValue::Null;
         }
         entries.retain(|entry| entry.target != target);

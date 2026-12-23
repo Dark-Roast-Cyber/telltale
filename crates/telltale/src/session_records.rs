@@ -720,7 +720,8 @@ fn record_parts(
                         tool_name,
                         // Never `searchable_arguments`: adapters derive
                         // that view for detection, and its form differs.
-                        tool.arguments()
+                        // Arguments replaced whole show the operands kept.
+                        tool.arguments_or_operands()
                             .map(json_text)
                             .transpose()?
                             .unwrap_or_default(),

@@ -471,6 +471,70 @@ fn calls_around_an_oversized_message_are_linked() {
     }
 }
 
+/// A call that loses more arguments than it records keeps its command, and
+/// its finding still names its record. A path and a URL are kept as well, and
+/// the record is marked.
+#[test]
+fn a_call_with_too_many_oversized_arguments_keeps_its_operands_and_link() {
+    let time = "2026-11-20T10:00:01Z";
+    for count in [16, 17, 200] {
+        for prefix in ["a", "z"] {
+            let with = |key: &str| {
+                let mut arguments = json!({key: "echo needle one", "path": "notes.txt", "url": "https://host.example.invalid/x"});
+                for index in 0..count {
+                    arguments[format!("{prefix}{index:03}")] = json!("other words ".repeat(420));
+                }
+                arguments
+            };
+            for (client, lines) in [
+                (
+                    ClientId::Claude,
+                    vec![
+                        json!({"type":"assistant","sessionId":"s","uuid":"a1","timestamp":time,"message":{"role":"assistant","content":[
+                            {"type":"tool_use","id":"c1","name":"Bash","input":with("command")}]}}),
+                    ],
+                ),
+                (
+                    ClientId::Codex,
+                    vec![
+                        json!({"type":"session_meta","timestamp":time,"payload":{"id":"s","session_id":"s"}}),
+                        json!({"type":"response_item","timestamp":time,"payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":with("cmd").to_string()}}),
+                    ],
+                ),
+                (
+                    ClientId::OpenClaw,
+                    vec![
+                        json!({"type":"tool_call","sessionId":"s","timestamp":time,"name":"exec","tool_call_id":"c1","input":with("command")}),
+                    ],
+                ),
+            ] {
+                let case = cases_of(client);
+                let label = format!("{} {count} {prefix}", case.id);
+                let root = tempfile::tempdir().unwrap();
+                let path = write(root.path(), case.relative, &jsonl(&lines));
+                let source = source(case.client, case.source_id, case.kind, path);
+                let scan = scan(&source);
+                assert!(scan.quarantined().is_empty(), "{label}");
+                assert_eq!(scan.bounded_units().len(), 1, "{label}");
+                let actions = actions(&scan, COMMAND);
+                assert_eq!(actions.len(), 1, "{label}");
+                let calls = calls(&source, &transcript(None));
+                let text = joined(actions[0], &calls);
+                for kept in ["echo needle one", "notes.txt"] {
+                    assert!(text.contains(kept), "{label}: {kept}");
+                }
+                let page = read(&source, &SessionRecordOptions::full_transcript()).unwrap();
+                let call = page
+                    .records()
+                    .iter()
+                    .find(|record| record.kind() == SessionRecordKind::ToolCall)
+                    .unwrap();
+                assert!(call.truncated(), "{label}: marked");
+            }
+        }
+    }
+}
+
 fn cases_of(client: ClientId) -> Case {
     cases()
         .into_iter()

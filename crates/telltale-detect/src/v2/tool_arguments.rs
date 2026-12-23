@@ -36,19 +36,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use telltale_schema::observation::argument_keys::{
+    is_command_argument_key, is_file_argument_key, is_path_argument_key, is_url_argument_key,
+};
 use telltale_schema::observation::{JsonValue, ToolKind, ToolObservation, ToolOperation};
-
-/// Top-level tool argument keys whose string values are destination URLs.
-pub(crate) fn is_url_argument_key(key: &str) -> bool {
-    matches!(key, "url" | "uri" | "href" | "endpoint")
-}
 
 /// URL-keyed top-level non-empty string arguments, in key order, from an object
 /// or a JSON-encoded object string, then the URLs the call's declaration adds.
 /// Nothing else in the arguments is a URL fact. Callers charge the argument
 /// bytes before resolution.
 pub(crate) fn tool_argument_urls(tool: &ToolObservation, declared: bool) -> Vec<String> {
-    let mut urls = argument_object(tool.arguments()).map_or_else(Vec::new, |object| {
+    let mut urls = argument_object(tool.arguments_or_operands()).map_or_else(Vec::new, |object| {
         string_arguments(&object, is_url_argument_key)
     });
     if let Some(operation) = tool.operation().filter(|_| declared) {
@@ -149,21 +147,6 @@ pub(crate) fn named_tool_kind(tool: &ToolObservation) -> Option<ToolKind> {
     tool_kind(tool, true)
 }
 
-/// Top-level tool argument keys whose string value names one file.
-fn is_file_argument_key(key: &str) -> bool {
-    matches!(
-        key,
-        "file_path"
-            | "filePath"
-            | "path"
-            | "notebook_path"
-            | "absolute_path"
-            | "target_file"
-            | "file"
-            | "filename"
-    )
-}
-
 /// Top-level tool argument keys that carry the content a call writes.
 fn is_written_content_argument_key(key: &str) -> bool {
     matches!(
@@ -203,7 +186,7 @@ pub(crate) fn writes_by_kind(tool: &ToolObservation, declared: bool) -> bool {
 pub(crate) fn tool_written_paths(tool: &ToolObservation, declared: bool) -> Vec<String> {
     let operation = tool.operation().filter(|_| declared);
     let writes_by_kind = writes_by_kind(tool, declared);
-    let mut paths = argument_object(tool.arguments()).map_or_else(Vec::new, |object| {
+    let mut paths = argument_object(tool.arguments_or_operands()).map_or_else(Vec::new, |object| {
         if writes_by_kind
             || object
                 .keys()
@@ -311,31 +294,9 @@ pub(crate) fn command_member_has_role(tool: &ToolObservation) -> bool {
     })
 }
 
-/// Top-level tool argument keys whose value is the command a call runs.
-fn is_command_argument_key(key: &str) -> bool {
-    matches!(key, "command" | "cmd" | "commandLine" | "command_line")
-}
-
 /// Top-level tool argument keys whose string value is content a call authors.
 fn is_authored_argument_key(key: &str) -> bool {
     matches!(key, "content" | "new_string" | "new_source")
-}
-
-/// Top-level tool argument keys whose values name paths or path patterns.
-fn is_path_argument_key(key: &str) -> bool {
-    matches!(
-        key,
-        "file_path"
-            | "filePath"
-            | "path"
-            | "paths"
-            | "notebook_path"
-            | "file"
-            | "filename"
-            | "target_file"
-            | "glob"
-            | "pattern"
-    )
 }
 
 /// Argument keys whose values are prose or replaced text, never action facts.

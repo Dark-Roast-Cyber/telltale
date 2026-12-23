@@ -282,7 +282,7 @@ pub(crate) fn declare_in(
         .name()
         .filter(|name| !mcp_shaped(name))
         .and_then(|name| table.iter().find(|spec| spec.name == name))
-        .map(|spec| spec.operation(body.arguments(), namespace.is_none()));
+        .map(|spec| spec.operation(body.arguments_or_operands(), namespace.is_none()));
     match operation {
         Some(operation) => body.with_operation(operation),
         None => body,
@@ -494,7 +494,8 @@ pub(crate) fn with_source_arguments(
     fitted(
         body.with_arguments(value)
             .with_argument_text(declared)
-            .with_bounded_values(replaced),
+            .with_bounded_values(replaced)
+            .with_operands_of(arguments),
         bounds,
     )
 }
