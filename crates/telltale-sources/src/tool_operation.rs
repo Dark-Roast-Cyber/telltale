@@ -34,7 +34,7 @@ use telltale_schema::observation::{
     SEMANTIC_MAX_TOTAL_BYTES, ToolKind, ToolObservation, ToolOperation,
 };
 
-use crate::acquisition::ToolTableCounts;
+use crate::acquisition::{CanonicalError, ToolTableCounts};
 use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
 
 /// One built-in tool of one harness.
@@ -373,6 +373,29 @@ pub(crate) fn build_fitted<T, E>(
         }
     }
     build(ValueBounds::Whole).map_err(|_| error)
+}
+
+/// What a tool part of a message repeats of its call. The arguments and the
+/// result themselves live on the linked tool observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolParts {
+    /// The values as well, under the nested-value bounds.
+    Values,
+    /// The call ID, the name and the error state alone.
+    References,
+}
+
+/// Build a message's observation. One with tool parts that fails a value
+/// bound is built again with references to the calls, so a long argument or
+/// result never fails a message whose own text fits.
+pub(crate) fn build_message_parts<T>(
+    has_tool_parts: bool,
+    build: impl Fn(ToolParts) -> Result<T, CanonicalError>,
+) -> Result<T, CanonicalError> {
+    match build(ToolParts::Values) {
+        Err(error) if has_tool_parts && error.is_value_bound() => build(ToolParts::References),
+        built => built,
+    }
 }
 
 /// Set a call's derived searchable text (`target` is

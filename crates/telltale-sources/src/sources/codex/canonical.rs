@@ -17,7 +17,7 @@ use telltale_schema::observation::BoundedTarget;
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare_in, with_searchable_text, with_source_arguments,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in, with_searchable_text, with_source_arguments,
     with_source_result,
 };
 
@@ -183,8 +183,14 @@ fn project_record(
         });
 
         if message_required {
-            let body = build_message_body(record, role.expect("message role"), blocks)?;
-            emit_message_body(record, options, body, &mut child_ordinal, observations)?;
+            emit_message(
+                record,
+                options,
+                role.expect("message role"),
+                blocks,
+                &mut child_ordinal,
+                observations,
+            )?;
         }
         for block in blocks {
             if let Some((fields, stage)) = block_tool(block)? {
@@ -211,10 +217,14 @@ fn project_record(
         Some(
             "user_message" | "user" | "agent_message" | "assistant_message" | "assistant"
             | "gemini" | "model" | "text" | "message" | "plan",
-        ) => {
-            let body = build_message_body(record, canonical_role(record)?, &[])?;
-            emit_message_body(record, options, body, &mut child_ordinal, observations)
-        }
+        ) => emit_message(
+            record,
+            options,
+            canonical_role(record)?,
+            &[],
+            &mut child_ordinal,
+            observations,
+        ),
         Some(
             "tool_call" | "custom_tool_call" | "function_call" | "web_search_call"
             | "local_shell_call",
@@ -382,6 +392,7 @@ fn build_message_body(
     record: &CodexNativeRecord,
     role: MessageRole,
     blocks: &[CodexContentBlock],
+    tools: ToolParts,
 ) -> Result<MessageObservation, CanonicalError> {
     let mut body = MessageObservation::new(role);
     if blocks.is_empty() {
@@ -394,7 +405,7 @@ fn build_message_body(
         body = body.with_content_part(text_part(&text)?);
     } else {
         for block in blocks {
-            body = body.with_content_part(content_part(block)?);
+            body = body.with_content_part(content_part(block, tools)?);
         }
     }
     Ok(body)
@@ -432,7 +443,10 @@ fn text_part(text: &str) -> Result<ContentPart, CanonicalError> {
     ))
 }
 
-fn content_part(block: &CodexContentBlock) -> Result<ContentPart, CanonicalError> {
+fn content_part(
+    block: &CodexContentBlock,
+    tools: ToolParts,
+) -> Result<ContentPart, CanonicalError> {
     match block {
         CodexContentBlock::Text { text } => text_part(text.as_deref().ok_or_else(|| {
             mapping(
@@ -453,7 +467,10 @@ fn content_part(block: &CodexContentBlock) -> Result<ContentPart, CanonicalError
             if let Some(name) = name {
                 fields.push(("name".to_owned(), JsonValue::string(name)));
             }
-            if *input_present && let Some(input) = input {
+            if tools == ToolParts::Values
+                && *input_present
+                && let Some(input) = input
+            {
                 fields.push((
                     "input".to_owned(),
                     value_to_json(input, CanonicalFieldCategory::MessageContentParts)?,
@@ -481,7 +498,10 @@ fn content_part(block: &CodexContentBlock) -> Result<ContentPart, CanonicalError
             if let Some(call_id) = call_id {
                 fields.push(("tool_use_id".to_owned(), JsonValue::string(call_id)));
             }
-            if *result_present && let Some(result) = result {
+            if tools == ToolParts::Values
+                && *result_present
+                && let Some(result) = result
+            {
                 fields.push((
                     "content".to_owned(),
                     value_to_json(result, CanonicalFieldCategory::MessageContentParts)?,
@@ -542,13 +562,32 @@ fn block_tool(
     }
 }
 
-fn emit_message_body(
+fn emit_message(
     record: &CodexNativeRecord,
     options: &CodexCanonicalOptions,
-    body: MessageObservation,
+    role: MessageRole,
+    blocks: &[CodexContentBlock],
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
+    let has_tool_parts = blocks.iter().any(CodexContentBlock::is_tool);
+    let observation = build_message_parts(has_tool_parts, |tools| {
+        build_message(record, options, role, blocks, *child_ordinal, tools)
+    })?;
+    observations.push(observation)?;
+    *child_ordinal += 1;
+    Ok(())
+}
+
+fn build_message(
+    record: &CodexNativeRecord,
+    options: &CodexCanonicalOptions,
+    role: MessageRole,
+    blocks: &[CodexContentBlock],
+    child_ordinal: usize,
+    tools: ToolParts,
+) -> Result<CanonicalObservationV2, CanonicalError> {
+    let body = build_message_body(record, role, blocks, tools)?;
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -557,7 +596,7 @@ fn emit_message_body(
         ObservationBody::Message(body),
         ObservationStage::MessageObserved,
         None,
-        *child_ordinal,
+        child_ordinal,
     )?;
     for path in [
         Some("message.role"),
@@ -569,9 +608,7 @@ fn emit_message_body(
     {
         builder = builder.fact_metadata(path, FactMetadata::reported()?);
     }
-    observations.push(builder.build()?)?;
-    *child_ordinal += 1;
-    Ok(())
+    Ok(builder.build()?)
 }
 
 fn emit_tool(

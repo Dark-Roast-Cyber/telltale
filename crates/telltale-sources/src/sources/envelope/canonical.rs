@@ -12,8 +12,8 @@ use telltale_schema::observation::{
 use crate::acquisition::{CanonicalError, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_declared_arguments,
-    with_source_result,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
+    replaced_arguments, with_declared_arguments, with_source_result,
 };
 
 use super::EnvelopeAdapter;
@@ -134,13 +134,7 @@ fn project_record(
                 && !message_emitted
                 && !matches!(block, ContentBlock::ToolResult { .. })
             {
-                emit_message_body(
-                    record,
-                    options,
-                    build_message_body(record, options, canonical_role(record)?, blocks)?,
-                    &mut child_ordinal,
-                    observations,
-                )?;
+                emit_message(record, options, blocks, &mut child_ordinal, observations)?;
                 message_emitted = true;
             }
             if let Some((fields, stage)) = block_tool(block)? {
@@ -155,13 +149,7 @@ fn project_record(
             }
         }
         if message_required && !message_emitted {
-            emit_message_body(
-                record,
-                options,
-                build_message_body(record, options, canonical_role(record)?, blocks)?,
-                &mut child_ordinal,
-                observations,
-            )?;
+            emit_message(record, options, blocks, &mut child_ordinal, observations)?;
         }
     } else {
         match record.discriminator.as_deref() {
@@ -171,13 +159,7 @@ fn project_record(
                     && record.blocks.is_none()
                     && !record.tool_calls.is_empty();
                 if !payload_tool_calls_only {
-                    emit_message(
-                        record,
-                        options,
-                        canonical_role(record)?,
-                        &mut child_ordinal,
-                        observations,
-                    )?;
+                    emit_message(record, options, &[], &mut child_ordinal, observations)?;
                 }
             }
             Some("tool_call") => emit_tool(
@@ -248,10 +230,10 @@ fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, CanonicalError
 fn build_message_body(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    role: MessageRole,
     blocks: &[ContentBlock],
+    tools: ToolParts,
 ) -> Result<MessageObservation, CanonicalError> {
-    let mut body = MessageObservation::new(role);
+    let mut body = MessageObservation::new(canonical_role(record)?);
     if blocks.is_empty() {
         if let Some(content) = &record.message_content {
             body = body.with_content(JsonValue::try_from_source_message_content(content).map_err(
@@ -263,7 +245,7 @@ fn build_message_body(
             .iter()
             .filter(|block| !matches!(block, ContentBlock::Ignored))
         {
-            body = body.with_content_part(content_part(block, options)?);
+            body = body.with_content_part(content_part(block, options, tools)?);
         }
     }
     Ok(body)
@@ -272,21 +254,32 @@ fn build_message_body(
 fn emit_message(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    role: MessageRole,
+    blocks: &[ContentBlock],
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let body = build_message_body(record, options, role, &[])?;
-    emit_message_body(record, options, body, child_ordinal, observations)
+    let has_tool_parts = blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+        )
+    });
+    let observation = build_message_parts(has_tool_parts, |tools| {
+        build_message(record, options, blocks, *child_ordinal, tools)
+    })?;
+    observations.push(observation)?;
+    *child_ordinal += 1;
+    Ok(())
 }
 
-fn emit_message_body(
+fn build_message(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
-    body: MessageObservation,
-    child_ordinal: &mut usize,
-    observations: &mut crate::acquisition::CanonicalCollector,
-) -> Result<(), CanonicalError> {
+    blocks: &[ContentBlock],
+    child_ordinal: usize,
+    tools: ToolParts,
+) -> Result<CanonicalObservationV2, CanonicalError> {
+    let body = build_message_body(record, options, blocks, tools)?;
     let has_content = body.content().is_some();
     let has_content_parts = !body.content_parts().is_empty();
     let mut builder = common_builder(
@@ -295,7 +288,7 @@ fn emit_message_body(
         ObservationBody::Message(body),
         ObservationStage::MessageObserved,
         None,
-        *child_ordinal,
+        child_ordinal,
     )?;
     for path in [
         Some("message.role"),
@@ -307,14 +300,13 @@ fn emit_message_body(
     {
         builder = builder.fact_metadata(path, FactMetadata::reported()?);
     }
-    observations.push(builder.build()?)?;
-    *child_ordinal += 1;
-    Ok(())
+    Ok(builder.build()?)
 }
 
 fn content_part(
     block: &ContentBlock,
     options: &EnvelopeCanonicalOptions,
+    tools: ToolParts,
 ) -> Result<ContentPart, CanonicalError> {
     let attribute = |error| options.attribute(error, CanonicalFieldCategory::MessageContentParts);
     match block {
@@ -343,7 +335,10 @@ fn content_part(
             if let Some(name) = name {
                 fields.push(("name".to_owned(), JsonValue::string(name)));
             }
-            if *input_present && let Some(input) = input {
+            if tools == ToolParts::Values
+                && *input_present
+                && let Some(input) = input
+            {
                 fields.push((
                     "input".to_owned(),
                     JsonValue::try_from_source_value(input).map_err(attribute)?,
@@ -375,7 +370,10 @@ fn content_part(
                     JsonValue::string(call_id),
                 ));
             }
-            if *result_present && let Some(result) = result {
+            if tools == ToolParts::Values
+                && *result_present
+                && let Some(result) = result
+            {
                 fields.push((
                     "content".to_owned(),
                     JsonValue::try_from_source_value(result).map_err(attribute)?,

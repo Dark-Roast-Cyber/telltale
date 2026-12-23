@@ -88,7 +88,8 @@ fn qwen_acquisition_preserves_assembled_message_bound_context() {
 fn qwen_conversion_sites_report_field_category_and_dimension() {
     let directory = tempfile::tempdir().unwrap();
     // Direct message text uses the 65_536 budget. Nested conversion uses the
-    // ordinary 4_096 string bound and must keep that dimension.
+    // ordinary 4_096 string bound and must keep that dimension. `read_file`
+    // declares no authored text, so its arguments keep that bound.
     let over_text = format!("{}private-suffix", "x".repeat(65_537 - 14));
     let over_structured = format!("{}private-suffix", "x".repeat(4_097 - 14));
     let object_members = Value::Object(
@@ -115,9 +116,9 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             "qwen.projects",
             SourceKind::Jsonl,
             qwen(
-                json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","name":"exec","input":over_structured.clone()}]}),
+                json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"tool_use","name":"read_file","input":over_structured.clone()}]}),
             ),
-            CanonicalFieldCategory::MessageContentParts,
+            CanonicalFieldCategory::ToolArguments,
             BoundDimension::StringBytes,
         ),
         (
@@ -128,7 +129,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             qwen(
                 json!({"type":"assistant","sessionId":"synthetic","content":[{"type":"text","text":"ok"},{"type":"tool_result","content":over_structured.clone()}]}),
             ),
-            CanonicalFieldCategory::MessageContentParts,
+            CanonicalFieldCategory::ToolResult,
             BoundDimension::StringBytes,
         ),
         (
@@ -137,7 +138,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             "qwen.projects",
             SourceKind::Jsonl,
             qwen(
-                json!({"type":"tool_call","sessionId":"synthetic","tool_name":"exec","arguments":over_structured.clone()}),
+                json!({"type":"tool_call","sessionId":"synthetic","tool_name":"read_file","arguments":over_structured.clone()}),
             ),
             CanonicalFieldCategory::ToolArguments,
             BoundDimension::StringBytes,
@@ -173,8 +174,9 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
             path: directory.path().join("synthetic-conversion.log"),
         };
         std::fs::write(&source.path, &input).unwrap();
-        // A tool call's own over-bound value is replaced and recorded; the
-        // call is admitted. Message content keeps the source-level failure.
+        // A tool call's over-bound value is replaced and recorded wherever the
+        // record carries the call; the call and its message are admitted.
+        // Message text keeps the source-level failure.
         if matches!(
             category,
             CanonicalFieldCategory::ToolArguments | CanonicalFieldCategory::ToolResult
@@ -378,27 +380,12 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::EncodedBytes,
             ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_use", "name":"exec", "input":nested(3)}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::Depth,
-            ),
             // Text-only parts past the part limit become one text part; a
             // message with any other part keeps the limit.
             (
                 json!({"type":"assistant", "session_id":"synthetic", "content":([vec![json!({"type":"text", "text":"ok"});64], vec![json!({"type":"tool_use", "name":"exec", "input":{}})]].concat())}),
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::ArrayItems,
-            ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_use", "name":"exec", "input":{"private_key":"x".repeat(4097)}}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::StringBytes,
-            ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_result", "content":{"private_key":"x".repeat(4097)}}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::StringBytes,
             ),
             (
                 json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "command":"x".repeat(4097)}),
@@ -412,6 +399,46 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                     category,
                     dimension
                 })
+            );
+        }
+        // A value of a tool part never costs a message its text: the part
+        // refers to the call, which replaces and reports the value if it is
+        // over the bound there too.
+        let text = json!({"type":"text", "text":"synthetic words"});
+        for (block, replaced) in [
+            (
+                json!({"type":"tool_use", "name":"exec", "input":nested(3)}),
+                None,
+            ),
+            (
+                json!({"type":"tool_use", "name":"exec", "input":{"private_key":"x".repeat(4097)}}),
+                Some((BoundedTarget::Arguments, BoundDimension::StringBytes)),
+            ),
+            (
+                json!({"type":"tool_result", "content":{"private_key":"x".repeat(4097)}}),
+                Some((BoundedTarget::Result, BoundDimension::StringBytes)),
+            ),
+        ] {
+            let batch = acquire(
+                json!({"type":"assistant", "session_id":"synthetic", "content":[text, block]}),
+            )
+            .unwrap();
+            assert!(batch.quarantined.is_empty(), "{replaced:?}");
+            assert_eq!(batch.observations.len(), 3, "{replaced:?}");
+            let ObservationBody::Message(message) = batch.observations[1].body() else {
+                panic!("expected message")
+            };
+            assert_eq!(message.content_parts().len(), 2);
+            assert_eq!(
+                message.content_parts()[0].value(),
+                &JsonValue::string("synthetic words")
+            );
+            assert_eq!(
+                bounded_units(&batch),
+                replaced
+                    .map(|(target, dimension)| ("", 1, target, dimension))
+                    .into_iter()
+                    .collect::<Vec<_>>()
             );
         }
         let decomposed = "e\u{301}".repeat(1366);
