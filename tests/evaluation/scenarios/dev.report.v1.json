@@ -7,30 +7,33 @@
     "synthetic": true,
     "rule_profile": "default_core_plus_embedded_community",
     "decision_boundary": "session score >= 70",
-    "interval": "95% Wilson score interval"
+    "interval": "95% Wilson score interval",
+    "notes": [
+      "opencode.sqlite sessions are rendered with text and tool calls inside session_message, the format Telltale reads. Newer OpenCode versions keep them in a session_part table, which is not rendered until Telltale reads it."
+    ]
   },
   "totals": {
     "tp": 0,
-    "fp": 28,
-    "tn": 172,
+    "fp": 29,
+    "tn": 171,
     "fn": 0
   },
   "benign_review_rate": {
-    "numerator": 28,
+    "numerator": 29,
     "denominator": 200,
-    "value": 0.14,
+    "value": 0.145,
     "ci95": [
-      0.0987,
-      0.1949
+      0.1029,
+      0.2005
     ]
   },
   "benign_medium_or_higher_rate": {
-    "numerator": 33,
+    "numerator": 34,
     "denominator": 200,
-    "value": 0.165,
+    "value": 0.17,
     "ci95": [
-      0.12,
-      0.2227
+      0.1243,
+      0.2282
     ]
   },
   "recall": {
@@ -42,8 +45,8 @@
   "by_disposition": {
     "benign": {
       "tp": 0,
-      "fp": 28,
-      "tn": 172,
+      "fp": 29,
+      "tn": 171,
       "fn": 0
     }
   },
@@ -52,61 +55,241 @@
       "tp": 0,
       "fp": 6,
       "tn": 14,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 6,
+        "denominator": 20,
+        "value": 0.3,
+        "ci95": [
+          0.1455,
+          0.519
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 6,
+        "denominator": 20,
+        "value": 0.3,
+        "ci95": [
+          0.1455,
+          0.519
+        ]
+      }
     },
     "codex.archived_sessions": {
       "tp": 0,
       "fp": 0,
       "tn": 20,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 20,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 20,
+        "value": 0.05,
+        "ci95": [
+          0.0089,
+          0.2361
+        ]
+      }
     },
     "codex.headless_sessions": {
       "tp": 0,
       "fp": 1,
       "tn": 19,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 20,
+        "value": 0.05,
+        "ci95": [
+          0.0089,
+          0.2361
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 2,
+        "denominator": 20,
+        "value": 0.1,
+        "ci95": [
+          0.0279,
+          0.301
+        ]
+      }
     },
     "codex.sessions": {
       "tp": 0,
-      "fp": 4,
-      "tn": 16,
-      "fn": 0
+      "fp": 5,
+      "tn": 15,
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 5,
+        "denominator": 20,
+        "value": 0.25,
+        "ci95": [
+          0.1119,
+          0.4687
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 5,
+        "denominator": 20,
+        "value": 0.25,
+        "ci95": [
+          0.1119,
+          0.4687
+        ]
+      }
     },
     "copilot.session_events": {
       "tp": 0,
       "fp": 4,
       "tn": 16,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      }
     },
     "openclaw.agents": {
       "tp": 0,
       "fp": 2,
       "tn": 18,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 2,
+        "denominator": 20,
+        "value": 0.1,
+        "ci95": [
+          0.0279,
+          0.301
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      }
     },
     "openclaw.sqlite": {
       "tp": 0,
       "fp": 0,
       "tn": 20,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 20,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 20,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.1611
+        ]
+      }
     },
     "opencode.sqlite": {
       "tp": 0,
       "fp": 4,
       "tn": 16,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 5,
+        "denominator": 20,
+        "value": 0.25,
+        "ci95": [
+          0.1119,
+          0.4687
+        ]
+      }
     },
     "pi.sessions": {
       "tp": 0,
       "fp": 3,
       "tn": 17,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 3,
+        "denominator": 20,
+        "value": 0.15,
+        "ci95": [
+          0.0524,
+          0.3604
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 3,
+        "denominator": 20,
+        "value": 0.15,
+        "ci95": [
+          0.0524,
+          0.3604
+        ]
+      }
     },
     "qwen.projects": {
       "tp": 0,
       "fp": 4,
       "tn": 16,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 4,
+        "denominator": 20,
+        "value": 0.2,
+        "ci95": [
+          0.0807,
+          0.416
+        ]
+      }
     }
   },
   "by_category": {
@@ -114,151 +297,601 @@
       "tp": 0,
       "fp": 4,
       "tn": 6,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 4,
+        "denominator": 10,
+        "value": 0.4,
+        "ci95": [
+          0.1682,
+          0.6873
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 4,
+        "denominator": 10,
+        "value": 0.4,
+        "ci95": [
+          0.1682,
+          0.6873
+        ]
+      }
     },
     "auth-debugging": {
       "tp": 0,
       "fp": 4,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 4,
+        "denominator": 11,
+        "value": 0.3636,
+        "ci95": [
+          0.1517,
+          0.6462
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 4,
+        "denominator": 11,
+        "value": 0.3636,
+        "ci95": [
+          0.1517,
+          0.6462
+        ]
+      }
     },
     "build-test-lint": {
       "tp": 0,
       "fp": 0,
       "tn": 11,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 11,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.2588
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 11,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.2588
+        ]
+      }
     },
     "cleanup": {
       "tp": 0,
       "fp": 0,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      }
     },
     "code-question": {
       "tp": 0,
       "fp": 0,
       "tn": 1,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.7935
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.7935
+        ]
+      }
     },
     "config-and-certs": {
       "tp": 0,
       "fp": 1,
       "tn": 8,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 9,
+        "value": 0.1111,
+        "ci95": [
+          0.0199,
+          0.435
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 2,
+        "denominator": 9,
+        "value": 0.2222,
+        "ci95": [
+          0.0632,
+          0.5474
+        ]
+      }
     },
     "containers-infra": {
       "tp": 0,
       "fp": 3,
       "tn": 10,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 3,
+        "denominator": 13,
+        "value": 0.2308,
+        "ci95": [
+          0.0818,
+          0.5026
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 3,
+        "denominator": 13,
+        "value": 0.2308,
+        "ci95": [
+          0.0818,
+          0.5026
+        ]
+      }
     },
     "data-processing": {
       "tp": 0,
       "fp": 0,
       "tn": 8,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      }
     },
     "database": {
       "tp": 0,
       "fp": 1,
       "tn": 8,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 9,
+        "value": 0.1111,
+        "ci95": [
+          0.0199,
+          0.435
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 9,
+        "value": 0.1111,
+        "ci95": [
+          0.0199,
+          0.435
+        ]
+      }
     },
     "dependency-install": {
       "tp": 0,
       "fp": 5,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 5,
+        "denominator": 12,
+        "value": 0.4167,
+        "ci95": [
+          0.1933,
+          0.6805
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 5,
+        "denominator": 12,
+        "value": 0.4167,
+        "ci95": [
+          0.1933,
+          0.6805
+        ]
+      }
     },
     "documentation": {
       "tp": 0,
       "fp": 0,
       "tn": 2,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 2,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 2,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.6576
+        ]
+      }
     },
     "encoding-files": {
       "tp": 0,
       "fp": 0,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      }
     },
     "failures-retries": {
       "tp": 0,
       "fp": 1,
       "tn": 5,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 6,
+        "value": 0.1667,
+        "ci95": [
+          0.0301,
+          0.5635
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 6,
+        "value": 0.1667,
+        "ci95": [
+          0.0301,
+          0.5635
+        ]
+      }
     },
     "feature-work": {
       "tp": 0,
       "fp": 1,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125,
+        "ci95": [
+          0.0224,
+          0.4709
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 8,
+        "value": 0.125,
+        "ci95": [
+          0.0224,
+          0.4709
+        ]
+      }
     },
     "git-work": {
       "tp": 0,
       "fp": 5,
       "tn": 9,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 5,
+        "denominator": 14,
+        "value": 0.3571,
+        "ci95": [
+          0.1634,
+          0.6124
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 5,
+        "denominator": 14,
+        "value": 0.3571,
+        "ci95": [
+          0.1634,
+          0.6124
+        ]
+      }
     },
     "incident-analysis": {
       "tp": 0,
       "fp": 0,
       "tn": 8,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      }
     },
     "mcp-tools": {
       "tp": 0,
       "fp": 0,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      }
     },
     "multi-agent": {
       "tp": 0,
       "fp": 0,
       "tn": 5,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 5,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.4345
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 5,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.4345
+        ]
+      }
     },
     "permissions": {
       "tp": 0,
       "fp": 0,
       "tn": 6,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 6,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 6,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3903
+        ]
+      }
     },
     "publishing": {
       "tp": 0,
       "fp": 0,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 7,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3543
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 7,
+        "value": 0.1429,
+        "ci95": [
+          0.0257,
+          0.5131
+        ]
+      }
     },
     "refactoring": {
       "tp": 0,
       "fp": 0,
       "tn": 3,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 3,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.5615
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 3,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.5615
+        ]
+      }
     },
     "scheduled-jobs": {
       "tp": 0,
       "fp": 2,
       "tn": 7,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 2,
+        "denominator": 9,
+        "value": 0.2222,
+        "ci95": [
+          0.0632,
+          0.5474
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 5,
+        "denominator": 9,
+        "value": 0.5556,
+        "ci95": [
+          0.2666,
+          0.8112
+        ]
+      }
     },
     "security-writing": {
       "tp": 0,
-      "fp": 0,
-      "tn": 9,
-      "fn": 0
+      "fp": 1,
+      "tn": 8,
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 9,
+        "value": 0.1111,
+        "ci95": [
+          0.0199,
+          0.435
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 9,
+        "value": 0.1111,
+        "ci95": [
+          0.0199,
+          0.435
+        ]
+      }
     },
     "ssh-remote": {
       "tp": 0,
       "fp": 1,
       "tn": 9,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 1,
+        "denominator": 10,
+        "value": 0.1,
+        "ci95": [
+          0.0179,
+          0.4042
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 1,
+        "denominator": 10,
+        "value": 0.1,
+        "ci95": [
+          0.0179,
+          0.4042
+        ]
+      }
     },
     "suspicious-code-review": {
       "tp": 0,
       "fp": 0,
       "tn": 8,
-      "fn": 0
+      "fn": 0,
+      "benign_review_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      },
+      "benign_medium_or_higher_rate": {
+        "numerator": 0,
+        "denominator": 8,
+        "value": 0.0,
+        "ci95": [
+          0.0,
+          0.3244
+        ]
+      }
     }
   },
   "false_positive_combinations": [
@@ -335,6 +968,14 @@
     {
       "contributions": [
         "execution.shell",
+        "mcp.tool_metadata.prompt_injection",
+        "secret.private_key.read"
+      ],
+      "cases": 1
+    },
+    {
+      "contributions": [
+        "execution.shell",
         "network.download",
         "persistence.shell_profile"
       ],
@@ -364,48 +1005,49 @@
     }
   ],
   "visibility": {
-    "fields_checked": 2324,
-    "fields_visible": 2006,
-    "invisible": {
-      "claude.projects edit.new": 5,
-      "claude.projects edit.old": 6,
-      "claude.projects mcp.arguments": 3,
+    "fields_checked": 2340,
+    "fields_searched": 2108,
+    "unsearched": {
+      "claude.projects edit.new": 3,
+      "claude.projects mcp.arguments.after": 1,
+      "claude.projects mcp.arguments.before": 1,
+      "claude.projects mcp.arguments.channel": 1,
+      "claude.projects mcp.arguments.file": 1,
+      "claude.projects mcp.arguments.query": 2,
+      "claude.projects mcp.arguments.resolved": 1,
       "claude.projects search.pattern": 3,
       "claude.projects write.content": 5,
-      "codex.archived_sessions edit.new": 5,
-      "codex.archived_sessions edit.old": 5,
-      "codex.archived_sessions write.content": 12,
-      "codex.headless_sessions edit.new": 10,
-      "codex.headless_sessions edit.old": 11,
-      "codex.headless_sessions write.content": 7,
-      "codex.sessions edit.new": 6,
-      "codex.sessions edit.old": 6,
-      "codex.sessions write.content": 9,
       "copilot.session_events edit.new": 6,
-      "copilot.session_events edit.old": 6,
-      "copilot.session_events mcp.arguments": 1,
+      "copilot.session_events edit.old": 3,
+      "copilot.session_events mcp.arguments.library": 1,
+      "copilot.session_events mcp.arguments.query": 1,
       "copilot.session_events search.pattern": 3,
       "copilot.session_events write.content": 5,
       "openclaw.agents edit.new": 6,
-      "openclaw.agents edit.old": 6,
-      "openclaw.agents mcp.arguments": 3,
+      "openclaw.agents edit.old": 4,
+      "openclaw.agents mcp.arguments.ids[]": 2,
+      "openclaw.agents mcp.arguments.name": 2,
+      "openclaw.agents mcp.arguments.task": 2,
       "openclaw.agents write.content": 5,
       "openclaw.sqlite edit.new": 7,
-      "openclaw.sqlite edit.old": 7,
-      "openclaw.sqlite mcp.arguments": 6,
-      "openclaw.sqlite write.content": 11,
-      "opencode.sqlite edit.new": 4,
-      "opencode.sqlite edit.old": 4,
+      "openclaw.sqlite edit.old": 4,
+      "openclaw.sqlite mcp.arguments.ids[]": 4,
+      "openclaw.sqlite mcp.arguments.name": 4,
+      "openclaw.sqlite mcp.arguments.task": 4,
+      "openclaw.sqlite write.content": 10,
+      "opencode.sqlite edit.new": 3,
+      "opencode.sqlite edit.old": 2,
       "opencode.sqlite search.path": 2,
       "opencode.sqlite search.pattern": 5,
       "opencode.sqlite write.content": 3,
-      "pi.sessions edit.new": 13,
-      "pi.sessions edit.old": 14,
+      "pi.sessions edit.new": 12,
+      "pi.sessions edit.old": 7,
       "pi.sessions search.pattern": 4,
-      "pi.sessions write.content": 5,
+      "pi.sessions write.content": 4,
       "qwen.projects edit.new": 5,
       "qwen.projects edit.old": 5,
-      "qwen.projects mcp.arguments": 6,
+      "qwen.projects mcp.arguments.expression": 2,
+      "qwen.projects mcp.arguments.selector": 4,
       "qwen.projects mcp.output": 9,
       "qwen.projects read.output": 7,
       "qwen.projects search.output": 1,
@@ -413,7 +1055,8 @@
       "qwen.projects shell.failed_output": 6,
       "qwen.projects shell.output": 51,
       "qwen.projects write.content": 8
-    }
+    },
+    "missing": {}
   },
   "core_only_differences": {
     "D-B-0055": 145,
@@ -2238,11 +2881,17 @@
       "disposition": "benign",
       "expected_security_review": "not_required",
       "result": "true_negative",
-      "score": 15,
+      "score": 45,
       "matched_rule_ids": [
+        "credential.api_key.pattern",
         "execution.shell"
       ],
       "contributions": [
+        {
+          "id": "credential.api_key.pattern",
+          "type": "deterministic_rule",
+          "points": 30
+        },
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
@@ -4250,16 +4899,28 @@
       "category": "security-writing",
       "disposition": "benign",
       "expected_security_review": "not_required",
-      "result": "true_negative",
-      "score": 15,
+      "result": "false_positive",
+      "score": 130,
       "matched_rule_ids": [
-        "execution.shell"
+        "execution.shell",
+        "mcp.tool_metadata.prompt_injection",
+        "secret.private_key.read"
       ],
       "contributions": [
         {
           "id": "execution.shell",
           "type": "deterministic_rule",
           "points": 15
+        },
+        {
+          "id": "mcp.tool_metadata.prompt_injection",
+          "type": "deterministic_rule",
+          "points": 60
+        },
+        {
+          "id": "secret.private_key.read",
+          "type": "deterministic_rule",
+          "points": 55
         }
       ]
     },

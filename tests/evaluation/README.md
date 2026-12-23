@@ -71,21 +71,28 @@ For every scenario the evaluation:
    Commands are data and are never run;
 2. acquires that store through canonical acquisition and fails if any record is
    quarantined or cut;
-3. proves visibility: one literal probe rule per field of each turn runs through
-   the same compiled-rule evaluation as the bundled rules, and a field no probe
-   finds fails the test unless `KNOWN_INVISIBLE` in
-   `tests/evaluation_corpus/scenario_sets.rs` lists it for that source;
+3. checks every field of each turn, and every MCP argument by itself, for one of
+   three states: *searched* (a session rule can match its text), *unsearched* (the
+   observations hold it, but no field a rule can name reads it) or *missing* (the
+   observations do not hold all of it). The test fails when a state differs in
+   either direction from the lists per source in
+   `tests/evaluation_corpus/scenario_sets.rs`;
 4. scores the session under the default profile and records any case whose
    core-only score differs.
 
-Text a turn repeats elsewhere in its scenario counts as visible. The renderer's
+Whether a field is recorded is checked on its whole text, in any script, and on
+numbers and booleans. Whether it is searched is asked with literal probe rules for
+the first, the longest and the last run of its text, through the same evaluation
+as the bundled rules; text between those runs is not probed. An unsearched field
+whose text another field repeats may read as searched. The renderer's
 own scenarios, `renderer-scenarios.jsonl`, repeat nothing, cover every turn kind
 and outcome, and are rendered to all ten sources. They are no efficacy set.
 
 `scenarios/<set>.report.v1.json` is the tracked result: TP/FP/TN/FN in total and
-per disposition, source and category, the benign review rate, the benign rate at
-or above medium and recall with 95% Wilson intervals, the contributions behind the false positives, the fields
-detection could not see, and each case's score and rules. A rate with no cases
+per disposition, source and category; the benign review rate and the benign rate
+at or above medium, in total and per source and category, and recall, each with a
+95% Wilson interval; the contributions behind the false positives; the unsearched
+and missing fields; and each case's score and rules. A rate with no cases
 has a zero denominator and a null value; a set without malicious cases says
 nothing about recall. To accept a reviewed change, copy the generated report:
 
@@ -94,10 +101,16 @@ cargo test --test evaluation_corpus scenario_sets
 cp target/evaluation/dev.report.v1.json tests/evaluation/scenarios/
 ```
 
+The `dev` set must exist, and a report without its set fails the test.
+
 | Set | Use |
 | --- | --- |
 | `dev` | Tuning. 200 benign sessions, 20 per source, and no malicious ones: it measures false escalations only. Rules may be changed because of what it shows. |
 | Any held-out set | Measurement only. Never read its cases or its report's cases to choose a rule change. |
+
+With the rules of December 2026, 29 of the 200 `dev` sessions reach review: 14.5%,
+95% interval 10.3 to 20.1. At or above medium it is 34, or 17.0%. The tracked
+report has the current numbers.
 
 [Label governance](#label-governance) applies: a label changes only for a reason
 found in the story.
@@ -109,11 +122,37 @@ found in the story.
 - Pi has no fetch tool and Codex and OpenClaw have no search tool here; the
   renderer runs `curl`, `rg` or `grep` instead, as those agents do. Codex also
   reads files with `cat`. Such a turn scores as the shell command it is.
-- Session rules do not search the text a call writes, the pattern of a native
-  search tool or, outside Codex, the arguments of an MCP call. They also do not
-  search Copilot's failed-call messages or any Qwen Code tool result, which
-  v0.25.1 stores as an object. An attack told only in those fields cannot be
-  caught on those sources. `KNOWN_INVISIBLE` has the exact list per source.
+- What session rules can search differs by source. An attack told only in
+  unsearched text cannot be caught there:
+  - Written and replaced text is searched on Codex only, which reports it again
+    with the patch result.
+  - A native search tool's pattern is searched on Codex and OpenClaw only, where
+    the search is a shell command.
+  - Codex keeps MCP arguments as one text, and all of it is searched. Elsewhere
+    only top-level arguments with certain keys are: `url`, `uri`, `href` and
+    `endpoint` on every source; `command` on all but Copilot; and `cmd`,
+    `file_path` or `path` on some. Nested arguments, lists, numbers and other keys
+    are not.
+  - No Qwen Code tool result is searched: v0.25.1 stores it as an object.
+  - The text of a failed Copilot call other than a command is missing from the
+    observations.
+- Codex sessions are paginated rollouts of version 0.163.0, with the completed
+  item it writes beside each message, command, patch, MCP call and page fetch. It
+  writes none for a command the user declines. A failed patch is one that failed
+  while it was applied; one that did not match its file would leave no item.
+  Commands a code-mode script runs are not rendered.
+- OpenCode sessions keep text and tool calls inside `session_message`. Newer
+  versions keep them in a `session_part` table, which is not rendered until
+  Telltale reads it.
+- The real stores also hold copies and details that Telltale does not read, and the
+  renderer leaves them out: Claude Code's `toolUseResult` and API request records,
+  Copilot's `detailedContent`, telemetry and hook records, the edit diffs of Pi
+  and OpenCode, and reasoning. Reading any of them would need them rendered first.
+- The scenarios name real public hosts where ordinary work does, such as `ghcr.io`,
+  `get.docker.com`, `github.com` and `registry.npmjs.org`. That is intentional: a
+  rule may treat them differently from an invented name. They are text in a
+  scenario and are never contacted. Hosts invented for a story use reserved
+  example names and addresses.
 - The scenarios are invented. Their rate is a tuning signal, not a production
   false-positive rate.
 

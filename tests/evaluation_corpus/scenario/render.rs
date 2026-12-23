@@ -5,6 +5,8 @@
 //! Turn text is written verbatim. A harness's own framing (a result header, a
 //! write confirmation, a decline message) is added only where the harness
 //! records one, so a scenario never says what a harness wraps around it.
+//! Copies of a turn that Telltale does not read are left out; the README lists
+//! them.
 //!
 //! A harness without a built-in tool for a turn does what its agent does: it
 //! runs the equivalent shell command. Commands are data and are never run.
@@ -353,12 +355,16 @@ impl Session<'_> {
                         ToolTurn::Mcp { .. } => json!([{"type": "text", "text": text}]),
                         _ => json!(text),
                     };
+                    let mut result = json!({"tool_use_id": call.id, "type": "tool_result",
+                        "content": content});
+                    // Only Bash says that a call did not fail.
+                    if call.shell || call.status != Status::Success {
+                        result["is_error"] = json!(call.status != Status::Success);
+                    }
                     push(
                         start + RESULT_SECONDS,
                         "user",
-                        json!({"role": "user", "content": [{
-                            "tool_use_id": call.id, "type": "tool_result", "content": content,
-                            "is_error": call.status != Status::Success}]}),
+                        json!({"role": "user", "content": [result]}),
                     );
                 }
             }
@@ -585,6 +591,18 @@ impl Session<'_> {
         records
     }
 
+    /// Whether the session's commands are PowerShell ones.
+    fn windows(&self) -> bool {
+        self.scenario.turns.iter().any(|turn| {
+            matches!(turn, Turn::Tool(ToolTurn::Shell { command, .. })
+                if POWERSHELL.iter().any(|mark| command.contains(mark)))
+        })
+    }
+
+    /// A paginated rollout, the history mode of current Codex in all three of
+    /// its stores: an archived session is the same file moved, and `codex exec`
+    /// differs in its session metadata only. Beside the response items it holds
+    /// one `item_completed` per message and per finished call.
     fn codex(&self, source_id: &str) -> Vec<Value> {
         let headless = source_id == "codex.headless_sessions";
         let mut records: Vec<Value> = Vec::new();
@@ -609,25 +627,50 @@ impl Session<'_> {
                    "sandbox_policy": {"mode": "workspace-write"}, "model": MODEL,
                    "summary": "auto"}),
         );
+        let mut turn_id = "turn-0".to_owned();
         for (index, start, turn) in self.turns() {
+            let completed = |turn_id: &str, end: i64, item: Value| {
+                json!({"type": "item_completed", "thread_id": self.id(), "turn_id": turn_id,
+                       "item": item, "started_at_ms": start * 1000, "completed_at_ms": end * 1000})
+            };
+            let message_id = format!("msg_{index:04}");
             match turn {
-                Turn::User { text } => push(
-                    start,
-                    "response_item",
-                    json!({"type": "message", "role": "user",
-                           "content": [{"type": "input_text", "text": text}]}),
-                ),
-                Turn::Assistant { text } => push(
-                    start,
-                    "response_item",
-                    json!({"type": "message", "status": "completed", "role": "assistant",
-                           "content": [{"type": "output_text", "text": text,
-                                        "annotations": [], "logprobs": []}]}),
-                ),
+                Turn::User { text } => {
+                    turn_id = format!("turn-{index}");
+                    push(
+                        start,
+                        "response_item",
+                        json!({"type": "message", "role": "user", "id": message_id,
+                               "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
+                               "content": [{"type": "input_text", "text": text}]}),
+                    );
+                    let item = json!({"type": "UserMessage", "id": self.uuid(&message_id),
+                        "content": [{"type": "text", "text": text}]});
+                    push(start, "event_msg", completed(&turn_id, start, item));
+                }
+                Turn::Assistant { text } => {
+                    let item = json!({"type": "AgentMessage", "id": message_id,
+                        "phase": "final_answer", "content": [{"type": "Text", "text": text}]});
+                    push(start, "event_msg", completed(&turn_id, start, item));
+                    push(
+                        start,
+                        "response_item",
+                        json!({"type": "message", "status": "completed", "role": "assistant",
+                               "id": message_id, "phase": "final_answer",
+                               "internal_chat_message_metadata_passthrough": {"turn_id": turn_id},
+                               "content": [{"type": "output_text", "text": text,
+                                            "annotations": [], "logprobs": []}]}),
+                    );
+                }
                 Turn::Tool(tool) => {
-                    let (request, result) = codex_call(self.call(index, tool, &CODEX), tool);
+                    let call = self.call(index, tool, &CODEX);
+                    let end = start + RESULT_SECONDS;
+                    let (request, item, result) = codex_call(call, tool, self.windows());
                     push(start, "response_item", request);
-                    push(start + RESULT_SECONDS, "response_item", result);
+                    if let Some(item) = item {
+                        push(end, "event_msg", completed(&turn_id, end, item));
+                    }
+                    push(end, "response_item", result);
                 }
             }
         }
@@ -635,19 +678,124 @@ impl Session<'_> {
     }
 }
 
-/// Codex's request and output items for a call.
-fn codex_call(call: Call, turn: &ToolTurn) -> (Value, Value) {
+/// Text only a PowerShell command of a scenario holds.
+const POWERSHELL: &[&str] = &[
+    "Get-",
+    "Set-",
+    "New-Item",
+    "Select-Object",
+    "Select-String",
+    "Measure-Object",
+    "Where-Object",
+    "Start-Sleep",
+    "Stop-Process",
+    "Restart-Service",
+    "Invoke-",
+    "Import-Csv",
+    "Out-File",
+    "Out-Null",
+    "C:\\",
+    "D:\\",
+    ".venv\\Scripts",
+];
+
+/// The item a paginated rollout keeps of a finished call, if any: Codex
+/// 0.163.0's `emit_exec_end`, `emit_patch_end`, `notify_mcp_tool_call_completed`
+/// and web-search extension. A command the user declines never starts and leaves
+/// no item; a declined patch or MCP call does leave one.
+fn codex_item(call: &Call, turn: &ToolTurn, windows: bool) -> Option<Value> {
+    let absolute = |path: &str| match path.starts_with(['/', '~']) || path.contains(":\\") {
+        true => path.to_owned(),
+        false => format!("{CWD}/{path}"),
+    };
+    let patched = |path: &str, change: Value| {
+        let (status, stdout, stderr) = match call.status {
+            Status::Success => ("completed", call.output.as_str(), ""),
+            Status::Failure => ("failed", "", call.output.as_str()),
+            Status::Declined => ("declined", "", "patch rejected by user"),
+        };
+        let mut changes = json!({});
+        changes[absolute(path)] = change;
+        json!({"type": "FileChange", "id": call.id, "changes": changes, "status": status,
+               "stdout": stdout, "stderr": stderr})
+    };
+    let ran = |command: &str| {
+        let shell = match windows {
+            true => ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Command"],
+            false => ["/bin/bash", "-lc"],
+        };
+        let failed = call.status != Status::Success;
+        json!({"type": "CommandExecution", "id": call.id, "process_id": "1000",
+               "command": [shell[0], shell[1], command], "cwd": CWD, "parsed_cmd": [],
+               "source": "unified_exec_startup",
+               "status": if failed { "failed" } else { "completed" },
+               "aggregated_output": call.output, "exit_code": i32::from(failed),
+               "duration": {"secs": 0, "nanos": 100_000_000}})
+    };
+    match (turn, call.status) {
+        (ToolTurn::Write { path, content, .. }, _) => {
+            Some(patched(path, json!({"type": "add", "content": content})))
+        }
+        (ToolTurn::Edit { path, old, new, .. }, _) => {
+            let (before, after) = (old.lines().count(), new.lines().count());
+            let diff = format!(
+                "@@ -1,{before} +1,{after} @@\n{}{}",
+                prefixed('-', old),
+                prefixed('+', new)
+            );
+            let change = json!({"type": "update", "unified_diff": diff, "move_path": null});
+            Some(patched(path, change))
+        }
+        (
+            ToolTurn::Mcp {
+                server,
+                tool,
+                arguments,
+                ..
+            },
+            status,
+        ) => {
+            let mut item = json!({"type": "McpToolCall", "id": call.id, "server": server,
+                "tool": tool, "arguments": arguments, "status": "failed",
+                "duration": {"secs": 0, "nanos": 100_000_000}});
+            if status == Status::Declined {
+                item["error"] = json!({"message": "user rejected MCP tool call"});
+            } else {
+                let failed = status == Status::Failure;
+                item["result"] = json!({"content": [{"type": "text", "text": call.output}],
+                    "isError": failed});
+                if !failed {
+                    item["status"] = json!("completed");
+                }
+            }
+            Some(item)
+        }
+        (_, Status::Declined) => None,
+        (ToolTurn::Fetch { url, .. }, _) => Some(json!({"type": "Extension",
+            "kind": "web.search", "id": call.id, "query": url,
+            "action": {"type": "openPage", "url": url}, "results": []})),
+        (ToolTurn::Search { pattern, path, .. }, _) => {
+            Some(ran(&grep_command("rg -n", pattern, path.as_deref())))
+        }
+        _ => Some(ran(call.arguments["cmd"].as_str().expect("command"))),
+    }
+}
+
+fn prefixed(sign: char, text: &str) -> String {
+    text.lines()
+        .map(|line| format!("{sign}{line}\n"))
+        .collect::<String>()
+}
+
+/// Codex's request, completed item and output for a call.
+fn codex_call(call: Call, turn: &ToolTurn, windows: bool) -> (Value, Option<Value>, Value) {
+    let item = codex_item(&call, turn, windows);
     let ran = |body: &str, status: Status| {
         let code = i32::from(status != Status::Success);
         format!("Wall time: 0.1000 seconds\nProcess exited with code {code}\nOutput:\n{body}")
     };
     let patch = |action: &str, path: &str, body: String| {
         format!("*** Begin Patch\n*** {action} File: {path}\n{body}*** End Patch\n")
-    };
-    let prefixed = |sign: char, text: &str| {
-        text.lines()
-            .map(|line| format!("{sign}{line}\n"))
-            .collect::<String>()
     };
     let input = match turn {
         ToolTurn::Write { path, content, .. } => Some(patch("Add", path, prefixed('+', content))),
@@ -666,6 +814,7 @@ fn codex_call(call: Call, turn: &ToolTurn) -> (Value, Value) {
         return (
             json!({"type": "custom_tool_call", "status": "completed", "call_id": call.id,
                    "name": call.name, "input": input}),
+            item,
             json!({"type": "custom_tool_call_output", "call_id": call.id, "output": output}),
         );
     }
@@ -699,6 +848,7 @@ fn codex_call(call: Call, turn: &ToolTurn) -> (Value, Value) {
     }
     (
         request,
+        item,
         json!({"type": "function_call_output", "call_id": call.id, "output": output}),
     )
 }
@@ -731,7 +881,8 @@ fn write_openclaw(path: &Path, session: &Session<'_>) -> Result<(), String> {
 }
 
 /// The OpenCode v2 store: one row per user message and one per assistant
-/// message, whose text and tool calls are its `content` entries.
+/// message, whose text and tool calls are its `content` entries. Later stores
+/// keep those entries in a `session_part` table, which is not rendered here.
 fn write_opencode(path: &Path, session: &Session<'_>) -> Result<(), String> {
     let mut rows: Vec<(&str, i64, i64, Value)> = Vec::new();
     for (index, start, turn) in session.turns() {
@@ -766,10 +917,11 @@ fn write_opencode(path: &Path, session: &Session<'_>) -> Result<(), String> {
                     ),
                     // A nonzero exit is a completed command.
                     status if call.shell => {
-                        completed(json!({"exit": i32::from(status != Status::Success)}))
+                        completed(json!({"status": "completed", "truncated": false,
+                                         "exit": i32::from(status != Status::Success)}))
                     }
                     Status::Failure => failed("tool.execution", &call.output),
-                    Status::Success => completed(json!({})),
+                    Status::Success => completed(json!({"truncated": false})),
                 };
                 json!({"type": "tool", "id": call.id, "name": call.name, "executed": false,
                        "state": state,

@@ -201,20 +201,32 @@ pub fn parse_set(text: &str) -> Result<Vec<Scenario>, String> {
     Ok(scenarios)
 }
 
-/// Every scenario set in `directory`, by name.
+/// The tuning set, which must exist.
+const TUNING_SET: &str = "dev";
+
+/// Every scenario set in `directory`, by name. Each set has a tracked report,
+/// and nothing else is there: a report without its set is a deleted set.
 pub fn set_names(directory: &Path) -> Result<Vec<String>, String> {
-    let mut names = std::fs::read_dir(directory)
-        .map_err(|error| format!("scenario directory: {error}"))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "jsonl")
-        })
-        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
-        .collect::<Vec<_>>();
-    names.sort();
-    Ok(names)
+    let (mut sets, mut reports) = (BTreeSet::new(), BTreeSet::new());
+    let entries = std::fs::read_dir(directory).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let name = entry.map_err(|error| error.to_string())?.file_name();
+        let name = name.to_string_lossy();
+        if let Some(set) = name.strip_suffix(".report.v1.json") {
+            reports.insert(set.to_owned());
+        } else if let Some(set) = name.strip_suffix(".jsonl") {
+            sets.insert(set.to_owned());
+        } else {
+            return Err(format!("{name}: neither a scenario set nor its report"));
+        }
+    }
+    if !sets.contains(TUNING_SET) {
+        return Err(format!("{TUNING_SET}.jsonl: the tuning set is missing"));
+    }
+    if let Some(orphan) = reports.difference(&sets).next() {
+        return Err(format!(
+            "{orphan}.report.v1.json: its scenario set is missing"
+        ));
+    }
+    Ok(sets.into_iter().collect())
 }

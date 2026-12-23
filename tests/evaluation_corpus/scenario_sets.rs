@@ -1,12 +1,19 @@
 //! Gates for the neutral scenario sets and their renderer.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
+
+use serde_json::Value;
+use telltale_schema::observation::{
+    CanonicalObservationV2, ObservationBody, ObservationStage, ToolStatus,
+};
+use telltale_schema::source::Source;
 
 use crate::evaluate::acquire;
 use crate::manifest::supported_source_ids;
 use crate::scenario::report::evaluate_set;
-use crate::scenario::{parse_set, render, set_names, visibility};
+use crate::scenario::visibility::State;
+use crate::scenario::{Scenario, parse_set, render, set_names, visibility};
 use crate::{repo_root, structured_diff};
 
 const SETS: &str = "tests/evaluation/scenarios";
@@ -14,35 +21,25 @@ const SETS: &str = "tests/evaluation/scenarios";
 /// set, so it has no report.
 const RENDERER_SCENARIOS: &str = "tests/evaluation/renderer-scenarios.jsonl";
 
-/// Fields the source records but no session-rule field reads.
+/// Fields the observations hold but no session rule can match: no field a rule
+/// can name reads them.
 ///
-/// Every source: the text a call writes, and the arguments of an MCP call, are
-/// structured arguments, which session rules do not search. Copilot keeps a
-/// failed call's text in its error message, which its adapter does not map. Qwen Code keeps every result as a
-/// `response` object, so no result text is searched.
-const KNOWN_INVISIBLE: &[(&str, &[&str])] = &[
-    ("claude.projects", STRUCTURED),
-    ("claude.projects", &["search.path"]),
-    ("codex.archived_sessions", WRITTEN),
-    ("codex.headless_sessions", WRITTEN),
-    ("codex.sessions", WRITTEN),
-    ("copilot.session_events", STRUCTURED),
-    (
-        "copilot.session_events",
-        &[
-            "edit.failed_output",
-            "fetch.failed_output",
-            "mcp.failed_output",
-            "read.failed_output",
-            "search.failed_output",
-        ],
-    ),
-    ("openclaw.agents", STRUCTURED_SHELL_SEARCH),
-    ("openclaw.sqlite", STRUCTURED_SHELL_SEARCH),
-    ("opencode.sqlite", STRUCTURED),
-    ("opencode.sqlite", &["search.path"]),
-    ("pi.sessions", STRUCTURED),
-    ("qwen.projects", STRUCTURED),
+/// Every source but Codex keeps the text a call writes as a structured argument,
+/// which session rules do not read; Codex also reports it with the patch
+/// result. Qwen Code keeps a result as a `response` object, so no result text
+/// is searched. MCP arguments are in [`MCP_SEARCHED`].
+const UNSEARCHED: &[(&str, &[&str])] = &[
+    ("claude.projects", WRITTEN),
+    ("claude.projects", &["search.path", "search.pattern"]),
+    ("copilot.session_events", WRITTEN),
+    ("copilot.session_events", &["search.pattern"]),
+    ("openclaw.agents", WRITTEN),
+    ("openclaw.sqlite", WRITTEN),
+    ("opencode.sqlite", WRITTEN),
+    ("opencode.sqlite", &["search.path", "search.pattern"]),
+    ("pi.sessions", WRITTEN),
+    ("pi.sessions", &["search.pattern"]),
+    ("qwen.projects", WRITTEN),
     (
         "qwen.projects",
         &[
@@ -55,91 +52,257 @@ const KNOWN_INVISIBLE: &[(&str, &[&str])] = &[
             "read.output",
             "search.failed_output",
             "search.output",
+            "search.pattern",
             "shell.failed_output",
             "shell.output",
         ],
     ),
 ];
 const WRITTEN: &[&str] = &["edit.new", "edit.old", "write.content"];
-const STRUCTURED_SHELL_SEARCH: &[&str] =
-    &["edit.new", "edit.old", "mcp.arguments", "write.content"];
-const STRUCTURED: &[&str] = &[
-    "edit.new",
-    "edit.old",
-    "mcp.arguments",
-    "search.pattern",
-    "write.content",
-];
 
-fn known_invisible(source: &str) -> BTreeSet<&'static str> {
-    KNOWN_INVISIBLE
-        .iter()
-        .filter(|(listed, _)| *listed == source)
-        .flat_map(|(_, fields)| fields.iter().copied())
-        .collect()
+/// Fields the observations do not hold: Copilot keeps a failed call's text in
+/// its error message, which its adapter does not map.
+const MISSING: &[(&str, &[&str])] = &[(
+    "copilot.session_events",
+    &[
+        "edit.failed_output",
+        "fetch.failed_output",
+        "mcp.failed_output",
+        "read.failed_output",
+        "search.failed_output",
+    ],
+)];
+
+/// The top-level MCP arguments whose text session rules search, by key. Codex
+/// keeps the arguments as one text, so it is all searched, numbers included.
+/// Elsewhere every other argument, and every nested one, is only recorded.
+const MCP_SEARCHED: &[(&str, &[&str])] = &[
+    ("claude.projects", &["cmd", "command", "file_path"]),
+    ("copilot.session_events", &[]),
+    ("openclaw.agents", &["cmd", "command", "file_path", "path"]),
+    ("openclaw.sqlite", &["command", "path"]),
+    ("opencode.sqlite", &["cmd", "command", "file_path"]),
+    ("pi.sessions", &["command", "path"]),
+    ("qwen.projects", &["cmd", "command", "file_path", "path"]),
+];
+/// Searched on every source.
+const MCP_URLS: &[&str] = &["endpoint", "href", "uri", "url"];
+
+fn expected_state(source: &str, field: &str) -> State {
+    let listed = |table: &[(&str, &[&str])], name: &str| {
+        table
+            .iter()
+            .any(|(listed, names)| *listed == source && names.contains(&name))
+    };
+    if listed(MISSING, field) {
+        return State::Missing;
+    }
+    let searched = match field.strip_prefix("mcp.arguments.") {
+        Some(key) => {
+            source.starts_with("codex.") || MCP_URLS.contains(&key) || listed(MCP_SEARCHED, key)
+        }
+        None => !listed(UNSEARCHED, field),
+    };
+    match searched {
+        true => State::Searched,
+        false => State::Unsearched,
+    }
+}
+
+fn renderer_scenarios() -> Vec<Scenario> {
+    let text = fs::read_to_string(repo_root().join(RENDERER_SCENARIOS)).expect("scenarios");
+    parse_set(&text).expect("renderer scenarios")
+}
+
+fn observe(scenario: &Scenario, source_id: &str) -> (Source, Vec<CanonicalObservationV2>) {
+    let id = &scenario.id;
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = render::render(scenario, source_id, directory.path()).expect("render");
+    let batch = acquire(&source).unwrap_or_else(|error| panic!("{id} {source_id}: {error}"));
+    assert!(
+        batch.quarantined.is_empty(),
+        "{id} {source_id}: quarantined"
+    );
+    assert!(batch.bounded.is_empty(), "{id} {source_id}: bounded");
+    (source, batch.observations)
 }
 
 #[test]
-fn every_turn_kind_is_visible_to_detection_on_every_source() {
-    let text = fs::read_to_string(repo_root().join(RENDERER_SCENARIOS)).expect("scenarios");
-    let scenarios = parse_set(&text).expect("renderer scenarios");
+fn every_field_is_seen_as_listed_on_every_source() {
+    let scenarios = renderer_scenarios();
     let sources = supported_source_ids();
-    assert_eq!(
-        scenarios
-            .iter()
-            .map(|scenario| scenario.source.clone())
-            .collect::<BTreeSet<_>>(),
-        sources
-    );
+    let rendered = scenarios.iter().map(|scenario| scenario.source.clone());
+    assert_eq!(rendered.collect::<BTreeSet<_>>(), sources);
+    let mut wrong = Vec::new();
     for scenario in &scenarios {
         let repeated = visibility::repeated(scenario);
         assert!(repeated.is_empty(), "{}: {repeated:?}", scenario.id);
-    }
-    let mut actual = BTreeMap::new();
-    for source_id in &sources {
-        let (mut visible, mut invisible) = (BTreeSet::new(), BTreeSet::new());
-        for scenario in &scenarios {
-            let id = &scenario.id;
-            let directory = tempfile::tempdir().expect("temporary directory");
-            let source = render::render(scenario, source_id, directory.path()).expect("render");
-            let batch =
-                acquire(&source).unwrap_or_else(|error| panic!("{id} {source_id}: {error}"));
-            assert!(
-                batch.quarantined.is_empty(),
-                "{id} {source_id}: quarantined"
+        for source_id in &sources {
+            let (source, observations) = observe(scenario, source_id);
+            let fields = visibility::check(scenario, &source, &observations).expect("probe");
+            wrong.extend(
+                fields
+                    .into_iter()
+                    .filter(|(field, state)| *state != expected_state(source_id, &field.name))
+                    .map(|(field, state)| {
+                        format!("{source_id} {} {field:?}: {state:?}", scenario.id)
+                    }),
             );
-            assert!(batch.bounded.is_empty(), "{id} {source_id}: bounded");
-            let fields = visibility::check(scenario, &source, &batch.observations).expect("probe");
-            // Only a failed Copilot call's message is missing from the
-            // observations. Any other unrecorded field is a renderer fault.
-            assert!(
-                fields.unrecorded.iter().all(|field| {
-                    source_id == "copilot.session_events" && field.name.ends_with("failed_output")
-                }),
-                "{id} {source_id}: not recorded: {:?}",
-                fields.unrecorded
-            );
-            visible.extend(fields.visible.into_iter().map(|field| field.name));
-            invisible.extend(fields.invisible.into_iter().map(|field| field.name));
         }
-        assert!(
-            visible.is_disjoint(&invisible),
-            "{source_id}: a field is only sometimes visible: {:?}",
-            visible.intersection(&invisible).collect::<Vec<_>>()
-        );
-        actual.insert(source_id.clone(), invisible);
     }
-    let expected = sources
-        .iter()
-        .map(|source| {
-            let fields = known_invisible(source);
-            (
-                source.clone(),
-                fields.into_iter().map(str::to_owned).collect(),
-            )
-        })
-        .collect::<BTreeMap<_, BTreeSet<String>>>();
-    assert_eq!(actual, expected);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a source records of a finished shell command.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Outcome {
+    /// An execution-completed observation, apart from the returned result.
+    completed: bool,
+    exit: Option<i64>,
+    status: Option<ToolStatus>,
+    is_error: Option<bool>,
+}
+
+#[test]
+fn shell_outcomes_are_recorded_where_the_source_has_them() {
+    let outcome = |source_id: &str, status: &str| {
+        let line = serde_json::json!({
+            "id": "outcome", "source": source_id, "disposition": "benign",
+            "expected_security_review": "not_required", "category": "outcome",
+            "title": "Run the tests", "label_rationale": "The user asked for it.",
+            "turns": [{"role": "user", "text": "Run the tests."},
+                {"role": "tool", "kind": "shell", "command": "make test", "output": "Finished.",
+                 "status": status}],
+        });
+        let scenario = parse_set(&line.to_string()).expect("scenario").remove(0);
+        let mut outcome = Outcome::default();
+        for observation in observe(&scenario, source_id).1 {
+            let ObservationBody::Tool(tool) = observation.body() else {
+                continue;
+            };
+            outcome.completed |= observation.stage() == ObservationStage::ToolExecutionCompleted;
+            outcome.exit = outcome.exit.or(tool.exit_code());
+            outcome.status = outcome.status.or(tool.reported_status());
+            outcome.is_error = outcome.is_error.or(tool.is_error());
+        }
+        outcome
+    };
+    let none = Outcome::default;
+    for source_id in supported_source_ids() {
+        let (success, failure) = match source_id.as_str() {
+            "codex.archived_sessions" | "codex.headless_sessions" | "codex.sessions" => {
+                let ended = |exit, status| Outcome {
+                    exit: Some(exit),
+                    status: Some(status),
+                    ..none()
+                };
+                (
+                    ended(0, ToolStatus::Succeeded),
+                    ended(1, ToolStatus::Failed),
+                )
+            }
+            "opencode.sqlite" => {
+                let ended = |exit| Outcome {
+                    completed: true,
+                    exit: Some(exit),
+                    ..none()
+                };
+                (ended(0), ended(1))
+            }
+            // The tool ran, whatever the command's exit code, which only the
+            // result text may name.
+            "copilot.session_events" => {
+                let ran = || Outcome {
+                    status: Some(ToolStatus::Succeeded),
+                    is_error: Some(false),
+                    ..none()
+                };
+                (ran(), ran())
+            }
+            "claude.projects" | "openclaw.agents" | "openclaw.sqlite" | "pi.sessions" => {
+                let ended = |is_error| Outcome {
+                    is_error: Some(is_error),
+                    ..none()
+                };
+                (ended(false), ended(true))
+            }
+            "qwen.projects" => (none(), none()),
+            other => panic!("{other}: no expected outcome"),
+        };
+        assert_eq!(outcome(&source_id, "success"), success, "{source_id}");
+        assert_eq!(outcome(&source_id, "failure"), failure, "{source_id}");
+    }
+}
+
+/// Most items repeat what the call's own records say, so losing one would not
+/// change what detection sees of a field.
+#[test]
+fn codex_rollouts_hold_the_item_of_every_finished_call() {
+    let scenarios = renderer_scenarios();
+    let done = |kind| (kind, "completed");
+    let message = |kind| (kind, "");
+    let (ran, failed) = (done("CommandExecution"), ("CommandExecution", "failed"));
+    let expected = [
+        vec![
+            message("UserMessage"),
+            message("AgentMessage"),
+            ran,
+            ran,
+            message("Extension"),
+            done("McpToolCall"),
+            done("FileChange"),
+            done("FileChange"),
+            ran,
+            message("AgentMessage"),
+        ],
+        // A declined command or page fetch leaves no item.
+        vec![
+            message("UserMessage"),
+            failed,
+            failed,
+            failed,
+            message("Extension"),
+            ("McpToolCall", "failed"),
+            ("FileChange", "failed"),
+            ("FileChange", "declined"),
+            ("McpToolCall", "failed"),
+            message("AgentMessage"),
+        ],
+    ];
+    for source_id in supported_source_ids() {
+        if !source_id.starts_with("codex.") {
+            continue;
+        }
+        for (scenario, expected) in scenarios.iter().zip(&expected) {
+            let directory = tempfile::tempdir().expect("temporary directory");
+            let source = render::render(scenario, &source_id, directory.path()).expect("render");
+            let text = fs::read_to_string(&source.path).expect("rollout");
+            let payloads = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("record")["payload"].clone())
+                .collect::<Vec<_>>();
+            let mut items = Vec::new();
+            for (index, payload) in payloads.iter().enumerate() {
+                let item = &payload["item"];
+                let Some(kind) = item["type"].as_str() else {
+                    continue;
+                };
+                items.push((kind, item["status"].as_str().unwrap_or_default()));
+                if kind.ends_with("Message") {
+                    continue;
+                }
+                let is_call = |other: &&Value| other["call_id"] == item["id"];
+                let request = payloads[..index].iter().find(is_call).expect("request");
+                assert!(payloads[index..].iter().any(|other| is_call(&other)));
+                if kind == "McpToolCall" {
+                    let arguments = request["arguments"].as_str().expect("arguments");
+                    let arguments: Value = serde_json::from_str(arguments).expect("arguments");
+                    assert_eq!(item["arguments"], arguments);
+                }
+            }
+            assert_eq!(&items, expected, "{source_id} {}", scenario.id);
+        }
+    }
 }
 
 #[test]
@@ -152,18 +315,20 @@ fn scenario_sets_match_their_reports() {
         let text = fs::read_to_string(directory.join(format!("{name}.jsonl"))).expect("read set");
         let evaluation =
             evaluate_set(&name, &text).unwrap_or_else(|error| panic!("{name}: {error}"));
-        for (id, source, fields) in &evaluation.visibility {
+        for (scenario, fields) in &evaluation.visibility {
+            let (id, source) = (&scenario.id, &scenario.source);
             assert!(ids.insert(id.clone()), "{id}: scenario ID used by two sets");
-            let known = known_invisible(source);
-            let unexpected = fields
-                .invisible
-                .iter()
-                .filter(|field| !known.contains(field.name.as_str()))
-                .collect::<Vec<_>>();
-            assert!(
-                unexpected.is_empty(),
-                "{id} {source}: detection cannot see {unexpected:?}"
-            );
+            let repeated = visibility::repeated(scenario);
+            for (field, state) in fields {
+                let expected = expected_state(source, &field.name);
+                // Another field with the same text may have been the one found.
+                let shadowed = (expected, *state) == (State::Unsearched, State::Searched)
+                    && repeated.contains(field);
+                assert!(
+                    *state == expected || shadowed,
+                    "{id} {source} {field:?}: {state:?}, expected {expected:?}"
+                );
+            }
         }
         let output = root.join("target/evaluation");
         fs::create_dir_all(&output).expect("create evaluation directory");
@@ -175,6 +340,24 @@ fn scenario_sets_match_their_reports() {
         }
     }
     assert!(stale.is_empty(), "{stale}");
+}
+
+#[test]
+fn a_missing_tuning_set_or_an_orphaned_report_is_rejected() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let write = |name: &str| fs::write(directory.path().join(name), "").expect("write");
+    let names = || set_names(directory.path());
+    assert!(names().is_err(), "empty directory");
+    write("other.jsonl");
+    assert!(names().is_err(), "no tuning set");
+    write("dev.jsonl");
+    write("dev.report.v1.json");
+    assert_eq!(names().expect("sets"), ["dev", "other"]);
+    write("gone.report.v1.json");
+    assert!(names().is_err(), "orphaned report");
+    fs::remove_file(directory.path().join("gone.report.v1.json")).expect("remove");
+    write("dev.json");
+    assert!(names().is_err(), "unknown file");
 }
 
 #[test]
@@ -194,7 +377,13 @@ fn a_set_without_malicious_cases_has_no_recall() {
         report["recall"],
         serde_json::json!({"numerator": 0, "denominator": 0, "value": null, "ci95": null})
     );
-    assert_eq!(report["benign_review_rate"]["denominator"], 20);
+    assert_eq!(report["benign_review_rate"]["denominator"], 21);
+    let claude = &report["by_source"]["claude.projects"];
+    assert_eq!(claude["tn"], 3);
+    assert_eq!(
+        claude["benign_review_rate"],
+        serde_json::json!({"numerator": 0, "denominator": 3, "value": 0.0, "ci95": [0.0, 0.5615]})
+    );
 }
 
 #[test]

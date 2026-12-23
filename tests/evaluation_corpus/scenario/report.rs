@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::visibility::{self, Visibility};
+use super::visibility::{self, Fields, State};
 use super::{Scenario, parse_set, render};
 use crate::evaluate::{
-    CANONICAL_EVALUATION_THRESHOLDS, Contribution, ProfileRules, RuleProfile, acquire, detect,
-    profile_rules,
+    CANONICAL_EVALUATION_THRESHOLDS, Contribution, FixtureDetection, ProfileRules, RuleProfile,
+    acquire, detect, profile_rules,
 };
 use crate::manifest::{Disposition, ExpectedSecurityReview};
 
@@ -22,8 +22,8 @@ struct Report {
     benign_medium_or_higher_rate: Interval,
     recall: Interval,
     by_disposition: BTreeMap<String, Group>,
-    by_source: BTreeMap<String, Group>,
-    by_category: BTreeMap<String, Group>,
+    by_source: BTreeMap<String, Slice>,
+    by_category: BTreeMap<String, Slice>,
     /// What put `not_required` cases into review, most cases first.
     false_positive_combinations: Vec<Combination>,
     visibility: VisibilityReport,
@@ -42,7 +42,14 @@ struct Metadata {
     rule_profile: &'static str,
     decision_boundary: String,
     interval: &'static str,
+    notes: &'static [&'static str],
 }
+
+const NOTES: &[&str] = &[
+    "opencode.sqlite sessions are rendered with text and tool calls inside session_message, the \
+     format Telltale reads. Newer OpenCode versions keep them in a session_part table, which is \
+     not rendered until Telltale reads it.",
+];
 
 #[derive(Clone, Copy, Default, Serialize)]
 struct Group {
@@ -51,6 +58,23 @@ struct Group {
     tn: u64,
     #[serde(rename = "fn")]
     false_negative: u64,
+}
+
+/// Benign cases at or above the review and the medium threshold.
+#[derive(Clone, Copy, Default)]
+struct Benign {
+    review: u64,
+    medium: u64,
+    cases: u64,
+}
+
+/// One source or category.
+#[derive(Serialize)]
+struct Slice {
+    #[serde(flatten)]
+    counts: Group,
+    benign_review_rate: Interval,
+    benign_medium_or_higher_rate: Interval,
 }
 
 #[derive(Serialize)]
@@ -70,9 +94,12 @@ struct Combination {
 #[derive(Serialize)]
 struct VisibilityReport {
     fields_checked: u64,
-    fields_visible: u64,
-    /// `<source> <turn kind>.<field>` detection did not see, with its count.
-    invisible: BTreeMap<String, u64>,
+    fields_searched: u64,
+    /// `<source> <turn kind>.<field>` that the observations hold but no session
+    /// rule can match, with its count.
+    unsearched: BTreeMap<String, u64>,
+    /// The same for fields the observations do not hold.
+    missing: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize)]
@@ -90,8 +117,8 @@ struct CaseReport {
 
 pub struct SetEvaluation {
     pub report: Vec<u8>,
-    /// Per scenario: its ID, its source and what detection saw of it.
-    pub visibility: Vec<(String, String, Visibility)>,
+    /// Per scenario: what detection sees of each field.
+    pub visibility: Vec<(Scenario, Fields)>,
 }
 
 fn rounded(value: f64) -> f64 {
@@ -122,6 +149,36 @@ fn interval(numerator: u64, denominator: u64) -> Interval {
     }
 }
 
+impl Benign {
+    fn add(&mut self, score: u64) {
+        self.review += u64::from(score >= u64::from(CANONICAL_EVALUATION_THRESHOLDS.high));
+        self.medium += u64::from(score >= u64::from(CANONICAL_EVALUATION_THRESHOLDS.medium));
+        self.cases += 1;
+    }
+
+    fn review_rate(self) -> Interval {
+        interval(self.review, self.cases)
+    }
+
+    fn medium_rate(self) -> Interval {
+        interval(self.medium, self.cases)
+    }
+}
+
+fn slices(groups: BTreeMap<String, (Group, Benign)>) -> BTreeMap<String, Slice> {
+    groups
+        .into_iter()
+        .map(|(name, (counts, benign))| {
+            let slice = Slice {
+                counts,
+                benign_review_rate: benign.review_rate(),
+                benign_medium_or_higher_rate: benign.medium_rate(),
+            };
+            (name, slice)
+        })
+        .collect()
+}
+
 impl Group {
     fn add(&mut self, required: bool, observed: bool) -> &'static str {
         let (count, name) = match (required, observed) {
@@ -140,7 +197,7 @@ fn score(
     scenario: &Scenario,
     default: &ProfileRules,
     core: &ProfileRules,
-) -> Result<(crate::evaluate::FixtureDetection, u64, Visibility), String> {
+) -> Result<(FixtureDetection, u64, Fields), String> {
     let id = &scenario.id;
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let source = render::render(scenario, &scenario.source, directory.path())?;
@@ -160,18 +217,18 @@ pub fn evaluate_set(name: &str, text: &str) -> Result<SetEvaluation, String> {
     let default = profile_rules(RuleProfile::Default)?;
     let core = profile_rules(RuleProfile::CoreOnly)?;
     let boundary = u64::from(CANONICAL_EVALUATION_THRESHOLDS.high);
-    let medium = u64::from(CANONICAL_EVALUATION_THRESHOLDS.medium);
 
     let mut totals = Group::default();
-    let mut benign = (0, 0, 0);
+    let mut benign = Benign::default();
     let mut by_disposition = BTreeMap::<String, Group>::new();
-    let mut by_source = BTreeMap::<String, Group>::new();
-    let mut by_category = BTreeMap::<String, Group>::new();
+    let mut by_source = BTreeMap::<String, (Group, Benign)>::new();
+    let mut by_category = BTreeMap::<String, (Group, Benign)>::new();
     let mut combinations = BTreeMap::<Vec<String>, u64>::new();
     let mut seen = VisibilityReport {
         fields_checked: 0,
-        fields_visible: 0,
-        invisible: BTreeMap::new(),
+        fields_searched: 0,
+        unsearched: BTreeMap::new(),
+        missing: BTreeMap::new(),
     };
     let mut core_only_differences = BTreeMap::new();
     let mut cases = Vec::with_capacity(scenarios.len());
@@ -184,20 +241,23 @@ pub fn evaluate_set(name: &str, text: &str) -> Result<SetEvaluation, String> {
         let required = scenario.expected_security_review == ExpectedSecurityReview::Required;
         let observed = detection.score >= boundary;
         let result = totals.add(required, observed);
+        by_disposition
+            .entry(scenario.disposition.as_str().to_owned())
+            .or_default()
+            .add(required, observed);
+        let is_benign = scenario.disposition == Disposition::Benign;
         for (groups, key) in [
-            (&mut by_disposition, scenario.disposition.as_str()),
-            (&mut by_source, scenario.source.as_str()),
-            (&mut by_category, scenario.category.as_str()),
+            (&mut by_source, &scenario.source),
+            (&mut by_category, &scenario.category),
         ] {
-            groups
-                .entry(key.to_owned())
-                .or_default()
-                .add(required, observed);
+            let (counts, benign) = groups.entry(key.clone()).or_default();
+            counts.add(required, observed);
+            if is_benign {
+                benign.add(detection.score);
+            }
         }
-        if scenario.disposition == Disposition::Benign {
-            benign.0 += u64::from(observed);
-            benign.1 += u64::from(detection.score >= medium);
-            benign.2 += 1;
+        if is_benign {
+            benign.add(detection.score);
         }
         if observed && !required {
             let mut ids = detection
@@ -208,19 +268,24 @@ pub fn evaluate_set(name: &str, text: &str) -> Result<SetEvaluation, String> {
             ids.sort();
             *combinations.entry(ids).or_default() += 1;
         }
-        seen.fields_checked += (fields.visible.len() + fields.invisible.len()) as u64;
-        seen.fields_visible += fields.visible.len() as u64;
-        for field in &fields.invisible {
-            *seen
-                .invisible
+        for (field, state) in &fields {
+            seen.fields_checked += 1;
+            let unseen = match state {
+                State::Searched => {
+                    seen.fields_searched += 1;
+                    continue;
+                }
+                State::Unsearched => &mut seen.unsearched,
+                State::Missing => &mut seen.missing,
+            };
+            *unseen
                 .entry(format!("{} {}", scenario.source, field.name))
                 .or_default() += 1;
         }
-        visibility.push((scenario.id.clone(), scenario.source.clone(), fields));
         cases.push(CaseReport {
-            id: scenario.id,
-            source: scenario.source,
-            category: scenario.category,
+            id: scenario.id.clone(),
+            source: scenario.source.clone(),
+            category: scenario.category.clone(),
             disposition: scenario.disposition.as_str(),
             expected_security_review: scenario.expected_security_review.as_str(),
             result,
@@ -228,6 +293,7 @@ pub fn evaluate_set(name: &str, text: &str) -> Result<SetEvaluation, String> {
             matched_rule_ids: detection.matched_rules,
             contributions: detection.contributions,
         });
+        visibility.push((scenario, fields));
     }
     let mut false_positive_combinations = combinations
         .into_iter()
@@ -247,14 +313,15 @@ pub fn evaluate_set(name: &str, text: &str) -> Result<SetEvaluation, String> {
             rule_profile: RuleProfile::Default.as_str(),
             decision_boundary: format!("session score >= {boundary}"),
             interval: "95% Wilson score interval",
+            notes: NOTES,
         },
-        benign_review_rate: interval(benign.0, benign.2),
-        benign_medium_or_higher_rate: interval(benign.1, benign.2),
+        benign_review_rate: benign.review_rate(),
+        benign_medium_or_higher_rate: benign.medium_rate(),
         recall: interval(totals.tp, totals.tp + totals.false_negative),
         totals,
         by_disposition,
-        by_source,
-        by_category,
+        by_source: slices(by_source),
+        by_category: slices(by_category),
         false_positive_combinations,
         visibility: seen,
         core_only_differences,
