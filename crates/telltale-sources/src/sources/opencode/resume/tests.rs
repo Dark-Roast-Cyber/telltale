@@ -74,6 +74,14 @@ fn a_part_position_replaces_the_message_position_and_keeps_the_higher_checkpoint
         assert_eq!(read.parts_only_below, Some(9_000_000 - OVERLAP));
         assert_eq!(read.options.message_resume_high_water, Some(9_000_000));
     }
+    // An older release that ran after a complete position proves nothing.
+    let complete = decode("session_part:2000000").unwrap();
+    let downgraded = resume(&[message, complete]);
+    assert_eq!(downgraded.parts_only_below, Some(2_000_000 - OVERLAP));
+    assert_eq!(
+        downgraded.options.message_resume_high_water,
+        Some(9_000_000)
+    );
     assert_eq!(DESCRIPTOR.superseded_by(SESSION_PART), [SESSION_MESSAGE]);
     for stream in [SESSION_MESSAGE, PART] {
         assert!(DESCRIPTOR.superseded_by(stream).is_empty());

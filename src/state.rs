@@ -529,7 +529,9 @@ impl ScanState {
 
     /// The monotone checkpoint of a stream that moves to `last_time_updated`.
     /// A stream that supersedes others starts from their checkpoint, and
-    /// their cursors end with it.
+    /// their cursors end with it. One that already has a checkpoint keeps to
+    /// it: a release that does not know the stream moved the others since, and
+    /// may have skipped what this stream has yet to read.
     fn take_over_checkpoint(
         &mut self,
         source: &Source,
@@ -538,12 +540,13 @@ impl ScanState {
     ) -> i64 {
         let superseded = telltale_sources::acquisition::resume_descriptor(source)
             .map_or(&[][..], |descriptor| descriptor.superseded_by(table));
-        let mut checkpoint = self
-            .sqlite_ingestion_cursor_time_updated(source, table)
-            .map_or(last_time_updated, |prior| prior.max(last_time_updated));
+        let own = self.sqlite_ingestion_cursor_time_updated(source, table);
+        let mut checkpoint = own.map_or(last_time_updated, |prior| prior.max(last_time_updated));
         for stream in superseded {
             let key = sqlite_ingestion_cursor_key(source, stream);
-            if let Some(prior) = self.sqlite_ingestion_cursors.remove(&key) {
+            if let Some(prior) = self.sqlite_ingestion_cursors.remove(&key)
+                && own.is_none()
+            {
                 checkpoint = checkpoint.max(prior.last_time_updated);
             }
         }

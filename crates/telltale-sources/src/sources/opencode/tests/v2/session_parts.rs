@@ -412,14 +412,15 @@ fn a_position_that_never_read_parts_catches_up_only_on_messages_with_parts() {
     assert_eq!(messages(&settled), ["msg_overlap", "msg_last"]);
 }
 
-/// An older release can run again after this one. Its cursor is ahead, so only
-/// what it read as empty since the `session_part` position is read again.
+/// An older release can run again after this one. It bootstraps, so its cursor
+/// is ahead of messages it skipped: everything since the `session_part`
+/// position is read, with or without parts.
 #[test]
-fn an_older_reader_that_ran_in_between_loses_no_parts() {
+fn an_older_reader_that_ran_in_between_hides_nothing() {
     let store = store();
     store.call_message("msg_done", 1, T0, T0);
     store.call_message("msg_missed", 2, T0 + 2 * HOUR, T0 + 2 * HOUR);
-    store.message("msg_user", 3, T0 + 3 * HOUR, user("read by it", T0));
+    store.message("msg_user", 3, T0 + 3 * HOUR, user("skipped by it", T0));
     store.message("msg_last", 4, T0 + 5 * HOUR, user("last", T0));
     let batch = store
         .read(store.resume(&[
@@ -427,7 +428,7 @@ fn an_older_reader_that_ran_in_between_loses_no_parts() {
             at("session_part", T0 + HOUR),
         ]))
         .unwrap();
-    assert_eq!(messages(&batch), ["msg_missed", "msg_last"]);
+    assert_eq!(messages(&batch), ["msg_missed", "msg_user", "msg_last"]);
 }
 
 #[test]

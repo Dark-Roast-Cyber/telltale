@@ -568,8 +568,8 @@ impl ResumeDescriptor {
         self.windowed_streams
     }
 
-    /// The streams whose position `stream` takes over: its checkpoint starts
-    /// from theirs, and they are done once it has a position.
+    /// The streams whose position `stream` takes over: its first checkpoint
+    /// starts from theirs, and they are done once it has a position.
     pub fn superseded_by(&self, stream: &str) -> &'static [&'static str] {
         self.windowed_streams
             .iter()

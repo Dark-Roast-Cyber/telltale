@@ -161,7 +161,10 @@ fn a_superseding_stream_takes_over_the_checkpoint_and_ends_the_older_cursor() {
         loaded.sqlite_ingestion_cursor_time_updated(&other, "session_message"),
         Some(1_000_000)
     );
-    state.observe_sqlite_ingestion_cursor(&source, "session_part", 1_200_000, 3);
+    // A release that does not know the stream moved its own cursor in between,
+    // past messages it skipped.
+    state.observe_sqlite_ingestion_cursor(&source, "session_message", 9_000_000, 3);
+    state.observe_sqlite_ingestion_cursor(&source, "session_part", 1_200_000, 4);
     assert_eq!(
         state.sqlite_ingestion_cursor_time_updated(&source, "session_part"),
         Some(1_200_000)

@@ -520,8 +520,9 @@ impl Scanner {
     }
 
     /// A scan by a release that does not know parts: it reads what is inline
-    /// and moves its own position past everything. It refuses the state of an
-    /// unfinished drain that is not its own.
+    /// and moves its own position past everything. After this release it has no
+    /// position and bootstraps, which skips all but the newest messages. It
+    /// refuses the state of an unfinished drain that is not its own.
     fn old_release(&mut self, writer: &Writer) {
         let mut state = ScanState::load_snapshot(&self.state).unwrap();
         if state.has_unfinished_backlog() {
@@ -534,9 +535,15 @@ impl Scanner {
             })
             .unwrap();
         let Some(newest) = newest else { return };
-        self.output.evaluated.extend(writer.strings(
-            "select json_extract(e.value, '$.name') from session_message m, json_each(m.data, '$.content') e",
-        ));
+        let downgrade = state
+            .sqlite_ingestion_cursor_time_updated(&self.source, "session_part")
+            .is_some();
+        let bootstrap = if downgrade { 3 } else { -1 };
+        self.output.evaluated.extend(writer.strings(&format!(
+            "select json_extract(e.value, '$.name') from \
+               (select data from session_message order by time_updated desc limit {bootstrap}) m, \
+               json_each(m.data, '$.content') e",
+        )));
         state.observe_sqlite_ingestion_cursor(&self.source, "session_message", newest, 1);
         state.save_unlocked(&self.state).unwrap();
     }
@@ -580,6 +587,7 @@ fn run(seed: u64) -> Result<usize, String> {
         let commits = random.below(10);
         writer.borrow_mut().work(commits);
         if random.one_in(5) {
+            writer.borrow_mut().work(10);
             scanner.old_release(&writer.borrow());
         }
         LIMITS.set(Some((random.below(1_500) + 1, random.below(6) + 1)));

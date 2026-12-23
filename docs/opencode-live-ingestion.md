@@ -236,7 +236,9 @@ stays valid when OpenCode adds the table. A `session_message` cursor or token is
 from a release that did not read parts and starts the catch-up above; the first
 `session_part` cursor takes over its checkpoint and replaces it. An older
 Telltale release does not use a `session_part` cursor: it bootstraps the store
-again, and rejects state with an unfinished one. A `part` cursor
+again, and rejects state with an unfinished one. Its bootstrap can skip
+messages, so after another upgrade the scan continues from the `session_part`
+cursor and reads what the older release read once more. A `part` cursor
 or token from a release that read older stores still decodes but never resumes
 anything, so a migrated store bootstraps instead of skipping history older than
 that watermark. Scans keep such a cursor; `telltale cursor reset` can discard it.
