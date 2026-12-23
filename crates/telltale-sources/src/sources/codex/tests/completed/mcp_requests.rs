@@ -675,3 +675,33 @@ fn more_hosts_or_longer_words_than_the_counts_hold_cost_no_request() {
         assert_eq!(batch.bounded.len(), 1);
     });
 }
+
+/// However much else an item's arguments hold, what they name is read, as of a
+/// call with the same arguments.
+#[test]
+fn no_other_argument_of_an_item_hides_what_it_does() {
+    let long = "x".repeat(5_000);
+    let fits = "y".repeat(4_000);
+    each(|source| {
+        for key in ["command", "path", "url"] {
+            for (case, decoy) in [
+                json!(vec![long.clone(); 20]),
+                json!(vec![fits.clone(); 9]),
+                json!(vec![vec![0; 65]; 20]),
+                json!({"a": vec![long.clone(); 20]}),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut item = mcp_call("srv", "run");
+                item["payload"]["item"]["arguments"] = json!({"decoy": decoy, key: "/synthetic"});
+                let batch = acquire(source, &[meta(), item]).unwrap();
+                assert!(batch.quarantined.is_empty() && !batch.bounded.is_empty());
+                let [(_, text)] = &requested(&batch)[..] else {
+                    panic!("one request")
+                };
+                assert!(text.contains("/synthetic"), "{key} {case}: {}", text.len());
+            }
+        }
+    });
+}

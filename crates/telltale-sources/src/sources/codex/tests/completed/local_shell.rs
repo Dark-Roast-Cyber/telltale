@@ -409,3 +409,52 @@ fn a_long_quoted_argv_is_still_a_command_or_recorded() {
         assert_eq!(tool.result(), Some(&JsonValue::string("x".repeat(60_000))));
     });
 }
+
+/// However much else the action holds, its command is read: the source's own
+/// key is kept first, when values have to fit and when all are replaced.
+#[test]
+fn no_other_value_of_an_action_hides_its_command() {
+    let argv = json!(["bash", "-lc", "synthetic-command 'a b'"]);
+    let long = "x".repeat(5_000);
+    let many = |count: usize, value: &str| {
+        let members = (0..count).map(|index| (format!("K{index}"), json!(value)));
+        Value::Object(members.collect())
+    };
+    let fits = "y".repeat(4_000);
+    let mut wide = shell_call(argv.clone());
+    for index in 0..40 {
+        wide["payload"]["action"][format!("a{index:02}")] = json!("decoy");
+    }
+    let mut decoys = shell_call(argv.clone());
+    decoys["payload"]["action"]["cmd"] = json!(vec![fits.clone(); 7]);
+    decoys["payload"]["action"]["path"] = json!(fits);
+    let mut records = vec![wide, decoys];
+    for env in [many(20, &long), many(30, &fits), json!([many(20, &long)])] {
+        let mut record = shell_call(argv.clone());
+        record["payload"]["action"]["env"] = env;
+        records.push(record);
+    }
+    each(|source| {
+        let whole = acquire(source, &[meta(), shell_call(argv.clone())]).unwrap();
+        let command = whole.observations[0].facets()["command.text"].value();
+        for (case, record) in records.iter().enumerate() {
+            let batch = acquire(source, &[meta(), record.clone()]).unwrap();
+            assert!(batch.quarantined.is_empty(), "{case}");
+            assert!(!batch.bounded.is_empty(), "{case}");
+            let facets = batch.observations[0].facets();
+            let read = facets.get("command.text").map(|facet| facet.value());
+            assert_eq!(read, Some(command), "{case}");
+            let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                panic!("tool")
+            };
+            // The text of all it keeps has the bound of such a text.
+            let omitted = |entry: &telltale_schema::observation::BoundedValue| {
+                entry.target() == BoundedTarget::SearchableArguments
+            };
+            match tool.searchable_arguments() {
+                Some(text) => assert!(text.contains("synthetic-command"), "{case}"),
+                None => assert!(tool.bounded_values().iter().any(omitted), "{case}"),
+            }
+        }
+    });
+}

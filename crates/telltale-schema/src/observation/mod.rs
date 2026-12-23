@@ -2023,7 +2023,7 @@ fn validate_semantic_json_bounds(
             text.len() > LOCAL_MAX_STRING_BYTES
                 && category == CanonicalFieldCategory::CommandText
                 && matches!(body, ObservationBody::Tool(tool)
-                    if tool.arguments().is_some_and(|arguments| value::is_quoted_argv(arguments, text)))
+                    if tool.arguments_or_operands().is_some_and(|arguments| value::is_quoted_argv(arguments, text)))
         };
         let bytes = match (&command, facet.value()) {
             (Some(_), JsonValue::String(text)) => value::bounded_tool_text_bytes(text),

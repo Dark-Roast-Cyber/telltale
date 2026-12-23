@@ -870,7 +870,7 @@ fn tool_observation(
     } else {
         fields.completed_command && !replaced_in(&body, BoundedTarget::Arguments)
     };
-    let argv = body.arguments().filter(|_| argv_whole);
+    let argv = body.arguments_or_operands().filter(|_| argv_whole);
     let argv = argv.and_then(|arguments| match arguments {
         JsonValue::Object(members) => members.get("command"),
         arguments => Some(arguments),
@@ -975,16 +975,20 @@ fn tool_observation(
         .build();
     match built {
         // Beside what else the record holds it can be too long: it is then
-        // left out and recorded, rather than rejecting the record.
-        Err(error) if error.bound_dimension().is_some() => tool_observation(
-            record,
-            options,
-            fields,
-            stage,
-            child_ordinal,
-            bounds,
-            CommandView::Omitted,
-        ),
+        // left out and recorded, rather than rejecting the record. The first
+        // attempt can fail on the arguments' text alone, which the next one
+        // leaves out.
+        Err(error) if error.bound_dimension().is_some() && bounds != ValueBounds::Replace => {
+            tool_observation(
+                record,
+                options,
+                fields,
+                stage,
+                child_ordinal,
+                bounds,
+                CommandView::Omitted,
+            )
+        }
         built => Ok(built?),
     }
 }
