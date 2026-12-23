@@ -2012,12 +2012,17 @@ fn ci_centralizes_rust_formatting_in_the_linux_format_job() {
 }
 
 #[test]
-fn embedding_msrv_skips_only_macos_and_only_on_pull_requests() {
+fn macos_ci_runs_on_main_and_by_hand_but_not_on_pull_requests() {
     let workflow = workflow_yaml(".github/workflows/ci.yml");
     assert_eq!(workflow["on"]["push"]["branches"][0], "main");
+    assert!(workflow["on"].get("workflow_dispatch").is_some());
+    assert_eq!(
+        workflow["jobs"]["macos"]["if"],
+        "needs.scope.outputs.full == 'true' && github.event_name != 'pull_request'"
+    );
     assert_eq!(
         workflow["jobs"]["embedding-msrv"]["strategy"]["matrix"]["os"],
-        "${{ fromJSON(github.event_name == 'push' \
+        "${{ fromJSON(github.event_name != 'pull_request' \
          && '[\"ubuntu-latest\", \"macos-latest\", \"windows-latest\"]' \
          || '[\"ubuntu-latest\", \"windows-latest\"]') }}"
     );
@@ -2371,6 +2376,9 @@ fn ci_scope_reduces_only_draft_and_documentation_only_pull_requests() {
         } else if id == "windows" {
             // The aggregate's needs and condition are pinned exactly by
             // windows_aggregate_requires_every_lane_to_succeed.
+        } else if id == "macos" {
+            // macos_ci_runs_on_main_and_by_hand_but_not_on_pull_requests.
+            assert_eq!(job["needs"], "scope", "{id}");
         } else {
             assert_eq!(job["needs"], "scope", "{id}");
             assert_eq!(job["if"], "needs.scope.outputs.full == 'true'", "{id}");

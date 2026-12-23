@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,7 +21,8 @@ env:
 jobs:
   # Draft and documentation-only pull requests run format, Clippy, the Linux
   # tests and the security gates. The jobs that wait on this one run for every
-  # other pull request and every push to main.
+  # other pull request and every push to main. Hosted macOS runners are scarce,
+  # so macOS jobs run for pushes to main and manual runs, not pull requests.
   scope:
     name: CI scope
     runs-on: ubuntu-latest
@@ -418,7 +420,7 @@ jobs:
   macos:
     name: macOS (aarch64-apple-darwin)
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.full == 'true' && github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -480,9 +482,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Hosted macOS runners are scarce, so pull requests leave macOS to the
-        # push to main.
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name != 'pull_request' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

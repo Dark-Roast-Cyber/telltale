@@ -14,8 +14,9 @@ supported**) and its evidence:
   and `Test feature slices` (ubuntu-latest, `make ci-linux-test`). The macOS lane is
   `macOS (aarch64-apple-darwin)`. The Windows lanes are `Windows tests`,
   `Windows feature slices`, `Windows Hooks corpus` and `Windows release and lifecycle`, all on
-  `x86_64-pc-windows-msvc`. The macOS and Windows lanes do not run on draft
-  or documentation-only pull requests. CI uses synthetic fixtures on hosted
+  `x86_64-pc-windows-msvc`. The Windows lanes do not run on draft
+  or documentation-only pull requests. The macOS lane runs for pushes to `main`
+  and manual runs, not pull requests. CI uses synthetic fixtures on hosted
   runners and is not real-host validation.
 - **Host:** validated on a real host, with the version and date the linked
   record gives.
