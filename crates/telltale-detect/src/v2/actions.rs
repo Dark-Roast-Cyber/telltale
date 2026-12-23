@@ -6,6 +6,7 @@ use crate::process_chain::{statement_spans, tokenize};
 use regex::Regex;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use telltale_rules::command_effect::{self, scheme};
@@ -1374,8 +1375,10 @@ fn read_view(
                 return Ok(out);
             }
             if observation.stage() == ObservationStage::ToolResultReturned {
-                if let Some(text) = tool.result().and_then(string).or(tool.searchable_result()) {
-                    out.put("tool_result", text.to_owned());
+                let text = tool.result().and_then(string).or(tool.searchable_result());
+                let text = text.map(Cow::Borrowed);
+                if let Some(text) = text.or_else(|| super::selector::result_text(tool.result()?)) {
+                    out.put("tool_result", text.into_owned());
                 }
                 return Ok(out);
             }

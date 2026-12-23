@@ -9,6 +9,9 @@
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage.
+- Fixed, detection: text in a tool result that also holds an image or another
+  non-text part is now read by `tool.result` rules, from every session source
+  that keeps such a result. Before, only a result made of text alone was read.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

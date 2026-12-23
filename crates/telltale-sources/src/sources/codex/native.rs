@@ -68,10 +68,10 @@ pub(crate) struct CodexToolFields {
     pub(crate) web_run_call: bool,
     /// A completed MCP call's serialized structured content beside content:
     /// its second result, unless [`resolve_completed_duplicates`] finds the
-    /// call's own record or the content stays a string that repeats it.
+    /// call's own record or a block still read in the content repeats it.
     pub(crate) structured_text: Option<String>,
-    /// Whether a text content block repeats the structured content as JSON.
-    pub(crate) structured_repeated: bool,
+    /// The first text content block that repeats the structured content as JSON.
+    pub(crate) structured_repeated: Option<usize>,
     pub(crate) exit_code: Option<i64>,
     pub(crate) output_fidelity: Option<&'static str>,
 }
@@ -961,9 +961,11 @@ fn completed_mcp_tool_call(
         tool.structured_repeated = match (structured, serialized.as_deref()) {
             (Some(structured), Some(serialized)) => content
                 .iter()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .any(|text| repeats_structured(text, structured, serialized)),
-            _ => false,
+                .map(|block| block.get("text").and_then(Value::as_str))
+                .position(|text| {
+                    text.is_some_and(|text| repeats_structured(text, structured, serialized))
+                }),
+            _ => None,
         };
         tool.structured_text = serialized.filter(|_| !content.is_empty());
         tool.result_present = true;

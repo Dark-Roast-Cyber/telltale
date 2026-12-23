@@ -506,8 +506,8 @@ Codex adapter notes:
   item maps to a second Tool result: the structured content, serialized,
   with the same name, call id and status and no arguments, under its own
   result bound, so the first result keeps its content as before. There is no
-  second result when the content is an exact searchable repeat: the first
-  result stays one string and a text block is the serialized structured
+  second result when the content is an exact searchable repeat: a text block
+  still read in the first result is the serialized structured
   content or repeats it as JSON (other text with a `\u` or `\/` escape,
   outside escaped backslashes, is no repeat). Nor is there one when the model's own function call with
   the item's id appears earlier in the rollout; a script's nested call has

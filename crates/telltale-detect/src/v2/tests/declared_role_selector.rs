@@ -645,7 +645,7 @@ fn rule_v1_content_over_replaced_values_is_not_evaluated() {
 /// A tool call with `arguments` and `result` converted as a source converts
 /// them (an over-bound member replaced by `null` and recorded), then replaced
 /// whole when `whole`. It carries no searchable text and no facet.
-fn bounded_call(arguments: Value, result: Value, whole: bool) -> CanonicalObservationV2 {
+pub(super) fn bounded_call(arguments: Value, result: Value, whole: bool) -> CanonicalObservationV2 {
     use telltale_schema::observation::{ArgumentText, BoundedTarget};
     let metadata = |provenance| FactMetadata::new(provenance, Sensitivity::Normal).unwrap();
     let (arguments, replaced_arguments) =

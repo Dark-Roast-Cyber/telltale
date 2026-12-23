@@ -251,17 +251,19 @@ fn project_record(
                 ObservationStage::ToolResultReturned,
                 child_ordinal,
             )?;
-            let result_is_string = has_string_result(&result);
+            let repeated = tool
+                .structured_repeated
+                .is_some_and(|block| reads_result_block(&result, block));
             observations.push(result)?;
             child_ordinal += 1;
 
             // A completed MCP call's structured content is a result of its
-            // own, under its own budget, unless the content stays one string
-            // that repeats it.
+            // own, under its own budget, unless a text block that repeats it
+            // is still read in the content.
             let Some(structured) = &tool.structured_text else {
                 return Ok(());
             };
-            if result_is_string && tool.structured_repeated {
+            if repeated {
                 return Ok(());
             }
             let fields = CodexToolFields {
@@ -597,12 +599,22 @@ fn fitted_tool_observation(
     )
 }
 
-/// Whether the observation's tool result is one string, the form text rules
-/// read. Bounds can replace an oversized result, so callers pass the
+/// Whether text rules read the content block `block` of the observation's tool
+/// result: the result is one string, or a list that still has the block's
+/// text. Bounds can replace an oversized result or block, so callers pass the
 /// observation as built rather than the native value.
-fn has_string_result(observation: &CanonicalObservationV2) -> bool {
-    match observation.body() {
-        ObservationBody::Tool(tool) => matches!(tool.result(), Some(JsonValue::String(_))),
+fn reads_result_block(observation: &CanonicalObservationV2, block: usize) -> bool {
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return false;
+    };
+    match tool.result() {
+        Some(JsonValue::String(_)) => true,
+        Some(JsonValue::Array(blocks)) => matches!(
+            blocks.get(block),
+            Some(JsonValue::Object(block))
+                if matches!(block.get("type"), Some(JsonValue::String(kind)) if kind == "text")
+                    && matches!(block.get("text"), Some(JsonValue::String(_)))
+        ),
         _ => false,
     }
 }

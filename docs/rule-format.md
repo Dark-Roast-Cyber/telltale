@@ -183,8 +183,10 @@ detection:
 | `message.assistant_text` | Assistant message text. |
 | `message.user_text` | User message text. |
 
-`tool.command` and `tool.arguments` are read at every tool stage, results
-included. A field the source did not record does not match. When a source
+`tool.result` is the result's text. A result that is a list of parts reads as
+its text parts in order, joined by newlines; an image or other non-text part is
+never read as text. `tool.command` and `tool.arguments` are read at every tool
+stage, results included. A field the source did not record does not match. When a source
 cannot show a kind of evidence at all, the rule is reported as not evaluated
 for that source rather than as a miss; [agent capability
 profiles](agent-capability-profiles.md) list what each source records. Evidence

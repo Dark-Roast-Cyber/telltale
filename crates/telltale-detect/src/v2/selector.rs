@@ -4,11 +4,12 @@
 //! come from that table, so a resolver arm cannot name a selector the registry
 //! does not.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalObservationV2, CapabilityId, CorrelationOrigin,
-    FactMetadata, FactProvenance, JsonValue, ObservationBody,
+    FactMetadata, FactProvenance, JsonValue, ObservationBody, ToolObservation,
 };
 
 use super::tool_arguments::{
@@ -785,9 +786,10 @@ fn reads_omitted_searchable_text(
 ///   replacement in the field counts;
 /// - a present text or fact is a value seen whole and stays present, except
 ///   that a URL or written-path list derived from several members
-///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones:
-///   it is partial, so a match on it counts as it did before, and a no-match
-///   is not evaluated;
+///   (`compat.v1.url`, `compat.v1.written_path`) may miss the replaced ones,
+///   as the text of a result's blocks may miss a replaced block: it is
+///   partial, so a match on it counts as it did before, and a no-match is not
+///   evaluated;
 /// - the argument keys stay exact beside a replaced member, which leaves
 ///   `null` under its key; they are partial only when a member was dropped
 ///   from the arguments object for its over-long key.
@@ -838,7 +840,9 @@ fn with_bounded_visibility(
     }
     match resolution.presence {
         SelectorPresence::Present if list => resolution.partial = true,
-        SelectorPresence::Present if !whole => {}
+        SelectorPresence::Present if !whole => {
+            resolution.partial = target == BoundedTarget::Result && result_text_is_partial(tool);
+        }
         SelectorPresence::Present | SelectorPresence::Absent => {
             resolution.presence = SelectorPresence::UnavailableVisibility;
             resolution.value = None;
@@ -881,11 +885,9 @@ fn typed_body_value(
             ObservationBody::Tool(body) => body
                 .searchable_result()
                 .map(|value| ("tool.searchable_result", JsonValue::string(value)))
-                .or_else(|| match body.result() {
-                    Some(JsonValue::String(value)) => {
-                        Some(("tool.result", JsonValue::string(value)))
-                    }
-                    _ => None,
+                .or_else(|| {
+                    let text = result_text(body.result()?)?;
+                    Some(("tool.result", JsonValue::string(text)))
                 }),
             _ => None,
         },
@@ -1272,19 +1274,77 @@ fn tool_text(
                     required_capability,
                 );
             }
-            match value {
-                Some(JsonValue::String(value)) => field(
+            let text = match value {
+                Some(JsonValue::String(value)) => Some(Cow::Borrowed(value.as_str())),
+                Some(value) if !arguments => result_text(value),
+                _ => None,
+            };
+            match text {
+                Some(text) => field(
                     selector,
                     observation,
                     value_path,
-                    JsonValue::string(value),
+                    JsonValue::string(text),
                     required_capability,
                 ),
-                _ => absent(selector, required_capability),
+                None => absent(selector, required_capability),
             }
         }
         _ => absent(selector, required_capability),
     }
+}
+
+/// The text of a tool result: a string, or the text blocks of a list of
+/// content blocks in order, joined by newlines as sources join a list of text
+/// alone. Other blocks are not read, so image or file data never is; an
+/// embedded resource is read for its `text`, never its `blob`. A list with no
+/// text block has no text.
+///
+/// Sources keep such a list as they reported it, within the structured value
+/// bounds, so this copies no more than those hold.
+pub(crate) fn result_text(result: &JsonValue) -> Option<Cow<'_, str>> {
+    let blocks = match result {
+        JsonValue::String(text) => return Some(Cow::Borrowed(text)),
+        JsonValue::Array(blocks) => blocks,
+        _ => return None,
+    };
+    let texts = blocks.iter().filter_map(block_text).collect::<Vec<_>>();
+    (!texts.is_empty()).then(|| Cow::Owned(texts.join("\n")))
+}
+
+fn block_text(block: &JsonValue) -> Option<&str> {
+    let JsonValue::Object(block) = block else {
+        return None;
+    };
+    let holder = match block.get("type") {
+        Some(JsonValue::String(kind)) => match kind.as_str() {
+            "text" | "input_text" | "output_text" => block,
+            "resource" => match block.get("resource") {
+                Some(JsonValue::Object(resource)) => resource,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match holder.get("text") {
+        Some(JsonValue::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether a bound replaced text [`result_text`] would have read, or a value
+/// that may have held some. An image's replaced data held none.
+fn result_text_is_partial(tool: &ToolObservation) -> bool {
+    matches!(tool.result(), Some(JsonValue::Array(_)))
+        && tool.searchable_result().is_none()
+        && tool.bounded_values().iter().any(|value| {
+            let pointer = value.pointer();
+            value.target() == BoundedTarget::Result
+                && (pointer.ends_with("/text")
+                    || pointer.ends_with("/resource")
+                    || pointer.matches('/').count() == 1)
+        })
 }
 
 /// Borrow the direct Rule v1 output view. No payload normalization, metadata
