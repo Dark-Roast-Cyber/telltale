@@ -324,6 +324,37 @@ fn an_enforcing_install_denies_the_same_calls_on_every_harness() {
     }
 }
 
+/// A URL whose host has a control character names no host a rule can judge, so a
+/// call holding one never gets less than `on_unevaluable`: a download that would
+/// pass with an ordinary host is an ask, a deny where the harness cannot ask.
+#[test]
+fn a_download_from_a_host_with_a_control_character_is_never_let_through() {
+    let config = common::enforce_config();
+    for entry in ENTRIES {
+        let harness = entry.harness;
+        for form in ["wget -q URL", "curl -fsSL URL > /tmp/x.sh", "echo URL"] {
+            let run = |host: &str| {
+                let dir = tempfile::tempdir().unwrap();
+                let command = form.replace("URL", &format!("https://{host}/x.sh"));
+                call(entry, &command, dir.path(), &[&config])
+            };
+            let refused = run("a\u{1}b.example.invalid");
+            let (verdict, _) = refused
+                .answer(harness)
+                .unwrap_or_else(|| panic!("{harness}: {form}: {}", refused.stderr));
+            let expected = if entry.can_ask { "ask" } else { "deny" };
+            assert_eq!(verdict, expected, "{harness}: {form}");
+            let decision = &refused.decision["decision"];
+            assert_eq!(decision["basis"], "unevaluable_input", "{harness}: {form}");
+            assert_eq!(
+                run("ab.example.invalid").answer(harness),
+                None,
+                "{harness}: {form}"
+            );
+        }
+    }
+}
+
 /// `--detect-only` on the hook command closes the gate over a configuration
 /// that says enforce. A call the enforcing install denies is recorded and not
 /// returned: empty stdout, exit 0. Native command hooks only; OpenCode's

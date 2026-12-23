@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::ObservationStage;
+use crate::{AcquisitionError, ObservationStage};
 use serde_json::{Value, json};
 use telltale_schema::event::SanitizationContext::{Metadata, Summary};
 use telltale_schema::hooks_record::{
@@ -1814,8 +1814,9 @@ impl Runtime {
             None,
             &mut budget,
         );
-        // Telltale excluded the call (oversized or too deeply nested input):
-        // evaluate a bounded projection that still covers every byte.
+        // Telltale excluded the call (oversized or too deeply nested input), or
+        // it holds a URL no rule can judge by its host: evaluate a bounded
+        // projection that still covers every byte.
         let mut projection = None;
         let mut projection_limit = None;
         // The projection could not keep together what a rule may need
@@ -1824,9 +1825,14 @@ impl Runtime {
         let mut past_budget = false;
         let mut journaled = None;
         if let Ok(first) = &result
-            && first.status == EvalStatus::NotEvaluated
+            && (first.status == EvalStatus::NotEvaluated
+                || crate::hooks::projection::holds_refused_url(&call.input))
         {
-            projection_limit = first.failure_code.clone();
+            projection_limit = if first.status == EvalStatus::NotEvaluated {
+                first.failure_code.clone()
+            } else {
+                Some(AcquisitionError::InvalidContribution.code().to_owned())
+            };
             if let Some(projected) = crate::hooks::projection::project(&call.input) {
                 separated = projected.separated;
                 past_budget = projected.past_budget;

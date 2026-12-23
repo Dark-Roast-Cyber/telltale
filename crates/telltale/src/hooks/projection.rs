@@ -12,9 +12,9 @@
 //! A variant Telltale refuses is a variant not evaluated, so variants are
 //! packed to the bounds Telltale checks them against, sizes counted as
 //! Telltale counts them (escaped JSON, after NFC normalization): values that
-//! fit one call apart but not together are spread over variants. Telltale
-//! also refuses a call holding a URL whose host has a control character; such
-//! a URL is evaluated with `_` in place of each control character.
+//! fit one call apart but not together are spread over variants. A call holding
+//! a URL whose host has a control character is projected too, whatever its size:
+//! such a URL is evaluated with `_` in place of each control character.
 //!
 //! Covering every byte is not enough: a rule can need two values of one call
 //! together (a written path counts only beside the content written), or two
@@ -368,15 +368,31 @@ fn chunks(text: &str) -> (Vec<&str>, bool) {
     }
 }
 
-/// A URL whose host has a control character names no host Telltale can hold,
-/// so such a token is rewritten with `_` in place of each control character. A
-/// token is what Telltale reads as one: a run between whitespace. The rewrite
-/// never makes a text longer, escaped. Returns whether anything was rewritten.
+/// Whether a URL's host has a control character. It names no host Telltale can
+/// hold, and no rule was written for one. A token is what Telltale reads as
+/// one: a run between whitespace.
+fn refused(token: &str) -> bool {
+    host_from_url_token(token.trim_matches(|c: char| c.is_ascii_control()))
+        .is_some_and(|host| host.chars().any(char::is_control))
+}
+
+/// Whether any text of `input` holds a URL whose host has a control character.
+/// Telltale evaluates such a call, but reading it proves less than reading an
+/// ordinary one: the hook projects it, so it never gets less than
+/// `on_unevaluable`.
+pub fn holds_refused_url(input: &Value) -> bool {
+    match input {
+        Value::String(text) => text.split_whitespace().any(refused),
+        Value::Array(items) => items.iter().any(holds_refused_url),
+        Value::Object(members) => members.values().any(holds_refused_url),
+        _ => false,
+    }
+}
+
+/// Rewrites every [`refused`] token of `text` with `_` in place of each control
+/// character. The rewrite never makes a text longer, escaped. Returns whether
+/// anything was rewritten.
 fn rewrite_refused_urls(text: &mut String) -> bool {
-    let refused = |token: &str| {
-        host_from_url_token(token.trim_matches(|c: char| c.is_ascii_control()))
-            .is_some_and(|host| host.chars().any(char::is_control))
-    };
     if !text.split_whitespace().any(refused) {
         return false;
     }

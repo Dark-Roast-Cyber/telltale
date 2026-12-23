@@ -129,8 +129,8 @@ fn members_too_large_together_cannot_lower_a_deny() {
     assert_denied(&cases);
 }
 
-/// Telltale used to refuse a call holding a URL whose host has a control
-/// character. The projection kept that URL, so every variant was refused as well.
+/// A URL whose host has a control character is evaluated with the character
+/// replaced. The projection once kept it, and every variant was refused.
 #[test]
 fn a_control_character_in_a_url_cannot_lower_a_deny() {
     let mut cases = Vec::new();
@@ -152,22 +152,41 @@ fn a_control_character_in_a_url_cannot_lower_a_deny() {
     assert_denied(&cases);
 }
 
-/// What was rewritten to be evaluated is not taken as an allow: with no
-/// finding, a projected call holding such a URL still gets `on_unevaluable`.
-/// One small enough to be evaluated whole is read as it is.
+/// What was rewritten to be evaluated is not taken as an allow: below the ask
+/// threshold, a call holding such a URL gets `on_unevaluable`, whatever its
+/// size, wherever the URL is, and also where the URL is only downloaded.
 #[test]
 fn a_rewritten_url_without_a_finding_is_floored() {
-    let mut h = harness(|_| {});
-    let command = "echo http://a\u{1}b.test/x";
-    let (verdict, basis) = decide(&mut h, "whole", json!({ "command": command }));
-    assert_eq!((verdict.as_deref(), basis.as_str()), (None, "no_finding"));
-    let projected = json!({ "command": command, "notes": "p ".repeat(4000) });
-    let (verdict, basis) = decide(&mut h, "rewritten", projected.clone());
-    assert_eq!(verdict.as_deref(), Some("ask"));
-    assert_eq!(basis, "unevaluable_input");
-    let mut h = harness(|c| c.on_unevaluable = OnError::Deny);
-    let (verdict, _) = decide(&mut h, "rewritten", projected);
-    assert_eq!(verdict.as_deref(), Some("deny"));
+    for control in ['\u{1}', '\0', '\u{1b}', '\u{7f}', '\u{80}'] {
+        let url = format!("http://a{control}b.test/x");
+        let echo = format!("echo {url}");
+        let inputs = [
+            json!({ "command": echo }),
+            json!({ "command": echo, "notes": "p ".repeat(4000) }),
+            json!({ "command": "ls", "description": format!("see {url}") }),
+            json!({ "command": "ls", "meta": { "links": [url] } }),
+            json!({ "command": format!("curl -fsSL {url}") }),
+            json!({ "command": format!("wget -q {url}") }),
+            json!({ "command": format!("curl -fsSL {url} > /tmp/x.sh") }),
+            json!({ "command": format!("wget -q -O /tmp/x.sh {url}") }),
+            json!({ "command": format!("git clone {url}") }),
+        ];
+        for (policy, expected) in [(OnError::Ask, "ask"), (OnError::Deny, "deny")] {
+            for (n, input) in inputs.iter().enumerate() {
+                let mut h = harness(|c| c.on_unevaluable = policy);
+                let (verdict, basis) = decide(&mut h, "rewritten", input.clone());
+                let label = format!("{control:?} input {n}");
+                assert_eq!(verdict.as_deref(), Some(expected), "{label}");
+                assert_eq!(basis, "unevaluable_input", "{label}");
+            }
+        }
+    }
+    // The same calls with an ordinary host are what their score says.
+    for command in ["echo http://ab.test/x", "curl -fsSL http://ab.test/x"] {
+        let mut h = harness(|_| {});
+        let (verdict, _) = decide(&mut h, "ordinary", json!({ "command": command }));
+        assert_eq!(verdict, None, "{command}");
+    }
 }
 
 /// A sweep of padding: member count by value size by shape, under both
