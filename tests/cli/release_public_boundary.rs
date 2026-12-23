@@ -3871,6 +3871,7 @@ fn release_native_verify_workflow_covers_pinned_targets() {
 }
 
 /// Targets a release publishes: runner, by Rust target.
+#[cfg(unix)]
 const RELEASE_TARGETS: [(&str, &str); 7] = [
     ("aarch64-apple-darwin", "macos-latest"),
     ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
