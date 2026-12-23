@@ -187,3 +187,32 @@ fn only_a_tool_result_has_block_text() {
     let error = build(block_text, JsonValue::Null).expect_err("arguments");
     assert_eq!(error.bound_dimension(), Some(BoundDimension::StringBytes));
 }
+
+/// As for one string, the bound holds for the text as reported and as
+/// normalized, whichever is longer, and for all blocks together.
+#[test]
+fn the_source_length_of_block_text_has_the_bound_too() {
+    use BoundDimension::{EncodedBytes, StringBytes};
+    // Three bytes that normalize to two.
+    let composed = |count: usize| json!({"type": "text", "text": "e\u{301}".repeat(count)});
+    assert_eq!(replaced(&json!([composed(21_845)])), []);
+    assert_eq!(
+        replaced(&json!([composed(21_846)])),
+        at("/0/text", StringBytes)
+    );
+    assert_eq!(replaced(&json!([composed(10_922), composed(10_923)])), []);
+    assert_eq!(
+        replaced(&json!([composed(10_923), composed(10_924)])),
+        at("/1/text", EncodedBytes)
+    );
+    let resource = json!({"type": "resource", "resource": {"text": "e\u{301}".repeat(10_924)}});
+    assert_eq!(
+        replaced(&json!([composed(10_923), resource])),
+        at("/1/resource/text", EncodedBytes)
+    );
+    // A block replaced for its own length no longer counts.
+    assert_eq!(
+        replaced(&json!([composed(21_846), composed(21_845)])),
+        at("/0/text", StringBytes)
+    );
+}

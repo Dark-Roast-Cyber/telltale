@@ -114,6 +114,16 @@ impl JsonValue {
         }
     }
 
+    /// [`Self::content_block_text`] of a block as its source reports it.
+    pub fn source_content_block_text(block: &serde_json::Value) -> Option<&str> {
+        let path = block_text_path(source_block_kind(block))?;
+        let mut value = block;
+        for key in path {
+            value = value.as_object()?.get(*key)?;
+        }
+        value.as_str()
+    }
+
     /// Preserve direct output text in full, in one string or in the text of a
     /// list's content blocks; other structured results retain ordinary JSON
     /// bounds. Observation construction also checks the encoded aggregate.
@@ -125,6 +135,12 @@ impl JsonValue {
         } else {
             let converted = Self::convert_source_value(value, 1, TextSlot::Result)?;
             bounded_tool_result_bytes(&converted)?;
+            // As for one string, the bound holds for the source text too,
+            // which can be longer than the normalized text.
+            let blocks = value.as_array().into_iter().flatten();
+            if blocks.map(source_block_text_bytes).sum::<usize>() > TOOL_RESULT_MAX_TEXT_BYTES {
+                return Err(ObservationError::bound(BoundDimension::EncodedBytes));
+            }
             Ok(converted)
         }
     }
@@ -211,7 +227,7 @@ impl JsonValue {
             bounder.slot = TextSlot::Result;
             let mut converted = bounder.convert(value, 1, &mut String::new(), bounder.slot)?;
             bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, &[], true)?;
-            bounder.fit_block_text(&mut converted);
+            bounder.fit_block_text(&mut converted, value);
             return Ok(bounder.finish(converted, value));
         };
         let converted = bounder.text(text)?;
@@ -712,6 +728,10 @@ impl TextSlot {
             _ => LOCAL_MAX_STRING_BYTES,
         }
     }
+}
+
+fn source_block_text_bytes(block: &serde_json::Value) -> usize {
+    JsonValue::source_content_block_text(block).map_or(0, str::len)
 }
 
 /// Where a content block of this `type` holds its text.
@@ -1243,20 +1263,26 @@ impl Bounder {
     /// Replace the largest text of a result's content blocks (ties in order)
     /// until all of it fits the direct text budget. Each text is kept whole or
     /// replaced whole.
-    fn fit_block_text(&mut self, result: &mut JsonValue) {
-        let JsonValue::Array(blocks) = result else {
+    fn fit_block_text(&mut self, result: &mut JsonValue, source: &serde_json::Value) {
+        let (JsonValue::Array(blocks), Some(source)) = (result, source.as_array()) else {
             return;
         };
         loop {
-            let (mut total, mut largest) = (0usize, None::<(usize, usize)>);
-            for (index, block) in blocks.iter().enumerate() {
-                let bytes = block.content_block_text().map_or(0, str::len);
-                total = total.saturating_add(bytes);
+            let (mut total, mut source_total) = (0usize, 0usize);
+            let mut largest = None::<(usize, usize)>;
+            for (index, (block, source)) in blocks.iter().zip(source).enumerate() {
+                let Some(text) = block.content_block_text() else {
+                    continue;
+                };
+                let source = source_block_text_bytes(source);
+                total = total.saturating_add(text.len());
+                source_total = source_total.saturating_add(source);
+                let bytes = text.len().max(source);
                 if largest.is_none_or(|(most, _)| bytes > most) {
                     largest = Some((bytes, index));
                 }
             }
-            if total <= TOOL_RESULT_MAX_TEXT_BYTES {
+            if total.max(source_total) <= TOOL_RESULT_MAX_TEXT_BYTES {
                 return;
             }
             let (bytes, index) = largest.expect("text over its budget");
