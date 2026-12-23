@@ -21,7 +21,8 @@ use crate::acquisition::{
     account_activity, check_unit_contribution, map_observation_error, session_identity,
 };
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, with_source_arguments, with_source_result,
+    ResultText, ValueBound, ValueBounds, build_fitted, declare, with_source_arguments,
+    with_source_result,
 };
 
 use super::tools::TOOLS;
@@ -411,45 +412,41 @@ impl Unit<'_> {
         child: u32,
     ) -> Result<CanonicalObservationV2, ObservationError> {
         let correlation = CorrelationIds::new().with_call_id(CorrelationId::source_reported(id)?);
-        build_fitted(
-            ValueBounds::Replace,
-            |error: &ObservationError| error.bound_dimension().is_some(),
-            |bounds| {
-                let mut tool = ToolObservation::new().with_name(&call.name)?;
-                if let Some(arguments) = arguments {
-                    tool = with_source_arguments(TOOLS, Some(&call.name), tool, arguments, bounds)?;
+        build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
+            let mut tool = ToolObservation::new().with_name(&call.name)?;
+            if let Some(arguments) = arguments {
+                tool = with_source_arguments(TOOLS, Some(&call.name), tool, arguments, bounds)?;
+            }
+            let tool = declare(TOOLS, tool);
+            let operation = tool.operation();
+            let command = operation.and_then(|op| op.commands().first()).cloned();
+            let resource = operation
+                .and_then(|op| {
+                    op.read_paths()
+                        .first()
+                        .or_else(|| op.written_paths().first())
+                })
+                .cloned();
+            let mut builder = self
+                .builder(
+                    ObservationBody::Tool(tool),
+                    ObservationStage::ToolRequested,
+                    child,
+                )?
+                .correlation(correlation.clone())
+                .fact_metadata("tool.name", call.name_metadata()?);
+            if arguments.is_some() {
+                builder = builder.fact_metadata("tool.arguments", FactMetadata::reported()?);
+            }
+            for (path, value) in [("command.text", command), ("resource.path", resource)] {
+                if let Some(value) = value {
+                    builder = builder
+                        .facet(path, SemanticFacet::new(JsonValue::string(value)))?
+                        .fact_metadata(path, FactMetadata::parsed()?);
                 }
-                let tool = declare(TOOLS, tool);
-                let operation = tool.operation();
-                let command = operation.and_then(|op| op.commands().first()).cloned();
-                let resource = operation
-                    .and_then(|op| {
-                        op.read_paths()
-                            .first()
-                            .or_else(|| op.written_paths().first())
-                    })
-                    .cloned();
-                let mut builder = self
-                    .builder(
-                        ObservationBody::Tool(tool),
-                        ObservationStage::ToolRequested,
-                        child,
-                    )?
-                    .correlation(correlation.clone())
-                    .fact_metadata("tool.name", call.name_metadata()?);
-                if arguments.is_some() {
-                    builder = builder.fact_metadata("tool.arguments", FactMetadata::reported()?);
-                }
-                for (path, value) in [("command.text", command), ("resource.path", resource)] {
-                    if let Some(value) = value {
-                        builder = builder
-                            .facet(path, SemanticFacet::new(JsonValue::string(value)))?
-                            .fact_metadata(path, FactMetadata::parsed()?);
-                    }
-                }
-                builder.build()
-            },
-        )
+            }
+            builder.build()
+        })
     }
 
     fn result(
@@ -470,36 +467,32 @@ impl Unit<'_> {
         } else {
             ToolStatus::Failed
         };
-        build_fitted(
-            ValueBounds::Replace,
-            |error: &ObservationError| error.bound_dimension().is_some(),
-            |bounds| {
-                let mut tool = ToolObservation::new()
-                    .with_name(&call.name)?
-                    .with_is_error(!success)
-                    .with_reported_status(status);
-                if let Some(result) = result {
-                    tool = with_source_result(tool, result, ResultText::Direct, bounds)?;
-                }
-                let mut builder = self
-                    .builder(
-                        ObservationBody::Tool(tool),
-                        ObservationStage::ToolResultReturned,
-                        0,
-                    )?
-                    .correlation(correlation.clone())
-                    .fact_metadata(
-                        "tool.name",
-                        FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
-                    )
-                    .fact_metadata("tool.is_error", FactMetadata::parsed()?)
-                    .fact_metadata("tool.reported_status", FactMetadata::parsed()?);
-                if result.is_some() {
-                    builder = builder.fact_metadata("tool.result", FactMetadata::reported()?);
-                }
-                builder.build()
-            },
-        )
+        build_fitted(ValueBounds::Replace, ValueBound::of, |bounds| {
+            let mut tool = ToolObservation::new()
+                .with_name(&call.name)?
+                .with_is_error(!success)
+                .with_reported_status(status);
+            if let Some(result) = result {
+                tool = with_source_result(tool, result, ResultText::Direct, bounds)?;
+            }
+            let mut builder = self
+                .builder(
+                    ObservationBody::Tool(tool),
+                    ObservationStage::ToolResultReturned,
+                    0,
+                )?
+                .correlation(correlation.clone())
+                .fact_metadata(
+                    "tool.name",
+                    FactMetadata::new(FactProvenance::Derived, Sensitivity::Normal)?,
+                )
+                .fact_metadata("tool.is_error", FactMetadata::parsed()?)
+                .fact_metadata("tool.reported_status", FactMetadata::parsed()?);
+            if result.is_some() {
+                builder = builder.fact_metadata("tool.result", FactMetadata::reported()?);
+            }
+            builder.build()
+        })
     }
 
     fn retain(

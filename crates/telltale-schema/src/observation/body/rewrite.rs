@@ -391,7 +391,7 @@ fn rewrite_tool<R: ContentRewriter>(
         is_error: *is_error,
         exit_code: *exit_code,
         operation,
-        argument_text,
+        argument_text: Box::new(argument_text),
         bounded_values,
     })
 }
@@ -445,16 +445,12 @@ fn rewrite_argument_text<R: ContentRewriter>(
     declared: &ArgumentText,
     rewriter: &mut R,
 ) -> ArgumentText {
-    let keys: Vec<String> = declared
-        .keys()
-        .iter()
-        .map(|key| rewriter.key_reference(key))
-        .collect();
-    if keys
-        .iter()
-        .map(String::as_str)
-        .eq(declared.keys().iter().map(String::as_str))
-    {
+    let rewrite = |keys: &[String]| -> Vec<String> {
+        keys.iter().map(|key| rewriter.key_reference(key)).collect()
+    };
+    let keys = rewrite(declared.keys());
+    let operands = rewrite(declared.operand_keys());
+    if keys == declared.keys() && operands == declared.operand_keys() {
         return declared.clone();
     }
     let mut text = ArgumentText::new();
@@ -464,6 +460,9 @@ fn rewrite_argument_text<R: ContentRewriter>(
         } else {
             text.with_key(key)
         };
+    }
+    for operand in operands {
+        text = text.with_operand_key(operand);
     }
     if declared.whole() {
         text = text.with_whole();
@@ -673,7 +672,7 @@ fn withhold_family(
                 operation.authored_contents.clear();
                 operation.replaces_command = false;
             }
-            tool.argument_text = tool.argument_text.lenient();
+            *tool.argument_text = tool.argument_text.lenient();
             for name in ARGUMENT_FACETS {
                 if facets.remove(name).is_some() {
                     removed.push(name.to_owned());

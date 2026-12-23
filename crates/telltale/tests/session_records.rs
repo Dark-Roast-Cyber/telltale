@@ -1336,6 +1336,9 @@ fn long_text(label: &str) -> String {
 #[path = "session_records/action_links.rs"]
 mod action_links;
 
+#[path = "session_records/credential_shapes.rs"]
+mod credential_shapes;
+
 #[path = "session_records/full_transcript.rs"]
 mod full_transcript;
 

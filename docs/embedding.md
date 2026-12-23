@@ -473,8 +473,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `try_from_source_tool_result_bounded`) return the replaced value with its
   `BoundedValue` list, which the observation emits as `tool.bounded_values`
   only when it is not empty. `ToolObservation::with_fitted_values` replaces
-  the largest values of a converted call's arguments and result until both
-  fit the room the observation leaves them, and `with_replaced_values`
+  values of a converted call's arguments and result until both fit a fixed
+  allowance, `with_values_fitted_to` until they fit the room the observation
+  leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
   replaces both whole; each records its replacements the same way. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
@@ -1281,7 +1282,10 @@ authored text: shell commands, patches, written and replaced file text,
 notebook and script source, and prompts and messages to other agents. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
-replaced. A replaced value marks the record. A message over 256 KiB is not
+replaced. Where a call's values fit on their own but not together, other
+arguments and the result are given up first, then authored text, then the
+command, and paths and URLs last. A replaced value marks the record. A message
+over 256 KiB is not
 returned at all; it is counted in `quarantined_units()`. The bound is on the
 message as JSON text, where a line break or a quote takes two bytes. Rules read
 messages under the same bound; the session's other records are still evaluated

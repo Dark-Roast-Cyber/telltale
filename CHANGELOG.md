@@ -26,6 +26,12 @@
   longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
   left out and counted, the source is reported as partial, and the rest is
   scanned.
+- Fixed, sources: other arguments, or a long result, no longer push a long
+  command out of a tool call. A command over 48 KiB beside one oversized
+  argument was dropped, so rules did not see it. New detections can appear.
+- Fixed, sources: a Codex message that holds a tool call with an argument over
+  4 KiB is no longer left out, and long commands in Codex `exec` calls are read
+  whole.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

@@ -258,3 +258,37 @@ fn copilot_autopilot_continuations_are_marked() {
         [Some(Marked), None, None]
     );
 }
+
+/// The label is read from the envelope that holds the message, however deep.
+#[test]
+fn qwen_provenance_is_read_beside_the_text_it_describes() {
+    let turn = |provenance: &str| json!({"type":"user","sessionId":"synthetic-qwen","provenance":provenance,"message":{"role":"user","parts":[{"text":"synthetic turn"}]}});
+    let outer = |fields: Value| {
+        let mut line = json!({"uuid":"u1","parentUuid":null,"timestamp":"2026-11-20T10:00:01Z"});
+        for (key, value) in fields.as_object().unwrap() {
+            line[key] = value.clone();
+        }
+        line
+    };
+    for (provenance, expected) in [("system", Some(Marked)), ("real_user", None)] {
+        for (label, line) in [
+            ("flat", outer(turn(provenance))),
+            ("payload", outer(json!({"payload": turn(provenance)}))),
+            (
+                "nested payload",
+                outer(json!({"payload": {"payload": turn(provenance)}})),
+            ),
+            // What another envelope says is not about this text.
+            (
+                "outer differs",
+                outer(
+                    json!({"type":"user", "provenance": if expected.is_some() { "real_user" } else { "system" }, "payload": turn(provenance)}),
+                ),
+            ),
+        ] {
+            let found = prompts(ClientId::Qwen, &[line]);
+            assert_eq!(found.len(), 1, "{label} {provenance}");
+            assert_eq!(found[0].1, expected, "{label} {provenance}");
+        }
+    }
+}

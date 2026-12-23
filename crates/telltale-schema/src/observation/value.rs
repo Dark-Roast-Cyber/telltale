@@ -182,7 +182,13 @@ impl JsonValue {
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
         let mut bounder = Bounder::new(target);
         let mut converted = bounder.convert(value, 1, &mut String::new())?;
-        bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, &[], true)?;
+        bounder.fit(
+            &mut converted,
+            LOCAL_MAX_VALUE_BYTES,
+            &ArgumentText::new(),
+            &[],
+            true,
+        )?;
         Ok(bounder.finish(converted, value))
     }
 
@@ -242,8 +248,14 @@ impl JsonValue {
             }
             bounder.dropped("", dropped);
             let mut converted = Self::object(converted)?;
-            bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, &fields, true)?;
-            bounder.fit(&mut converted, BOUNDED_AGGREGATE_BYTES, &fields, false)?;
+            bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, text, &fields, true)?;
+            bounder.fit(
+                &mut converted,
+                SEMANTIC_MAX_TOTAL_BYTES,
+                text,
+                &fields,
+                false,
+            )?;
             return Ok(bounder.finish(converted, value));
         }
         if let serde_json::Value::String(whole) = value
@@ -796,19 +808,16 @@ const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
 
 /// The command a tool's arguments carry as authored text: its declared
 /// `command` or `cmd` member, or, when the whole arguments may be one authored
-/// string, that member of the object the string encodes (an argv array joined
-/// by spaces, as adapters join it), or else the string itself. An encoded
+/// string, either member of the object the string encodes (an argv array joined
+/// by spaces, as adapters join it). A string that encodes none is the command
+/// itself where one of the members is declared. An encoded
 /// object is decoded only past the structured string bound, where the command
 /// needs the direct-text budget; the text is already bounded.
 pub(crate) fn authored_command<'a>(
     declared: &ArgumentText,
     arguments: &'a JsonValue,
 ) -> Option<Cow<'a, str>> {
-    let mut keys = COMMAND_KEYS
-        .iter()
-        .filter(|key| declared.keys.iter().any(|declared| declared == *key))
-        .peekable();
-    keys.peek()?;
+    let is_declared = |key: &&&str| declared.keys.iter().any(|declared| declared == **key);
     match arguments {
         JsonValue::String(text) if declared.whole => {
             if text.len() > LOCAL_MAX_STRING_BYTES
@@ -817,7 +826,8 @@ pub(crate) fn authored_command<'a>(
                     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
             {
                 // Compared with a facet, which holds normalized text.
-                return keys
+                return COMMAND_KEYS
+                    .iter()
                     .find_map(|key| match members.get(*key)? {
                         serde_json::Value::String(command) => Some(nfc(command)),
                         serde_json::Value::Array(argv) => Some(nfc(&argv
@@ -829,12 +839,20 @@ pub(crate) fn authored_command<'a>(
                     })
                     .map(Cow::Owned);
             }
-            Some(Cow::Borrowed(text))
+            COMMAND_KEYS
+                .iter()
+                .any(|key| is_declared(&key))
+                .then_some(Cow::Borrowed(text.as_str()))
         }
-        JsonValue::Object(members) => keys.find_map(|key| match members.get(*key) {
-            Some(JsonValue::String(text)) => Some(Cow::Borrowed(text.as_str())),
-            _ => None,
-        }),
+        JsonValue::Object(members) => {
+            COMMAND_KEYS
+                .iter()
+                .filter(is_declared)
+                .find_map(|key| match members.get(*key) {
+                    Some(JsonValue::String(text)) => Some(Cow::Borrowed(text.as_str())),
+                    _ => None,
+                })
+        }
         _ => None,
     }
 }
@@ -853,6 +871,7 @@ pub struct ArgumentText {
     keys: Vec<String>,
     whole: bool,
     strict: Vec<String>,
+    operands: Vec<String>,
 }
 
 impl ArgumentText {
@@ -889,6 +908,16 @@ impl ArgumentText {
         }
         declared
     }
+    /// An argument key that names what the call acts on, such as a path or a
+    /// URL. It keeps the structured bounds; when a call's values have to be
+    /// replaced for the observation to fit, this one goes last.
+    pub fn with_operand_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        if !key.is_empty() && !self.operands.contains(&key) {
+            self.operands.push(key);
+        }
+        self
+    }
     pub fn keys(&self) -> &[String] {
         &self.keys
     }
@@ -902,6 +931,25 @@ impl ArgumentText {
     /// The declared keys that must hold a string.
     pub fn strict_keys(&self) -> &[String] {
         &self.strict
+    }
+    /// What a value under `key` is worth when a call's values have to fit.
+    fn rank(&self, key: &str, value: &JsonValue) -> Rank {
+        let holds = |keys: &[String]| keys.iter().any(|declared| declared == key);
+        if holds(&self.operands) {
+            Rank::Operand
+        } else if holds(&self.keys) && matches!(value, JsonValue::String(_)) {
+            if COMMAND_KEYS.contains(&key) {
+                Rank::Command
+            } else {
+                Rank::Text
+            }
+        } else {
+            Rank::Plain
+        }
+    }
+    /// The keys that name what the call acts on.
+    pub fn operand_keys(&self) -> &[String] {
+        &self.operands
     }
     /// The declaration without strictness, for arguments in which a bounded
     /// conversion may have replaced a declared text field by `null`.
@@ -937,9 +985,10 @@ fn authored_text_fields<'a, 'k>(
 /// would need more replaces the whole field instead.
 pub const TOOL_MAX_BOUNDED_VALUES: usize = 16;
 
-/// Room a bounded conversion leaves in the observation aggregate for the tool
-/// name, facets and the replacement list itself.
-const BOUNDED_AGGREGATE_BYTES: usize = SEMANTIC_MAX_TOTAL_BYTES - 16_384;
+/// What a call's values get when they have to fit an observation whose room is
+/// not known: the aggregate less an allowance for the tool name, facets and
+/// the replacement list itself.
+pub(crate) const BOUNDED_AGGREGATE_BYTES: usize = SEMANTIC_MAX_TOTAL_BYTES - 16_384;
 
 /// The tool field a [`BoundedValue`] was replaced in, or the derived
 /// searchable text it omitted.
@@ -1059,6 +1108,44 @@ impl std::fmt::Debug for BoundedValue {
     }
 }
 
+/// What a tool value is worth when a call's values have to fit, least first. A
+/// call must not be able to hide what it does behind what else it carries, so
+/// its command, its other authored text and the operands it acts on are kept
+/// while giving up the rest is enough.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Plain,
+    Text,
+    Command,
+    Operand,
+}
+
+/// The value to replace by `null` next, of the candidates' (rank, encoded
+/// bytes), to save `over` bytes: the largest (the first of equals) of the
+/// lowest ranks that hold enough together.
+fn next_to_replace(candidates: &[(Rank, usize)], over: usize) -> Option<usize> {
+    [Rank::Plain, Rank::Text, Rank::Command, Rank::Operand]
+        .into_iter()
+        .find_map(|highest| {
+            let among = || {
+                candidates
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, (rank, _))| *rank <= highest)
+            };
+            let saved = among().fold(0usize, |saved, (_, (_, bytes))| {
+                saved.saturating_add(bytes.saturating_sub("null".len()))
+            });
+            if saved < over && highest != Rank::Operand {
+                return None;
+            }
+            among()
+                .rev()
+                .max_by_key(|(_, (_, bytes))| *bytes)
+                .map(|(index, _)| index)
+        })
+}
+
 /// Collects the replacements of one bounded conversion.
 struct Bounder {
     target: BoundedTarget,
@@ -1098,7 +1185,7 @@ impl Bounder {
     fn text(&mut self, text: &str) -> Result<JsonValue, ObservationError> {
         match JsonValue::try_from_source_tool_text(text) {
             Ok(JsonValue::String(converted))
-                if escaped_string_bytes(&converted) <= BOUNDED_AGGREGATE_BYTES =>
+                if escaped_string_bytes(&converted) <= SEMANTIC_MAX_TOTAL_BYTES =>
             {
                 Ok(JsonValue::String(converted))
             }
@@ -1182,13 +1269,15 @@ impl Bounder {
         }
     }
 
-    /// Replace the largest top-level members (ties in pointer order) until
-    /// the value fits `budget`; with nothing left to replace, the whole value.
-    /// The skeleton pass counts declared text as `null` and never replaces it.
+    /// Replace top-level members until the value fits `budget`, in the order of
+    /// [`next_to_replace`] (ties in pointer order); with nothing left to
+    /// replace, the whole value. The skeleton pass counts declared text as
+    /// `null` and never replaces it.
     fn fit(
         &mut self,
         value: &mut JsonValue,
         budget: usize,
+        declared: &ArgumentText,
         authored: &[&str],
         skeleton: bool,
     ) -> Result<(), ObservationError> {
@@ -1211,11 +1300,11 @@ impl Bounder {
             if size <= budget {
                 return Ok(());
             }
-            let mut largest: Option<(usize, String)> = None;
-            let mut consider = |bytes: usize, segment: &dyn Fn() -> String| {
-                if largest.as_ref().is_none_or(|(most, _)| bytes > *most) {
-                    largest = Some((bytes, segment()));
-                }
+            let mut candidates = Vec::new();
+            let mut segments = Vec::new();
+            let mut consider = |rank: Rank, bytes: usize, segment: String| {
+                candidates.push((rank, bytes));
+                segments.push(segment);
             };
             match value {
                 JsonValue::Object(members) => {
@@ -1223,23 +1312,26 @@ impl Bounder {
                         let text = matches!(item, JsonValue::String(_))
                             && authored.contains(&key.as_str());
                         if !matches!(item, JsonValue::Null) && !(skeleton && text) {
-                            consider(item_bytes(key, item, authored, skeleton)?, &|| key.clone());
+                            let bytes = item_bytes(key, item, authored, skeleton)?;
+                            consider(declared.rank(key, item), bytes, key.clone());
                         }
                     }
                 }
                 JsonValue::Array(items) => {
                     for (index, item) in items.iter().enumerate() {
                         if !matches!(item, JsonValue::Null) {
-                            consider(bounded_json_bytes(item, 2)?, &|| index.to_string());
+                            let bytes = bounded_json_bytes(item, 2)?;
+                            consider(Rank::Plain, bytes, index.to_string());
                         }
                     }
                 }
                 _ => {}
             }
-            let Some((bytes, segment)) = largest else {
+            let Some(next) = next_to_replace(&candidates, size - budget) else {
                 *value = self.replace("", BoundDimension::EncodedBytes, size);
                 return Ok(());
             };
+            let (bytes, segment) = (candidates[next].1, segments.swap_remove(next));
             let mut pointer = String::new();
             push_segment(&mut pointer, &segment);
             let placeholder = self.replace(&pointer, BoundDimension::EncodedBytes, bytes);
@@ -1282,20 +1374,20 @@ impl Bounder {
     }
 }
 
-/// Fit a call's converted arguments and result together into the room a
-/// bounded conversion leaves in the observation aggregate: replace the
-/// largest top-level value of either field (a member, an item, or a field
-/// that is no container) by `null` until both fit, recording each replacement
-/// with the entries the fields already carry. With `whole`, each field is
-/// replaced whole instead. The entries then keep the cap
-/// ([`cap_tool_values`]).
+/// Fit a call's converted arguments and result together into `room` bytes:
+/// replace top-level values of either field (a member, an item, or a field
+/// that is no container) by `null`, in the order of [`next_to_replace`] (ties:
+/// the arguments), until both fit, recording each replacement with the entries
+/// the fields already carry. Without `room`, each field is replaced whole
+/// instead. The entries then keep the cap ([`cap_tool_values`]).
 pub(crate) fn fit_tool_values(
     arguments: &mut Option<JsonValue>,
     result: &mut Option<JsonValue>,
     entries: &mut Vec<BoundedValue>,
-    whole: bool,
+    declared: &ArgumentText,
+    room: Option<usize>,
 ) -> Result<(), ObservationError> {
-    if whole {
+    let Some(room) = room else {
         for (target, field) in [
             (BoundedTarget::Arguments, &mut *arguments),
             (BoundedTarget::Result, &mut *result),
@@ -1320,7 +1412,7 @@ pub(crate) fn fit_tool_values(
         }
         sort_entries(entries);
         return Ok(());
-    }
+    };
     let fields = [
         (BoundedTarget::Arguments, arguments),
         (BoundedTarget::Result, result),
@@ -1335,42 +1427,57 @@ pub(crate) fn fit_tool_values(
     });
     loop {
         let mut size = 0usize;
-        let mut largest: Option<(usize, usize, Option<String>)> = None;
-        for (index, (_, field)) in fields.iter().enumerate() {
+        let mut candidates = Vec::new();
+        let mut places = Vec::new();
+        for (index, (target, field)) in fields.iter().enumerate() {
             let Some(value) = field.as_ref() else {
                 continue;
             };
             size = size.saturating_add(value.encoded_byte_len()?);
-            let mut consider = |bytes: usize, segment: Option<String>| {
-                if largest.as_ref().is_none_or(|(most, _, _)| bytes > *most) {
-                    largest = Some((bytes, index, segment));
-                }
+            let arguments = *target == BoundedTarget::Arguments;
+            let mut consider = |rank: Rank, bytes: usize, segment: Option<String>| {
+                candidates.push((rank, bytes));
+                places.push((index, segment));
             };
             match value {
                 JsonValue::Null => {}
                 JsonValue::Object(members) => {
                     for (key, item) in members {
                         if !matches!(item, JsonValue::Null) {
-                            consider(item.encoded_byte_len()?, Some(key.clone()));
+                            let rank = if arguments {
+                                declared.rank(key, item)
+                            } else {
+                                Rank::Plain
+                            };
+                            consider(rank, item.encoded_byte_len()?, Some(key.clone()));
                         }
                     }
                 }
                 JsonValue::Array(items) => {
                     for (position, item) in items.iter().enumerate() {
                         if !matches!(item, JsonValue::Null) {
-                            consider(item.encoded_byte_len()?, Some(position.to_string()));
+                            let bytes = item.encoded_byte_len()?;
+                            consider(Rank::Plain, bytes, Some(position.to_string()));
                         }
                     }
                 }
-                other => consider(other.encoded_byte_len()?, None),
+                other => {
+                    let rank = if arguments && declared.whole {
+                        Rank::Text
+                    } else {
+                        Rank::Plain
+                    };
+                    consider(rank, other.encoded_byte_len()?, None);
+                }
             }
         }
-        if size <= BOUNDED_AGGREGATE_BYTES {
+        if size <= room {
             break;
         }
-        let Some((bytes, index, segment)) = largest else {
+        let Some(next) = next_to_replace(&candidates, size - room) else {
             break;
         };
+        let (bytes, (index, segment)) = (candidates[next].1, places.swap_remove(next));
         let bounder = &mut bounders[index];
         let field = fields[index].1.as_mut().expect("a candidate's field");
         let Some(segment) = segment else {

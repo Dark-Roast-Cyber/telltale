@@ -303,6 +303,98 @@ fn fitted_values_replace_the_largest_value_of_either_field_first() {
     assert_eq!(small.clone().with_fitted_values().unwrap(), small);
 }
 
+/// What a call does is given up last: other arguments and the result go
+/// before authored text, that before the command, and that before the
+/// operands, and only as far as the room asks.
+#[test]
+fn fitted_values_give_up_the_command_and_operands_last() {
+    let declared = ArgumentText::new()
+        .with_key("command")
+        .with_key("text")
+        .with_operand_key("path");
+    let fit = |members: &[(&str, usize)], result: usize, room: usize| {
+        let text = |bytes: usize| JsonValue::string("x".repeat(bytes));
+        let arguments = JsonValue::object(
+            members
+                .iter()
+                .map(|(key, bytes)| ((*key).to_owned(), text(*bytes))),
+        )
+        .unwrap();
+        let tool = tool_with(arguments, text(result))
+            .with_argument_text(declared.clone())
+            .with_values_fitted_to(room)
+            .unwrap();
+        let size = |value: Option<&JsonValue>| value.unwrap().encoded_byte_len().unwrap();
+        assert!(size(tool.arguments()) + size(tool.result()) <= room);
+        entries(&tool)
+            .into_iter()
+            .map(|(target, pointer, _)| format!("{}{pointer}", target.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let call = [
+        ("command", 60_000),
+        ("path", 20),
+        ("a", 4_000),
+        ("b", 3_000),
+    ];
+    // The largest that is not named goes first, and then no more than needed.
+    assert_eq!(fit(&call, 10, 64_000), ["arguments/a"]);
+    assert_eq!(fit(&call, 10, 61_000), ["arguments/a", "arguments/b"]);
+    // A result, however small beside the command.
+    assert_eq!(fit(&call[..2], 20_000, 65_000), ["result"]);
+    // Where all of that is not enough it is kept, and the command goes.
+    assert_eq!(fit(&call, 10, 50_000), ["arguments/command"]);
+    // Other authored text before the command, though it is smaller.
+    let texts = [("command", 40_000), ("text", 30_000), ("path", 20)];
+    assert_eq!(fit(&texts, 10, 65_000), ["arguments/text"]);
+    // An operand outlasts everything, though a long one would do alone.
+    let written = [("path", 4_000), ("text", 60_000)];
+    assert_eq!(fit(&written, 10, 63_000), ["arguments/text"]);
+}
+
+/// A tool observation over its aggregate says what room its values have, and
+/// values fitted to that room build, unless recording the replacements needs
+/// more: the next failure then says so.
+#[test]
+fn an_overflow_says_what_room_the_tool_values_have() {
+    let declared = ArgumentText::new().with_key("command");
+    let arguments = JsonValue::object([
+        ("command".to_owned(), JsonValue::string("x".repeat(60_000))),
+        ("a".to_owned(), JsonValue::string("x".repeat(4_000))),
+    ])
+    .unwrap();
+    let tool =
+        tool_with(arguments, JsonValue::string("x".repeat(4_000))).with_argument_text(declared);
+    let build = |tool: ToolObservation| {
+        let mut paths = TOOL_PATHS.to_vec();
+        if !tool.bounded_values().is_empty() {
+            paths.push(("tool.bounded_values", FactProvenance::Derived));
+        }
+        build_with_provenance(
+            ObservationBody::Tool(tool),
+            ObservationStage::ToolResultReturned,
+            &paths,
+        )
+    };
+    let error = build(tool.clone()).unwrap_err();
+    assert_eq!(error.bound_dimension(), Some(BoundDimension::EncodedBytes));
+    let name = "\"synthetic\"".len();
+    assert_eq!(
+        error.tool_value_room(),
+        Some(SEMANTIC_MAX_TOTAL_BYTES - name)
+    );
+    let fitted = tool
+        .with_values_fitted_to(error.tool_value_room().unwrap())
+        .unwrap();
+    assert_eq!(entries(&fitted).len(), 1);
+    // The command is as it was.
+    let JsonValue::Object(members) = fitted.arguments().unwrap() else {
+        panic!("arguments stay an object")
+    };
+    assert_eq!(members["command"].encoded_byte_len().unwrap(), 60_002);
+    build(fitted).unwrap();
+}
+
 #[test]
 fn replaced_values_cover_earlier_entries_and_skip_null_fields() {
     let (arguments, replaced) =

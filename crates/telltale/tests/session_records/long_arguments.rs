@@ -79,6 +79,12 @@ fn calls(text: &str) -> Vec<(ClientId, &'static str, Value)> {
     for (client, tool, key) in [
         (ClientId::Codex, "shell_command", "command"),
         (ClientId::Codex, "exec_command", "cmd"),
+        (ClientId::Codex, "exec", "cmd"),
+        (ClientId::Codex, "exec", "command"),
+        (ClientId::Codex, "multi_tool_use.parallel", "cmd"),
+        (ClientId::Codex, "apply_patch", "input"),
+        (ClientId::Codex, "apply_patch", "command"),
+        (ClientId::Codex, "apply_patch", "patch"),
         (ClientId::Codex, "write_stdin", "chars"),
         (ClientId::Codex, "spawn_agent", "message"),
         (ClientId::Codex, "send_input", "message"),
@@ -182,5 +188,117 @@ fn other_long_arguments_are_still_replaced_and_marked() {
         let call = tool_call(&page, &label);
         assert!(call.truncated(), "{label}: truncated");
         assert_eq!(call.text(), r#"{"path":null}"#, "{label}");
+    }
+}
+
+/// Reads one session and returns its page.
+fn page_of(case: &Case, body: &str, label: &str) -> SessionRecordPage {
+    let root = tempfile::tempdir().unwrap();
+    let path = write(root.path(), case.relative, body);
+    let source = source(case.client, case.source_id, case.kind, path);
+    read(&source, &SessionRecordOptions::full_transcript())
+        .unwrap_or_else(|code| panic!("{label}: read: {code}"))
+}
+
+/// Codex can store a call as a block of the message that made it. The
+/// message's own text and the call are both kept, whatever the call holds.
+#[test]
+fn a_codex_message_keeps_its_text_beside_a_long_call() {
+    let case = || {
+        cases()
+            .into_iter()
+            .find(|case| case.client == ClientId::Codex)
+            .unwrap()
+    };
+    let call = |id: &str, bytes: usize| {
+        json!({"type":"tool_use","id":id,"name":"exec_command",
+            "input":{"cmd": authored(bytes)}})
+    };
+    let text = json!({"type":"output_text","text":"synthetic words before"});
+    let after = json!({"type":"output_text","text":"synthetic words after"});
+    let result = json!({"type":"tool_result","tool_use_id":"c1",
+        "content":{"output": "synthetic ".repeat(2_000)}});
+    for (label, content, calls) in [
+        ("one", json!([text, call("c1", 5_000)]), 1),
+        ("between", json!([text, call("c1", 40_000), after]), 1),
+        (
+            "two",
+            json!([text, call("c1", 9_000), call("c2", 9_000)]),
+            2,
+        ),
+        ("result", json!([text, call("c1", 100), result]), 1),
+    ] {
+        let case = case();
+        let body = jsonl(&[
+            json!({"type":"session_meta","timestamp":"2026-11-20T10:00:00Z","payload":{"id":"s","session_id":"s"}}),
+            json!({"type":"response_item","timestamp":"2026-11-20T10:00:01Z","payload":{"type":"message","role":"assistant","content":content}}),
+        ]);
+        let page = page_of(&case, &body, label);
+        assert_eq!(page.quarantined_units(), 0, "{label}: quarantined");
+        let of = |kind| {
+            page.records()
+                .iter()
+                .filter(|record| record.kind() == kind)
+                .collect::<Vec<_>>()
+        };
+        let [message] = of(SessionRecordKind::AssistantMessage)[..] else {
+            panic!("{label}: one message")
+        };
+        assert!(message.text().contains("synthetic words before"), "{label}");
+        let tools = of(SessionRecordKind::ToolCall);
+        assert_eq!(tools.len(), calls, "{label}: calls");
+        for tool in tools {
+            assert!(!tool.truncated(), "{label}: truncated");
+            assert!(
+                tool.text()
+                    .contains("closing synthetic words [redacted-secret]"),
+                "{label}: end of call"
+            );
+        }
+        for record in page.records() {
+            assert!(!record.text().contains(SECRET_TAIL), "{label}: secret");
+        }
+    }
+}
+
+/// What else a call carries never costs it its command or its file text while
+/// that text fits: other arguments are given up first.
+#[test]
+fn siblings_do_not_push_out_a_long_command() {
+    let over = json!("other words ".repeat(420));
+    let within = json!("other words ".repeat(330));
+    for bytes in [50_000, 60_000] {
+        for (client, tool, key) in [
+            (ClientId::Copilot, "bash", "command"),
+            (ClientId::OpenClaw, "exec", "command"),
+            (ClientId::Qwen, "run_shell_command", "command"),
+            (ClientId::Copilot, "create", "file_text"),
+        ] {
+            for (label, siblings) in [
+                ("one over", json!({"note": over})),
+                ("two over", json!({"note": over, "other": over})),
+                (
+                    "within",
+                    json!({"a": within, "b": within, "c": within, "d": within}),
+                ),
+            ] {
+                let label = format!("{} {tool} {bytes} {label}", client.as_str());
+                let mut arguments = siblings;
+                arguments[key] = json!(authored(bytes));
+                arguments["path"] = json!("notes.txt");
+                let (case, body) = session(client, tool, &arguments);
+                let page = page_of(&case, &body, &label);
+                assert_eq!(page.quarantined_units(), 0, "{label}: quarantined");
+                let call = tool_call(&page, &label);
+                assert!(
+                    call.text()
+                        .contains("closing synthetic words [redacted-secret]"),
+                    "{label}: end of text"
+                );
+                assert!(call.text().contains("notes.txt"), "{label}: path");
+                // Something was replaced, and the record says so.
+                assert!(call.truncated(), "{label}: marked");
+            }
+        }
     }
 }

@@ -1195,6 +1195,7 @@ pub struct ObservationError {
     code: ValidationCode,
     bound_dimension: Option<BoundDimension>,
     bound_category: Option<CanonicalFieldCategory>,
+    tool_value_room: Option<usize>,
 }
 impl ObservationError {
     pub(crate) fn new(code: ValidationCode) -> Self {
@@ -1202,6 +1203,7 @@ impl ObservationError {
             code,
             bound_dimension: None,
             bound_category: None,
+            tool_value_room: None,
         }
     }
     /// An error with `code` and no bound.
@@ -1217,6 +1219,12 @@ impl ObservationError {
     /// The violated bound, for a bound failure.
     pub fn bound_dimension(&self) -> Option<BoundDimension> {
         self.bound_dimension
+    }
+    /// For a tool observation whose fields and facets are over the aggregate
+    /// bound together: the encoded bytes that everything but the arguments and
+    /// the result leaves for those two.
+    pub fn tool_value_room(&self) -> Option<usize> {
+        self.tool_value_room
     }
     /// The violated bound and its field category, when both are known.
     pub fn bound_context(&self) -> Option<CanonicalBoundContext> {
@@ -2011,9 +2019,24 @@ fn validate_semantic_json_bounds(
         ObservationBody::Message(_) => MESSAGE_MAX_TOTAL_BYTES,
         _ => SEMANTIC_MAX_TOTAL_BYTES,
     };
-    for (category, bytes) in sizes {
-        total = add_semantic_bytes(total, bytes, limit)
-            .map_err(|error| error.with_bound_category(category))?;
+    for (category, bytes) in &sizes {
+        total = add_semantic_bytes(total, *bytes, limit).map_err(|error| {
+            let mut error = error.with_bound_category(*category);
+            if matches!(body, ObservationBody::Tool(_)) {
+                let rest = sizes
+                    .iter()
+                    .filter(|(category, _)| {
+                        !matches!(
+                            category,
+                            CanonicalFieldCategory::ToolArguments
+                                | CanonicalFieldCategory::ToolResult
+                        )
+                    })
+                    .fold(0usize, |rest, (_, bytes)| rest.saturating_add(*bytes));
+                error.tool_value_room = Some(limit.saturating_sub(rest));
+            }
+            error
+        })?;
     }
     total
         .checked_add(retained)

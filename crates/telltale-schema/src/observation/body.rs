@@ -461,7 +461,7 @@ pub struct ToolObservation {
     is_error: Option<bool>,
     exit_code: Option<i64>,
     operation: Option<ToolOperation>,
-    argument_text: ArgumentText,
+    argument_text: Box<ArgumentText>,
     bounded_values: Vec<BoundedValue>,
 }
 
@@ -477,7 +477,7 @@ impl ToolObservation {
             is_error: None,
             exit_code: None,
             operation: None,
-            argument_text: ArgumentText::new(),
+            argument_text: Box::default(),
             bounded_values: Vec::new(),
         }
     }
@@ -598,7 +598,7 @@ impl ToolObservation {
     /// Validation admits declared authored text up to the direct-text budget;
     /// it is not reported by the harness and is no semantic field.
     pub fn with_argument_text(mut self, value: ArgumentText) -> Self {
-        self.argument_text = value;
+        self.argument_text = Box::new(value);
         self
     }
     pub fn argument_text(&self) -> &ArgumentText {
@@ -623,17 +623,27 @@ impl ToolObservation {
         &self.bounded_values
     }
     /// Fit the arguments and result together into the room a bounded
-    /// conversion leaves for them in the observation aggregate, replacing the
-    /// largest top-level values by `null` and recording each replacement as
-    /// the bounded conversions do. For a call whose observation failed its
-    /// aggregate bound although each value was admitted; values that already
-    /// fit are kept as they are.
-    pub fn with_fitted_values(mut self) -> Result<Self, ObservationError> {
+    /// conversion leaves for them in the observation aggregate: a fixed
+    /// allowance, for a call whose room is not known. See
+    /// [`Self::with_values_fitted_to`].
+    pub fn with_fitted_values(self) -> Result<Self, ObservationError> {
+        self.with_values_fitted_to(super::value::BOUNDED_AGGREGATE_BYTES)
+    }
+    /// Fit the arguments and result together into `room` encoded bytes,
+    /// replacing top-level values by `null` and recording each replacement as
+    /// the bounded conversions do. Values the declaration does not name go
+    /// first, the largest of them before the others; then authored text, the
+    /// command and the operands it names. For a call whose observation failed
+    /// its aggregate bound although each value was admitted
+    /// ([`ObservationError::tool_value_room`]); values that already fit are
+    /// kept as they are.
+    pub fn with_values_fitted_to(mut self, room: usize) -> Result<Self, ObservationError> {
         super::value::fit_tool_values(
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
-            false,
+            &self.argument_text,
+            Some(room),
         )?;
         Ok(self)
     }
@@ -645,7 +655,8 @@ impl ToolObservation {
             &mut self.arguments,
             &mut self.result,
             &mut self.bounded_values,
-            true,
+            &self.argument_text,
+            None,
         )?;
         Ok(self)
     }

@@ -411,7 +411,7 @@ fn emit_tool(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         options.value_bounds,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| tool_observation(record, options, block, *child_ordinal, bounds),
     )?;
     observations.push(observation)?;

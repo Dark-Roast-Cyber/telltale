@@ -34,7 +34,7 @@ use telltale_schema::observation::{
     SEMANTIC_MAX_TOTAL_BYTES, ToolKind, ToolObservation, ToolOperation,
 };
 
-use crate::acquisition::ToolTableCounts;
+use crate::acquisition::{CanonicalError, ToolTableCounts};
 use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
 
 /// One built-in tool of one harness.
@@ -320,6 +320,9 @@ pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentT
         if spec.whole_text {
             declared = declared.with_whole();
         }
+        for key in [spec.written, spec.read, spec.urls].into_iter().flatten() {
+            declared = declared.with_operand_key(*key);
+        }
     }
     declared
 }
@@ -334,12 +337,14 @@ pub(crate) enum ValueBounds {
     /// [`ValueBounds::Replace`], and omit a derived searchable text over its
     /// bound, recording it ([`with_searchable_text`]), so the values are
     /// kept. Only [`build_fitted`] asks for it, after the call's observation
-    /// failed a value bound; [`ValueBounds::Fit`] and [`ValueBounds::Whole`]
-    /// omit such a text as well.
+    /// failed a value bound; the attempts after it omit such a text as well.
     OmitText,
     /// [`ValueBounds::OmitText`], then fit the arguments and result together
-    /// into the room the rest of the observation leaves
-    /// ([`ToolObservation::with_fitted_values`]).
+    /// into this many bytes, the room the rest of the observation leaves
+    /// ([`ToolObservation::with_values_fitted_to`]).
+    FitTo(usize),
+    /// [`ValueBounds::FitTo`] with a fixed allowance, for an observation whose
+    /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
     /// [`ValueBounds::OmitText`], then replace the arguments and the result
     /// whole ([`ToolObservation::with_replaced_values`]): [`build_fitted`]'s
@@ -353,29 +358,84 @@ pub(crate) enum ValueBounds {
 /// `bounds`. When that fails on a value bound and `bounds` replaces values,
 /// build it again with a derived searchable text over its bound omitted
 /// ([`ValueBounds::OmitText`]), so the values themselves are kept. Should that
-/// fail on a bound too, build it with the values fitted ([`ValueBounds::Fit`]):
-/// each value may be admitted on its own and still overflow the observation
-/// together with the other value, the tool name or the facets. Should that
+/// fail on a bound too, build it with the values fitted: each value may be
+/// admitted on its own and still overflow the observation together with the
+/// other value, the tool name or the facets. The failed attempt says how much
+/// room they have ([`ValueBounds::FitTo`]); recording what was replaced takes
+/// some of it, so this is measured up to [`FIT_ATTEMPTS`] times. Where the room
+/// is not known, a fixed allowance is tried ([`ValueBounds::Fit`]). Should that
 /// fail on a bound as well, a last attempt replaces both values whole
 /// ([`ValueBounds::Whole`]). A call that builds takes exactly its first
 /// attempt; one that no attempt builds keeps the first attempt's error.
 /// `bound` names a value-bound failure in the adapter's error.
 pub(crate) fn build_fitted<T, E>(
     bounds: ValueBounds,
-    bound: impl Fn(&E) -> bool,
+    bound: impl Fn(&E) -> Option<ValueBound>,
     mut build: impl FnMut(ValueBounds) -> Result<T, E>,
 ) -> Result<T, E> {
     let error = match build(bounds) {
-        Err(error) if bounds == ValueBounds::Replace && bound(&error) => error,
+        Err(error) if bounds == ValueBounds::Replace && bound(&error).is_some() => error,
         outcome => return outcome,
     };
-    for retry in [ValueBounds::OmitText, ValueBounds::Fit] {
-        match build(retry) {
-            Err(failed) if bound(&failed) => {}
-            outcome => return outcome.map_err(|_| error),
-        }
+    let mut retry = ValueBounds::OmitText;
+    let mut fits = 0;
+    loop {
+        let failed = match build(retry) {
+            Err(failed) => bound(&failed),
+            outcome => return outcome,
+        };
+        retry = match (failed, retry) {
+            (None, _) | (_, ValueBounds::Whole) => return Err(error),
+            (_, ValueBounds::Fit) => ValueBounds::Whole,
+            (Some(ValueBound { room: Some(room) }), _) if fits < FIT_ATTEMPTS => {
+                fits += 1;
+                ValueBounds::FitTo(room)
+            }
+            _ => ValueBounds::Fit,
+        };
     }
-    build(ValueBounds::Whole).map_err(|_| error)
+}
+
+/// How often [`build_fitted`] fits a call's values to a measured room.
+const FIT_ATTEMPTS: usize = 3;
+
+/// A value-bound failure as [`build_fitted`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ValueBound {
+    /// What the rest of the observation leaves the call's values, when it was
+    /// their total that failed ([`ObservationError::tool_value_room`]).
+    pub(crate) room: Option<usize>,
+}
+
+impl ValueBound {
+    pub(crate) fn of(error: &ObservationError) -> Option<Self> {
+        error.bound_dimension().map(|_| Self {
+            room: error.tool_value_room(),
+        })
+    }
+}
+
+/// What a tool part of a message repeats of its call. The arguments and the
+/// result themselves live on the linked tool observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolParts {
+    /// The values as well, under the nested-value bounds.
+    Values,
+    /// The call ID, the name and the error state alone.
+    References,
+}
+
+/// Build a message's observation. One with tool parts that fails a value
+/// bound is built again with references to the calls, so a long argument or
+/// result never fails a message whose own text fits.
+pub(crate) fn build_message_parts<T>(
+    has_tool_parts: bool,
+    build: impl Fn(ToolParts) -> Result<T, CanonicalError>,
+) -> Result<T, CanonicalError> {
+    match build(ToolParts::Values) {
+        Err(error) if has_tool_parts && error.is_value_bound() => build(ToolParts::References),
+        built => built,
+    }
 }
 
 /// Set a call's derived searchable text (`target` is
@@ -393,7 +453,7 @@ pub(crate) fn with_searchable_text(
 ) -> Result<ToolObservation, ObservationError> {
     let omit = matches!(
         bounds,
-        ValueBounds::OmitText | ValueBounds::Fit | ValueBounds::Whole
+        ValueBounds::OmitText | ValueBounds::FitTo(_) | ValueBounds::Fit | ValueBounds::Whole
     );
     match (target, omit) {
         (BoundedTarget::SearchableArguments, false) => body.with_searchable_arguments(text),
@@ -439,9 +499,10 @@ pub(crate) fn with_source_arguments(
     )
 }
 
-/// The body as converted, or with its values fitted under [`ValueBounds::Fit`].
+/// The body as converted, or with its values fitted or replaced as `bounds` says.
 fn fitted(body: ToolObservation, bounds: ValueBounds) -> Result<ToolObservation, ObservationError> {
     match bounds {
+        ValueBounds::FitTo(room) => body.with_values_fitted_to(room),
         ValueBounds::Fit => body.with_fitted_values(),
         ValueBounds::Whole => body.with_replaced_values(),
         ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Strict => Ok(body),

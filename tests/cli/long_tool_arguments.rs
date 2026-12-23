@@ -99,6 +99,21 @@ fn stores(text: &str) -> Vec<Store> {
             "exec_command",
             serde_json::json!({"cmd": text}),
         ),
+        codex("codex exec", "exec", serde_json::json!({"cmd": text})),
+        Store {
+            label: "codex message block",
+            client: "codex",
+            relative: "codex/sessions/2026/11/20/rollout-long.jsonl",
+            lines: vec![
+                serde_json::json!({"type": "session_meta", "timestamp": "2026-11-20T10:00:00Z",
+                    "payload": {"id": "long", "session_id": "long"}}),
+                serde_json::json!({"type": "response_item", "timestamp": "2026-11-20T10:00:01Z",
+                    "payload": {"type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": "Working on it."},
+                        {"type": "tool_use", "id": "call-1", "name": "exec_command",
+                            "input": {"cmd": text}}]}}),
+            ],
+        },
         Store {
             label: "copilot bash",
             client: "copilot",
@@ -163,6 +178,52 @@ fn a_download_at_the_end_of_a_long_command_is_detected() {
                 processing["selected_source_coverage"], "complete",
                 "{label}: {processing}"
             );
+        }
+    }
+}
+
+/// Whatever else a call carries, a download in a command that fits is
+/// detected.
+#[test]
+fn an_oversized_sibling_does_not_hide_a_download() {
+    let over = "other words ".repeat(420);
+    let within = "other words ".repeat(330);
+    // 26 bytes a line: about 50 and 60 KiB.
+    for lead in [1_950, 2_350] {
+        let text = command(lead);
+        for siblings in [
+            serde_json::json!({"note": over}),
+            serde_json::json!({"a": within, "b": within, "c": within, "d": within}),
+        ] {
+            let mut copilot = siblings.clone();
+            copilot["command"] = serde_json::json!(text);
+            let mut qwen = qwen_call(1, "");
+            qwen["message"]["parts"][1]["functionCall"]["args"] = copilot.clone();
+            let copilot = [
+                serde_json::json!({"id": "start", "type": "session.start",
+                    "data": {"sessionId": "long", "version": 1}}),
+                serde_json::json!({"id": "call", "type": "assistant.message",
+                    "timestamp": "2026-11-20T10:00:01Z",
+                    "data": {"content": "", "toolRequests": [{"toolCallId": "call",
+                        "name": "bash", "type": "function", "arguments": copilot}]}}),
+            ];
+            for (client, relative, lines) in [
+                (
+                    "copilot",
+                    "copilot/session-state/long/events.jsonl",
+                    &copilot[..],
+                ),
+                ("qwen", QWEN_STORE, &[qwen][..]),
+            ] {
+                let (rules, processing) = scan(client, relative, lines);
+                assert!(
+                    rules.contains("chain.download_then_execute"),
+                    "{client} {}: {rules:?} {processing}",
+                    text.len()
+                );
+                // The sibling that was given up is reported.
+                assert_eq!(processing["bounded_value_unit_count"], 1, "{processing}");
+            }
         }
     }
 }

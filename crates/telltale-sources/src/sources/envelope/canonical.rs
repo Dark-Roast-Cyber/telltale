@@ -12,8 +12,8 @@ use telltale_schema::observation::{
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ValueBounds, build_fitted, declare, replaced_arguments, with_source_arguments,
-    with_source_result,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
+    replaced_arguments, with_source_arguments, with_source_result,
 };
 
 use super::EnvelopeAdapter;
@@ -242,16 +242,6 @@ fn canonical_role(record: &EnvelopeRecord) -> Result<MessageRole, CanonicalError
     }
 }
 
-/// What a tool part of a message repeats of its call. The arguments and the
-/// result themselves live on the linked tool observation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ToolParts {
-    /// The values as well, under the nested-value bounds.
-    Values,
-    /// The call ID, the name and the error state alone.
-    References,
-}
-
 fn build_message_body(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
@@ -276,9 +266,6 @@ fn build_message_body(
     Ok(body)
 }
 
-/// Emits a record's message. One that fails a value bound with its tool parts'
-/// values is built again with references to the calls, so a long argument or
-/// result never fails a message whose own text fits.
 fn emit_message(
     record: &EnvelopeRecord,
     options: &EnvelopeCanonicalOptions,
@@ -286,21 +273,15 @@ fn emit_message(
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let build = |tools| build_message(record, options, blocks, *child_ordinal, tools);
-    let observation = match build(ToolParts::Values) {
-        Err(error)
-            if error.is_value_bound()
-                && blocks.iter().any(|block| {
-                    matches!(
-                        block,
-                        ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
-                    )
-                }) =>
-        {
-            build(ToolParts::References)
-        }
-        built => built,
-    }?;
+    let has_tool_parts = blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+        )
+    });
+    let observation = build_message_parts(has_tool_parts, |tools| {
+        build_message(record, options, blocks, *child_ordinal, tools)
+    })?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -538,7 +519,7 @@ fn emit_tool(
 
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
             let mut metadata = Vec::new();

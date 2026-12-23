@@ -1735,7 +1735,16 @@ impl CanonicalError {
     /// Whether a value exceeded a canonical bound, so the adapter may replace
     /// it and build again.
     pub(crate) fn is_value_bound(&self) -> bool {
-        matches!(self, Self::Observation(error) if error.bound_dimension().is_some())
+        self.value_bound().is_some()
+    }
+
+    /// The value-bound failure, as [`crate::tool_operation::build_fitted`]
+    /// reads it.
+    pub(crate) fn value_bound(&self) -> Option<crate::tool_operation::ValueBound> {
+        match self {
+            Self::Observation(error) => crate::tool_operation::ValueBound::of(error),
+            Self::Mapping { .. } => None,
+        }
     }
 }
 

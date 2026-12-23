@@ -30,12 +30,16 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
     // A patch arrives as freeform text or under one of these keys.
     ToolSpec::new("apply_patch", FileWrite)
         .patch(&["input", "command", "patch"])
+        .text(&["input", "command", "patch"])
         .whole_text(),
-    // The code-mode script tools run a script that calls other tools.
+    // The code-mode script tools run a script that calls other tools. It is
+    // the argument text, or one of these keys.
     ToolSpec::new("exec", Other)
+        .text(&["command", "cmd"])
         .whole_text()
         .script(script_calls),
     ToolSpec::new("multi_tool_use.parallel", Other)
+        .text(&["command", "cmd"])
         .whole_text()
         .script(script_calls),
     // A hosted search carries the action it ran: only opening a page has a URL.

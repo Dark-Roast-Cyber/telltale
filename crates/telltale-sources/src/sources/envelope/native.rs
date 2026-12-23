@@ -153,7 +153,7 @@ pub(crate) fn extract_envelope_records_with_limits(
             blocks,
             tool_calls,
             tool,
-            injected: (adapter.injected)(&value),
+            injected: selected_envelope.and_then(|envelope| (adapter.injected)(envelope.value)),
         };
         records.push(native);
     }

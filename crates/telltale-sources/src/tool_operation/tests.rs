@@ -20,7 +20,7 @@ fn build_fitted_omits_searchable_text_before_fitting_values() {
         let mut seen = Vec::new();
         let outcome = build_fitted(
             bounds,
-            |error: &&str| *error == "bound",
+            |error: &&str| (*error == "bound").then_some(ValueBound { room: None }),
             |attempt| {
                 seen.push(attempt);
                 if Some(attempt) == builds {
@@ -82,7 +82,12 @@ fn searchable_text_is_omitted_only_on_a_retry() {
                 "{bounds:?}"
             );
         }
-        for bounds in [ValueBounds::OmitText, ValueBounds::Fit, ValueBounds::Whole] {
+        for bounds in [
+            ValueBounds::OmitText,
+            ValueBounds::FitTo(60_000),
+            ValueBounds::Fit,
+            ValueBounds::Whole,
+        ] {
             let body = with_searchable_text(ToolObservation::new(), target, &text, bounds).unwrap();
             assert_eq!(
                 body.searchable_arguments().or(body.searchable_result()),
@@ -102,6 +107,141 @@ fn searchable_text_is_omitted_only_on_a_retry() {
             assert!(kept.bounded_values().is_empty());
         }
     }
+}
+
+/// A failure that says how much room the values have is fitted to that room,
+/// a bounded number of times; the fixed allowance and the whole replacement
+/// come after it.
+#[test]
+fn build_fitted_fits_to_the_measured_room() {
+    use ValueBounds::{Fit, FitTo, OmitText, Replace, Whole};
+    let mut rooms = [70, 60, 50, 40, 30].into_iter();
+    let mut seen = Vec::new();
+    let outcome = build_fitted(
+        Replace,
+        |room: &usize| Some(ValueBound { room: Some(*room) }),
+        |attempt| {
+            seen.push(attempt);
+            if attempt == Whole {
+                Ok(attempt)
+            } else {
+                Err(rooms.next().unwrap_or(20))
+            }
+        },
+    );
+    assert_eq!(outcome, Ok(Whole));
+    assert_eq!(
+        seen,
+        [
+            Replace,
+            OmitText,
+            FitTo(60),
+            FitTo(50),
+            FitTo(40),
+            Fit,
+            Whole
+        ]
+    );
+}
+
+/// Every table, by client.
+fn tables() -> Vec<(ClientId, &'static [ToolSpec])> {
+    ClientId::ALL
+        .iter()
+        .filter_map(|client| Some((*client, table(*client)?)))
+        .collect()
+}
+
+/// Text a row reads as a command, a patch, authored or replaced text can be
+/// long, so the row has to declare its key: else the call keeps nothing of it
+/// past the structured string bound.
+#[test]
+fn every_text_a_row_reads_is_declared_as_text() {
+    for (client, table) in tables() {
+        for spec in table {
+            let (text, ..) = spec.text_declaration();
+            for (role, keys) in spec.operand_keys() {
+                if !matches!(role, "command" | "patch" | "authored" | "replaced") {
+                    continue;
+                }
+                for key in keys {
+                    assert!(
+                        text.contains(key),
+                        "{client:?} {}: {role} key {key}",
+                        spec.name()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Adapters read a command from `command` or `cmd`, in an object or in the
+/// object a whole-text argument encodes. Every row's declaration covers each
+/// command it lets them read there: a long one builds, with nothing replaced.
+#[test]
+fn a_long_command_builds_wherever_an_adapter_reads_one() {
+    use telltale_schema::observation::{
+        FactMetadata, Fidelity, IngestionMode, ObservedAt, SemanticFacet, SourceProvenance,
+    };
+    let long = format!("printf '{}'", "synthetic words, ".repeat(2_000));
+    let mut checked = 0;
+    for (client, table) in tables() {
+        for spec in table {
+            let declared = argument_text(table, Some(spec.name()));
+            let mut arguments = Vec::new();
+            for key in ["command", "cmd"] {
+                let object = serde_json::json!({ key: long });
+                if declared.whole() {
+                    arguments.push(serde_json::Value::String(object.to_string()));
+                }
+                if declared.keys().iter().any(|declared| declared == key) {
+                    arguments.push(object);
+                }
+            }
+            for arguments in arguments {
+                let body = with_source_arguments(
+                    table,
+                    Some(spec.name()),
+                    ToolObservation::new().with_name(spec.name()).unwrap(),
+                    &arguments,
+                    ValueBounds::Replace,
+                )
+                .unwrap();
+                assert!(body.bounded_values().is_empty());
+                let source = SourceProvenance::new(
+                    IngestionMode::SessionStore,
+                    "synthetic",
+                    "synthetic.source",
+                    Fidelity::PartialStructured,
+                )
+                .unwrap()
+                .with_native_id("synthetic-record")
+                .unwrap();
+                let built = CanonicalObservationV2::builder(
+                    ObservationBody::Tool(body),
+                    ObservationStage::ToolRequested,
+                    ObservedAt::new("2026-11-20T10:00:00Z").unwrap(),
+                    source,
+                )
+                .facet("command.text", SemanticFacet::new(JsonValue::string(&long)))
+                .unwrap()
+                .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+                .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+                .fact_metadata("command.text", FactMetadata::parsed().unwrap())
+                .build();
+                assert!(
+                    built.is_ok(),
+                    "{client:?} {} {}: {:?}",
+                    spec.name(),
+                    &arguments.to_string()[..16],
+                    built.err()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 40, "{checked}");
 }
 
 type TextRow = (&'static str, &'static [&'static str], bool, bool);
@@ -141,6 +281,7 @@ fn opencode_declares_its_authored_text_arguments() {
         ("shell", &["command"], true, false),
         ("write", &["content"], false, false),
         ("edit", &["oldString", "newString"], false, false),
+        ("multiedit", &["oldString", "newString"], false, false),
         ("patch", &["patchText"], false, false),
         ("apply_patch", &["patchText"], false, true),
         ("task", &["prompt"], false, false),
@@ -167,9 +308,9 @@ fn codex_declares_its_authored_text_arguments() {
         ("shell", &["command"], true, false),
         ("shell_command", &["command"], true, false),
         ("exec_command", &["cmd"], true, false),
-        ("apply_patch", &[], true, false),
-        ("exec", &[], true, false),
-        ("multi_tool_use.parallel", &[], true, false),
+        ("apply_patch", &["input", "command", "patch"], true, false),
+        ("exec", &["command", "cmd"], true, false),
+        ("multi_tool_use.parallel", &["command", "cmd"], true, false),
         ("spawn_agent", &[], true, false),
         ("write_stdin", &[], true, false),
         ("send_input", &[], true, false),
@@ -244,7 +385,12 @@ fn strictness_stays_with_the_row_that_declares_it() {
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
-        ("apply_patch", &["patchText", "input"], true, true),
+        (
+            "apply_patch",
+            &["patchText", "input", "command", "patch"],
+            true,
+            true,
+        ),
         ("patch", &["patchText"], false, false),
         ("shell", &["command"], true, false),
         ("bash", &["command", "cmd"], false, false),
@@ -269,7 +415,7 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
         ("execute", &["code"], false, false),
         ("subagent", &["prompt"], false, false),
         ("task", &["prompt"], false, false),
-        ("exec", &["command", "source"], true, false),
+        ("exec", &["command", "cmd", "source"], true, false),
         ("Bash", &["command"], false, false),
         ("PowerShell", &["command"], false, false),
         (

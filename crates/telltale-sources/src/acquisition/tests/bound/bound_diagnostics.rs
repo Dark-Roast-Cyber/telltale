@@ -386,27 +386,12 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::EncodedBytes,
             ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_use", "name":"exec", "input":nested(3)}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::Depth,
-            ),
             // Text-only parts past the part limit become one text part; a
             // message with any other part keeps the limit.
             (
                 json!({"type":"assistant", "session_id":"synthetic", "content":([vec![json!({"type":"text", "text":"ok"});64], vec![json!({"type":"tool_use", "name":"exec", "input":{}})]].concat())}),
                 CanonicalFieldCategory::MessageContentParts,
                 BoundDimension::ArrayItems,
-            ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_use", "name":"exec", "input":{"private_key":"x".repeat(4097)}}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::StringBytes,
-            ),
-            (
-                json!({"type":"assistant", "session_id":"synthetic", "content":[{"type":"tool_result", "content":{"private_key":"x".repeat(4097)}}]}),
-                CanonicalFieldCategory::MessageContentParts,
-                BoundDimension::StringBytes,
             ),
             (
                 json!({"type":"tool_call", "session_id":"synthetic", "name":"exec", "command":"x".repeat(4097)}),
@@ -420,6 +405,46 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                     category,
                     dimension
                 })
+            );
+        }
+        // A value of a tool part never costs a message its text: the part
+        // refers to the call, which replaces and reports the value if it is
+        // over the bound there too.
+        let text = json!({"type":"text", "text":"synthetic words"});
+        for (block, replaced) in [
+            (
+                json!({"type":"tool_use", "name":"exec", "input":nested(3)}),
+                None,
+            ),
+            (
+                json!({"type":"tool_use", "name":"exec", "input":{"private_key":"x".repeat(4097)}}),
+                Some((BoundedTarget::Arguments, BoundDimension::StringBytes)),
+            ),
+            (
+                json!({"type":"tool_result", "content":{"private_key":"x".repeat(4097)}}),
+                Some((BoundedTarget::Result, BoundDimension::StringBytes)),
+            ),
+        ] {
+            let batch = acquire(
+                json!({"type":"assistant", "session_id":"synthetic", "content":[text, block]}),
+            )
+            .unwrap();
+            assert!(batch.quarantined.is_empty(), "{replaced:?}");
+            assert_eq!(batch.observations.len(), 3, "{replaced:?}");
+            let ObservationBody::Message(message) = batch.observations[1].body() else {
+                panic!("expected message")
+            };
+            assert_eq!(message.content_parts().len(), 2);
+            assert_eq!(
+                message.content_parts()[0].value(),
+                &JsonValue::string("synthetic words")
+            );
+            assert_eq!(
+                bounded_units(&batch),
+                replaced
+                    .map(|(target, dimension)| ("", 1, target, dimension))
+                    .into_iter()
+                    .collect::<Vec<_>>()
             );
         }
         let decomposed = "e\u{301}".repeat(1366);

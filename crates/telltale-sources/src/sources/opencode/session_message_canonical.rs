@@ -251,7 +251,7 @@ impl Context<'_> {
             );
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = ToolObservation::new().with_name(name)?;
                     let mut metadata = vec![("tool.name", FactProvenance::Reported)];
@@ -418,7 +418,7 @@ impl Context<'_> {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = arguments(
                         ToolObservation::new().with_name(SHELL_TOOL_NAME)?,

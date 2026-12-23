@@ -774,31 +774,39 @@ fn pi_native_writes_are_denied_and_reported_as_sent() {
     }
 }
 
-/// Past Telltale's per-value bound, a native Codex patch is evaluated through
-/// the projection and still denied.
+/// Past Telltale's bound for a patch, a native Codex patch is evaluated through
+/// the projection and still denied. One within it, past the bound for a plain
+/// value, is evaluated whole.
 #[test]
 fn a_large_codex_patch_is_denied_via_the_projection_of_its_native_input() {
-    let mut h = Harness::new();
-    let call = ToolCall {
-        tool_use_id: Some("big".into()),
-        tool_name: "apply_patch".into(),
-        input: json!({"command": settings_patch(400)}),
-    };
-    let response = h
-        .runtime
-        .handle(&native_ctx("codex-cli"), Event::ToolRequested(call));
-    assert_eq!(decision(&response).unwrap().0, Verdict::Deny);
-    let record = h.decision_for("big");
-    assert_eq!(record["decision"]["basis"], "action_score");
-    assert!(
-        record["evaluation"]["visibility_limits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|l| l == "pending_input_projected"),
-        "{record:#}"
-    );
-    assert_eq!(record["action"]["tool_name"], "apply_patch");
+    let bound = telltale_schema::observation::TOOL_PATCH_MAX_TEXT_BYTES;
+    for (lines, projected) in [(400, false), (4_000, true)] {
+        let mut h = Harness::new();
+        let patch = settings_patch(lines);
+        assert!(patch.len() > telltale_schema::observation::LOCAL_MAX_STRING_BYTES);
+        assert_eq!(patch.len() > bound, projected, "{}", patch.len());
+        let call = ToolCall {
+            tool_use_id: Some("big".into()),
+            tool_name: "apply_patch".into(),
+            input: json!({"command": patch}),
+        };
+        let response = h
+            .runtime
+            .handle(&native_ctx("codex-cli"), Event::ToolRequested(call));
+        assert_eq!(decision(&response).unwrap().0, Verdict::Deny);
+        let record = h.decision_for("big");
+        assert_eq!(record["decision"]["basis"], "action_score");
+        assert_eq!(
+            record["evaluation"]["visibility_limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l == "pending_input_projected"),
+            projected,
+            "{record:#}"
+        );
+        assert_eq!(record["action"]["tool_name"], "apply_patch");
+    }
 }
 
 /// the strict session-file failure policy (the stricter of `on_error` and
