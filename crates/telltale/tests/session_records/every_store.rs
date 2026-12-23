@@ -328,6 +328,93 @@ fn a_tool_name_with_a_control_character_leaves_its_call_evaluated() {
     }
 }
 
+/// Arguments of a type no harness sends cost at most their own call, whichever
+/// harness' tool has that name. OpenCode refuses its own `apply_patch` without a
+/// patch text, and OpenCode and Copilot arguments that are no object; no other
+/// store does.
+#[test]
+fn arguments_of_a_wrong_type_never_cost_another_call() {
+    let pipeline = bundled();
+    for (tool, input) in [
+        (Some("apply_patch"), json!({"patchText":5})),
+        (Some("apply_patch"), json!({"patchText":{"a":[1]}})),
+        (
+            Some("apply_patch"),
+            json!({"input":[1], "command":null, "patchText":null}),
+        ),
+        (None, json!({"command":5})),
+        (None, json!({"command":{"a":[true, null]}})),
+        (None, json!({"command":["bash", 1, null]})),
+        (None, json!([1, "x"])),
+        (None, json!(5)),
+        (None, json!("text")),
+        (None, Value::Null),
+    ] {
+        let calls = [
+            (None, json!({"command":DOWNLOAD})),
+            (tool, input.clone()),
+            (None, json!({"command":format!("echo later; {DOWNLOAD}")})),
+        ];
+        for store in stores_with("synthetic prompt", &calls) {
+            let label = format!("{} {tool:?} {input}", store.label);
+            let own = match store.label {
+                "opencode.sqlite" => tool.is_some() || !input.is_object(),
+                "copilot.session_events" => {
+                    !input.is_object() && !input.is_null() && !input.is_string()
+                }
+                _ => false,
+            };
+            let scan = store.scan(&pipeline);
+            assert!(scan.failure().is_none(), "{label}: {:?}", scan.failure());
+            assert_eq!(scan.quarantined().len(), usize::from(own), "{label}");
+            assert_eq!(downloads(&scan), 2, "{label}");
+            let calls = call_texts(&store.records()).len();
+            assert_eq!(calls, 3 - usize::from(own), "{label}");
+        }
+    }
+}
+
+/// A shell command that is itself JSON is that command, not the arguments it
+/// would decode to, so rules read all of it.
+#[test]
+fn a_long_bare_command_that_is_json_is_kept() {
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(super::credential_shapes::RULES)
+        .build()
+        .unwrap();
+    let long = format!("{}synthetic-marker", "step, done ".repeat(600));
+    let own = format!("{{\"command\":\"ls\",\"note\":\"{}\"}}", long);
+    let no_command = format!("{{\"note\":\"{}\"}}", long);
+    for command in [no_command, own] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("opencode.db");
+        opencode_store(
+            &path,
+            &[(
+                "shell",
+                json!({"shellID":"sh","command":command,"status":"running","time":{"created":1_775_000_000_000_i64}}),
+            )],
+        );
+        let store = Stored {
+            label: "opencode.sqlite",
+            source: source(
+                ClientId::OpenCode,
+                "opencode.sqlite",
+                SourceKind::Sqlite,
+                path,
+            ),
+            session: Some(SESSION),
+            _root: root,
+        };
+        let scan = store.scan(&pipeline);
+        assert!(scan.failure().is_none() && scan.quarantined().is_empty());
+        assert!(scan.bounded_units().is_empty());
+        let rules = scan.action_findings.iter().flat_map(|a| a.rule_ids());
+        assert_eq!(rules.collect::<Vec<_>>(), ["synthetic.shape.command"]);
+    }
+}
+
 /// The facts one source counts are bounded. Past the bound no new one is
 /// counted, and every call is still read and evaluated.
 #[test]

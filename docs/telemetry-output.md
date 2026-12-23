@@ -237,7 +237,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   of them as `{source,
   session_id, native_id, source_sequence, code, bound_category,
   bound_dimension}`, where `code` is `unbounded_value`,
-  `invalid_body` (a value the canonical body
+  `invalid_tool_input` (an OpenCode tool input of a type its status does not
+  allow), `invalid_body` (a value the canonical body
   cannot hold, such as a requested tool name with a line break),
   `oversized_native_cell` (a stored payload, or an OpenClaw agent-store zstd
   frame's declared window, declared content size or decoded size, over the

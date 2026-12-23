@@ -812,15 +812,19 @@ const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
 /// by spaces, as adapters join it). A string that encodes none is the command
 /// itself where one of the members is declared. An encoded
 /// object is decoded only past the structured string bound, where the command
-/// needs the direct-text budget; the text is already bounded.
+/// needs the direct-text budget; the text is already bounded. A string equal to
+/// `facet`, the command an adapter reported, is that command, even when it has
+/// the form of an encoded object.
 pub(crate) fn authored_command<'a>(
     declared: &ArgumentText,
     arguments: &'a JsonValue,
+    facet: &JsonValue,
 ) -> Option<Cow<'a, str>> {
     let is_declared = |key: &&&str| declared.keys.iter().any(|declared| declared == **key);
     match arguments {
         JsonValue::String(text) if declared.whole => {
-            if text.len() > LOCAL_MAX_STRING_BYTES
+            if arguments != facet
+                && text.len() > LOCAL_MAX_STRING_BYTES
                 && text.trim_start().starts_with('{')
                 && let Ok(members) =
                     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)

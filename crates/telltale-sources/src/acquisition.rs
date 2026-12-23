@@ -92,6 +92,8 @@ pub struct QuarantinedUnit {
     /// The unit's position in the source.
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
+    /// `invalid_tool_input` (an OpenCode tool input of a type its status does
+    /// not allow),
     /// `oversized_native_cell` (a stored payload, or a compressed payload's
     /// declared or decoded size, over the read cell limit, never read),
     /// `invalid_compressed_cell` (a compressed payload that is corrupt,
@@ -1238,7 +1240,7 @@ pub fn acquire_opencode_sqlite(
                         let replaced = bounded_records(record.seq, &observations);
                         Ok((observations, replaced))
                     }
-                    RowProjection::Quarantined(error) => Err((error.code(), error.bound_context())),
+                    RowProjection::Quarantined(code, bound) => Err((code, bound)),
                     RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
                 };
                 if let Ok((observations, _)) = &outcome {

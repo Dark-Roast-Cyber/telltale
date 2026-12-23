@@ -41,6 +41,10 @@
   `source_processing.skipped_activity_facts`, and makes the source partial.
   `SourceAccounting` has the new field `skipped_contributions`. New detections
   can appear.
+- Fixed, sources: one tool call with an argument of an unexpected type no longer
+  makes a whole session unreadable: `patchText` that is no text, in any client
+  but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
+  out that message alone, counted with the code `invalid_tool_input`.
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.

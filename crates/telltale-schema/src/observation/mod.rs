@@ -2002,9 +2002,11 @@ fn validate_semantic_json_bounds(
         // so detection sees the whole command it was parsed from.
         let category = CanonicalFieldCategory::facet(name);
         let command = match (category, body) {
-            (CanonicalFieldCategory::CommandText, ObservationBody::Tool(tool)) => tool
-                .arguments_or_operands()
-                .and_then(|arguments| value::authored_command(tool.argument_text(), arguments)),
+            (CanonicalFieldCategory::CommandText, ObservationBody::Tool(tool)) => {
+                tool.arguments_or_operands().and_then(|arguments| {
+                    value::authored_command(tool.argument_text(), arguments, facet.value())
+                })
+            }
             _ => None,
         };
         let bytes = match (&command, facet.value()) {

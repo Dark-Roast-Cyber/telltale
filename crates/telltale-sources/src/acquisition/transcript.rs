@@ -523,9 +523,7 @@ fn opencode_rows(
                     &InjectedTexts::new(),
                 ));
             }
-            RowProjection::Quarantined(error) => {
-                quarantined.push(unit(error.code(), error.bound_context()));
-            }
+            RowProjection::Quarantined(code, bound) => quarantined.push(unit(code, bound)),
             RowProjection::OversizedCell => quarantined.push(unit("oversized_native_cell", None)),
         }
     }

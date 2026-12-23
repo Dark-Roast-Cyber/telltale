@@ -292,26 +292,24 @@ pub(crate) fn declare_in(
 /// The authored text declared for a call named `name`: its row in `table`
 /// together with every registered table's row of that exact name, so a name
 /// keeps its declaration wherever it is read (a hook journal can report a tool
-/// under another harness's spelling). A name no table lists, and a name MCP
-/// servers give their tools, declare none: their arguments keep the structured
-/// bounds.
+/// under another harness's spelling). Another harness's row only widens a
+/// bound: what makes the arguments invalid is `table`'s own to say. A name no
+/// table lists, and a name MCP servers give their tools, declare none: their
+/// arguments keep the structured bounds.
 pub(crate) fn argument_text(table: &[ToolSpec], name: Option<&str>) -> ArgumentText {
     let mut declared = ArgumentText::new();
     let Some(name) = name.filter(|name| !mcp_shaped(name)) else {
         return declared;
     };
-    let registered = ClientId::ALL
+    let own = table.iter().map(|spec| (spec, true));
+    let shared = ClientId::ALL
         .iter()
-        .filter_map(|client| self::table(*client));
-    for spec in std::iter::once(table)
-        .chain(registered)
+        .filter_map(|client| self::table(*client))
         .flatten()
-        .filter(|spec| spec.name == name)
-    {
-        // Strictness is the row's own: another harness's tool of this name
-        // may give one of its keys another type.
+        .map(|spec| (spec, false));
+    for (spec, own) in own.chain(shared).filter(|(spec, _)| spec.name == name) {
         for key in spec.text {
-            declared = if spec.strict_text {
+            declared = if own && spec.strict_text {
                 declared.with_strict_key(*key)
             } else {
                 declared.with_key(*key)

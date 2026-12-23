@@ -368,20 +368,30 @@ fn qwen_declares_its_authored_text_arguments() {
     assert_eq!(text_rows(qwen::tools::TOOLS), expected);
 }
 
-/// One harness's strict key does not make another harness's key of the same
-/// tool name strict: a malformed `input` stays an ordinary value.
+/// What makes a harness's arguments invalid is its own row's to say. Another
+/// harness's strict key only names authored text, so a call that happens to
+/// hold it with another type stays an ordinary call.
 #[test]
 fn strictness_stays_with_the_row_that_declares_it() {
-    let declared = argument_text(openclaw::tools::TOOLS, Some("apply_patch"));
-    assert_eq!(declared.strict_keys(), ["patchText"]);
-    let convert = |arguments| JsonValue::try_from_source_tool_arguments(&declared, &arguments);
-    assert!(convert(serde_json::json!({"input": ["*** Begin Patch"]})).is_ok());
-    assert!(convert(serde_json::json!({"patchText": ["*** Begin Patch"]})).is_err());
+    for client in ClientId::ALL {
+        let own = *client == ClientId::OpenCode;
+        let declared = argument_text(table(*client).unwrap(), Some("apply_patch"));
+        assert!(declared.keys().iter().any(|key| key == "patchText"));
+        assert_eq!(declared.strict_keys().is_empty(), !own, "{client:?}");
+        let convert = |arguments| JsonValue::try_from_source_tool_arguments(&declared, &arguments);
+        assert!(convert(serde_json::json!({"input": ["*** Begin Patch"]})).is_ok());
+        assert_eq!(
+            convert(serde_json::json!({"patchText": ["*** Begin Patch"]})).is_err(),
+            own,
+            "{client:?}"
+        );
+    }
 }
 
 /// A name's declaration joins every adapter's row of that name, wherever the
 /// name is read, including a hook journal read with a table that has no row
-/// for it. No name loses a key the one former shared list gave it.
+/// for it. No name loses a key the one former shared list gave it. Only
+/// strictness is not shared.
 #[test]
 fn every_formerly_shared_declaration_holds_for_every_table() {
     let expected: &[TextRow] = &[
@@ -450,9 +460,10 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
             let mut keys = keys.to_vec();
             actual.sort_unstable();
             keys.sort_unstable();
+            let strict = *strict && *client == ClientId::OpenCode;
             assert_eq!(
                 (actual, declared.whole(), declared.strict()),
-                (keys, *whole, *strict),
+                (keys, *whole, strict),
                 "{client:?} {name}"
             );
         }
