@@ -881,17 +881,8 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
 }
 
 fn completed_result(content: &[Value], facts: &mut OpenCodeToolResultFacts) -> Value {
-    let texts = content
-        .iter()
-        .map(
-            |part| match (part.get("type").and_then(Value::as_str), part.get("text")) {
-                (Some("text"), Some(Value::String(text))) => Some(text.as_str()),
-                _ => None,
-            },
-        )
-        .collect::<Option<Vec<_>>>();
-    if let Some(texts) = texts {
-        return Value::String(texts.join("\n\n"));
+    if let Some(text) = crate::tool_operation::joined_texts(content, &["text"], "\n\n") {
+        return text;
     }
     Value::Array(
         content

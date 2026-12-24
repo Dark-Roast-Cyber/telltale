@@ -367,6 +367,7 @@ impl CanonicalCollector {
         ))
     }
 
+    #[cfg(any(test, feature = "opencode-sqlite"))]
     pub(crate) fn finish(self) -> Vec<CanonicalObservationV2> {
         self.observations
     }

@@ -190,6 +190,10 @@ fn text_that_is_not_read_is_never_a_clean_result() {
                 beside(json!({"type": "text", "text": "clean", "resource": {"text": HIDDEN}})),
             ),
             (
+                "text with a resource alone",
+                json!([{"type": "text", "text": "clean", "resource": {"text": HIDDEN}}]),
+            ),
+            (
                 "resource with a text",
                 beside(json!({"type": "resource", "resource": {"text": "clean"}, "text": HIDDEN})),
             ),
@@ -258,6 +262,7 @@ fn text_that_is_not_read_is_never_a_clean_result() {
         |_, (found, partial)| found || partial,
     );
 }
+
 /// A session record shows what a block holds in each place for text.
 #[test]
 fn a_record_shows_every_text_of_a_block() {
@@ -269,15 +274,25 @@ fn a_record_shows_every_text_of_a_block() {
     ];
     for block in blocks {
         let directory = tempfile::tempdir().unwrap();
-        let (_, source) = sources(directory.path(), &json!([block])).remove(0);
-        let mut options = telltale_core::SessionRecordOptions::default();
-        options.content = telltale_core::SessionRecordContent::all();
-        options.text = telltale_core::SessionRecordText::Full;
-        options.session_id = Some(SESSION.to_owned());
-        let page = telltale_core::read_session_records(&source, &options).unwrap();
-        let text = page.records()[0].text();
-        for part in ["first-text", "second-text"] {
-            assert_eq!(text.matches(part).count(), 1, "{block}: {text}");
+        for (case, source) in sources(directory.path(), &json!([block])) {
+            let mut options = telltale_core::SessionRecordOptions::default();
+            options.content = telltale_core::SessionRecordContent::all();
+            options.text = telltale_core::SessionRecordText::Full;
+            let session = if source.client == ClientId::OpenCode {
+                "ses_1"
+            } else {
+                SESSION
+            };
+            options.session_id = Some(session.to_owned());
+            let page = telltale_core::read_session_records(&source, &options).unwrap();
+            let mut results = page
+                .records()
+                .iter()
+                .filter(|record| record.kind() == telltale_core::SessionRecordKind::ToolResult);
+            let text = results.next().unwrap().text();
+            for part in ["first-text", "second-text"] {
+                assert_eq!(text.matches(part).count(), 1, "{case}: {block}: {text}");
+            }
         }
     }
 }

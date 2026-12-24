@@ -221,7 +221,6 @@ fn text_beside_a_replaced_value_of_its_own_block_is_whole() {
         json!({"type": "text", "text": "clean", "_meta": {"resource": over}}),
         json!({"type": "text", "text": "clean", (long_key.as_str()): "note"}),
         json!({"type": "text", "text": "clean", "_meta": {(long_key.as_str()): "note"}}),
-        json!({"type": "resource", "text": over, "resource": {"uri": "synthetic:a", "text": "clean"}}),
         json!({"type": "resource", "resource": {"text": "clean", (long_key.as_str()): "note"}}),
     ] {
         let observation = call(json!([block, image(&over)]));
@@ -235,5 +234,27 @@ fn text_beside_a_replaced_value_of_its_own_block_is_whole() {
             assert!(!resolution.is_partial(), "{name}: {block}");
         }
         assert_eq!(token_rule(&observation), MatchState::NoMatch);
+    }
+}
+
+/// Text that a bound replaced in the place where another kind of block holds
+/// its text is text that was not read.
+#[test]
+fn a_replaced_text_in_the_place_of_another_kind_is_reported() {
+    let over = "x".repeat(4_097);
+    for block in [
+        json!({"type": "resource", "text": over, "resource": {"uri": "synthetic:a", "text": "clean"}}),
+        json!({"type": "text", "text": "clean", "resource": {"text": over}}),
+    ] {
+        let observation = call(json!([block, image("AAAA")]));
+        for name in TEXT_SELECTORS {
+            let resolution = resolve(name, &observation);
+            assert_eq!(resolution.value(), Some(&JsonValue::string("clean")));
+            assert!(resolution.is_partial(), "{name}");
+        }
+        assert_eq!(
+            token_rule(&observation),
+            MatchState::NotEvaluated(NonEvaluationReason::InsufficientVisibility)
+        );
     }
 }
