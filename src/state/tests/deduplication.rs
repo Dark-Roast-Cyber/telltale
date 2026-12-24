@@ -504,7 +504,7 @@ fn each_kind_of_damage_is_news_once() {
             client: telltale_schema::clients::ClientId::OpenCode,
             kind: telltale_schema::clients::SourceKind::Sqlite,
             source_id: "opencode.sqlite".into(),
-            path: "synthetic.db".into(),
+            path: source.into(),
         });
         let count = (super::super::DAMAGED_UNITS_FIELD, "9");
         let kinds = kinds.iter().map(|kind| (super::super::DAMAGE_FIELD, *kind));
@@ -517,7 +517,7 @@ fn each_kind_of_damage_is_news_once() {
             });
         }
         if units == 0 {
-            return state.should_emit(source.to_owned(), &event, &BTreeSet::new());
+            return state.should_emit("content".to_owned(), &event, &BTreeSet::new());
         }
         let unevaluated = Unevaluated {
             sessions: [Some("a".to_owned())].into(),
@@ -525,7 +525,7 @@ fn each_kind_of_damage_is_news_once() {
             units,
             others: true,
         };
-        state.should_emit_unevaluated(source.to_owned(), &event, &unevaluated)
+        state.should_emit_unevaluated("content".to_owned(), &event, &unevaluated)
     };
     for (kinds, is_news) in [
         (&["a", "b"][..], true),
@@ -535,11 +535,11 @@ fn each_kind_of_damage_is_news_once() {
         (&["b", "c"], true),
         (&["a", "b", "c"], false),
     ] {
-        assert_eq!(news("source", kinds, 0), is_news, "{kinds:?}");
+        assert_eq!(news("a.db", kinds, 0), is_news, "{kinds:?}");
     }
-    assert!(news("source", &["a"], 1), "units without work");
-    assert!(!news("source", &["c"], 1));
-    assert!(news("source", &["d"], 1));
-    assert!(!news("source", &["d"], 0));
-    assert!(news("other", &["a"], 0));
+    assert!(news("a.db", &["a"], 1), "units without work");
+    assert!(!news("a.db", &["c"], 1));
+    assert!(news("a.db", &["d"], 1));
+    assert!(!news("a.db", &["d"], 0));
+    assert!(news("b.db", &["a"], 0));
 }
