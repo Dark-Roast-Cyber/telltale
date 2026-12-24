@@ -16,7 +16,8 @@ use std::fmt;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
     BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
-    MAX_CANONICAL_RETAINED_BYTES, ObservationError, ObservedAt, SourceScale, ValidationCode,
+    JsonValue, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES, ObservationBody,
+    ObservationError, ObservedAt, SourceScale, ValidationCode,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
@@ -236,6 +237,38 @@ impl Room {
     }
 }
 
+/// The retained budget of a source, and whether it has room for long text of
+/// tools that no table lists ([`AcquisitionOptions::without_unlisted_text`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SourceRoom {
+    scale: SourceScale,
+    unlisted_text: bool,
+}
+
+impl From<SourceScale> for SourceRoom {
+    fn from(scale: SourceScale) -> Self {
+        Self {
+            scale,
+            unlisted_text: true,
+        }
+    }
+}
+
+/// Whether a call's arguments hold text over the structured bound of a tool that
+/// no table lists.
+#[doc(hidden)]
+pub fn holds_unlisted_text(observation: &CanonicalObservationV2) -> bool {
+    let long = |value: &JsonValue| matches!(value, JsonValue::String(text) if text.len() > LOCAL_MAX_STRING_BYTES);
+    let ObservationBody::Tool(tool) = observation.body() else {
+        return false;
+    };
+    tool.argument_text().every_key()
+        && match tool.arguments_or_operands() {
+            Some(JsonValue::Object(members)) => members.values().any(long),
+            arguments => arguments.is_some_and(long),
+        }
+}
+
 /// The observations of one record or row, with as much of its calls' values as
 /// fits `room`, or with the least of them. What is left out is
 /// recorded on its call.
@@ -305,16 +338,20 @@ impl CanonicalCollector {
     /// Only a record that does not fit even with the least of every record is
     /// left out: its [`Self::extend`] fails. A `strict` source gets one attempt.
     pub(crate) fn retain_source<T, E>(
-        scale: SourceScale,
+        source: impl Into<SourceRoom>,
         strict: bool,
         map: impl Fn(&mut Self) -> Result<T, E>,
     ) -> Result<(Vec<CanonicalObservationV2>, T), E> {
-        let mut room = Room::ANY;
+        let source = source.into();
+        let mut room = Room {
+            full: if source.unlisted_text { usize::MAX } else { 0 },
+            ..Room::ANY
+        };
         loop {
             let mut collector = Self {
                 room,
                 last: strict || room == Room::of(0),
-                ..Self::scaled(scale)
+                ..Self::scaled(source.scale)
             };
             let mapped = map(&mut collector)?;
             let share = fair_share(collector.sizes, collector.limit);
@@ -429,13 +466,13 @@ impl RecordProjector<'_> {
     /// projector and may run more than once. A `strict` source, a hook journal,
     /// keeps every value and fails over its budget.
     pub(crate) fn project(
-        scale: SourceScale,
+        source: impl Into<SourceRoom>,
         quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
         strict: bool,
         map: impl Fn(&mut RecordProjector<'_>) -> Result<(), CanonicalError>,
     ) -> Result<RecordProjection, CanonicalError> {
         let (observations, (quarantined, bounded)) =
-            CanonicalCollector::retain_source(scale, strict, |observations| {
+            CanonicalCollector::retain_source(source, strict, |observations| {
                 let mut projector = RecordProjector {
                     observations,
                     quarantined: Vec::new(),
@@ -765,6 +802,7 @@ pub fn acquire_resumable(
 pub struct AcquisitionOptions {
     pub observed_at: ObservedAt,
     transcript_positions: Option<TranscriptOrderBudget>,
+    unlisted_text: bool,
 }
 
 impl AcquisitionOptions {
@@ -772,6 +810,19 @@ impl AcquisitionOptions {
         Self {
             observed_at,
             transcript_positions: None,
+            unlisted_text: true,
+        }
+    }
+
+    /// Hold the arguments of a tool that no table lists to the structured
+    /// bounds, for a source whose evaluation has no room for its long text.
+    /// What is replaced is recorded on the call, whose declaration then has
+    /// `ArgumentText::less_text`.
+    #[doc(hidden)]
+    pub fn without_unlisted_text(self) -> Self {
+        Self {
+            unlisted_text: false,
+            ..self
         }
     }
 
@@ -1099,6 +1150,11 @@ fn acquire_source_impl(
         }
     };
     let mut row_times = None;
+    let unlisted_text = options.unlisted_text;
+    let room = |scale| SourceRoom {
+        scale,
+        unlisted_text,
+    };
     let observations = match reader {
         ClientId::Claude => {
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
@@ -1110,7 +1166,7 @@ fn acquire_source_impl(
                     .map(|record| (record.source_sequence, record.injected)),
             );
             let canonical =
-                ClaudeCanonicalOptions::new(options.observed_at).with_scale(source_scale);
+                ClaudeCanonicalOptions::new(options.observed_at).with_scale(room(source_scale));
             let canonical = if hook_journal {
                 canonical
                     .with_adapter(
@@ -1155,7 +1211,7 @@ fn acquire_source_impl(
                     .map(|record| (record.source_sequence, record.injected)),
             );
             let canonical =
-                CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale);
+                CodexCanonicalOptions::new(options.observed_at).with_scale(room(source_scale));
             acquire_records(
                 &records,
                 |record| RecordFacts {
@@ -1190,7 +1246,7 @@ fn acquire_source_impl(
                     .map(|record| (record.source_sequence, record.injected)),
             );
             let canonical = EnvelopeCanonicalOptions::new(adapter, options.observed_at)
-                .with_scale(source_scale);
+                .with_scale(room(source_scale));
             acquire_records(
                 &records,
                 |record| RecordFacts {
@@ -1231,7 +1287,7 @@ fn acquire_source_impl(
                     .iter()
                     .map(|record| (record.source_sequence, record.injected)),
             );
-            let canonical = canonical.with_scale(source_scale);
+            let canonical = canonical.with_scale(room(source_scale));
             acquire_records(
                 &records,
                 |record| RecordFacts {
@@ -1258,7 +1314,7 @@ fn acquire_source_impl(
             label(&mut (0..).zip(events.iter().map(session_events::injected)));
             let observations;
             (observations, (accounting, quarantined)) =
-                session_events::project(&events, &options.observed_at, source_scale)?;
+                session_events::project(&events, &options.observed_at, room(source_scale))?;
             bounded = bounded_units(&observations);
             observations
         }
@@ -1453,9 +1509,16 @@ pub fn acquire_opencode_sqlite(
                     bytes.min(MAX_CANONICAL_RETAINED_BYTES)
                 });
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
+            // Long text of unlisted tools ends no window that holds every row
+            // without it: a session is scored as one.
+            let mut text = options.unlisted_text;
+            let mut settled = !text;
             let (mut window, window_complete) = loop {
                 let mut projector =
-                    SessionMessageProjector::new(&options.observed_at).within(Room::of(whole));
+                    SessionMessageProjector::new(&options.observed_at).within(Room {
+                        full: if text { whole } else { 0 },
+                        listed: whole,
+                    });
                 let mut window = Vec::new();
                 let mut retained = 0usize;
                 let mut cut = false;
@@ -1495,6 +1558,18 @@ pub fn acquire_opencode_sqlite(
                         retained += bytes;
                     }
                     window.push((record, tools, outcome));
+                }
+                if !settled {
+                    let holds_text = |(_, _, outcome): &(_, _, Result<(Vec<_>, _), _>)| {
+                        matches!(outcome, Ok((observations, _))
+                            if observations.iter().any(holds_unlisted_text))
+                    };
+                    let retry = cut && (!text || window.iter().any(holds_text));
+                    settled = !(retry && text);
+                    if retry {
+                        text = !text;
+                        continue;
+                    }
                 }
                 let window_complete = !cut && !extraction.truncated;
                 // The first row this window left out.

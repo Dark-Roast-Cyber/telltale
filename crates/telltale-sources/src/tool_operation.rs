@@ -377,8 +377,8 @@ pub(crate) fn argument_text(
             }
         }
     }
-    if !listed && reads_unlisted(bounds) {
-        return declared.with_every_key().with_whole();
+    if !listed && !journal {
+        return unlisted(declared, bounds);
     }
     if strict {
         declared = declared.with_strict();
@@ -386,9 +386,12 @@ pub(crate) fn argument_text(
     declared
 }
 
-/// Whether every string of a tool that no table lists is text.
-fn reads_unlisted(bounds: ValueBounds) -> bool {
-    !matches!(bounds, ValueBounds::Strict | ValueBounds::Listed(_))
+/// The declaration of a tool that no table lists: every string is text.
+fn unlisted(declared: ArgumentText, bounds: ValueBounds) -> ArgumentText {
+    match bounds {
+        ValueBounds::Listed(_) => declared.with_less_text(),
+        _ => declared.with_every_key().with_whole(),
+    }
 }
 
 /// What a tool call's values over a canonical bound do.
@@ -604,8 +607,8 @@ pub(crate) fn with_source_arguments(
 ) -> Result<ToolObservation, ObservationError> {
     let listed = name.filter(|_| !namespace.is_some_and(mcp_shaped));
     let mut declared = argument_text(table, listed, bounds);
-    if namespace.is_some() && reads_unlisted(bounds) {
-        declared = declared.with_every_key().with_whole();
+    if namespace.is_some() && bounds != ValueBounds::Strict {
+        declared = unlisted(declared, bounds);
     }
     let (value, replaced) = bounded_or_strict(
         JsonValue::try_from_source_tool_arguments(&declared, arguments),

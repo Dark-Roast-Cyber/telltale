@@ -23,13 +23,11 @@ pub(in crate::canonical_runtime) fn before_reread() {
     });
 }
 
-#[cfg(feature = "opencode-sqlite")]
-fn arm_before_reread(hook: impl FnMut() + 'static) {
+pub(super) fn arm_before_reread(hook: impl FnMut() + 'static) {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
 
-#[cfg(feature = "opencode-sqlite")]
-fn disarm_before_reread() {
+pub(super) fn disarm_before_reread() {
     BEFORE_REREAD.with(|slot| *slot.borrow_mut() = None);
 }
 
@@ -103,7 +101,7 @@ fn stopped_work(context: SourceContext<'_>) -> EvaluationWorkBudget {
     work
 }
 
-fn assert_stopped_without_findings(result: &SourceResult, stop: ScanStop) {
+pub(super) fn assert_stopped_without_findings(result: &SourceResult, stop: ScanStop) {
     assert_eq!(result.interruption, Some(stop));
     assert!(result.events.is_empty() && result.action_findings.is_empty());
     assert!(result.occurrences.is_empty() && result.quarantined.is_empty());

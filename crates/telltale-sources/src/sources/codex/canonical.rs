@@ -14,7 +14,9 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, Retention, mapping};
+use crate::acquisition::{
+    CanonicalError, RecordProjection, RecordProjector, Retention, SourceRoom, mapping,
+};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
@@ -30,20 +32,21 @@ use super::native::{
 #[derive(Clone)]
 pub(crate) struct CodexCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    pub(crate) room: SourceRoom,
 }
 
 impl CodexCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
         }
     }
 
     /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
+    pub(crate) fn with_scale(self, room: impl Into<SourceRoom>) -> Self {
+        let room = room.into();
+        Self { room, ..self }
     }
 }
 
@@ -89,7 +92,7 @@ pub(crate) fn project_codex_native_records(
         }
         Ok(())
     };
-    let mut projection = RecordProjector::project(options.scale, quarantine_code, false, map)?;
+    let mut projection = RecordProjector::project(options.room, quarantine_code, false, map)?;
     projection
         .quarantined
         .sort_by_key(|record| record.source_sequence);

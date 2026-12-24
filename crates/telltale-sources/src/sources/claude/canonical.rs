@@ -13,7 +13,7 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::CanonicalFieldCategory;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, SourceRoom, mapping};
 use crate::tool_operation::{
     ToolSpec, ValueBounds, build_fitted, declare, joined_texts, table, with_joined_result,
     with_source_arguments,
@@ -25,7 +25,7 @@ use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_disc
 #[derive(Clone)]
 pub(crate) struct ClaudeCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    pub(crate) room: SourceRoom,
     /// The adapter type and source ID stamped on every observation.
     pub(crate) adapter: (&'static str, &'static str),
     /// The tool table that declares each tool call.
@@ -38,7 +38,7 @@ impl ClaudeCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
             adapter: (
                 NativeSource::CLAUDE_PROJECTS.adapter_type(),
                 NativeSource::CLAUDE_PROJECTS.source_id(),
@@ -77,8 +77,9 @@ impl ClaudeCanonicalOptions {
     }
 
     /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
+    pub(crate) fn with_scale(self, room: impl Into<SourceRoom>) -> Self {
+        let room = room.into();
+        Self { room, ..self }
     }
 }
 
@@ -91,7 +92,7 @@ pub(crate) fn project_claude_native_records(
     options: &ClaudeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
     let strict = options.value_bounds == ValueBounds::Strict;
-    RecordProjector::project(options.scale, quarantine_code, strict, |projector| {
+    RecordProjector::project(options.room, quarantine_code, strict, |projector| {
         for record in records {
             projector.record(record.source_sequence, |unit| {
                 project_record(record, options, unit)

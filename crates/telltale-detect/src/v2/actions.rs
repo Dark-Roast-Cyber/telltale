@@ -603,7 +603,8 @@ impl SessionRecordLink {
         self.ordinal
     }
     /// The record's key, or `None` when the scan's bound on the text it
-    /// redacts for keys did not hold this call. Equal-looking calls share a
+    /// redacts for keys did not hold this call, or the scan read less of the
+    /// call than the reader does. Equal-looking calls share a
     /// key; the ordinal tells them apart. Without one, nothing shows whether
     /// the store was rewritten since the scan.
     pub fn record_key(&self) -> Option<&str> {

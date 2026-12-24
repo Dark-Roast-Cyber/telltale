@@ -184,3 +184,32 @@ fn hook_journal_pairs_refuse_other_clients_kinds_and_bounded_reads() {
         }
     }
 }
+
+/// A journal is read in one way only: none of its calls holds text that a scan
+/// without room for it would read the journal again without.
+#[test]
+#[cfg(feature = "hook-journal")]
+fn no_hook_journal_is_read_with_long_text_of_unlisted_tools() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("window.jsonl");
+    let row = |id: &str, command: &str| {
+        serde_json::json!({"type": "assistant", "uuid": id, "sessionId": "s",
+            "timestamp": "2026-11-20T10:00:01Z", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": id, "name": "mcp__synthetic__shell",
+                    "input": {"command": command}}]}})
+    };
+    let rows = [row("a1", &"true; ".repeat(1_000)), row("a2", "true")];
+    std::fs::write(&path, rows.map(|row| format!("{row}\n")).concat()).unwrap();
+    let held = |client, source_id| {
+        let source = journal_source(client, source_id, &path);
+        let acquired = super::super::acquire_source(&source, options()).unwrap();
+        assert!(!acquired.observations.is_empty());
+        let held = acquired.observations.iter();
+        held.filter(|call| super::super::holds_unlisted_text(call))
+            .count()
+    };
+    assert_eq!(held(ClientId::Claude, "claude.projects"), 1);
+    for &client in ClientId::ALL {
+        assert_eq!(held(client, client.hook_journal_source_id()), 0);
+    }
+}

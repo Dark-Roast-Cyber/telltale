@@ -13,7 +13,7 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, SourceRoom, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ValueBounds, build_fitted, declare_in, joined_texts, with_joined_result, with_source_arguments,
@@ -44,7 +44,7 @@ pub(crate) const PI_ADAPTER: PiEntryAdapter = PiEntryAdapter {
 #[derive(Clone)]
 pub(crate) struct PiCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    pub(crate) room: SourceRoom,
     pub(crate) adapter: PiEntryAdapter,
 }
 
@@ -52,14 +52,15 @@ impl PiCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
             adapter: PI_ADAPTER,
         }
     }
 
     /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
+    pub(crate) fn with_scale(self, room: impl Into<SourceRoom>) -> Self {
+        let room = room.into();
+        Self { room, ..self }
     }
 
     #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
@@ -77,7 +78,7 @@ pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    RecordProjector::project(options.scale, quarantine_code, false, |projector| {
+    RecordProjector::project(options.room, quarantine_code, false, |projector| {
         for record in records {
             projector.record(record.source_sequence, |unit| {
                 project_record(record, options, unit)

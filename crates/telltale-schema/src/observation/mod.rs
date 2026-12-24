@@ -77,6 +77,13 @@ impl SourceScale {
         Self(bytes.min(MAX_SCALED_SOURCE_BYTES))
     }
 
+    /// Whether more than `bytes` were read from the source, for a number below
+    /// [`MAX_SCALED_SOURCE_BYTES`].
+    #[doc(hidden)]
+    pub fn is_over(self, bytes: usize) -> bool {
+        self.0 > bytes
+    }
+
     /// `floor` times the source's MiB, never below `floor`.
     pub fn apply(self, floor: usize) -> usize {
         let bytes = self.0.max(SOURCE_SCALE_UNIT_BYTES) as u128;

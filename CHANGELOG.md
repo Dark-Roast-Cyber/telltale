@@ -13,8 +13,10 @@
   can appear on existing sessions, and full transcripts show the text, so the
   `record_key` of such a record can change and a cursor saved on one with its
   key can report `session_record_cursor_changed`. Text nested inside an argument
-  keeps its smaller limit. Hook verdicts do not change: a hook already reads long
-  arguments in pieces.
+  keeps its smaller limit. A source that has no room to evaluate this text
+  beside its other calls is evaluated without it and reported as before, with
+  each such call among those with a replaced value. Hook verdicts do not change:
+  a hook already reads long arguments in pieces.
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage. Its arguments

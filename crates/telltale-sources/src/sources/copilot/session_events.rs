@@ -11,14 +11,14 @@ use telltale_schema::observation::{
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
     IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
     ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceScale, SourceTimestamp, ToolObservation, ToolStatus,
+    SourceTimestamp, ToolObservation, ToolStatus,
 };
 use telltale_schema::record::RecordKind;
 
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, QuarantinedUnit, Retention,
-    SessionMetadata, account_activity, largest_within, session_identity,
+    SessionMetadata, SourceRoom, account_activity, largest_within, session_identity,
 };
 use crate::tool_operation::{
     ResultText, ValueBound, ValueBounds, build_fitted, declare, with_source_arguments,
@@ -47,9 +47,9 @@ type Projection = (
 pub(crate) fn project(
     events: &[Value],
     observed_at: &ObservedAt,
-    scale: SourceScale,
+    room: impl Into<SourceRoom>,
 ) -> Result<Projection, AcquisitionError> {
-    CanonicalCollector::retain_source(scale, false, |observations| {
+    CanonicalCollector::retain_source(room, false, |observations| {
         project_into(observations, events, observed_at)
     })
 }

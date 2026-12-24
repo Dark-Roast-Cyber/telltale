@@ -517,8 +517,8 @@ the floors.
 
 A record, an OpenCode message or a source over its canonical retention is read
 again with less of its calls' values, those of the largest records first: the
-long text of tools that no table lists, and then more where that is not enough. Each
-replacement is recorded and reported as a `BoundedUnit`, and only a record that
+long text of tools that no table lists, and then more where that is not enough.
+Each replacement is recorded and reported as a `BoundedUnit`, and only a record that
 still does not fit is quarantined (`unbounded_value`).
 
 - A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
@@ -533,9 +533,10 @@ still does not fit is quarantined (`unbounded_value`).
   source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
   size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
   times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
-  calls). A pipeline evaluates the sources of one call one after another, so
-  these peaks add up only across calls a host runs at once. Peak memory
-  varies with record count and projected text. Measure representative sources
+  calls). A 63 MiB source made of long calls of listed tools peaked at 1.7 GB;
+  long text of other tools took less. A pipeline evaluates the sources of one
+  call one after another, so these peaks add up only across calls a host runs at
+  once. Peak memory varies with record count and projected text. Measure representative sources
   and budget for concurrent scans, or schedule large sources one at a time.
   Standalone `scan` and `watch` can defer JSONL
   sources over a configured file size
@@ -612,6 +613,14 @@ from every observation. A source within them is unchanged.
   code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
   observations with costly text cannot use up what the others need: together they
   get at most half of the second allowance.
+- Long text of tools that no table lists: a source that holds arguments of such
+  tools over 4 KiB and has no room to evaluate them is evaluated without them,
+  and only that second reading is reported, so they cost no other call its
+  evaluation. Each such call is a `BoundedUnit`: the rest of it was evaluated. An
+  action on one links its record by ordinal alone. Every scan of such a source
+  takes longer by the reading that is not kept. That one may use the whole
+  allowance, or half of it in a source over 32 MiB. OpenCode windows always have
+  the whole allowance. Telltale Hooks does not read a journal this way.
 - Sessions: 4,096 sessions of a source are evaluated, those written last: in a
   session file by their last record, in the OpenClaw agent store by the time of
   their last row. A record without a session counts as one, because it is

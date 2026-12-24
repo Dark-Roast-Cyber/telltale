@@ -9,7 +9,7 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, SourceRoom, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare,
@@ -23,7 +23,7 @@ use super::native::{ContentBlock, EnvelopeRecord, ToolFields, is_known_discrimin
 pub(crate) struct EnvelopeCanonicalOptions {
     pub(crate) adapter: &'static EnvelopeAdapter,
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    pub(crate) room: SourceRoom,
 }
 
 impl EnvelopeCanonicalOptions {
@@ -44,13 +44,14 @@ impl EnvelopeCanonicalOptions {
         Self {
             adapter,
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            room: telltale_schema::observation::SourceScale::FLOOR.into(),
         }
     }
 
     /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
+    pub(crate) fn with_scale(self, room: impl Into<SourceRoom>) -> Self {
+        let room = room.into();
+        Self { room, ..self }
     }
 }
 
@@ -62,7 +63,7 @@ pub(crate) fn project_envelope_records(
     records: &[EnvelopeRecord],
     options: &EnvelopeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    RecordProjector::project(options.scale, quarantine_code, false, |projector| {
+    RecordProjector::project(options.room, quarantine_code, false, |projector| {
         for record in records {
             projector.record(record.source_sequence, |unit| {
                 project_record(record, options, unit)

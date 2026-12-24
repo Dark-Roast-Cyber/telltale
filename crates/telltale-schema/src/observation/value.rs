@@ -1221,6 +1221,7 @@ pub struct ArgumentText {
     operands: Vec<String>,
     own: Vec<String>,
     every_key: bool,
+    less_text: bool,
 }
 
 impl ArgumentText {
@@ -1245,6 +1246,17 @@ impl ArgumentText {
     /// Whether [`Self::with_every_key`] was declared.
     pub fn every_key(&self) -> bool {
         self.every_key
+    }
+    /// The source had no room for text under every key of such a tool.
+    #[doc(hidden)]
+    pub fn with_less_text(mut self) -> Self {
+        self.less_text = true;
+        self
+    }
+    /// Whether [`Self::with_less_text`] was declared.
+    #[doc(hidden)]
+    pub fn less_text(&self) -> bool {
+        self.less_text
     }
     /// Whether a string under `key` is authored text.
     fn is_text_key(&self, key: &str) -> bool {
