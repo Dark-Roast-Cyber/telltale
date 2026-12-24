@@ -824,7 +824,7 @@ fn finish_batch_with_work(
     }
     let accounted = batch.accounting.sessions.iter();
     let accounted = accounted.map(|session| (&session.session_id, &session.metadata));
-    let more = batch.accounting.more_sessions.iter();
+    let more = batch.more_sessions.iter();
     let sessions = accounted
         .chain(more.map(|(id, metadata)| (id, metadata)))
         .filter(|(id, _)| evaluated_sessions.get(id).is_some())

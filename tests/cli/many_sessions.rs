@@ -2,6 +2,7 @@
 //! reported of the others.
 use super::busy_sessions::upload;
 use super::*;
+use rusqlite::Connection;
 
 struct Home {
     _temp: tempfile::TempDir,
