@@ -299,6 +299,7 @@ impl Store {
 }
 
 mod adaptive_windows;
+mod damaged_rows;
 mod incremental_reads;
 mod interleaving;
 mod message_mapping;

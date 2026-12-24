@@ -506,18 +506,11 @@ fn opencode_rows(
     let mut entries = Vec::new();
     let mut quarantined = Vec::new();
     for record in &rows.records {
-        let unit = |code, bound| QuarantinedUnit {
-            session_id: record.session_id.clone(),
-            native_id: record.source_id.clone().unwrap_or_default(),
-            source_sequence: record.seq,
-            code,
-            bound,
-        };
         let (observations, left_out) = projector.row(record).map_err(super::map_canonical_error)?;
         quarantined.extend(
             left_out_kinds(&left_out)
                 .into_iter()
-                .map(|(code, bound)| unit(code, bound)),
+                .map(|(code, bound)| record.unit(code, bound)),
         );
         let positions = opencode_row_positions(record.seq, &observations)
             .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;

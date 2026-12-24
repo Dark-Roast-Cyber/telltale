@@ -109,10 +109,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
 
     let store = Store::v2();
     store.message("", 1, T0, user(secret, T0));
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "replay_unverifiable"
-    );
+    assert_eq!(store.acquire_default_error(), AcquisitionError::SourceRead);
 
     for (name, statement) in [
         (
@@ -165,10 +162,7 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             [],
         )
         .unwrap();
-    assert_eq!(
-        mapping_code(store.acquire_default_error()),
-        "missing_session_id"
-    );
+    assert_eq!(store.acquire_default_error(), AcquisitionError::SourceRead);
 
     let store = Store::new(&V2_SCHEMA.replace(
         "`id` text PRIMARY KEY, `session_id`",
@@ -285,7 +279,7 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
     store.message("msg_ok", 1, T0, user("fits", T0));
     assert_eq!(store.acquire_default().observations.len(), 1);
 
-    // Joined session context is charged on every selected occurrence.
+    // An agent over the cell limit is never loaded and costs only itself.
     store
         .connection
         .execute(
@@ -293,10 +287,10 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        store.acquire_default_error(),
-        AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
-    );
+    let batch = store.acquire_default();
+    assert_eq!(batch.observations.len(), 1);
+    let codes = batch.quarantined.iter().map(|unit| unit.code);
+    assert_eq!(codes.collect::<Vec<_>>(), ["unusable_session_metadata"]);
 
     let store = Store::v2();
     for seq in 1..=3 {

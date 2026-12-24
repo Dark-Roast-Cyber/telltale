@@ -136,6 +136,14 @@ pub struct QuarantinedUnit {
     /// bounds of one timestamp, which was not evaluated either. When there are
     /// more than are named, `timestamp_messages_not_named` has the timestamp as
     /// its ID and says how many in [`Self::source_sequence`].
+    ///
+    /// A damaged row of an OpenCode store is `invalid_native_row`, or
+    /// `untimed_native_row` when it has no valid time and so no place in the
+    /// read order. Its ID is made of its place and a hash of its columns' types
+    /// and sizes, and stays the same until the row changes. When there are more
+    /// than are named, `untimed_native_rows_not_named` has no ID and says how
+    /// many in [`Self::source_sequence`]. `unusable_session_metadata` marks an
+    /// agent, model or provider that was left out of a session or message.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -147,6 +155,13 @@ pub(crate) const NOT_SAMPLED: &str = "older_messages_not_sampled";
 /// Further messages like the named ones of a timestamp or without a row.
 pub(crate) const TIMESTAMP_NOT_NAMED: &str = "timestamp_messages_not_named";
 pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
+pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
+
+/// What a store holds in a form its harness does not write: a row, a row that
+/// has no place in the read order, and an agent, model or provider.
+pub(crate) const INVALID_NATIVE_ROW: &str = "invalid_native_row";
+pub(crate) const UNTIMED_NATIVE_ROW: &str = "untimed_native_row";
+pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
 
 impl QuarantinedUnit {
     /// How many units this one stands for, when it reports more than itself:
@@ -154,7 +169,7 @@ impl QuarantinedUnit {
     pub fn stands_for(&self) -> Option<u64> {
         matches!(
             self.code,
-            NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED
+            NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED | UNTIMED_NOT_NAMED
         )
         .then_some(self.source_sequence)
     }
@@ -1479,23 +1494,16 @@ pub(crate) fn acquire_opencode_read(
                     session.filter(|_| !matches!(outcome, Err((SESSION_CAPACITY_EXCEEDED, _))));
                 accounting.record(
                     attested,
-                    &record.attestation,
+                    &Ok(record.attestation.clone()),
                     &kinds,
                     kind_tool_calls(&kinds),
                 )?;
-                let unit = |code, bound| QuarantinedUnit {
-                    session_id: record.session_id.clone(),
-                    native_id: record.source_id.clone().unwrap_or_default(),
-                    source_sequence: record.seq,
-                    code,
-                    bound,
-                };
                 match outcome {
                     Ok((observations, replaced, left_out)) => {
                         quarantined.extend(
                             left_out_kinds(&left_out)
                                 .into_iter()
-                                .map(|(code, bound)| unit(code, bound)),
+                                .map(|(code, bound)| record.unit(code, bound)),
                         );
                         // A call with replaced values takes no part in
                         // contribution accounting.
@@ -1540,7 +1548,7 @@ pub(crate) fn acquire_opencode_read(
                                 .map_err(|error| map_canonical_error(error.into()))?;
                         }
                     }
-                    Err((code, bound)) => quarantined.push(unit(code, bound)),
+                    Err((code, bound)) => quarantined.push(record.unit(code, bound)),
                 }
             }
             (

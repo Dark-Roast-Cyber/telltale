@@ -115,7 +115,8 @@ impl Host {
     /// ignores the position it does not know, and without one of its own it
     /// takes a sample of the newest messages.
     fn old_library(&mut self, writer: &Writer) {
-        let Some(newest) = writer.newest() else {
+        let Some(newest) = writer.newest().filter(|_| !writer.is_damaged()) else {
+            // That one fails on a damaged row.
             return;
         };
         let read = match self.position(OLD) {
@@ -154,6 +155,7 @@ fn run(seed: u64) -> Result<usize, String> {
         host.old_library(&writer);
         writer.restart();
     }
+    writer.damages = random.one_in(2);
     for _ in 0..30 {
         let commits = random.below(5);
         writer.work(commits);
@@ -183,12 +185,8 @@ fn run(seed: u64) -> Result<usize, String> {
     }
     let items = writer.items();
     for item in &items {
-        let told = |code: &str| {
-            host.reported
-                .contains(&(item.message.clone(), code.to_owned()))
-        };
         let accounted = match &item.reported_as {
-            Some(code) => told(code),
+            Some(_) => item.is_told(&host.reported),
             None => host.seen.contains(&item.marker),
         } || host.left_out.contains(&item.marker);
         if !accounted {
@@ -208,6 +206,7 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         sample_bytes: 12_000,
         recent_parts: 6,
         lost: 6,
+        recent_rows: 1_000,
         group_rows: 6,
         named: 200,
         sessions: 3,

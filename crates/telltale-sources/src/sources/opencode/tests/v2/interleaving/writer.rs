@@ -6,7 +6,8 @@
 //! only the part's, a step's end writes its row, and inline content moves to
 //! parts behind the existing ones in one transaction that also writes the row.
 //! It also writes what OpenCode does not: parts of another session, parts of
-//! user messages and values that cannot be kept.
+//! user messages and values that cannot be kept. Once told to, it also damages
+//! message rows, and repairs some of them.
 //!
 //! Every version of a text or call holds a marker of its own, `needle_00012`,
 //! so what a scan evaluated shows which versions it read.
@@ -64,6 +65,24 @@ pub(crate) struct Item {
     pub(crate) reported_as: Option<String>,
 }
 
+impl Item {
+    /// Whether its code was reported for its message, or for a damaged row,
+    /// which is named by its place and a hash.
+    pub(crate) fn is_told(&self, reported: &BTreeSet<(String, String)>) -> bool {
+        reported.iter().any(|(id, code)| {
+            Some(code) == self.reported_as.as_ref()
+                && (*id == self.message
+                    || self.message.starts_with("row-") && id.starts_with(&self.message))
+        })
+    }
+}
+
+/// How a row is damaged: `row` for one of which nothing can be read, `data`
+/// for one whose parts still can.
+const DAMAGE: &str = "case when typeof(m.time_updated) != 'integer' then 'time' \
+    when m.seq < 0 or typeof(m.type) != 'text' or m.session_id like '%/%' then 'row' \
+    when json_type(m.data) = 'array' then 'data' else '' end";
+
 /// The markers in `text`.
 pub(crate) fn markers(text: &str) -> impl Iterator<Item = String> + '_ {
     text.match_indices("needle_")
@@ -80,6 +99,8 @@ pub(crate) struct Writer {
     unnoticed: BTreeSet<String>,
     /// Rows that make every read with them fail, until they are removed.
     broken: Vec<String>,
+    /// Whether rows are damaged from now on.
+    pub(crate) damages: bool,
 }
 
 impl Writer {
@@ -96,6 +117,7 @@ impl Writer {
             next: 0,
             unnoticed: BTreeSet::new(),
             broken: Vec::new(),
+            damages: false,
         }
     }
 
@@ -226,7 +248,45 @@ impl Writer {
         }
     }
 
+    /// Damages a row, or repairs one, at the current time.
+    fn damage(&mut self) {
+        let repairs = [
+            ("data", "data = json_extract(data, '$[0]')"),
+            ("time", "id = id"),
+        ];
+        let (state, set) = if self.random.one_in(3) {
+            self.random.pick(&repairs).unwrap()
+        } else {
+            let kinds = [
+                "data = '[' || data || ']'",
+                "seq = -rowid",
+                "type = x'00'",
+                "session_id = 'ses/' || rowid",
+                "time_updated = 'late'",
+            ];
+            ("", self.random.pick(&kinds).unwrap())
+        };
+        let ids = self.strings(&format!(
+            "select id from session_message m where {DAMAGE} = '{state}'"
+        ));
+        if let Some(id) = self.random.pick(&ids) {
+            let sql = format!(
+                "update session_message set time_updated = {}, {set} where id = ?1",
+                self.now
+            );
+            self.store.execute(&sql, [id]).unwrap();
+        }
+    }
+
+    pub(crate) fn is_damaged(&self) -> bool {
+        let sql = format!("select id from session_message m where {DAMAGE} != ''");
+        !self.strings(&sql).is_empty()
+    }
+
     fn change(&mut self) {
+        if self.damages && self.random.one_in(10) {
+            return self.damage();
+        }
         let parts = self.has_parts();
         match self.random.below(if parts { 23 } else { 9 }) {
             0..=2 => {
@@ -503,24 +563,41 @@ impl Writer {
     /// Everything a scan has to account for: texts and commands. A call's id
     /// also looks like a marker and is not one.
     pub(crate) fn items(&self) -> Vec<Item> {
-        let mut sql = "select id, data, '' from session_message".to_owned();
+        let row = format!(
+            "case {DAMAGE} when 'time' then 'untimed_native_row' when 'row' then 'invalid_native_row'"
+        );
+        let mut sql = format!(
+            "select id, data, {row} when 'data' then 'invalid_native_row' else '' end, rowid \
+             from session_message m"
+        );
         if self.has_parts() {
-            sql += " union all select message_id, data, \
-                 case when session_id = 'ses_foreign' then 'conflicting_session_ownership' \
-                      when typeof(time_updated) != 'integer' then 'invalid_native_part' else '' end \
-                 from session_part";
+            sql += &format!(
+                " union all select p.message_id, p.data, {row} else \
+                 case when p.session_id = 'ses_foreign' then 'conflicting_session_ownership' \
+                      when typeof(p.time_updated) != 'integer' then 'invalid_native_part' else '' end end, \
+                 m.rowid from session_part p left join session_message m on m.id = p.message_id"
+            );
         }
-        let rows: Vec<(String, String, String)> = self
+        let rows: Vec<(String, String, String, Option<i64>)> = self
             .store
             .prepare(&sql)
             .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
         let mut items = Vec::new();
-        for (message, data, defect) in rows {
+        for (message, data, defect, rowid) in rows {
             let mut data: Value = serde_json::from_str(&data).unwrap();
+            if data.is_array() {
+                data = data[0].take();
+            }
+            let message = match rowid {
+                Some(rowid) if defect.ends_with("_native_row") => format!("row-{rowid}-"),
+                _ => message,
+            };
             let entries = match data["content"].take() {
                 Value::Array(entries) => entries,
                 _ => vec![data],
@@ -591,9 +668,11 @@ impl Writer {
 
     pub(crate) fn newest(&self) -> Option<i64> {
         self.store
-            .query_row("select max(time_updated) from session_message", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "select max(time_updated) from session_message where typeof(time_updated) = 'integer'",
+                [],
+                |row| row.get(0),
+            )
             .unwrap()
     }
 }

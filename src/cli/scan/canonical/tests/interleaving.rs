@@ -127,7 +127,8 @@ impl Scanner {
         if state.has_unfinished_backlog() {
             return;
         }
-        let Some(newest) = writer.newest() else {
+        let Some(newest) = writer.newest().filter(|_| !writer.is_damaged()) else {
+            // That one fails on a damaged row.
             return;
         };
         let saved = |stream| state.sqlite_ingestion_cursor_time_updated(&self.source, stream);
@@ -178,6 +179,7 @@ fn run(seed: u64) -> Result<usize, String> {
         writer.borrow_mut().work(50);
         scanner.old_release(&writer.borrow());
     }
+    writer.borrow_mut().damages = random.one_in(2);
     for _ in 0..12 {
         let commits = random.below(10);
         writer.borrow_mut().work(commits);
@@ -207,10 +209,7 @@ fn run(seed: u64) -> Result<usize, String> {
     let items = writer.borrow().items();
     for item in &items {
         let seen = match &item.reported_as {
-            Some(code) => scanner
-                .output
-                .reported
-                .contains(&(item.message.clone(), code.clone())),
+            Some(_) => item.is_told(&scanner.output.reported),
             None => scanner.output.evaluated.contains(&item.marker),
         };
         if !seen {

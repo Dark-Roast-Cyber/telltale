@@ -411,8 +411,7 @@ pub(super) struct EffectiveKeys<'conn> {
     parts_only_below: i64,
     page_size: i64,
     after: Option<EffectiveKey>,
-    /// `None` for a `time_updated` that is no integer.
-    page: VecDeque<(Option<i64>, i64)>,
+    page: VecDeque<EffectiveKey>,
     exhausted: bool,
 }
 
@@ -440,7 +439,8 @@ impl<'conn> EffectiveKeys<'conn> {
         moved.sort_unstable();
         Ok(Self {
             messages: conn.prepare(&format!(
-                "select rowid, time_updated from session_message where time_updated >= ?1 \
+                "select time_updated, rowid from session_message where time_updated >= ?1 \
+                   and typeof(time_updated) = 'integer' \
                    and (?2 is null or (time_updated, rowid) > (?2, ?3)) \
                    and (time_updated >= ?5 {has_parts}) \
                  order by time_updated, rowid limit ?4"
@@ -459,20 +459,12 @@ impl<'conn> EffectiveKeys<'conn> {
         while self.page.is_empty() && !self.exhausted {
             self.fill()?;
         }
-        let own = self.page.front().copied();
-        // Anything but an integer sorts after every integer.
-        if let Some(moved) = self.moved.front().copied()
-            && own.is_none_or(|(time, rowid)| time.is_none_or(|time| moved < (time, rowid)))
-        {
-            self.moved.pop_front();
-            return Ok(Some(moved));
-        }
-        self.page.pop_front();
-        match own {
-            Some((Some(time), rowid)) => Ok(Some((time, rowid))),
-            Some((None, _)) => Err(part_read_error("invalid message continuation time")),
-            None => Ok(None),
-        }
+        let own = self.page.front();
+        let next = match self.moved.front() {
+            Some(moved) if own.is_none_or(|own| moved < own) => &mut self.moved,
+            _ => &mut self.page,
+        };
+        Ok(next.pop_front())
     }
 
     fn fill(&mut self) -> Result<(), SourceReadError> {
@@ -491,21 +483,14 @@ impl<'conn> EffectiveKeys<'conn> {
                     self.page_size,
                     self.parts_only_below,
                 ],
-                |row| {
-                    let time = match row.get_ref(1)? {
-                        ValueRef::Integer(time) => Some(time),
-                        _ => None,
-                    };
-                    Ok((time, row.get(0)?))
-                },
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?
             .collect::<Result<_, _>>()?;
-        self.after = match self.page.back() {
-            Some((Some(time), rowid)) if self.page.len() as i64 == self.page_size => {
-                Some((*time, *rowid))
-            }
-            _ => None,
-        };
+        self.after = self
+            .page
+            .back()
+            .copied()
+            .filter(|_| self.page.len() as i64 == self.page_size);
         self.exhausted = self.after.is_none();
         Ok(())
     }

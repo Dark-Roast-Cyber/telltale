@@ -10,13 +10,16 @@
 //! the same for both shapes.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use std::collections::hash_map::{Entry, HashMap};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
-use telltale_schema::event::terminal_session_id;
-use telltale_schema::observation::{LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES};
+use telltale_schema::event::{evidence_hash, terminal_session_id};
+use telltale_schema::observation::{
+    CanonicalBoundContext, CorrelationId, LOCAL_MAX_STRING_BYTES, MAX_CANONICAL_RETAINED_BYTES,
+};
 use telltale_schema::record::RecordKind;
 
 use super::bounds::bounds;
@@ -26,8 +29,9 @@ use super::native::{
 };
 use super::session_part::{self, EffectiveKeys, Late, LateMessage, PartOutline, PartReader};
 use crate::acquisition::{
-    AcquisitionError, NOT_SAMPLED, SessionMetadata, SourceRead, TIMESTAMP_NOT_NAMED,
-    TranscriptOrderBudget, session_identity,
+    INVALID_NATIVE_ROW, NOT_SAMPLED, QuarantinedUnit, SessionMetadata, SourceRead,
+    TIMESTAMP_NOT_NAMED, TranscriptOrderBudget, UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED,
+    UNUSABLE_SESSION_METADATA,
 };
 use crate::source_read::{SourceReadError, collect_string_values};
 use crate::sources::sqlite_session::{
@@ -39,21 +43,62 @@ const SESSION_MESSAGE_COLUMNS: &[&str] =
 const SESSION_COLUMNS: &[&str] = &["id", "agent", "model"];
 
 /// Only these columns are projected; credential, path, title, permission and
-/// other session columns are never selected.
-/// A `data` cell over the admission cell limit (8,388,608 bytes) is never
-/// loaded: only its size is, and the row is quarantined by its coordinates.
-const SELECT: &str = "select m.rowid as __telltale_rowid, m.id as id, m.session_id as session_id, \
-     m.type as type, m.seq as seq, m.time_updated as time_updated, \
-     case when octet_length(m.data) > 8388608 then null else m.data end as data, \
-     octet_length(m.data) as __telltale_data_bytes, \
-     s.agent as __telltale_session_agent, s.model as __telltale_session_model";
-
-/// One projected row by rowid.
+/// other session columns are never selected. A column that cannot be what
+/// OpenCode writes there is null instead, so none of any size is loaded: a text
+/// column of another type or over its limit, and a `seq` that is no integer.
+/// Only the size of a `data` cell over the admission cell limit is.
 fn keyed_row() -> String {
     format!(
-        "{SELECT} from session_message m left join session_v2 s on s.id = m.session_id \
-         where m.rowid = ?1"
+        "select {}, {}, {}, case when typeof(seq) = 'integer' then seq end as seq, \
+           case when octet_length(data) <= {SQLITE_CELL_BYTES} then data end as data, \
+           octet_length(data) as __telltale_data_bytes, {} as __telltale_shape \
+         from session_message where rowid = ?1",
+        text_column("id", LOCAL_MAX_STRING_BYTES, "null"),
+        text_column("session_id", LOCAL_MAX_STRING_BYTES, "null"),
+        text_column("type", MAX_TYPE_BYTES, "null"),
+        message_shape(),
     )
+}
+
+/// Far above the length of any message type.
+const MAX_TYPE_BYTES: usize = 64;
+/// Far above the length of any model description.
+const MAX_MODEL_BYTES: usize = 16_384;
+
+/// The text of a column, or `other` for a value it cannot be.
+fn text_column(name: &str, limit: usize, other: &str) -> String {
+    format!(
+        "case when {name} is null then null \
+         when typeof({name}) = 'text' and octet_length({name}) <= {limit} then {name} \
+         else {other} end as {name}"
+    )
+}
+
+/// The types and sizes of columns: enough to tell that a damaged row changed,
+/// and nothing of what it holds.
+fn shape(columns: &[&str]) -> String {
+    let columns = columns
+        .iter()
+        .map(|column| format!("typeof({column}) || ifnull(octet_length({column}), 0)"));
+    columns.collect::<Vec<_>>().join(" || ',' || ")
+}
+
+fn message_shape() -> String {
+    format!(
+        "{} || ',' || case when typeof(time_updated) = 'integer' then time_updated else '' end",
+        shape(SESSION_MESSAGE_COLUMNS)
+    )
+}
+
+/// Names what is damaged by its place and a hash of its [`shape`]. It never
+/// holds a stored value.
+fn place(name: &str, of: &str, shape: &str) -> String {
+    let hash = evidence_hash(&format!("damaged-row:v1\0{of}\0{shape}"));
+    format!("{name}-{}", &hash[..16])
+}
+
+fn row_place(rowid: i64, shape: &str) -> String {
+    place(&format!("row-{rowid}"), "", shape)
 }
 
 /// Reads one message at a time by rowid, with its parts. Only keys are ever
@@ -66,9 +111,15 @@ fn keyed_row() -> String {
 struct MessageReader<'conn> {
     row: rusqlite::Statement<'conn>,
     size: rusqlite::Statement<'conn>,
+    session: rusqlite::Statement<'conn>,
     parts: Option<PartReader<'conn>>,
     /// Part entries outlined for the messages read so far.
     entries: usize,
+    /// What the rows of the sessions read so far say of their agent and model.
+    /// Each is loaded once: many messages share one.
+    sessions: HashMap<String, SessionMetadata>,
+    /// Sessions of which such a value was left out.
+    unusable: Vec<Notice>,
 }
 
 /// What reading a message takes, before any part payload is loaded.
@@ -94,21 +145,29 @@ impl<'conn> MessageReader<'conn> {
     fn new(conn: &'conn Connection, parts: bool) -> Result<Self, SourceReadError> {
         Ok(Self {
             row: conn.prepare(&keyed_row())?,
-            size: conn
-                .prepare("select octet_length(data) from session_message where rowid = ?1")?,
+            size: conn.prepare(&format!(
+                "select {} + {} + {} from session_message where rowid = ?1",
+                loaded_bytes("id", LOCAL_MAX_STRING_BYTES),
+                loaded_bytes("session_id", LOCAL_MAX_STRING_BYTES),
+                loaded_bytes("data", SQLITE_CELL_BYTES),
+            ))?,
+            session: conn.prepare(&format!(
+                "select {}, {}, {} as shape from session_v2 where id = ?1 limit 1",
+                text_column("agent", LOCAL_MAX_STRING_BYTES, "0"),
+                text_column("model", MAX_MODEL_BYTES, "0"),
+                shape(&["agent", "model"]),
+            ))?,
             parts: parts.then(|| PartReader::new(conn)).transpose()?,
             entries: 0,
+            sessions: HashMap::new(),
+            unusable: Vec::new(),
         })
     }
 
     /// Bytes that loading the message row takes; a larger row is not loaded.
     fn stored_bytes(&mut self, rowid: i64) -> Result<usize, SourceReadError> {
-        Ok(self
-            .size
-            .query_row([rowid], |row| row.get::<_, Option<i64>>(0))?
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .filter(|bytes| *bytes <= SQLITE_CELL_BYTES)
-            .unwrap_or(0))
+        let bytes: i64 = self.size.query_row([rowid], |row| row.get(0))?;
+        Ok(usize::try_from(bytes).unwrap_or(0))
     }
 
     /// The message at `rowid`, selected by the coordinate `time_updated`, or
@@ -126,10 +185,11 @@ impl<'conn> MessageReader<'conn> {
         })?;
         // The same snapshot selected the key, so its row is there.
         let stored = stored.ok_or_else(|| part_read_error("missing keyed message row"))?;
-        let bytes = stored
-            .get("data")
-            .and_then(Value::as_str)
-            .map_or(0, str::len);
+        let bytes = ["id", "session_id", "data"]
+            .iter()
+            .filter_map(|column| stored.get(column)?.as_str())
+            .map(str::len)
+            .sum();
         let mut outline = match &mut self.parts {
             Some(parts) => Some(parts.outline(rowid)?),
             None => None,
@@ -152,14 +212,80 @@ impl<'conn> MessageReader<'conn> {
             (Some(reader), Some(outline)) => reader.read(rowid, outline, admission)?,
             _ => Vec::new(),
         };
-        let mut record = decode_row(stored, parts)?;
+        let mut record = decode_row(rowid, stored, parts);
         record.time_updated = time_updated;
         record.newest = time_updated;
+        if let Some(session) = &record.session_id {
+            let known = match self.sessions.entry(session.clone()) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => {
+                    let (metadata, unusable) = session_metadata(&mut self.session, session)?;
+                    self.unusable.extend(unusable);
+                    new.insert(metadata)
+                }
+            };
+            record.attestation.merge(known);
+        }
         Ok(Some(record))
     }
 }
-// The literal in `SELECT` is the admission cell limit.
-const _: () = assert!(SQLITE_CELL_BYTES == 8_388_608);
+
+/// The stored bytes of a column that [`keyed_row`] loads.
+fn loaded_bytes(column: &str, limit: usize) -> String {
+    format!("case when octet_length({column}) <= {limit} then octet_length({column}) else 0 end")
+}
+
+/// The agent, model and provider that a session's row states, without those
+/// that cannot be one, and the report of that. The row is no message, so an
+/// unusable value in it costs that value and is reported once.
+fn session_metadata(
+    row: &mut rusqlite::Statement<'_>,
+    session: &str,
+) -> Result<(SessionMetadata, Option<Notice>), SourceReadError> {
+    let mut stored = Value::Null;
+    // Its columns are bounded, and only the metadata is kept.
+    stream_sqlite_rows(
+        row,
+        [session],
+        &mut SqliteAdmission::default(),
+        None,
+        |value| {
+            stored = value;
+            Ok(())
+        },
+    )?;
+    let mut metadata = SessionMetadata::default();
+    let model = match &stored["model"] {
+        Value::String(model) => serde_json::from_str(model).unwrap_or(Value::Bool(false)),
+        model => model.clone(),
+    };
+    let usable = observe_metadata(&mut metadata, &stored["agent"], &model);
+    let notice = (!usable).then(|| Notice {
+        message: place(
+            "session",
+            session,
+            stored["shape"].as_str().unwrap_or_default(),
+        ),
+        session: Some(session.to_owned()),
+        seq: 0,
+        code: UNUSABLE_SESSION_METADATA,
+    });
+    Ok((metadata, notice))
+}
+
+/// Takes over the usable values among these, and says whether all were.
+fn observe_metadata(metadata: &mut SessionMetadata, agent: &Value, model: &Value) -> bool {
+    let agent = metadata.agent.observe(agent).is_ok();
+    let model = match model {
+        Value::Null => true,
+        Value::Object(_) => {
+            let id = metadata.model.observe(&model["id"]).is_ok();
+            metadata.provider.observe(&model["providerID"]).is_ok() && id
+        }
+        _ => false,
+    };
+    agent && model
+}
 
 /// Checked inside the caller's read snapshot. Only complete v2 tables are
 /// read; legacy `message`/`part` tables beside them are ignored. A store
@@ -327,7 +453,12 @@ pub(crate) struct OpenCodeSessionMessageRecord {
     pub(crate) time_updated: i64,
     /// The newest coordinate of what the record holds.
     pub(crate) newest: i64,
-    pub(crate) attestation: Result<SessionMetadata, AcquisitionError>,
+    pub(crate) attestation: SessionMetadata,
+    /// The message states an agent or model that cannot be one: that value is
+    /// left out.
+    pub(crate) unusable_metadata: bool,
+    /// What names the row, see [`place`]. Only a damaged one has it.
+    pub(crate) place: Option<String>,
     pub(crate) occurrence_time: Option<String>,
     pub(crate) body: OpenCodeSessionMessageBody,
     /// Parts that `body` does not hold: those of a message that is not from the
@@ -356,6 +487,9 @@ pub(crate) enum OpenCodeSessionMessageBody {
     /// A row whose `data` cell exceeds the admission cell limit; it was not
     /// read. The kind comes from the `type` column alone.
     Oversized(RecordKind),
+    /// A row with a column that OpenCode does not write that way. The parts of
+    /// one whose `data` alone is damaged are still beside it.
+    Damaged(RecordKind),
 }
 
 #[derive(Clone, Debug)]
@@ -559,6 +693,24 @@ pub(crate) const SHELL_TOOL_NAME: &str = "shell";
 pub(crate) const INVALID_TOOL_INPUT: &str = "invalid_tool_input";
 
 impl OpenCodeSessionMessageRecord {
+    pub(crate) fn unit(
+        &self,
+        code: &'static str,
+        bound: Option<CanonicalBoundContext>,
+    ) -> QuarantinedUnit {
+        let place = self.place.as_ref().filter(|_| code == INVALID_NATIVE_ROW);
+        QuarantinedUnit {
+            session_id: self.session_id.clone(),
+            native_id: place
+                .or(self.source_id.as_ref())
+                .cloned()
+                .unwrap_or_default(),
+            source_sequence: self.seq,
+            code,
+            bound,
+        }
+    }
+
     /// Classification of this native unit: one row, plus each tool call it holds
     /// and each terminal outcome reported in the same entry.
     pub(crate) fn accounting_kinds(&self) -> Vec<RecordKind> {
@@ -573,7 +725,8 @@ impl OpenCodeSessionMessageRecord {
                 kinds
             }
             OpenCodeSessionMessageBody::Auxiliary(kind)
-            | OpenCodeSessionMessageBody::Oversized(kind) => vec![*kind],
+            | OpenCodeSessionMessageBody::Oversized(kind)
+            | OpenCodeSessionMessageBody::Damaged(kind) => vec![*kind],
             OpenCodeSessionMessageBody::Unsupported => vec![RecordKind::Other],
         };
         for (_, tool) in self.entry_tools() {
@@ -649,6 +802,9 @@ pub(super) fn extract_session_messages(
 ) -> Result<OpenCodeSessionMessageExtraction, SourceReadError> {
     let options = read.options;
     let limit = options.message_limit.max(1);
+    if !read.continues && untimed_format(conn)? {
+        return Err(part_read_error("invalid message update times"));
+    }
     // The unread messages have parts, which is what selects them below the
     // position; where they start is not known.
     let from = options.message_min_time_updated.map(|from| {
@@ -691,6 +847,9 @@ pub(super) fn extract_session_messages(
     } else {
         Vec::new()
     };
+    if !read.continues {
+        untimed_rows(conn, from.is_none_or(|from| from == i64::MIN), &mut notices)?;
+    }
     let (records, truncated, next_time_updated) = match from {
         Some(min_time_updated) => extract_incremental_messages(
             conn,
@@ -712,6 +871,9 @@ pub(super) fn extract_session_messages(
             None,
         ),
     };
+    if !records.is_empty() && !records.iter().any(is_readable) && !last_rows_readable(conn)? {
+        return Err(invalid_message());
+    }
     Ok(OpenCodeSessionMessageExtraction {
         records,
         truncated,
@@ -721,6 +883,107 @@ pub(super) fn extract_session_messages(
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
     })
+}
+
+/// The rows stored last that tell another format from damage. OpenCode writes
+/// every new row in one format, so damage would have to hit all of these.
+const FORMAT_ROWS: i64 = 10;
+
+fn is_readable(record: &OpenCodeSessionMessageRecord) -> bool {
+    record.place.is_none()
+}
+
+/// Whether a read that found no readable row found damage: one of the rows
+/// stored last is readable. A store that fails keeps its position, so nothing
+/// is passed until it is.
+fn last_rows_readable(conn: &Connection) -> Result<bool, SourceReadError> {
+    let rows = conn
+        .prepare(
+            "select rowid, typeof(time_updated) = 'integer' from session_message \
+             order by rowid desc limit ?1",
+        )?
+        .query_map([FORMAT_ROWS], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut reader = MessageReader::new(conn, false)?;
+    for (rowid, timed) in rows {
+        if timed
+            && let Some(record) =
+                reader.read((0, rowid), &mut SqliteAdmission::default(), |_| Room::Whole)?
+            && is_readable(&record)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether none of the rows stored last has a time. No read selects them, so
+/// the older ones would make such a store look readable for good.
+fn untimed_format(conn: &Connection) -> Result<bool, SourceReadError> {
+    Ok(conn.query_row(
+        "select count(*) > 0 and ifnull(max(typeof(time_updated) = 'integer'), 0) = 0 \
+         from (select time_updated from session_message order by rowid desc limit ?1)",
+        [FORMAT_ROWS],
+        |row| row.get(0),
+    )?)
+}
+
+/// Rows whose `time_updated` is no integer. They have no place in the order,
+/// so no read selects them and no position passes or waits for them. Finding
+/// one takes a look at every row: a read that starts at the earliest message
+/// does that, a routine one looks at the rows stored last.
+fn untimed_rows(
+    conn: &Connection,
+    all: bool,
+    notices: &mut Vec<Notice>,
+) -> Result<(), SourceReadError> {
+    let bounds = bounds();
+    // As a condition of its own, or SQLite walks the whole table to test it.
+    let recent = if all {
+        String::new()
+    } else {
+        format!(
+            "and rowid >= ifnull((select rowid from session_message \
+               order by rowid desc limit 1 offset {}), {})",
+            bounds.recent_rows - 1,
+            i64::MIN
+        )
+    };
+    let mut found = 0u64;
+    let named = conn
+        .prepare(&format!(
+            "select rowid, {}, count(*) over () from session_message \
+             where typeof(time_updated) <> 'integer' {recent} \
+             order by rowid desc limit ?1",
+            message_shape()
+        ))?
+        .query_map([bounds.named as i64], |row| {
+            found = row.get::<_, i64>(2)?.unsigned_abs();
+            Ok(Notice {
+                message: row_place(row.get(0)?, &row.get::<_, String>(1)?),
+                session: None,
+                seq: 0,
+                code: UNTIMED_NATIVE_ROW,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let unnamed = found - named.len() as u64;
+    if unnamed > 0 {
+        // First, where a caller that shortens the list itself still has it.
+        notices.insert(
+            0,
+            Notice {
+                message: String::new(),
+                session: None,
+                seq: unnamed,
+                code: UNTIMED_NOT_NAMED,
+            },
+        );
+    }
+    notices.extend(named);
+    Ok(())
 }
 
 /// Selected rows in update order, whether the row limit cut the selection,
@@ -744,23 +1007,11 @@ fn extract_bootstrap_messages(
     let mut keys = conn
         .prepare(
             "select time_updated, rowid from session_message \
+             where typeof(time_updated) = 'integer' \
              order by time_updated desc, rowid desc limit ?1",
         )?
-        .query_map([limit], |row| {
-            Ok((
-                match row.get_ref(0)? {
-                    rusqlite::types::ValueRef::Integer(time) => Some(time),
-                    _ => None,
-                },
-                row.get(1)?,
-            ))
-        })?
-        .map(|key: rusqlite::Result<(Option<i64>, i64)>| {
-            let (time, rowid) = key?;
-            time.map(|time| (time, rowid))
-                .ok_or_else(|| part_read_error("invalid message continuation time"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(i64, i64)>, _>>()?;
     let mut reader = MessageReader::new(conn, late.is_some())?;
     let late = late.unwrap_or_default();
     if reader.parts.is_some() {
@@ -795,15 +1046,21 @@ fn extract_bootstrap_messages(
             records.push(record);
         }
     }
+    notices.append(&mut reader.unusable);
     Ok(records)
 }
 
 fn notice(conn: &Connection, rowid: i64, code: &'static str) -> Result<Notice, SourceReadError> {
-    Ok(conn.query_row(
+    let mut notice = conn.query_row(
         "select id, session_id, seq from session_message where rowid = ?1",
         [rowid],
         |row| Notice::of_row(row, code),
-    )?)
+    )?;
+    if !is_identifier(&notice.message) {
+        notice.message = format!("row-{rowid}");
+    }
+    notice.session = notice.session.filter(|id| is_session_id(id));
+    Ok(notice)
 }
 
 /// How many of `keys`, newest first, fit half the envelope with what a read
@@ -902,7 +1159,16 @@ pub(super) fn extract_incremental_messages(
     notices: &mut Vec<Notice>,
 ) -> Result<Selected, SourceReadError> {
     let mut left_out = LeftOut::default();
-    let selected = select_messages(conn, selection, admission, notices, &mut left_out)?;
+    let mut reader = MessageReader::new(conn, selection.late.is_some())?;
+    let selected = select_messages(
+        conn,
+        selection,
+        &mut reader,
+        admission,
+        notices,
+        &mut left_out,
+    )?;
+    notices.append(&mut reader.unusable);
     left_out.finish(notices);
     Ok(selected)
 }
@@ -910,6 +1176,7 @@ pub(super) fn extract_incremental_messages(
 fn select_messages(
     conn: &Connection,
     selection: &IncrementalSelection,
+    reader: &mut MessageReader,
     admission: &mut SqliteAdmission,
     notices: &mut Vec<Notice>,
     left_out: &mut LeftOut,
@@ -921,7 +1188,6 @@ fn select_messages(
         selection.parts_only_below,
         selection.page_size,
     )?;
-    let mut reader = MessageReader::new(conn, selection.late.is_some())?;
     let mut records: Vec<OpenCodeSessionMessageRecord> = Vec::new();
     let mut read = 0usize;
     while let Some(key) = keys.next()? {
@@ -985,74 +1251,71 @@ fn select_messages(
 /// Decodes a message row, whose assistant content is `parts` and then its
 /// inline entries (see [`super::session_part`]).
 fn decode_row(
+    rowid: i64,
     row: Value,
     parts: Vec<OpenCodeAssistantEntry>,
-) -> Result<OpenCodeSessionMessageRecord, SourceReadError> {
-    let Value::Object(mut row) = row else {
-        return Err(invalid_message());
+) -> OpenCodeSessionMessageRecord {
+    let source_id = row["id"].as_str().filter(|id| is_identifier(id));
+    let session_id = row["session_id"].as_str().filter(|id| is_session_id(id));
+    let seq = row["seq"].as_i64().and_then(|seq| u64::try_from(seq).ok());
+    let kind = row["type"].as_str();
+    let mut record = OpenCodeSessionMessageRecord {
+        source_id: source_id.map(ToOwned::to_owned),
+        session_id: session_id.map(ToOwned::to_owned),
+        seq: seq.unwrap_or_default(),
+        time_updated: 0,
+        newest: 0,
+        attestation: SessionMetadata::default(),
+        unusable_metadata: false,
+        place: None,
+        occurrence_time: None,
+        body: OpenCodeSessionMessageBody::Damaged(RecordKind::Other),
+        beside: Vec::new(),
+        split: !parts.is_empty(),
     };
-    let kind = match row.remove("type") {
-        Some(Value::String(kind)) => kind,
-        _ => return Err(invalid_message()),
+    let place = || {
+        let shape = row["__telltale_shape"].as_str().unwrap_or_default();
+        Some(row_place(rowid, shape))
     };
-    let time_updated = row
-        .get("time_updated")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| part_read_error("invalid message continuation time"))?;
-    let seq = row
-        .get("seq")
-        .and_then(Value::as_i64)
-        .and_then(|seq| u64::try_from(seq).ok())
-        .ok_or_else(|| part_read_error("invalid session message sequence"))?;
-    let split = !parts.is_empty();
-    let data = match row.remove("data") {
-        Some(Value::String(data)) => match serde_json::from_str::<Value>(&data) {
-            Ok(Value::Object(data)) => data,
-            _ => return Err(invalid_message()),
-        },
-        Some(Value::Null)
-            if row
-                .get("__telltale_data_bytes")
-                .and_then(Value::as_u64)
-                .is_some_and(|bytes| bytes > SQLITE_CELL_BYTES as u64) =>
-        {
-            let kind = match kind.as_str() {
-                "user" => RecordKind::UserMessage,
-                "assistant" => RecordKind::AssistantMessage,
-                "shell" => RecordKind::ToolCall,
-                _ => RecordKind::Other,
-            };
-            return Ok(OpenCodeSessionMessageRecord {
-                source_id: non_empty_string(row.get("id")),
-                session_id: non_empty_string(row.get("session_id")),
-                seq,
-                time_updated,
-                newest: time_updated,
-                attestation: attestation(&row, &Map::new()),
-                occurrence_time: None,
-                body: OpenCodeSessionMessageBody::Oversized(kind),
-                beside: match kind {
-                    RecordKind::AssistantMessage => merge_calls(parts),
-                    _ => misplaced(parts),
-                },
-                split,
-            });
-        }
-        _ => return Err(invalid_message()),
+    let (Some(kind), Some(_), Some(_), Some(_)) = (kind, source_id, session_id, seq) else {
+        // Without these nothing of the row can be placed or named.
+        record.place = place();
+        return record;
     };
     // OpenCode strips `id` and `type` before storing `data`; a copy there would
     // make the required identity or variant ambiguous.
-    if data.contains_key("id") || data.contains_key("type") {
-        return Err(part_read_error("ambiguous session message identity"));
-    }
-    let source_id = non_empty_string(row.get("id"));
-    let session_id = non_empty_string(row.get("session_id"));
-    let attestation = attestation(&row, &data);
-    let occurrence_time = data
+    let data = row["data"]
+        .as_str()
+        .and_then(|data| serde_json::from_str::<Map<String, Value>>(data).ok())
+        .filter(|data| !data.contains_key("id") && !data.contains_key("type"));
+    let Some(data) = data else {
+        let kind = match kind {
+            "user" => RecordKind::UserMessage,
+            "assistant" => RecordKind::AssistantMessage,
+            "shell" => RecordKind::ToolCall,
+            _ => RecordKind::Other,
+        };
+        let bytes = row["__telltale_data_bytes"].as_u64();
+        record.body = if bytes.is_some_and(|bytes| bytes > SQLITE_CELL_BYTES as u64) {
+            OpenCodeSessionMessageBody::Oversized(kind)
+        } else {
+            record.place = place();
+            OpenCodeSessionMessageBody::Damaged(kind)
+        };
+        record.beside = match kind {
+            RecordKind::AssistantMessage => merge_calls(parts),
+            _ => misplaced(parts),
+        };
+        return record;
+    };
+    let stated = |name| data.get(name).unwrap_or(&Value::Null);
+    record.unusable_metadata =
+        !observe_metadata(&mut record.attestation, stated("agent"), stated("model"));
+    record.occurrence_time = data
         .get("time")
         .and_then(|time| source_time_field(time.get("created"), "created"));
     let mut parts = Some(parts);
-    let body = match kind.as_str() {
+    record.body = match kind {
         "user" => OpenCodeSessionMessageBody::User {
             text: data
                 .get("text")
@@ -1071,18 +1334,18 @@ fn decode_row(
         }
         _ => OpenCodeSessionMessageBody::Unsupported,
     };
-    Ok(OpenCodeSessionMessageRecord {
-        source_id,
-        session_id,
-        seq,
-        time_updated,
-        newest: time_updated,
-        attestation,
-        occurrence_time,
-        body,
-        beside: misplaced(parts.unwrap_or_default()),
-        split,
-    })
+    record.beside = misplaced(parts.unwrap_or_default());
+    record
+}
+
+fn is_identifier(id: &str) -> bool {
+    id.len() <= LOCAL_MAX_STRING_BYTES
+        && !id.trim().is_empty()
+        && CorrelationId::source_reported(id).is_ok()
+}
+
+fn is_session_id(id: &str) -> bool {
+    is_identifier(id) && !id.chars().any(char::is_control)
 }
 
 /// The parts of a message that is not from the assistant. Its own observation
@@ -1217,50 +1480,6 @@ fn non_empty_string(value: Option<&Value>) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
-}
-
-/// Session ownership comes only from the `session_id` column. Agent, model and
-/// provider come from the message and the joined session row; contradictions
-/// stay ambiguous instead of being resolved by precedence.
-fn attestation(
-    row: &Map<String, Value>,
-    data: &Map<String, Value>,
-) -> Result<SessionMetadata, AcquisitionError> {
-    session_identity(row.get("session_id"))?;
-    let mut metadata = SessionMetadata::default();
-    let agent = serde_json::json!({ "agent": data.get("agent") });
-    metadata.merge(&agent_model_metadata(&agent, data.get("model"))?);
-    let session_model = match row.get("__telltale_session_model") {
-        Some(Value::String(model)) => Some(
-            serde_json::from_str::<Value>(model)
-                .map_err(|_| AcquisitionError::InvalidAttestation)?,
-        ),
-        None | Some(Value::Null) => None,
-        Some(_) => return Err(AcquisitionError::InvalidAttestation),
-    };
-    let session = serde_json::json!({ "agent": row.get("__telltale_session_agent") });
-    metadata.merge(&agent_model_metadata(&session, session_model.as_ref())?);
-    Ok(metadata)
-}
-
-fn agent_model_metadata(
-    agent: &Value,
-    model: Option<&Value>,
-) -> Result<SessionMetadata, AcquisitionError> {
-    let mut metadata = SessionMetadata::from_fields(agent, &["agent"], &[], &[])?;
-    match model {
-        None | Some(Value::Null) => {}
-        Some(model @ Value::Object(_)) => {
-            metadata.merge(&SessionMetadata::from_fields(
-                model,
-                &[],
-                &["id"],
-                &["providerID"],
-            )?);
-        }
-        Some(_) => return Err(AcquisitionError::InvalidAttestation),
-    }
-    Ok(metadata)
 }
 
 pub(super) fn decode_content(entry: &Value) -> OpenCodeAssistantContent {

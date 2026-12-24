@@ -29,7 +29,7 @@ use super::session_message::{
     OpenCodeSessionMessageBody, OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus,
     OpenCodeToolStatus, SHELL_TOOL_NAME,
 };
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::{CanonicalError, INVALID_NATIVE_ROW, UNUSABLE_SESSION_METADATA, mapping};
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
@@ -38,9 +38,9 @@ const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 /// Something of a row that is not among its observations: a value over a
 /// canonical size bound, or one that cannot be represented, is left out with
 /// its entry and nothing else. A row that is not what this adapter knows
-/// (missing identity, malformed or unknown variants) fails the source; an
-/// entry like that is left out as well when the message has parts, which are
-/// rows of their own.
+/// (malformed or unknown variants) fails the source, unless its columns are
+/// damaged, which leaves out the row; an entry like that is left out as well
+/// when the message has parts, which are rows of their own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LeftOut {
     /// The entry, or `u32::MAX` for one without a place.
@@ -50,6 +50,15 @@ pub(crate) struct LeftOut {
 }
 
 impl LeftOut {
+    /// What the row says of itself, as opposed to one of its entries.
+    fn whole(code: &'static str) -> Self {
+        Self {
+            child: u32::MAX,
+            code,
+            bound: None,
+        }
+    }
+
     fn new(child: u32, error: &CanonicalError) -> Self {
         Self {
             child,
@@ -94,6 +103,11 @@ impl<'a> SessionMessageProjector<'a> {
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
     ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
+        if let OpenCodeSessionMessageBody::Damaged(_) = record.body
+            && (record.source_id.is_none() || record.session_id.is_none())
+        {
+            return Ok((Vec::new(), vec![LeftOut::whole(INVALID_NATIVE_ROW)]));
+        }
         let id = require_source_id(record.source_id.as_deref())?;
         if !self.identities.insert(id) {
             return Err(mapping(
@@ -136,17 +150,21 @@ impl<'a> SessionMessageProjector<'a> {
                 context.admit(result, 0, 0, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Auxiliary(_) => {}
-            OpenCodeSessionMessageBody::Oversized(_) => left_out.push(LeftOut {
-                child: u32::MAX,
-                code: "oversized_native_cell",
-                bound: None,
-            }),
+            OpenCodeSessionMessageBody::Oversized(_) => {
+                left_out.push(LeftOut::whole("oversized_native_cell"));
+            }
+            OpenCodeSessionMessageBody::Damaged(_) => {
+                left_out.push(LeftOut::whole(INVALID_NATIVE_ROW));
+            }
             OpenCodeSessionMessageBody::Unsupported => {
                 return Err(mapping(
                     "unknown_message_variant",
                     "OpenCode message variant is not supported",
                 ));
             }
+        }
+        if record.unusable_metadata {
+            left_out.push(LeftOut::whole(UNUSABLE_SESSION_METADATA));
         }
         for entry in &record.beside {
             context.entry(entry, &mut observations, &mut left_out)?;
