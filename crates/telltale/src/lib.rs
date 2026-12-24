@@ -581,7 +581,7 @@ impl std::fmt::Display for ResumeTokenError {
 impl std::error::Error for ResumeTokenError {}
 
 /// The selected stream's high-water, never earlier than a token of the same
-/// stream. A token for another stream does not bound the new one; when the
+/// stream or of one it supersedes. Another token does not bound it; when the
 /// selected stream reported nothing yet, the resumed token is returned unchanged.
 fn resume_token(
     source: &Source,
@@ -599,7 +599,9 @@ fn resume_token(
     // Only the checkpoint is clamped. A cut's raw continuation remains in its
     // position, including when it falls inside unfinished overlap below it.
     let prior = resumed_from
-        .filter(|resumed| resumed.stream == stream)
+        .filter(|resumed| {
+            resumed.stream == stream || descriptor.superseded_by(stream).contains(&resumed.stream)
+        })
         .map(|resumed| resumed.checkpoint);
     match high_water.max(prior) {
         Some(checkpoint) => Some(ResumeToken::new(

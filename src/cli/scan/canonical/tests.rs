@@ -63,4 +63,5 @@ fn database(path: &std::path::Path) -> Source {
 mod baseline_staging;
 mod failure_reporting;
 mod incremental_sqlite;
+pub(super) mod interleaving;
 mod projection;

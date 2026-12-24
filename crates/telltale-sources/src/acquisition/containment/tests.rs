@@ -102,8 +102,8 @@ fn only_a_field_its_format_always_writes_is_counted_when_absent() {
     containment.optional_tool_name(&mut None);
     containment.record_id(&mut None);
     assert_eq!(containment.code(), None);
-    containment.required_record_id(&mut None);
-    assert_eq!(containment.code(), Some(UNUSABLE_RECORD_ID));
+    containment.call_id(&mut None);
+    assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
 }
 
 #[test]
@@ -133,7 +133,6 @@ fn a_hook_journal_contains_nothing() {
     containment.call_id(&mut id);
     containment.optional_tool_name(&mut id);
     assert_eq!(id.as_deref(), Some("a/b"));
-    assert!(containment.malformed_metadata().is_err());
     assert_eq!(containment.code(), None);
 }
 

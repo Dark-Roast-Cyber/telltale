@@ -94,7 +94,7 @@ Source: `opencode.sqlite`.
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| User and assistant messages | Full | OpenCode v2 `session_message` user text and assistant text entries. Reasoning is not retained. Older `message`/`part` stores are not read; they are reported as the retired format `opencode_message_part`. |
+| User and assistant messages | Full | OpenCode v2 `session_message` user text and assistant text entries, stored inline or as `session_part` rows. Reasoning is not retained. Older `message`/`part` stores are not read; they are reported as the retired format `opencode_message_part`. |
 | Tool calls and results | Full | Tool entries emit a request and, when terminal, a returned result; long authored text (commands, patches, file bodies, prompts) keeps a 64 KB budget, and file tools report their `path`. Rows still over a bound are quarantined and reported by coordinates. |
 | Model, provider, agent | Full | Preserved from source JSON and the session row. |
 | Workspace | Partial | Preserved only when the SQLite row reports it. |

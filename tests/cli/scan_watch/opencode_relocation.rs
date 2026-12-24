@@ -867,3 +867,106 @@ fn opencode_relocation_channel_roots_do_not_follow_symlink_components() {
         );
     }
 }
+
+/// OpenCode completes a tool call by updating its `session_part` row alone.
+/// Watch must wake for that commit and read the message again, although the
+/// message row and its time are unchanged and far behind the saved cursor, and
+/// must then have nothing more to read.
+#[test]
+fn opencode_watch_reads_a_part_update_that_leaves_its_message_untouched() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (home, work) = (root.join("home"), root.join("work"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let database = root.join("store/custom-store.sqlite");
+    let writer = seed_relocated_opencode(&database);
+    writer
+        .execute_batch(
+            r#"PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT,
+                 time_created INTEGER, time_updated INTEGER, data TEXT, PRIMARY KEY (message_id, ordinal));
+             INSERT INTO session_message VALUES ('synthetic-step', 'synthetic-relocation', 'assistant', 0, 1791840000000,
+                 '{"agent":"build","model":{"id":"m","providerID":"p"},"content":[],"time":{"created":1791840000000}}');
+             INSERT INTO session_part VALUES ('synthetic-step', 'synthetic-relocation', 0, 'tool', 'call', 1791840000000, 1791840000000,
+                 '{"type":"tool","id":"call","name":"bash","executed":false,"time":{"created":1791840000000},
+                   "state":{"status":"running","input":{"command":"ls"},"metadata":{}}}');"#,
+        )
+        .unwrap();
+    // The cursor is past the step before watch starts, so a read of that step
+    // can only come from its changed part.
+    let scan = || -> Value {
+        let output = relocated_opencode_command(&home, &work, "scan")
+            .env("OPENCODE_DB", &database)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let count = |summary: &Value, kind: &str| {
+        summary["source_processing"]["record_kind_counts"][kind].as_u64()
+    };
+    let first = scan();
+    assert_eq!(count(&first, "tool_call"), Some(1), "{first}");
+    assert_eq!(count(&first, "tool_result"), Some(0));
+    let second = scan();
+    assert_eq!(count(&second, "tool_call"), Some(0), "{second}");
+    let mut command = relocated_opencode_command(&home, &work, "watch");
+    command
+        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+        .env("OPENCODE_DB", &database)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout).lines() {
+            if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                let _ = send.send(summary);
+            }
+        }
+    });
+    let (ready, stderr_lines) = watch_ready_line(&mut child);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready
+            .recv_timeout(Duration::from_secs(60))
+            .expect("watch must report readiness");
+        writer
+            .execute_batch(
+                r#"UPDATE session_part SET time_updated = 1791859600000, data = json_set(data, '$.state',
+                   json('{"status":"completed","input":{"command":"ls"},"content":[{"type":"text","text":"ok"}]}'));"#,
+            )
+            .unwrap();
+        // A scan woken before SQLite publishes the commit still reads the old
+        // snapshot, in which the step is behind the cursor; the one after it
+        // reads the result.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let summary = receive.recv_timeout(left).expect("the result is read");
+            if count(&summary, "tool_call") == Some(1) {
+                assert_eq!(count(&summary, "tool_result"), Some(1), "{summary}");
+                break;
+            }
+            assert_eq!(count(&summary, "tool_call"), Some(0), "{summary}");
+        }
+        // One commit can wake watch once more for its second file. Then an
+        // unchanged store is not scanned again.
+        let mut further = 0;
+        while let Ok(summary) = receive.recv_timeout(Duration::from_secs(3)) {
+            assert_eq!(summary["emitted_count"], 0, "{summary}");
+            further += 1;
+            assert!(further < 3, "watch goes on scanning an unchanged store");
+        }
+    }));
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let stderr = stderr_lines.join().unwrap().join("\n");
+    if let Err(panic) = result {
+        eprintln!("child status: {status:?}; stderr: {stderr}");
+        std::panic::resume_unwind(panic);
+    }
+}

@@ -172,6 +172,8 @@ enum ResumeCoordinate {
     SessionMessage,
     SessionMessageDrain,
     SessionMessageWindow(i64),
+    SessionPart,
+    SessionPartWindow(i64),
 }
 
 impl ResumeCoordinate {
@@ -181,6 +183,8 @@ impl ResumeCoordinate {
             Self::SessionMessage => ("session_message", false, None),
             Self::SessionMessageDrain => ("session_message", true, None),
             Self::SessionMessageWindow(cut) => ("session_message", true, Some(cut)),
+            Self::SessionPart => ("session_part", false, None),
+            Self::SessionPartWindow(cut) => ("session_part", true, Some(cut)),
         };
         ResumePosition {
             stream,
@@ -200,6 +204,8 @@ impl ResumeToken {
             ("session_message", false, None) => ResumeCoordinate::SessionMessage,
             ("session_message", true, None) => ResumeCoordinate::SessionMessageDrain,
             ("session_message", true, Some(cut)) => ResumeCoordinate::SessionMessageWindow(cut),
+            ("session_part", false, None) => ResumeCoordinate::SessionPart,
+            ("session_part", true, Some(cut)) => ResumeCoordinate::SessionPartWindow(cut),
             _ => panic!("unexpected resume position {position:?}"),
         }
     }

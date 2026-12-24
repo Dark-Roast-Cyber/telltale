@@ -47,7 +47,7 @@ OpenCode v2 unfinished windows optionally carry `draining: true` plus
 `continue_after_time_updated`, the raw cut independent of the monotone
 `last_time_updated` checkpoint. A cut must be an integer no greater than the
 checkpoint and is valid only on an exact `opencode` / `opencode.sqlite` /
-`session_message` draining cursor. An older draining cursor with no raw cut
+`session_message` or `session_part` draining cursor. An older draining cursor with no raw cut
 remains readable and replays the checkpoint's overlap, rather than assuming a
 strict cut. A cut past the checkpoint is invalid, not an older migratable
 shape. The raw cut is removed when the drain completes. No top-level version

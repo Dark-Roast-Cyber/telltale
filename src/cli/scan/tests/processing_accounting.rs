@@ -116,6 +116,57 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
     assert_eq!((count, reported.len()), (2, 3));
 }
 
+/// A unit that stands for messages it does not name counts for all of them, and
+/// the shortened list keeps it.
+#[test]
+fn source_processing_counts_the_messages_a_unit_stands_for() {
+    let unit = |native_id: String, source_sequence, code| {
+        let unit = telltale_sources::acquisition::QuarantinedUnit {
+            session_id: None,
+            native_id,
+            source_sequence,
+            code,
+            bound: None,
+        };
+        ("opencode.sqlite".to_owned(), unit)
+    };
+    let mut quarantined = (0..1_500)
+        .map(|index| unit(format!("msg_{index}"), 7, "timestamp_capacity_exceeded"))
+        .collect::<Vec<_>>();
+    quarantined.push(unit("1700".into(), 40, "timestamp_messages_not_named"));
+    quarantined.push(unit("1701".into(), 40, "timestamp_messages_not_named"));
+    quarantined.push(unit(String::new(), 3, "orphaned_native_parts_not_named"));
+    let result = canonical::CanonicalProcessingResult {
+        events: vec![],
+        status: SourceProcessingStatus::Succeeded,
+        progress: AcquisitionProgress::None,
+        completion: None,
+        failure: None,
+        accounting: vec![SourceAccounting::default()],
+        baseline_replacement: BaselineReplacement::NoReplacement,
+        policy_accounting: None,
+        skipped_contributions: 0,
+        quarantined,
+        bounded: Vec::new(),
+        evidence_matches_omitted: 0,
+        process_events_omitted: 0,
+        activity_omitted: false,
+        sessions_left_out: Default::default(),
+        detection_matches: Vec::new(),
+        unsupported_format: None,
+        retired_after_current_read: None,
+    };
+    let summary = source_processing_accounting(&[result]).unwrap().json();
+    assert_eq!(summary["quarantined_unit_count"], 1_583);
+    let listed = summary["quarantined_units"].as_array().unwrap();
+    assert_eq!(listed.len(), 1_000);
+    let rest = listed
+        .iter()
+        .filter(|unit| unit["code"].as_str().unwrap().ends_with("_not_named"))
+        .count();
+    assert_eq!(rest, 3);
+}
+
 #[test]
 fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records() {
     use telltale_schema::observation::CorrelationId;
@@ -264,6 +315,25 @@ fn suspicious_zero_warning_predicates_keep_empty_and_dedup_cases_distinct() {
     assert_eq!(
         warning_codes(&diagnostic_warnings(&discovery, &empty_sources, &flow, 18)),
         vec!["selected_sources_produced_no_records"]
+    );
+
+    let unfinished_backlog = SourceProcessingAccounting {
+        selected_source_count: 1,
+        parse_success_source_count: 1,
+        parsed_record_count: 1,
+        record_kind_counts: BTreeMap::from([("tool_call".to_string(), 1)]),
+        incomplete_window_source_count: 1,
+        unfinished_backlog_source_count: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        warning_codes(&diagnostic_warnings(
+            &discovery,
+            &unfinished_backlog,
+            &flow,
+            0
+        )),
+        vec!["source_backlog_unfinished", "source_coverage_partial"]
     );
 
     let productive_sources = SourceProcessingAccounting {

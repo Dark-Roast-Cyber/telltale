@@ -6,6 +6,54 @@
 
 ## Unreleased
 
+- Fixed, sources: tool calls and assistant text from OpenCode v2.4.0 and later
+  were not read, and the scan looked clean. These versions store them in a new
+  `session_part` table, which is now read like the older inline content. The
+  first scans after the upgrade read the messages that were missed, without a
+  cursor reset and without repeating messages that were already read. A large
+  OpenCode store takes several scans to catch up, and new activity is evaluated
+  after the older messages. A part
+  that cannot be read is listed in `source_processing.quarantined_units` and
+  marks the source as partial, and so does a finished OpenCode message that
+  says it ran tools but holds no tool call. The cursor and resume token of every
+  OpenCode store are now named `session_part`. See the
+  [0.9.0 migration guide](docs/migrations/0.9.0.md#opencode-message-parts-are-read).
+- Added: while a session store still has older messages to read, `scan` and
+  `watch` say that its newer activity is not evaluated yet, with the
+  `source_backlog_unfinished` summary warning and a line on stderr.
+  `telltale status` lists it in `attention_reasons` until the backlog is read.
+  Exit statuses and events do not change.
+- Fixed, sources: an OpenCode tool call whose creation time holds a line break
+  or is over 4 KiB no longer fails its whole store. The time is left out and the
+  call is evaluated. A read of more than 4,096 sessions is split into windows
+  instead of failing.
+- Fixed, sources: an OpenCode store that keeps message parts is no longer stuck
+  when more messages share one millisecond than a read takes. Those that do not
+  fit are listed in `source_processing.quarantined_units` as
+  `timestamp_capacity_exceeded`, and the scan goes on. A store without the
+  `session_part` table still fails with `source_limit_exceeded` on every scan
+  when one millisecond holds more than 25,000 messages or more content than a
+  read takes.
+- Fixed, sources: one text or tool call that cannot be kept in an OpenCode
+  message, such as a tool name with a line break or a text over the size bound,
+  no longer hides the other calls of the message. It is listed in
+  `source_processing.quarantined_units` by itself.
+- Fixed, sources: one damaged row no longer stops an OpenCode store. The other
+  messages are scanned, and the damaged one is listed in
+  `source_processing.quarantined_units` by its place. A message with an invalid
+  `id`, `session_id` or `seq` is still evaluated, on its own if it states no
+  session. One with an invalid `type`, `data` or time is left out. An unusable or
+  very large agent or model costs that value alone. `scan --once
+  --fail-on-source-errors` still exits with status 3 for such a store, with the
+  new warning `damaged_records_observed`. The scan still fails when the newest
+  rows are all unreadable, because that is a format this release does not know.
+- Added: `scan` and `watch` warn when the cursor of a session store is ahead of
+  the clock (`source_position_ahead_of_clock`), because activity until that time
+  is not evaluated. `telltale status` lists it in `attention_reasons`. When a store holds nothing as new as its cursor
+  (`resume_regressed`), the warning names the cursor reset.
+- Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
+  message that takes its place in the store at that moment is no longer passed
+  without being evaluated or reported.
 - Fixed, detection: `chain.download_then_execute` now links a download run in more
   ways. A saved file links when it runs behind a wrapper (`sudo bash /tmp/i.sh`), by
   an interpreter's full path or with options, by `source` or `.`, after
@@ -221,6 +269,20 @@
   always reported, by an event, in the scan summary and by exit status 3 of `scan
   --once --fail-on-source-errors`. Treat such a source as unchecked, not as clean.
   See [sources over a limit](docs/telemetry-output.md#sources-over-a-limit).
+- Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
+  minified file, a control character in a URL host, or one other than a line
+  break in a tool name no longer leaves the call out, and a session with more
+  than 4,096 distinct hosts and tool names no longer fails whole. These calls
+  are evaluated. What the activity counts cannot hold is left out of them alone,
+  counted in the scan summary as `source_processing.skipped_activity_facts`, and
+  makes the source partial. New detections can appear.
+- Fixed, sources: one tool call with an argument of an unexpected type no longer
+  makes a whole session unreadable: `patchText` that is no text, in any client
+  but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
+  out that call alone, counted with the code `invalid_tool_input`.
+- Fixed, sources: a Codex message that holds a tool call with an argument over
+  4 KiB is no longer left out, and long commands in Codex `exec` calls are read
+  whole.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

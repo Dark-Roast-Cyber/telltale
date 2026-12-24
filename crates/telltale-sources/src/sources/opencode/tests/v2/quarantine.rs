@@ -130,8 +130,8 @@ fn oversized_rows_are_quarantined_without_blinding_the_source() {
 }
 
 /// OpenCode stores the tool name a model requested, even one the canonical
-/// body cannot hold. That row is quarantined like an oversized one instead of
-/// failing the source.
+/// body cannot hold. The call is evaluated without it and listed by a code that
+/// is no damage: the store holds what OpenCode writes.
 #[test]
 fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
     let store = Store::v2();
@@ -156,7 +156,7 @@ fn an_unrepresentable_tool_name_is_left_out_of_its_call() {
         panic!("{:?}", batch.quarantined)
     };
     assert_eq!(unit.native_id, "msg_odd");
-    assert_eq!(unit.code, "unusable_tool_name");
+    assert_eq!((unit.code, unit.is_damage()), ("invalid_body", false));
     let ids = shape(&batch)
         .into_iter()
         .map(|(id, ..)| id)

@@ -230,7 +230,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   source count when a backlog was drained in several windows.
   `incomplete_window_source_count` counts sources whose last evaluated window
   was still cut when the scan stopped draining; the next scan continues the
-  backlog. A `--history all` scan adds `"history": "all"`.
+  backlog. It is 0 for a source that failed before a window was evaluated, so it
+  does not show that a backlog is finished: the `source_backlog_unfinished`
+  warning below does. A `--history all` scan adds `"history": "all"`.
   `quarantined_unit_count` counts native units excluded for an oversized or
   invalid value, for an ambiguous session ID or for exceeding evaluation
   capacity, once each even when an
@@ -279,8 +281,17 @@ otherwise ambiguous zero-detection result without exposing session content:
   without a usable ID or name as `invalid_copilot_tool_request`.
   A source of which no record can be read fails
   instead. A last line that has no line end and is not complete is still being
-  written: it is not listed, and a later scan reads it. These are coordinates
-  only, never content. Quarantine makes `selected_source_coverage` `partial`.
+  written: it is not listed, and a later scan reads it.
+  An OpenCode message with parts that cannot be
+  read or evaluated is listed once per reason, under the codes in
+  [message parts](opencode-live-ingestion.md#message-parts), and its other parts
+  are evaluated. A damaged row of an OpenCode store has a code and an ID of
+  [its own](opencode-live-ingestion.md#damaged-rows). An entry with the code
+  `older_messages_not_sampled`, `timestamp_messages_not_named`,
+  `orphaned_native_parts_not_named` or `untimed_native_rows_not_named` stands for
+  as many messages as its `source_sequence` says. The count adds all of them,
+  and these entries come first in the list. These are coordinates only, never
+  content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -477,6 +488,22 @@ otherwise ambiguous zero-detection result without exposing session content:
   `--fail-on-source-errors`. `unsupported_harness_format`
   (`classification=coverage_limitation`, `basis=source_processing`) reports
   a retired harness format and does not change the exit status either.
+  `source_position_ahead_of_clock` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports a session store whose saved cursor is ahead
+  of the scan's clock, so what is written there until then is not evaluated; see
+  [recovery](opencode-live-ingestion.md#failure-recovery-and-coverage).
+  `scan` and `watch` also print it on stderr, and `telltale status` lists it in
+  `attention_reasons` while it lasts.
+  `source_backlog_unfinished` (`classification=coverage_limitation`,
+  `basis=source_processing`) reports that a selected source has an unfinished
+  backlog: it is read oldest first, and its newer activity has not been
+  evaluated yet. That is a source counted in `incomplete_window_source_count`,
+  or one whose saved backlog this scan failed to continue. Without
+  source failures, its absence is the signal that every selected source was read
+  up to its newest activity. `scan`
+  and `watch` also print it as a warning on stderr, `telltale status` lists it in
+  `attention_reasons` until a scan finishes the backlog, and it does not change
+  the exit status.
   Suspicious
   zero codes are `no_sources_selected`,
   `selected_sources_produced_no_records`,

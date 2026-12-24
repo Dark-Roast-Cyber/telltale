@@ -1,7 +1,8 @@
 //! Canonical Observation v2 mapping for OpenCode v2 `session_message` rows.
 //!
 //! Observation identity is the row's `id` (`source.native_id`) and, inside an
-//! assistant message, the entry's `content` index (`child_ordinal`). Neither
+//! assistant message, the entry's `content` index (`child_ordinal`), which is
+//! its ordinal once OpenCode stores it as a `session_part` row. Neither
 //! rowid, `seq`, `time_updated`, path nor content enters identity, so a message
 //! and its tool children keep their identities across relocation, vacuum and
 //! in-place lifecycle updates.
@@ -14,8 +15,8 @@ use telltale_schema::observation::{
     CanonicalBoundContext, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, CorrelationId, CorrelationIds, FactMetadata, FactProvenance, Fidelity,
     IngestionMode, JsonValue, MessageObservation, MessageRole, ObservationBody, ObservationBuilder,
-    ObservationError, ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance,
-    SourceTimestamp, ToolObservation, ToolStatus,
+    ObservationStage, ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp,
+    ToolObservation, ToolStatus,
 };
 
 use crate::tool_operation::{
@@ -24,34 +25,68 @@ use crate::tool_operation::{
 };
 
 use super::session_message::{
-    OpenCodeAssistantContent, OpenCodeAssistantTool, OpenCodeSessionMessageBody,
-    OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
-    SHELL_TOOL_NAME,
+    OpenCodeAssistantContent, OpenCodeAssistantEntry, OpenCodeAssistantTool,
+    OpenCodeSessionMessageBody, OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus,
+    OpenCodeToolStatus, SHELL_TOOL_NAME,
 };
-use crate::acquisition::containment::{
-    INVALID_TOOL_INPUT, INVALID_TOOL_REQUEST, MISSING_SESSION_ID,
-};
-use crate::acquisition::{CanonicalError, mapping};
+use crate::acquisition::containment::{INVALID_TOOL_INPUT, UNUSABLE_SESSION_METADATA};
+use crate::acquisition::{CanonicalError, INVALID_NATIVE_ROW, mapping};
 use crate::sources::tool_correlation;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
 const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
 
-/// The mapping of one native row. A row whose own values exceed a canonical
-/// size bound, cannot be represented, or are a tool input of a wrong type is
-/// quarantined as a unit; integrity
-/// failures (missing identity, malformed or unknown variants) still fail the
-/// whole source.
-pub(crate) enum RowProjection {
-    Mapped(Vec<CanonicalObservationV2>),
-    /// The code and the bound, when a value was over one.
-    Quarantined(&'static str, Option<CanonicalBoundContext>),
-    /// The row's `data` cell was too large to read at all.
-    OversizedCell,
+/// Something of a row that is not among its observations: a value over a
+/// canonical size bound, or one that cannot be represented, is left out with
+/// its entry and nothing else. A row that is not what this adapter knows
+/// (malformed or unknown variants) fails the source, unless its columns are
+/// damaged, which leaves out the row; an entry like that is left out as well
+/// when the message has parts, which are rows of their own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct LeftOut {
+    /// The entry, or `u32::MAX` for one without a place.
+    pub(crate) child: u32,
+    pub(crate) code: &'static str,
+    pub(crate) bound: Option<CanonicalBoundContext>,
 }
 
-/// Projects rows one at a time so each row is admitted or quarantined whole.
+impl LeftOut {
+    /// What the row says of itself, as opposed to one of its entries.
+    fn whole(code: &'static str) -> Self {
+        Self {
+            child: u32::MAX,
+            code,
+            bound: None,
+        }
+    }
+
+    fn new(child: u32, error: &CanonicalError) -> Self {
+        Self {
+            child,
+            code: error.code(),
+            bound: match error {
+                CanonicalError::Observation(error) => error.bound_context(),
+                CanonicalError::Mapping { .. } => None,
+            },
+        }
+    }
+}
+
+/// One report for each kind of entry a row was left without.
+pub(crate) fn left_out_kinds(
+    left_out: &[LeftOut],
+) -> Vec<(&'static str, Option<CanonicalBoundContext>)> {
+    let mut kinds = Vec::new();
+    for left in left_out {
+        if !kinds.contains(&(left.code, left.bound)) {
+            kinds.push((left.code, left.bound));
+        }
+    }
+    kinds
+}
+
+/// Projects rows one at a time.
 /// Source-wide retention stays with the caller's collector.
 pub(crate) struct SessionMessageProjector<'a> {
     identities: BTreeSet<&'a str>,
@@ -69,46 +104,27 @@ impl<'a> SessionMessageProjector<'a> {
     pub(crate) fn row(
         &mut self,
         record: &'a OpenCodeSessionMessageRecord,
-    ) -> Result<RowProjection, CanonicalError> {
-        let id = record.source_id.as_deref();
-        if id.is_some_and(|id| !self.identities.insert(id)) {
+    ) -> Result<(Vec<CanonicalObservationV2>, Vec<LeftOut>), CanonicalError> {
+        let id = record.source_id.as_str();
+        if !self.identities.insert(id) {
             return Err(mapping(
                 "ambiguous_source_identity",
                 "OpenCode session message identity is not unique",
             ));
         }
-        // No event can report a row of no session, and none is guessed.
-        let Some(session) = record.session_id.as_deref() else {
-            return Ok(RowProjection::Quarantined(MISSING_SESSION_ID, None));
-        };
         let context = Context {
             record,
             id,
-            session,
+            session: &record.session_id,
             observed_at: self.observed_at,
         };
         let mut observations = Vec::new();
-        // Every entry is still checked after a value failure, so quarantine can
-        // never hide a malformed or unknown entry later in the same row.
-        let mut rejected = None;
-        let mut admit = |result: Result<(), CanonicalError>| match result {
-            Err(CanonicalError::Observation(error)) if is_row_value_failure(&error) => {
-                rejected.get_or_insert((error.code(), error.bound_context()));
-                Ok(())
-            }
-            // One call's input is a value of this row, not the store's format.
-            Err(CanonicalError::Mapping {
-                code: code @ (INVALID_TOOL_INPUT | INVALID_TOOL_REQUEST),
-                ..
-            }) => {
-                rejected.get_or_insert((code, None));
-                Ok(())
-            }
-            other => other,
-        };
+        let mut left_out = Vec::new();
         match &record.body {
             OpenCodeSessionMessageBody::User { text } => {
-                admit(context.message(MessageRole::User, text.as_deref(), 0, &mut observations))?;
+                let result =
+                    context.message(MessageRole::User, text.as_deref(), 0, &mut observations);
+                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Assistant { content } => {
                 let content = content.as_deref().ok_or_else(|| {
@@ -117,38 +133,19 @@ impl<'a> SessionMessageProjector<'a> {
                         "OpenCode assistant content is not an array",
                     )
                 })?;
-                for (index, entry) in content.iter().enumerate() {
-                    let child = u32::try_from(index).map_err(|_| {
-                        mapping(
-                            "child_ordinal_overflow",
-                            "too many observations in OpenCode message",
-                        )
-                    })?;
-                    match entry {
-                        OpenCodeAssistantContent::Text(text) => admit(context.message(
-                            MessageRole::Assistant,
-                            text.as_deref(),
-                            child,
-                            &mut observations,
-                        ))?,
-                        OpenCodeAssistantContent::Reasoning => {}
-                        OpenCodeAssistantContent::Tool(tool) => {
-                            admit(context.tool(tool, child, &mut observations))?;
-                        }
-                        OpenCodeAssistantContent::Unsupported => {
-                            return Err(mapping(
-                                "unknown_content_variant",
-                                "OpenCode assistant content variant is not supported",
-                            ));
-                        }
-                    }
+                for entry in content {
+                    context.entry(entry, &mut observations, &mut left_out)?;
                 }
             }
             OpenCodeSessionMessageBody::Shell(shell) => {
-                admit(context.shell(shell, &mut observations))?;
+                let result = context.shell(shell, &mut observations);
+                context.admit(result, 0, 0, &mut observations, &mut left_out)?;
             }
             OpenCodeSessionMessageBody::Auxiliary(_) => {}
-            OpenCodeSessionMessageBody::Oversized(_) => return Ok(RowProjection::OversizedCell),
+            OpenCodeSessionMessageBody::Oversized(_) => {
+                left_out.push(LeftOut::whole("oversized_native_cell"));
+            }
+            OpenCodeSessionMessageBody::Damaged(_) => {}
             OpenCodeSessionMessageBody::Unsupported => {
                 return Err(mapping(
                     "unknown_message_variant",
@@ -156,29 +153,106 @@ impl<'a> SessionMessageProjector<'a> {
                 ));
             }
         }
-        Ok(match rejected {
-            Some((code, bound)) => RowProjection::Quarantined(code, bound),
-            None => RowProjection::Mapped(observations),
-        })
+        // A row counts once, by the first thing that is wrong with it.
+        let damage = match record.body {
+            OpenCodeSessionMessageBody::Damaged(_) => Some(INVALID_NATIVE_ROW),
+            _ => record.unusable.or(record
+                .unusable_metadata
+                .then_some(UNUSABLE_SESSION_METADATA)),
+        };
+        left_out.extend(damage.map(LeftOut::whole));
+        for entry in &record.beside {
+            context.entry(entry, &mut observations, &mut left_out)?;
+        }
+        Ok((observations, left_out))
     }
 }
 
-/// Rejections of this row's own values, as opposed to integrity or
+/// Rejections of an entry's own values, as opposed to integrity or
 /// source-wide capacity failures: a value over a size bound, or a model-chosen
 /// value the canonical body cannot hold, such as a requested tool name with a
-/// line break, which OpenCode stores as requested.
-fn is_row_value_failure(error: &ObservationError) -> bool {
-    matches!(error.code(), "unbounded_value" | "invalid_body")
+/// line break, which OpenCode stores as requested. One call's input is a value
+/// too, not the store's format.
+fn is_value_failure(error: &CanonicalError) -> bool {
+    match error {
+        CanonicalError::Observation(error) => {
+            matches!(error.code(), "unbounded_value" | "invalid_body")
+        }
+        CanonicalError::Mapping { code, .. } => *code == INVALID_TOOL_INPUT,
+    }
 }
 
 struct Context<'a> {
     record: &'a OpenCodeSessionMessageRecord,
-    id: Option<&'a str>,
+    id: &'a str,
     session: &'a str,
     observed_at: &'a ObservedAt,
 }
 
 impl Context<'_> {
+    /// Leaves an entry out alone when its values cannot be mapped, with the
+    /// observations after the first `mapped`, which are its own.
+    fn admit(
+        &self,
+        result: Result<(), CanonicalError>,
+        child: u32,
+        mapped: usize,
+        observations: &mut Vec<CanonicalObservationV2>,
+        left_out: &mut Vec<LeftOut>,
+    ) -> Result<(), CanonicalError> {
+        match result {
+            Err(error) if is_value_failure(&error) => {
+                observations.truncate(mapped);
+                left_out.push(LeftOut::new(child, &error));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Maps one content entry.
+    fn entry(
+        &self,
+        entry: &OpenCodeAssistantEntry,
+        observations: &mut Vec<CanonicalObservationV2>,
+        left_out: &mut Vec<LeftOut>,
+    ) -> Result<(), CanonicalError> {
+        let mapped = observations.len();
+        let result = match &entry.content {
+            OpenCodeAssistantContent::Text(text) => self.message(
+                MessageRole::Assistant,
+                text.as_deref(),
+                entry.child,
+                observations,
+            ),
+            OpenCodeAssistantContent::Reasoning => Ok(()),
+            OpenCodeAssistantContent::Tool(tool) => self.tool(tool, entry.child, observations),
+            OpenCodeAssistantContent::Unsupported => Err(mapping(
+                "unknown_content_variant",
+                "OpenCode assistant content variant is not supported",
+            )),
+            OpenCodeAssistantContent::Unread(code) => {
+                left_out.push(LeftOut {
+                    child: entry.child,
+                    code,
+                    bound: None,
+                });
+                Ok(())
+            }
+        };
+        if let (Ok(()), OpenCodeAssistantContent::Tool(tool)) = (&result, &entry.content) {
+            left_out.extend(tool.contained.map(LeftOut::whole));
+        }
+        match self.admit(result, entry.child, mapped, observations, left_out) {
+            Err(error) if self.record.split => {
+                observations.truncate(mapped);
+                left_out.push(LeftOut::new(entry.child, &error));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     fn message(
         &self,
         role: MessageRole,
@@ -220,31 +294,10 @@ impl Context<'_> {
         child: u32,
         observations: &mut Vec<CanonicalObservationV2>,
     ) -> Result<(), CanonicalError> {
+        if let Some((code, detail)) = tool.defect() {
+            return Err(mapping(code, detail));
+        }
         let name = tool.name.as_deref();
-        if tool.malformed {
-            return Err(mapping(
-                "invalid_tool_state",
-                "OpenCode tool entry state is malformed",
-            ));
-        }
-        if tool.status == OpenCodeToolStatus::Unsupported {
-            return Err(mapping(
-                "unknown_tool_status",
-                "OpenCode tool lifecycle status is not supported",
-            ));
-        }
-        if tool.invalid_input {
-            return Err(mapping(
-                INVALID_TOOL_INPUT,
-                "OpenCode tool entry input has a type its status does not allow",
-            ));
-        }
-        if name.is_none() && tool.input.is_none() {
-            return Err(mapping(
-                INVALID_TOOL_REQUEST,
-                "OpenCode tool entry has no name or input",
-            ));
-        }
         let mut stages = vec![(ObservationStage::ToolRequested, tool.created.as_deref())];
         let reported_completion =
             tool.executed == Some(true) && tool.status.is_terminal() && tool.ran.is_some();
@@ -511,20 +564,19 @@ impl Context<'_> {
         occurred_at: Option<&str>,
         tool_execution: CapabilityAvailability,
     ) -> Result<ObservationBuilder, CanonicalError> {
-        let mut source = SourceProvenance::new(
+        let source = SourceProvenance::new(
             IngestionMode::SessionStore,
             NativeSource::OPENCODE_SQLITE.adapter_type(),
             NativeSource::OPENCODE_SQLITE.source_id(),
             Fidelity::PartialStructured,
         )?
-        .with_source_sequence(self.record.seq);
-        source = match self.id {
-            Some(id) => source.with_native_id(id)?,
-            None => source.with_identity_source_sequence(self.session, self.record.seq)?,
+        .with_native_id(self.id)?;
+        let source = match self.record.seq {
+            Some(seq) => source.with_source_sequence(seq),
+            None => source,
         };
         let mut builder =
             CanonicalObservationV2::builder(body, stage, self.observed_at.clone(), source)
-                .sequence(self.record.seq)
                 .capability_context(
                     CapabilityContext::new()
                         .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported)
@@ -532,6 +584,9 @@ impl Context<'_> {
                         .with_override(CapabilityId::ToolExecution, tool_execution),
                 )
                 .session_id(CorrelationId::source_reported(self.session)?);
+        if let Some(seq) = self.record.seq {
+            builder = builder.sequence(seq);
+        }
         if let Some(timestamp) = occurred_at
             && let Ok(timestamp) = SourceTimestamp::new(timestamp)
         {

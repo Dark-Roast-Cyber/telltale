@@ -173,6 +173,7 @@ fn call_code(store: &Stored, field: &str, kind: &str) -> Option<&'static str> {
         ("id", "long") if !in_a_block => None,
         (_, "long") => Some("unbounded_value"),
         _ if copilot => Some("invalid_copilot_tool_request"),
+        ("name", "line break") if store.label == "opencode.sqlite" => Some("invalid_body"),
         ("id", _) => Some("unusable_call_id"),
         _ => Some("unusable_tool_name"),
     }
@@ -352,8 +353,9 @@ fn a_session_with_an_unusable_id_is_evaluated_apart_from_the_others() {
 }
 
 /// A record that states no session is left out and counted: no event could
-/// report it, and it is given to no other session. A file whose one owner is
-/// missing fails as it did.
+/// report it, and it is given to no other session. An OpenCode message is
+/// evaluated in a session of its own. A file whose one owner is missing fails
+/// as it did.
 #[test]
 fn a_record_that_states_no_session_is_left_out_alone() {
     let pipeline = bundled();
@@ -364,7 +366,11 @@ fn a_record_that_states_no_session_is_left_out_alone() {
                 continue;
             }
             let scan = store.scan(&pipeline);
-            if states_session_per_record(&store) {
+            if store.label == "opencode.sqlite" {
+                assert_contained(&label, &scan, &["unusable_session_id"]);
+                assert_eq!(downloads(&scan), 3, "{label}");
+                assert_eq!(detected_sessions(&label, &scan).len(), 2, "{label}");
+            } else if states_session_per_record(&store) {
                 assert_contained(&label, &scan, &["missing_session_id"]);
                 assert_eq!(scan.quarantined()[0].session_id, None, "{label}");
                 assert_eq!(downloads(&scan), 2, "{label}");

@@ -1136,7 +1136,14 @@ plus one code for each kind of operational alert recorded after it
 (`source_parse_outage`, `unsupported_harness_format`,
 `scanner_error_threshold_exceeded`,
 `scan_duration_threshold_exceeded`, `sink_delivery_failure`, or
-`operational_alert` for any other type).
+`operational_alert` for any other type). `source_backlog_unfinished` comes from
+the scanner state instead: a session store still has older messages to read, so
+its newer activity is not evaluated yet. It clears when a scan with that state
+finishes the backlog, and is reported without a readable journal too.
+`source_position_ahead_of_clock` comes from it too: a stored cursor is ahead of
+the clock, so what is written until then is not evaluated.
+`telltale cursor list` shows which stored cursor is
+draining; if its store no longer exists, reset that cursor.
 
 The health count, and with it `scanner_errors` and the `max_scanner_errors`
 alert, leaves out `canonical_values_bounded` scanner errors. A tool argument or
@@ -1184,14 +1191,16 @@ For a current pass or fail result, run
 `telltale scan --once --fail-on-source-errors`. The scan first completes as
 usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
-It then exits with status 3 if any source failed: a parse error, degraded
+It then exits with status 3 if any source failed: a parse error, a source with
+[damaged records](telemetry-output.md#scan-diagnostics), degraded
 discovery such as a missing `--root`, a failed project config, activity and MCP
 usage events that could not be built (`source_activity_omitted`, the detections
 are kept), or calls and messages not evaluated because the source exceeded its
 evaluation capacity (quarantined as `evaluation_capacity_exceeded`). That holds
-for every scan that finds such calls, also when no new event is written because
-the source was already reported. Other quarantined units and replaced over-bound
-values are coverage limits, not failures, and do not change the exit status.
+for every scan that finds such calls or records, also when no new event is
+written because the source was already reported. Other quarantined units and
+replaced over-bound values are coverage limits, not failures, and do not change
+the exit status.
 Without the flag, exit 0 means only that the scan completed.
 
 ## Managed Service Setup (Advanced)

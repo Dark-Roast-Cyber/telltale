@@ -326,12 +326,17 @@ fn read_window(
     source: &Source,
     control: Option<&ScanControl>,
 ) -> Result<SourceResult, SourceFailure> {
-    let rules = compile_rule_v1(
-        &telltale_rules::load_default_rule_set()
-            .unwrap()
-            .compatibility_export(),
-    )
-    .unwrap();
+    let rules = telltale_rules::load_default_rule_set().unwrap();
+    let rules = compile_rule_v1(&rules.compatibility_export()).unwrap();
+    read_window_with(&rules, source, control)
+}
+
+#[cfg(feature = "opencode-sqlite")]
+fn read_window_with(
+    rules: &telltale_detect::v2::RuleV1CompatibilityPlan,
+    source: &Source,
+    control: Option<&ScanControl>,
+) -> Result<SourceResult, SourceFailure> {
     let prior = BaselineSnapshotStore::default();
     let mut resolved = source.clone();
     resolved.path = source.path.canonicalize().unwrap();
@@ -344,7 +349,7 @@ fn read_window(
         &CorrelationId::source_reported("instance").unwrap(),
         clock(),
         Some(read),
-        context(&rules, None, &prior),
+        context(rules, None, &prior),
         None,
         control,
     )
@@ -411,4 +416,79 @@ fn a_stop_after_a_genuine_capacity_failure_reads_nothing_more() {
         panic!("the removed store must be read again and fail");
     };
     assert_eq!(failure.stage, FailureStage::Acquisition);
+}
+
+/// A window that cannot be made smaller lists the message that costs too much.
+/// One that takes its place in the store meanwhile is not passed unseen.
+#[cfg(feature = "opencode-sqlite")]
+#[test]
+fn a_store_that_changes_before_the_capacity_quarantine_loses_no_message() {
+    const TIME: i64 = 1_791_844_200_000;
+    let dir = tempdir().unwrap();
+    let source = over_capacity_store(dir.path());
+    let writer = rusqlite::Connection::open(&source.path).unwrap();
+    // Rules that each read long results: one message alone costs more than the
+    // work budget, even when it shows less.
+    let documents = (0..200)
+        .map(|index| {
+            format!(
+                "title: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.no{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: tool_activity\ndetection:\n    selection:\n        - tool.result|re: NEVER-MATCH\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"
+            )
+        })
+        .collect::<Vec<_>>();
+    let documents = documents.iter().map(String::as_str).collect::<Vec<_>>();
+    let rules = telltale_rules::load_rule_set_from_documents(&documents, None).unwrap();
+    let rules = compile_rule_v1(&rules.compatibility_export()).unwrap();
+    let long = "text ".repeat(10_000);
+    let calls = (0..60)
+        .map(|index| {
+            serde_json::json!({"type": "tool", "id": format!("call_{index}"), "name": "bash",
+                "executed": false, "time": {"created": TIME},
+                "state": {"status": "completed", "input": {"command": "true"},
+                    "content": [{"type": "text", "text": long}]}})
+        })
+        .collect::<Vec<_>>();
+    writer
+        .execute_batch("delete from session_message where seq > 2")
+        .unwrap();
+    writer
+        .execute(
+            "update session_message set data = json_set(data, '$.content', json(?1)) where seq = 1",
+            [serde_json::Value::from(calls).to_string()],
+        )
+        .unwrap();
+    let ids = |result: &SourceResult| {
+        result
+            .quarantined
+            .iter()
+            .map(|unit| (unit.native_id.clone(), unit.code))
+            .collect::<Vec<_>>()
+    };
+    let dense = vec![("msg_00001".to_owned(), EVALUATION_CAPACITY_EXCEEDED)];
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&reads);
+    arm_before_reread(move || count.set(count.get() + 1));
+    let unchanged = read_window_with(&rules, &source, None).unwrap();
+    disarm_before_reread();
+    assert_eq!(ids(&unchanged), dense);
+    let last = reads.get();
+
+    let count = std::cell::Cell::new(0);
+    arm_before_reread(move || {
+        count.set(count.get() + 1);
+        if count.get() == last {
+            writer
+                .execute_batch("delete from session_message where seq = 1")
+                .unwrap();
+        }
+    });
+    let changed = read_window_with(&rules, &source, None).unwrap();
+    disarm_before_reread();
+    // The last read is the one evaluated, and its position the one kept: the
+    // message that is first now was evaluated, not passed in place of the other.
+    assert!(unchanged.progress.is_cut());
+    assert_ne!(changed.progress, unchanged.progress);
+    assert_eq!(ids(&changed), []);
+    let evaluated = changed.accounting.sessions[0].counts.native_units;
+    assert_eq!((evaluated, changed.progress.is_cut()), (1, false));
 }

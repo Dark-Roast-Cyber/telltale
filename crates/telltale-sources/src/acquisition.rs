@@ -35,7 +35,11 @@ use crate::sources::envelope::native::EnvelopeReader;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::native::extract_opencode_native_source;
 #[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::session_message_canonical::{RowProjection, SessionMessageProjector};
+use crate::sources::opencode::session_message::TIMESTAMP_CAPACITY_EXCEEDED;
+#[cfg(feature = "opencode-sqlite")]
+use crate::sources::opencode::session_message_canonical::{
+    SessionMessageProjector, left_out_kinds,
+};
 use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
 use crate::sources::pi::native::PiReader;
 
@@ -115,7 +119,8 @@ pub struct QuarantinedUnit {
     pub session_id: Option<String>,
     /// The unit's native ID, empty when it has none.
     pub native_id: String,
-    /// The unit's position in the source.
+    /// The unit's position in the source, or how many units it stands for (see
+    /// [`Self::stands_for`]).
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
     /// `invalid_tool_input` (an OpenCode tool input of a type its status does
@@ -139,20 +144,78 @@ pub struct QuarantinedUnit {
     /// (the call and its result are not linked), `unusable_tool_name`,
     /// `colliding_names` (names in its arguments or result that are one once
     /// Unicode-normalized; the values are listed under that name),
-    /// `unusable_record_id` and `unusable_session_metadata` (an agent, model or
-    /// provider) and `unusable_content` (a content part, text or state that
-    /// cannot be read). `missing_session_id` (the unit states no session) and
+    /// `unusable_record_id`, `unusable_sequence` (its position),
+    /// `unusable_session_metadata` (an agent, model or provider) and
+    /// `unusable_content` (a content part, text or state that cannot be read).
+    /// `missing_session_id` (the unit states no session) and
     /// `unreadable_record` (it is no JSON object, or of a shape its harness
     /// does not write) exclude it. `invalid_tool_request` (a call without a
     /// name and arguments) excludes that call. Of a unit listed as
     /// `unbounded_value` or for an unknown content part, the calls, results and
     /// text that map by themselves are evaluated.
+    ///
+    /// An OpenCode message is listed once per code for the entries that were
+    /// left out of it, and its other entries are evaluated: with one of the
+    /// value codes above, or, when it has part rows,
+    /// `unknown_content_variant`, `invalid_native_part`,
+    /// `oversized_native_cell`, `conflicting_session_ownership`,
+    /// `misplaced_native_part` (text stored for a message that is not from the
+    /// assistant) or a mapping code.
+    /// `invalid_assistant_content` marks inline content of a wrong type beside
+    /// parts. `tool_calls_not_found` marks a message that ended to run tools
+    /// and holds no tool call. `orphaned_native_part` names a message that the
+    /// store has parts of and does not hold; it has no position. When there are
+    /// more than are named, `orphaned_native_parts_not_named` has no ID and
+    /// says how many in [`Self::source_sequence`].
+    /// `older_messages_not_sampled` names the newest message left out of a
+    /// bootstrap that ended before its message limit, with how many of that
+    /// limit it left out in [`Self::source_sequence`].
+    /// `session_capacity_exceeded` marks a message of a session past
+    /// [`MAX_ATTESTED_SESSIONS`] in one timestamp, which was not evaluated.
+    /// `timestamp_capacity_exceeded` marks a message past the row or byte
+    /// bounds of one timestamp, which was not evaluated either. When there are
+    /// more than are named, `timestamp_messages_not_named` has the timestamp as
+    /// its ID and says how many in [`Self::source_sequence`].
+    ///
+    /// A damaged row of an OpenCode store is `invalid_native_row`, or
+    /// `untimed_native_row` when it has no valid time and so no place in the
+    /// read order. Its ID is made of its place and a hash of its columns' types
+    /// and sizes, and stays the same until the row changes. When there are more
+    /// than are named, `untimed_native_rows_not_named` has no ID and says how
+    /// many in [`Self::source_sequence`]. A row whose `type` and `data` are
+    /// readable is evaluated, and marked with the first of the codes above. One
+    /// that states no session has one of its own.
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
 }
 
+/// The newest message that a bootstrap sample ends before, because the ones
+/// after it fill it.
+pub(crate) const NOT_SAMPLED: &str = "older_messages_not_sampled";
+/// Further messages like the named ones of a timestamp or without a row.
+pub(crate) const TIMESTAMP_NOT_NAMED: &str = "timestamp_messages_not_named";
+pub(crate) const ORPHANS_NOT_NAMED: &str = "orphaned_native_parts_not_named";
+pub(crate) const UNTIMED_NOT_NAMED: &str = "untimed_native_rows_not_named";
+
+/// What an OpenCode store holds in a form its harness does not write: a row,
+/// a row that has no place in the read order, and a row's position. The codes
+/// that every client shares are in [`containment`].
+pub(crate) const INVALID_NATIVE_ROW: &str = "invalid_native_row";
+pub(crate) const UNTIMED_NATIVE_ROW: &str = "untimed_native_row";
+pub(crate) const UNUSABLE_SEQUENCE: &str = "unusable_sequence";
+
 impl QuarantinedUnit {
+    /// How many units this one stands for, when it reports more than itself:
+    /// its [`Self::source_sequence`] then, which is no position.
+    pub fn stands_for(&self) -> Option<u64> {
+        matches!(
+            self.code,
+            NOT_SAMPLED | TIMESTAMP_NOT_NAMED | ORPHANS_NOT_NAMED | UNTIMED_NOT_NAMED
+        )
+        .then_some(self.source_sequence)
+    }
+
     /// Whether the source holds a value there that its harness does not write.
     /// Such a source was not read as it is, so a scan counts it as a failure,
     /// although the rest of it is evaluated.
@@ -165,7 +228,8 @@ impl QuarantinedUnit {
     pub fn is_unread(&self) -> bool {
         matches!(
             self.code,
-            MISSING_SESSION_ID
+            INVALID_NATIVE_ROW
+                | MISSING_SESSION_ID
                 | INVALID_TOOL_REQUEST
                 | INVALID_TOOL_INPUT
                 | UNREADABLE_RECORD
@@ -583,26 +647,44 @@ pub struct ResumePosition {
 /// callers. Its adapter builds it from stored positions and interprets it;
 /// callers only schedule windows through its methods.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct SourceRead(pub(crate) OpenCodeSqliteReadOptions);
+pub struct SourceRead {
+    pub(crate) options: OpenCodeSqliteReadOptions,
+    /// Below this coordinate only messages that have parts are selected.
+    pub(crate) parts_only_below: Option<i64>,
+    /// Start at the earliest message, whatever the lower bound, when the store
+    /// has parts.
+    pub(crate) finds_unread_parts: bool,
+    /// Another window of a scan that already read one.
+    pub(crate) continues: bool,
+}
 
 impl SourceRead {
+    pub(crate) const fn new(options: OpenCodeSqliteReadOptions) -> Self {
+        Self {
+            options,
+            parts_only_below: None,
+            finds_unread_parts: false,
+            continues: false,
+        }
+    }
+
     /// The controls this read carries, for inspection only; a read is built
     /// by its adapter's [`ResumeDescriptor`].
     #[doc(hidden)]
     pub fn options(self) -> OpenCodeSqliteReadOptions {
-        self.0
+        self.options
     }
 }
 
 /// A source whose progress resumes from stored positions: its exact identity,
-/// its cursor streams (one of them read in bounded windows), and its
+/// its cursor streams (some of them read in bounded windows), and its
 /// adapter's read construction and token position codec. Callers keep state,
 /// locking, staging, delivery and window scheduling.
 pub struct ResumeDescriptor {
     source: NativeSource,
     kind: SourceKind,
     streams: &'static [&'static str],
-    windowed_stream: &'static str,
+    windowed_streams: &'static [&'static str],
     bootstrap: fn() -> SourceRead,
     history: fn() -> SourceRead,
     resume: fn(&[ResumePosition]) -> SourceRead,
@@ -628,7 +710,7 @@ impl ResumeDescriptor {
         source: NativeSource,
         kind: SourceKind,
         streams: &'static [&'static str],
-        windowed_stream: &'static str,
+        windowed_streams: &'static [&'static str],
         bootstrap: fn() -> SourceRead,
         history: fn() -> SourceRead,
         resume: fn(&[ResumePosition]) -> SourceRead,
@@ -639,7 +721,7 @@ impl ResumeDescriptor {
             source,
             kind,
             streams,
-            windowed_stream,
+            windowed_streams,
             bootstrap,
             history,
             resume,
@@ -667,10 +749,27 @@ impl ResumeDescriptor {
         self.streams
     }
 
-    /// The stream read in bounded windows, whose cut may continue below its
-    /// checkpoint.
+    /// The windowed stream that reads advance: the last of
+    /// [`Self::windowed_streams`].
     pub fn windowed_stream(&self) -> &'static str {
-        self.windowed_stream
+        self.windowed_streams[self.windowed_streams.len() - 1]
+    }
+
+    /// The streams read in bounded windows, whose cut may continue below their
+    /// checkpoint, oldest first. They measure the same coordinate; a later
+    /// one reads everything an earlier one reads, and more. Only the last one
+    /// is advanced; a stored position of another comes from an older release.
+    pub fn windowed_streams(&self) -> &'static [&'static str] {
+        self.windowed_streams
+    }
+
+    /// The streams whose position `stream` takes over: its first checkpoint
+    /// starts from theirs, and they are done once it has a position.
+    pub fn superseded_by(&self, stream: &str) -> &'static [&'static str] {
+        self.windowed_streams
+            .iter()
+            .position(|windowed| *windowed == stream)
+            .map_or(&[], |index| &self.windowed_streams[..index])
     }
 
     /// The bounded bootstrap read, for a source without stored positions.
@@ -678,7 +777,7 @@ impl ResumeDescriptor {
         (self.bootstrap)()
     }
 
-    /// A forensic read of the windowed stream from its earliest entry.
+    /// A forensic read of the windowed streams from their earliest entry.
     pub fn history(&self) -> SourceRead {
         (self.history)()
     }
@@ -707,7 +806,7 @@ pub fn acquire_resumable(
     options: AcquisitionOptions,
     read: SourceRead,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_opencode_sqlite(source, options, read.0)
+    acquire_opencode_read(source, options, read)
 }
 
 #[derive(Clone)]
@@ -1318,6 +1417,14 @@ pub fn acquire_opencode_sqlite(
     options: AcquisitionOptions,
     read: OpenCodeSqliteReadOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
+    acquire_opencode_read(source, options, SourceRead::new(read))
+}
+
+pub(crate) fn acquire_opencode_read(
+    source: &Source,
+    options: AcquisitionOptions,
+    read: SourceRead,
+) -> Result<AcquisitionBatch, AcquisitionError> {
     if source.client != ClientId::OpenCode || source.source_id != "opencode.sqlite" {
         return Err(AcquisitionError::UnsupportedSourceIdentity);
     }
@@ -1350,7 +1457,7 @@ pub fn acquire_opencode_sqlite(
             // boundary where retained semantics would exceed the
             // source-wide budget. Later rows roll to the next window.
             let window_bytes = read
-                .message_window_bytes
+                .window_bytes()
                 .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
                     bytes.min(MAX_CANONICAL_RETAINED_BYTES)
                 });
@@ -1358,38 +1465,54 @@ pub fn acquire_opencode_sqlite(
             let mut window = Vec::new();
             let mut retained = 0usize;
             let mut cut = false;
+            let first_time = extraction.records.first().map(|first| first.time_updated);
+            let mut sessions = std::collections::BTreeSet::new();
+            let session_bound = crate::sources::opencode::bounds::bounds().sessions;
             for record in &extraction.records {
-                let tools = record.tool_accounting();
-                let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
-                    RowProjection::Mapped(observations) => {
-                        // A row with replaced values takes no part in
-                        // contribution accounting.
-                        let replaced = bounded_records(record.seq, &observations);
-                        Ok((observations, replaced))
+                let first_group = Some(record.time_updated) == first_time;
+                let session = record.session_id.as_str();
+                if sessions.len() >= session_bound && !sessions.contains(session) {
+                    if !first_group {
+                        cut = true;
+                        break;
                     }
-                    RowProjection::Quarantined(code, bound) => Err((code, bound)),
-                    RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
-                };
-                if let Ok((observations, _)) = &outcome {
+                    // The position cannot stop inside this timestamp, so what
+                    // no longer fits is reported and passed.
+                    window.push((record, Vec::new(), Err((SESSION_CAPACITY_EXCEEDED, None))));
+                    continue;
+                }
+                sessions.insert(session);
+                let mut tools = record.tool_accounting();
+                let (observations, left_out) =
+                    projector.row(record).map_err(map_canonical_error)?;
+                let without = left_out
+                    .iter()
+                    .map(|left| left.child)
+                    .collect::<std::collections::HashSet<_>>();
+                tools.retain(|tool| !without.contains(&tool.child));
+                let replaced = bounded_records(record.seq.unwrap_or_default(), &observations);
+                let mut outcome = Ok((observations, replaced, left_out));
+                if let Ok((observations, ..)) = &outcome {
                     let bytes = observations
                         .iter()
                         .map(CanonicalObservationV2::retained_byte_len)
                         .fold(0usize, usize::saturating_add);
                     if retained.saturating_add(bytes) > window_bytes {
-                        let first_group = extraction
-                            .records
-                            .first()
-                            .is_some_and(|first| first.time_updated == record.time_updated);
-                        if !window.is_empty()
-                            && (!first_group
-                                || retained.saturating_add(bytes) > MAX_CANONICAL_RETAINED_BYTES)
-                        {
+                        let over = retained.saturating_add(bytes) > MAX_CANONICAL_RETAINED_BYTES;
+                        if !window.is_empty() && (!first_group || over && !extraction.parts) {
                             cut = true;
                             break;
                         }
-                        if bytes > MAX_CANONICAL_RETAINED_BYTES {
-                            // A single row larger than any window.
-                            outcome = Err(("unbounded_value", None));
+                        if over {
+                            // A single row larger than any window, or one that
+                            // no longer fits a timestamp the position cannot
+                            // stop inside.
+                            let code = if bytes > MAX_CANONICAL_RETAINED_BYTES {
+                                "unbounded_value"
+                            } else {
+                                TIMESTAMP_CAPACITY_EXCEEDED
+                            };
+                            outcome = Err((code, None));
                         } else {
                             // The first cursor-safe timestamp group fits a
                             // reduced target, subject to the hard budget.
@@ -1427,13 +1550,17 @@ pub fn acquire_opencode_sqlite(
                     ));
                 }
             }
-            let high_water = window.last().map(|(record, ..)| record.time_updated);
+            let high_water = if window_complete {
+                window.iter().map(|(record, ..)| record.newest).max()
+            } else {
+                window.last().map(|(record, ..)| record.time_updated)
+            };
             if !window_complete {
                 // Whole `time_updated` groups from the end, while they
                 // hold at most half of this window's rows and of what it
                 // retained.
-                let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _), _>| {
-                    outcome.as_ref().map_or(0, |(observations, _)| {
+                let bytes = |outcome: &Result<(Vec<CanonicalObservationV2>, _, _), _>| {
+                    outcome.as_ref().map_or(0, |(observations, ..)| {
                         observations
                             .iter()
                             .map(CanonicalObservationV2::retained_byte_len)
@@ -1468,42 +1595,53 @@ pub fn acquire_opencode_sqlite(
             }
             // Evaluation and accounting follow source order.
             window.sort_by(|(left, ..), (right, ..)| {
-                (left.session_id.as_deref(), left.seq)
-                    .cmp(&(right.session_id.as_deref(), right.seq))
+                (&left.session_id, left.seq).cmp(&(&right.session_id, right.seq))
             });
             // Of the store's sessions whose ids are equal once normalized,
             // only the one stored in that form keeps its session scope.
             let ambiguous = ambiguous_sessions(
                 window
                     .iter()
-                    .map(|(record, ..)| record.session_id.as_deref())
+                    .map(|(record, ..)| Some(record.session_id.as_str()))
                     .chain(extraction.equal_sessions.iter().map(|id| Some(&**id))),
             );
             let mut collector = CanonicalCollector::default();
-            for (record, tools, mut outcome) in window {
-                let mut session = record.session_id.as_deref();
+            for (record, mut tools, mut outcome) in window {
+                let mut session = Some(record.session_id.as_str());
                 if session.is_some_and(|id| ambiguous.contains(id)) {
                     session = None;
                     outcome = outcome.and(Err((AMBIGUOUS_SESSION_IDENTITY, None)));
                 }
                 let kinds = record.accounting_kinds();
+                // A session past the bound is not attested, only counted.
+                let attested =
+                    session.filter(|_| !matches!(outcome, Err((SESSION_CAPACITY_EXCEEDED, _))));
                 accounting.record(
-                    session,
-                    &record.attestation,
+                    attested,
+                    &Ok(record.attestation.clone()),
                     &kinds,
                     kind_tool_calls(&kinds),
                 )?;
                 match outcome {
-                    Ok((observations, replaced)) => {
-                        let activity = if replaced.is_empty() { &tools[..] } else { &[] };
+                    Ok((observations, replaced, left_out)) => {
+                        quarantined.extend(
+                            left_out_kinds(&left_out)
+                                .into_iter()
+                                .map(|(code, bound)| record.unit(code, bound)),
+                        );
+                        // A call with replaced values takes no part in
+                        // contribution accounting.
+                        let children =
+                            replaced_children(record.seq.unwrap_or_default(), &observations);
+                        tools.retain(|tool| !children.contains(&tool.child));
                         bounded.extend(replaced.into_iter().map(|replaced| {
                             BoundedUnit::new(
-                                record.session_id.clone(),
-                                record.source_id.clone().unwrap_or_default(),
+                                Some(record.session_id.clone()),
+                                record.reported_id().to_owned(),
                                 replaced,
                             )
                         }));
-                        for tool in activity {
+                        for tool in &tools {
                             accounting.tool_usage(
                                 session,
                                 RecordKind::ToolCall,
@@ -1521,7 +1659,7 @@ pub fn acquire_opencode_sqlite(
                         let row = session
                             .filter(|id| extraction.ordered_sessions.contains(*id))
                             .and_then(|_| {
-                                transcript::opencode_row_positions(record.seq, &observations)
+                                transcript::opencode_row_positions(record.seq?, &observations)
                             });
                         match row {
                             Some(row) => positions.extend(row.into_iter().map(Some)),
@@ -1534,21 +1672,8 @@ pub fn acquire_opencode_sqlite(
                                 .push(observation)
                                 .map_err(|error| map_canonical_error(error.into()))?;
                         }
-                        quarantined.extend(record.contained.map(|code| QuarantinedUnit {
-                            session_id: record.session_id.clone(),
-                            native_id: record.source_id.clone().unwrap_or_default(),
-                            source_sequence: record.seq,
-                            code,
-                            bound: None,
-                        }));
                     }
-                    Err((code, bound)) => quarantined.push(QuarantinedUnit {
-                        session_id: record.session_id.clone(),
-                        native_id: record.source_id.clone().unwrap_or_default(),
-                        source_sequence: record.seq,
-                        code,
-                        bound,
-                    }),
+                    Err((code, bound)) => quarantined.push(record.unit(code, bound)),
                 }
             }
             (
@@ -1560,6 +1685,24 @@ pub fn acquire_opencode_sqlite(
             )
         };
 
+        // This window may have read the message and reported it.
+        let read: std::collections::HashSet<_> = quarantined
+            .iter()
+            .map(|unit| (unit.native_id.clone(), unit.code))
+            .collect();
+        quarantined.extend(
+            extraction
+                .notices
+                .into_iter()
+                .filter(|notice| !read.contains(&(notice.message.clone(), notice.code)))
+                .map(|notice| QuarantinedUnit {
+                    session_id: notice.session,
+                    native_id: notice.message,
+                    source_sequence: notice.seq,
+                    code: notice.code,
+                    bound: None,
+                }),
+        );
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
         let more_sessions = accounting.take_more_sessions();
@@ -1584,6 +1727,24 @@ pub fn acquire_opencode_sqlite(
             accounting,
         })
     }
+}
+
+/// Quarantine code of messages in one timestamp whose sessions no longer fit
+/// [`MAX_ATTESTED_SESSIONS`].
+#[cfg(feature = "opencode-sqlite")]
+const SESSION_CAPACITY_EXCEEDED: &str = "session_capacity_exceeded";
+
+/// Children of an OpenCode row that carry replaced values.
+#[cfg(feature = "opencode-sqlite")]
+fn replaced_children(
+    seq: u64,
+    observations: &[CanonicalObservationV2],
+) -> std::collections::BTreeSet<u32> {
+    observations
+        .iter()
+        .filter(|observation| !bounded_records(seq, std::slice::from_ref(observation)).is_empty())
+        .map(|observation| observation.identity_basis().child_ordinal())
+        .collect()
 }
 
 /// Tool usage and request-input contributions of one unit of a source
@@ -1729,7 +1890,7 @@ pub(crate) fn mapping(code: &'static str, detail: &'static str) -> CanonicalErro
 }
 
 impl CanonicalError {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "opencode-sqlite"))]
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Mapping { code, .. } => code,

@@ -14,7 +14,10 @@ use telltale_schema::observation::{
 };
 
 use super::accounting::{AttestedValue, SessionMetadata, session_identity};
-use super::{AcquisitionError, CanonicalError};
+use super::{
+    AcquisitionError, CanonicalError, INVALID_NATIVE_ROW, UNTIMED_NATIVE_ROW, UNTIMED_NOT_NAMED,
+    UNUSABLE_SEQUENCE,
+};
 
 /// The session id a record states is no identifier; the record is evaluated
 /// under [`session_marker`].
@@ -90,6 +93,9 @@ pub(crate) fn is_damage(code: &str) -> bool {
     matches!(
         code,
         MISSING_SESSION_ID
+            | INVALID_NATIVE_ROW
+            | UNTIMED_NATIVE_ROW
+            | UNTIMED_NOT_NAMED
             | COLLIDING_NAMES
             | INVALID_TOOL_REQUEST
             | INVALID_TOOL_INPUT
@@ -98,6 +104,7 @@ pub(crate) fn is_damage(code: &str) -> bool {
             | UNUSABLE_SESSION_METADATA
             | UNUSABLE_RECORD_ID
             | UNUSABLE_SESSION_ID
+            | UNUSABLE_SEQUENCE
             | UNREADABLE_RECORD
             | UNUSABLE_CONTENT
     )
@@ -193,15 +200,6 @@ impl Containment {
         }
     }
 
-    /// An object that should hold session metadata holds something else.
-    pub(crate) fn malformed_metadata(&mut self) -> Result<(), AcquisitionError> {
-        if self.strict {
-            return Err(AcquisitionError::InvalidAttestation);
-        }
-        self.note(UNUSABLE_SESSION_METADATA);
-        Ok(())
-    }
-
     /// The ids of a record are not usable, or say different things.
     pub(crate) fn unusable_record(&mut self) {
         self.note(UNUSABLE_RECORD_ID);
@@ -272,11 +270,6 @@ impl Containment {
         self.optional(id, identifier, UNUSABLE_RECORD_ID);
     }
 
-    /// The id of a record that its format always writes.
-    pub(crate) fn required_record_id(&mut self, id: &mut Option<String>) {
-        self.required(id, identifier, UNUSABLE_RECORD_ID);
-    }
-
     fn required(
         &mut self,
         value: &mut Option<String>,
@@ -320,7 +313,7 @@ pub(crate) fn stated_session(value: &Value) -> Option<(String, bool)> {
 
 /// Starts the id of every session whose stated id was no identifier. A stated
 /// id of this form is replaced as well, so none can join such a session.
-const SESSION_MARKER_PREFIX: &str = "unusable-session-";
+pub(crate) const SESSION_MARKER_PREFIX: &str = "unusable-session-";
 
 /// Stands for a session id that is no identifier: a one-way hash of what the
 /// record states. Records that state the same value stay one session, and no
@@ -404,7 +397,7 @@ pub(crate) fn first_stated_text(texts: impl IntoIterator<Item = Option<String>>)
     empty
 }
 
-fn is_session_id(id: &str) -> bool {
+pub(crate) fn is_session_id(id: &str) -> bool {
     is_identifier(id) && !id.chars().any(char::is_control) && !is_session_marker(id)
 }
 

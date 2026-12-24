@@ -341,15 +341,10 @@ fn process_verified(
                 .map(telltale_schema::observation::CanonicalObservationV2::retained_byte_len)
                 .fold(0usize, usize::saturating_add)
         });
-        // The rows of this window, should even its smallest size not fit.
-        let units = window.map(|_| {
-            window_units(
-                batch
-                    .observations
-                    .iter()
-                    .filter(|observation| observation.source().native_id().is_some()),
-            )
-        });
+        // This window without its rows, should even its smallest size not fit.
+        // It is not read again for that: a second read could select a row
+        // that was not evaluated.
+        let emptied = window.filter(|_| smallest).map(|_| without_rows(&batch));
         let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
         if let Some(control) = control {
             work = work.with_control(control.clone());
@@ -367,7 +362,7 @@ fn process_verified(
         }
         let over_capacity = over_capacity(&result, &work);
         // A genuine capacity failure of a window leads to another read: a
-        // smaller window or the quarantine re-read. Once control says stop,
+        // smaller window or the quarantine. Once control says stop,
         // read nothing more and report the stop; without a stop the failure
         // keeps its handling.
         if over_capacity && read.is_some() && window.is_some() {
@@ -396,23 +391,9 @@ fn process_verified(
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
-        // size bound, so one row cannot stop a forensic drain. The same
-        // selection is re-read and evaluated without them.
-        else if let (true, Some(bounds), Some(units)) = (over_capacity, read, units) {
-            let mut batch =
-                acquire_resumable(resolved, AcquisitionOptions::new(observed_at), bounds).map_err(
-                    |error| SourceFailure {
-                        stage: FailureStage::Acquisition,
-                        progress: AcquisitionProgress::None,
-                        acquisition: Some(error),
-                        processing: None,
-                    },
-                )?;
-            batch.observations.clear();
-            // Every row of the window is quarantined, including any whose
-            // values were replaced.
-            batch.bounded.clear();
-            batch.quarantined.extend(units);
+        // size bound, so one row cannot stop a forensic drain. The position
+        // passes exactly the rows that are quarantined.
+        else if let (true, Some(batch)) = (over_capacity, emptied) {
             return finish_batch_with_work(
                 source,
                 instance,
@@ -422,7 +403,7 @@ fn process_verified(
                 &EvaluationWorkBudget::default(),
             )
             .map(|mut result| {
-                result.window_bytes = bounds.window_bytes();
+                result.window_bytes = read.and_then(SourceRead::window_bytes);
                 result
             });
         } else {
@@ -509,6 +490,26 @@ fn semantic_provenance(
             || context.rules.semantic_provenance(),
             |options| context.rules.semantic_provenance_with_options(options),
         ),
+    }
+}
+
+/// The batch with every row that has observations quarantined instead,
+/// including any whose values were replaced.
+fn without_rows(batch: &AcquisitionBatch) -> AcquisitionBatch {
+    let mut quarantined = batch.quarantined.clone();
+    quarantined.extend(window_units(batch.observations.iter()));
+    AcquisitionBatch {
+        observations: Vec::new(),
+        progress: batch.progress,
+        accounting: batch.accounting.clone(),
+        skipped_contributions: batch.skipped_contributions,
+        quarantined,
+        bounded: Vec::new(),
+        message_overlap_from: batch.message_overlap_from,
+        row_times: None,
+        more_sessions: batch.more_sessions.clone(),
+        source_scale: batch.source_scale,
+        transcript_positions: Default::default(),
     }
 }
 

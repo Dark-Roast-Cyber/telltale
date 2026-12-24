@@ -42,7 +42,7 @@ impl AttestedValue {
         }
     }
 
-    pub(super) fn observe(&mut self, value: &Value) -> Result<(), AcquisitionError> {
+    pub(crate) fn observe(&mut self, value: &Value) -> Result<(), AcquisitionError> {
         let value = match value {
             Value::Null => return Ok(()),
             Value::String(value) => value,

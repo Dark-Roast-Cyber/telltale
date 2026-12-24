@@ -178,7 +178,7 @@ escaping rules.
   nonempty `XDG_DATA_HOME/opencode`, otherwise `~/.local/share/opencode`, on
   every platform. It retains the existing platform `opencode.db` candidates,
   including macOS Application Support and Windows AppData/`.local/share` paths.
-  This follows the pinned CLI's [XDG roots](https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/util/src/global-roots.ts#L4-L18),
+  This follows the pinned CLI's [XDG roots](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/util/src/global-roots.ts#L4-L19),
   without treating Desktop installation metadata as a storage contract.
 - In those OpenCode data directories only, direct-child `opencode.db` and
   `opencode-<channel>.db` files are candidates. A channel is nonempty and contains
@@ -190,7 +190,7 @@ escaping rules.
   candidates; watch registers only validated directories, never a linked default
   directory target. Explicit roots treat links differently, as described below.
   Native filesystem aliases can still be case-insensitive. The pinned
-  [filename resolver](https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/cli/src/database-path.ts#L4-L13)
+  [filename resolver](https://github.com/anomalyco/opencode/blob/bd15a6c20e7fc1af357e209f5627f184e644c40c/packages/cli/src/database-path.ts#L4-L13)
   sanitizes the baked build channel; setting runtime `OPENCODE_CHANNEL` does not
   change it. Discovery retains every matching store rather than guessing an
   active channel from the scanner's environment.
@@ -348,8 +348,8 @@ reported. A store altered to look like the older format hides any current
 sessions in it. The report covers that case: it repeats on every full scan and
 alerts once per episode, so the store's presence is never silent. A store
 that scanner state shows was already read in the current format (it holds a
-`session_message` cursor for that store; an older `part` cursor does not
-count) is not trusted to be retired: it fails as `unsupported_source_schema`
+`session_message` or `session_part` cursor for that store; an older `part`
+cursor does not count) is not trusted to be retired: it fails as `unsupported_source_schema`
 on every scan, with a `scanner_error`, an entry in `failures` and exit 3 under
 `--fail-on-source-errors`, and stderr says that it now matches the retired
 format. `telltale cursor reset` for that store discards the cursor, after
@@ -603,7 +603,9 @@ OpenCode adapter notes:
   Detailed evidence remains local; canonical limits were not relaxed.
 
 - Telltale reads the OpenCode v2 `session_v2`/`session_message` tables of
-  `opencode.db`. An older store that holds only the `message`/`part` tables is
+  `opencode.db`, and the `session_part` table where OpenCode v2.4.0 and later
+  keep assistant content by default; see
+  [message parts](opencode-live-ingestion.md#message-parts). An older store that holds only the `message`/`part` tables is
   reported as the [retired format](#retired-formats) `opencode_message_part`
   and not read. Any other database without both tables fails as
   `unsupported_source_schema` instead of scanning empty; see

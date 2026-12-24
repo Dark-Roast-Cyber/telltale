@@ -126,3 +126,51 @@ fn sqlite_unfinished_overlap_state_is_validated_and_migrates_without_losing_the_
         Some(1_000_000)
     );
 }
+
+/// The stream that reads parts takes over the older stream's checkpoint, so a
+/// catch-up that starts below it neither moves it back nor loses it.
+#[test]
+fn a_superseding_stream_takes_over_the_checkpoint_and_ends_the_older_cursor() {
+    let source = Source {
+        client: ClientId::OpenCode,
+        kind: SourceKind::Sqlite,
+        source_id: "opencode.sqlite".into(),
+        path: Path::new("/synthetic/upgrade.db").to_path_buf(),
+    };
+    let other = Source {
+        path: Path::new("/synthetic/other.db").to_path_buf(),
+        ..source.clone()
+    };
+    let mut state = ScanState::default();
+    for source in [&source, &other] {
+        state.observe_sqlite_ingestion_cursor(source, "part", 7, 1);
+        state.observe_sqlite_ingestion_cursor(source, "session_message", 1_000_000, 1);
+    }
+    state.observe_sqlite_ingestion_drain(&source, "session_part", 5_000, 2);
+    let loaded = ScanState::validate_native_bytes(&state.canonical_bytes().unwrap()).unwrap();
+    let position = |table| {
+        (
+            loaded.sqlite_ingestion_cursor_time_updated(&source, table),
+            loaded.sqlite_ingestion_continue_after(&source, table),
+        )
+    };
+    assert_eq!(position("session_part"), (Some(1_000_000), Some(5_000)));
+    assert_eq!(position("session_message"), (None, None));
+    assert_eq!(position("part"), (Some(7), None));
+    assert_eq!(
+        loaded.sqlite_ingestion_cursor_time_updated(&other, "session_message"),
+        Some(1_000_000)
+    );
+    // A release that does not know the stream moved its own cursor in between,
+    // past messages it skipped.
+    state.observe_sqlite_ingestion_cursor(&source, "session_message", 9_000_000, 3);
+    state.observe_sqlite_ingestion_cursor(&source, "session_part", 1_200_000, 4);
+    assert_eq!(
+        state.sqlite_ingestion_cursor_time_updated(&source, "session_part"),
+        Some(1_200_000)
+    );
+    assert_eq!(
+        state.sqlite_ingestion_continue_after(&source, "session_part"),
+        None
+    );
+}

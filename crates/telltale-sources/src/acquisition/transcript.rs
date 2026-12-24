@@ -483,7 +483,7 @@ fn opencode_rows(
 ) -> Result<StoreWindow, AcquisitionError> {
     use crate::sources::opencode::session_message::{SessionTranscript, read_session_transcript};
     use crate::sources::opencode::session_message_canonical::{
-        RowProjection, SessionMessageProjector,
+        SessionMessageProjector, left_out_kinds,
     };
 
     let rows = match read_session_transcript(
@@ -506,29 +506,25 @@ fn opencode_rows(
     let mut entries = Vec::new();
     let mut quarantined = Vec::new();
     for record in &rows.records {
-        let unit = |code, bound| QuarantinedUnit {
-            session_id: record.session_id.clone(),
-            native_id: record.source_id.clone().unwrap_or_default(),
-            source_sequence: record.seq,
-            code,
-            bound,
-        };
-        match projector.row(record).map_err(super::map_canonical_error)? {
-            RowProjection::Mapped(observations) => {
-                let positions = opencode_row_positions(record.seq, &observations)
-                    .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
-                entries.extend(store_entries(
-                    positions,
-                    observations,
-                    &InjectedTexts::new(),
-                ));
-                quarantined.extend(record.contained.map(|code| unit(code, None)));
-            }
-            RowProjection::Quarantined(code, bound) => quarantined.push(unit(code, bound)),
-            RowProjection::OversizedCell => quarantined.push(unit("oversized_native_cell", None)),
-        }
+        let (observations, left_out) = projector.row(record).map_err(super::map_canonical_error)?;
+        quarantined.extend(
+            left_out_kinds(&left_out)
+                .into_iter()
+                .map(|(code, bound)| record.unit(code, bound)),
+        );
+        let positions = record
+            .seq
+            .and_then(|seq| opencode_row_positions(seq, &observations))
+            .ok_or(AcquisitionError::TranscriptOrderUnavailable)?;
+        entries.extend(store_entries(
+            positions,
+            observations,
+            &InjectedTexts::new(),
+        ));
     }
-    let more = rows.more.then(|| rows.records.last().map(|last| last.seq));
+    let more = rows
+        .more
+        .then(|| rows.records.last().and_then(|last| last.seq));
     Ok((entries, quarantined, more, rows.bytes))
 }
 

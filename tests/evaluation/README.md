@@ -143,8 +143,8 @@ found in the story.
   while it was applied; one that did not match its file would leave no item.
   Commands a code-mode script runs are not rendered.
 - OpenCode sessions keep text and tool calls inside `session_message`. Newer
-  versions keep them in a `session_part` table, which is not rendered until
-  Telltale reads it.
+  versions keep them in a `session_part` table, which Telltale also reads and
+  which is not rendered yet.
 - The real stores also hold copies and details that Telltale does not read, and the
   renderer leaves them out: Claude Code's `toolUseResult` and API request records,
   Copilot's `detailedContent`, telemetry and hook records, the edit diffs of Pi

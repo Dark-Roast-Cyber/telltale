@@ -91,14 +91,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
         assert!(!format!("{error} {error:?}").contains(secret), "{name}");
     }
 
-    let store = Store::v2();
-    store.message("", 1, T0, user(secret, T0));
-    let batch = store.acquire_default();
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "unusable_record_id");
-    assert_eq!(batch.observations.len(), 1);
-    assert!(!format!("{:?}", batch.quarantined).contains(secret));
-
     for (name, statement) in [
         (
             "not json",
@@ -117,14 +109,6 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
             "insert into session_message values ('m','ses_synthetic','user',1,1,1,'{\"type\":\"user\",\"text\":\"synthetic-secret-marker\"}')",
         ),
         (
-            "text seq",
-            "insert into session_message values ('m','ses_synthetic','user','one',1,1,'{\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
-            "negative seq",
-            "insert into session_message values ('m','ses_synthetic','user',-1,1,1,'{\"text\":\"synthetic-secret-marker\"}')",
-        ),
-        (
             "text time",
             "insert into session_message values ('m','ses_synthetic','user',1,1,'late','{\"text\":\"synthetic-secret-marker\"}')",
         ),
@@ -141,21 +125,23 @@ fn malformed_unsupported_and_identity_less_rows_fail_without_leaking_payloads() 
         assert!(!format!("{error} {error:?}").contains(secret), "{name}");
     }
 
-    let store = Store::new(&V2_SCHEMA.replace("NOT NULL", ""));
-    store.session("ses_synthetic");
-    store
-        .connection
-        .execute(
-            "insert into session_message values ('m',null,'user',1,1,1,'{\"text\":\"t\"}')",
-            [],
-        )
-        .unwrap();
-    // A row of no session is left out by itself: a window of one such row must
-    // not stop every later read.
-    let batch = store.acquire_default();
-    assert!(batch.observations.is_empty());
-    assert_eq!(batch.quarantined.len(), 1);
-    assert_eq!(batch.quarantined[0].code, "missing_session_id");
+    // Without a usable id, session or position a message is still evaluated.
+    for (values, code) in [
+        ("'','ses_synthetic','user',1", "unusable_record_id"),
+        ("'m',null,'user',1", "unusable_session_id"),
+        ("'m','ses_synthetic','user','one'", "unusable_sequence"),
+        ("'m','ses_synthetic','user',-1", "unusable_sequence"),
+    ] {
+        let store = Store::new(&V2_SCHEMA.replace("NOT NULL", ""));
+        store.session("ses_synthetic");
+        let statement =
+            format!("insert into session_message values ({values},1,1,'{{\"text\":\"t\"}}')");
+        store.connection.execute(&statement, []).unwrap();
+        let batch = store.acquire_default();
+        assert_eq!(batch.observations.len(), 1, "{values}");
+        let codes = batch.quarantined.iter().map(|unit| unit.code);
+        assert_eq!(codes.collect::<Vec<_>>(), [code], "{values}");
+    }
 
     let store = Store::new(&V2_SCHEMA.replace(
         "`id` text PRIMARY KEY, `session_id`",
@@ -272,7 +258,7 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
     store.message("msg_ok", 1, T0, user("fits", T0));
     assert_eq!(store.acquire_default().observations.len(), 1);
 
-    // Joined session context is charged on every selected occurrence.
+    // An agent over the cell limit is never loaded and costs only itself.
     store
         .connection
         .execute(
@@ -280,10 +266,10 @@ fn admission_caps_and_canonical_budgets_reject_atomically() {
             [],
         )
         .unwrap();
-    assert_eq!(
-        store.acquire_default_error(),
-        AcquisitionError::BoundedSourceRead(BoundedReadError::LimitExceeded)
-    );
+    let batch = store.acquire_default();
+    assert_eq!(batch.observations.len(), 1);
+    let codes = batch.quarantined.iter().map(|unit| unit.code);
+    assert_eq!(codes.collect::<Vec<_>>(), ["unusable_session_metadata"]);
 
     let store = Store::v2();
     for seq in 1..=3 {

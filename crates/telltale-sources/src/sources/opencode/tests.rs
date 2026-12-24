@@ -7,7 +7,8 @@ use crate::source_read::SourceReadError;
 use telltale_schema::clients::{ClientId, SourceKind};
 use telltale_schema::source::Source;
 
-use super::native::{OpenCodeSqliteReadOptions, extract_opencode_native_source};
+use super::native::extract_opencode_native_source;
+use crate::acquisition::{OpenCodeSqliteReadOptions, SourceRead};
 
 /// The v2 tables and columns the reader requires, and nothing else.
 const V2_TABLES: &str = "create table session_v2 (id text primary key, agent text, model text);
@@ -15,7 +16,8 @@ const V2_TABLES: &str = "create table session_v2 (id text primary key, agent tex
         time_created integer, time_updated integer, data text);";
 
 fn read(path: std::path::PathBuf) -> Result<usize, SourceReadError> {
-    extract_opencode_native_source(&source(path), OpenCodeSqliteReadOptions::default(), None)
+    let read = SourceRead::new(OpenCodeSqliteReadOptions::default());
+    extract_opencode_native_source(&source(path), read, None)
         .map(|extraction| extraction.records.len())
 }
 

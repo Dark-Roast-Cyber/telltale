@@ -9,7 +9,7 @@
     "decision_boundary": "session score >= 70",
     "interval": "95% Wilson score interval",
     "notes": [
-      "opencode.sqlite sessions are rendered with text and tool calls inside session_message, the format Telltale reads. Newer OpenCode versions keep them in a session_part table, which is not rendered until Telltale reads it."
+      "opencode.sqlite sessions are rendered with text and tool calls inside session_message, one of the two formats Telltale reads. Newer OpenCode versions keep them in a session_part table, which is not rendered yet."
     ]
   },
   "totals": {
