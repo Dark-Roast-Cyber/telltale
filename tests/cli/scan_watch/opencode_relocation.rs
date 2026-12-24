@@ -33,6 +33,22 @@ fn append_relocated_opencode(connection: &rusqlite::Connection, sequence: i64) {
         .unwrap();
 }
 
+/// POSIX locks belong to the process, so opening and closing a file of a store
+/// this process has open drops SQLite's locks on it. The watch process then
+/// takes the store for unused and truncates `-shm`, and the writer's next commit
+/// dies with SIGBUS. On Unix another process therefore sets the time.
+fn set_modified_now(path: &Path) {
+    #[cfg(unix)]
+    assert!(Command::new("touch").arg(path).status().unwrap().success());
+    #[cfg(not(unix))]
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+        .unwrap();
+}
+
 /// Wait for the summary that reads every committed row. A scan woken by a
 /// commit's WAL write can read the snapshot from before SQLite publishes that
 /// commit, so one earlier summary may report one row fewer; watch re-checks
@@ -378,12 +394,7 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
             }
             let mut shm = database.as_os_str().to_os_string();
             shm.push("-shm");
-            fs::OpenOptions::new()
-                .write(true)
-                .open(Path::new(&shm))
-                .unwrap()
-                .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
-                .unwrap();
+            set_modified_now(Path::new(&shm));
             fs::write(nested.join("ignored"), b"synthetic nested change").unwrap();
             fs::write(store.join("unrelated.txt"), b"synthetic sibling change").unwrap();
             assert!(
