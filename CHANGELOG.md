@@ -12,8 +12,10 @@
   YAML), the `value` of an object, call or tag whose `name` or `key` names a
   secret (`{"name": "DB_PASSWORD", "value": "…"}`, in either order, also as
   YAML), the strings after the first in a list that a secret's name holds, and a
-  password in JSON text nested in several strings. Nothing masked before becomes
-  readable, no other word goes missing, and detections do not change. A finding
+  password in JSON text nested in several strings. A few values in
+  events and previews stay readable, as before, where a marker has no room or
+  would hide the text beside it. Nothing masked before becomes readable, no
+  other word goes missing, and detections do not change. A finding
   whose evidence text changes can be reported once more after the upgrade.
   Records stored earlier can still show such values. A session record whose text
   changes gets a new `record_key`: a cursor saved on one fails with

@@ -27,7 +27,8 @@ fn every_path(text: &str) -> [String; 5] {
         PrivacySanitizer::sanitize(SanitizationContext::CommandResult, text),
         excerpt(text, hit).text,
     ];
-    // Each is a text that redaction and the readers of records leave as it is.
+    // Redaction and the readers of records leave these as they are. A full transcript
+    // is read once.
     for shown in [&paths[0], &paths[4]] {
         assert_eq!(&redact_sensitive_text(shown), shown, "{text}");
         assert!(PrivacySanitizer::passes_leave_unchanged(
@@ -35,7 +36,6 @@ fn every_path(text: &str) -> [String; 5] {
             shown
         ));
     }
-    assert_eq!(redact_multiline_full(&paths[2]).0, paths[2], "{text}");
     paths
 }
 
@@ -139,6 +139,11 @@ fn a_value_that_a_neighbour_names_is_masked_alone() {
         (
             r#"{"name":"a_token","value":"x={V},https://h.example.invalid/a"}"#,
             r#"{"name":"a_token","value":"{S}https://h.example.invalid/a"}"#,
+        ),
+        // More words behind one that the passes masked.
+        (
+            r#"{"name":"DB_PASSWORD","value":"ghp_abcdefghijklmnop1234 {V}"}"#,
+            r#"{"name":"DB_PASSWORD","value":"{S}"}"#,
         ),
         // The nearest name counts, one before the value first.
         (

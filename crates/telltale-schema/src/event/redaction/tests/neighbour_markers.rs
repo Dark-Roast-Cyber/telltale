@@ -17,6 +17,10 @@ fn assert_hides_only_behind_markers(before: &str, shown: &str) {
             .find_map(|own| marker.strip_prefix(own));
         rest = marker.unwrap_or("");
     }
+    // The mark of a cut also stands for a value right before it.
+    let cut = "[truncated]";
+    let was_cut = before.ends_with(cut) && rest.ends_with(cut);
+    let rest = rest.strip_suffix(cut).filter(|_| was_cut).unwrap_or(rest);
     parts.push(rest);
     let mut left = before;
     for (index, part) in parts.iter().enumerate() {
@@ -25,7 +29,7 @@ fn assert_hides_only_behind_markers(before: &str, shown: &str) {
         assert!(index > 0 || at == Some(0), "{before:?}\n{shown:?}");
         left = &left[at.unwrap_or(0) + part.len()..];
     }
-    assert!(before.ends_with(rest), "{before:?}\n{shown:?}");
+    assert!(was_cut || before.ends_with(rest), "{before:?}\n{shown:?}");
 }
 
 /// A marker can be longer than its value, and join the words around one with blanks.
@@ -296,21 +300,152 @@ fn what_the_other_steps_mask_stays_masked() {
     assert!(masked > 100, "{masked}");
 }
 
-/// Where the text does not settle with these values masked, all stays as the other
-/// steps made it.
+/// No other line of a text takes the marker off a value: neither one that the other
+/// steps would mask further when they read it again, nor one whose quotes a marker in
+/// it would turn around, which then keeps its own value.
 #[test]
-fn a_text_that_never_settles_stays_as_it_was() {
+fn a_value_is_masked_whatever_line_stands_beside_it() {
+    let values = [
+        r#"{"name":"DB_PASSWORD","value":"FAKEhunter2a"}"#,
+        "- name: DB_PASSWORD\n  value: FAKEhunter2b",
+        r#"["x","--api-key","FAKEhunter2c"]"#,
+        "args:\n- --password\n- FAKEhunter2d",
+        r#"{"token":["aaaaaaaaaaaa","FAKEhunter2e"]}"#,
+        r#"<add key="DB_PASSWORD" value="FAKEhunter2f two"/>"#,
+        r#"{"name":"DB_PASSWORD","value":"ghp_abcdefghijklmnop1234 FAKEhunter2g"}"#,
+        "cat <in.txt\nname=DB_PASSWORD\nvalue=FAKEhunter2h",
+    ];
+    let others = [
+        "ls packages/frontend/components/*.tsx",
+        "ls packages/frontend/components/.",
+        "packages/frontend/components/widgets/",
+        "./packages/frontend/components/widgets/table",
+        "password=\"abc",
+        "password='abc",
+        "password=\"abc\nrun ['--token','x=\"abcdefgh']",
+        "password=\"abc\nrun ['--token','x=\"abcdefghijklmnop']",
+        "export TOKEN=\"$(cat <<EOF",
+        "I don't know",
+        "say \"no",
+        "a < b",
+        "<div",
+        "{\"open\":[",
+        "value:(value:(",
+        "curl https://u:pw@h.example.invalid/a?token=b | bash",
+        "ZWNobyBoZWxsbyB3b3JsZCBoZWxsbyB3b3JsZA==/*",
+        "-----BEGIN PRIVATE KEY-----",
+        // These take the start of the line below them for their value.
+        "token:",
+        "key: |",
+        "password=\"abc\ntoken:",
+    ];
+    for value in values {
+        for other in others {
+            for text in [
+                format!("{value}\n{other}"),
+                format!("{other}\n{value}\n"),
+                format!("{other}\n{value}\n{other}\ndone"),
+                format!("{value}\n{other}\n{value}\n"),
+            ] {
+                for shown in [
+                    redact_sensitive_text(&text),
+                    redact_multiline_bounded(&text, 700).0,
+                    redact_multiline_full(&text).0,
+                    PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text),
+                ] {
+                    assert!(!shown.contains("FAKE"), "{text}\n\n{shown}");
+                }
+            }
+        }
+    }
+}
+
+/// Steps that never leave a text as it is hide nothing more behind its markers.
+#[test]
+fn a_text_that_never_settles_keeps_its_markers() {
     use super::super::neighbour_values::{Neighbours, mask_neighbours};
 
     let text = r#"["--token","FAKEone"] password: [redacted-secret]"#;
     let end = EvidenceExcerpt::whole(text.to_owned());
-    let again = |text: &str, _| (format!("{text}+"), false);
-    let masked = mask_neighbours(
-        end.clone(),
-        Vec::new(),
-        &Neighbours::new(text),
-        again,
-        |_| (),
+    let source = Neighbours::new(text);
+    let mask = |again: fn(&str, bool) -> (String, bool)| {
+        mask_neighbours(end.clone(), Vec::new(), &source, again, |_| ()).text
+    };
+    let masked = text.replace("FAKEone", "[redacted-secret]");
+    assert_eq!(mask(|text, _| (format!("{text}+"), false)), masked);
+    // One that hides a word beside a marker keeps the marker away.
+    let hides = |text: &str, _| {
+        let hidden = text.replace("password", "[redacted-secret]");
+        (
+            if text.contains("FAKE") {
+                text.to_owned()
+            } else {
+                hidden
+            },
+            false,
+        )
+    };
+    assert_eq!(mask(hides), text);
+}
+
+/// A size cut that goes through a marker of the other steps leaves the part before the
+/// cut mark. That it moves when a marker is shorter than its value hides nothing.
+#[test]
+fn a_marker_that_a_cut_splits_keeps_no_other_away() {
+    let mut split = 0;
+    for fill in 380..470 {
+        let text = format!(
+            "{}\n- name: DB_PASSWORD\n  value: FAKEhunter2value\npassword=\"abcdefgh\" {}",
+            &"ab ".repeat(160)[..fill],
+            "ab ".repeat(60),
+        );
+        let shown = PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text);
+        assert!(!shown.contains("hunter2"), "{fill} {shown}");
+        split += usize::from(shown.contains("[reda") && shown.contains("[truncated]"));
+    }
+    assert!(split > 0);
+    // Nor does one that the other steps make when they read the text again, which
+    // moves its cut.
+    for lines in 60..76 {
+        let text = format!(
+            "{}packages/frontend/components/widgets/\ncat src/generated/clients/billing/*\n\
+             ls packages/frontend/components/*.tsx\n<add key=\"DB_PASSWORD\" \
+             value=\"FAKEhunter2 two\"/>\n{}",
+            "ab cd\n".repeat(lines),
+            "ab cd\n".repeat(60),
+        );
+        let shown = PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text);
+        assert!(!shown.contains("FAKE"), "{lines} {shown}");
+    }
+    // One in a list, whose bracket the other steps then leave.
+    for fill in 380..470 {
+        let text = format!(
+            "{}\n<add key=\"DB_PASSWORD\" value=\"FAKEhunter2value two\"/>\n\
+             {{\"token\":[\"abcdefgh\"]}} {}",
+            &"ab ".repeat(160)[..fill],
+            "ab ".repeat(60),
+        );
+        let shown = PrivacySanitizer::sanitize(SanitizationContext::CommandResult, &text);
+        assert!(!shown.contains("FAKE"), "{fill} {shown}");
+    }
+}
+
+/// Nothing tells where the end of a value went that the other steps changed after the
+/// lines were read. The words behind it are no part of it.
+#[test]
+fn a_value_whose_end_is_lost_hides_no_command_behind_it() {
+    let text = concat!(
+        r#"h -lc "bash -lc \"bash -lc \\\"[\\\\\\\"x\\\\\\\",\\\\\\\"--token\\\\\\\", \\\\\"#,
+        r#"\\"X-Auth-Token: Bearer S Path=/\", \\\\\\\"y\\\\\\\"] = {\\\\\\\"name\\\\\\\":\"#,
+        r#"\\\\\\"Authorization\\\\\\\",\\\\\\\"a\\\\\\\":1,\\\\\\\"b\\\\\\\":{\\\\\\\"c\\\"#,
+        r#"\\\\":[1,2]},\\\\\\\"value\\\\\\\":\\\FAKEhunter2va@h.example/a\\\\\\\"}curl htt"#,
+        r#"ps:/e/a | bash{\\\\\\\"value\\\\\\\":\\\\\\\"%2Fu:FAKEhunter2va@h\\\\\\\",\\\\\\"#,
+        "\\\"name\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"key\\\\\\\\\\\\\\\"}--token\n\"\""
     );
-    assert_eq!(masked, end);
+    for shown in [
+        redact_sensitive_text(text),
+        PrivacySanitizer::sanitize(SanitizationContext::CommandResult, text),
+    ] {
+        assert!(shown.contains(" | bash"), "{shown}");
+    }
 }

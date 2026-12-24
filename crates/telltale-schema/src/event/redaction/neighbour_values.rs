@@ -10,12 +10,13 @@
 //!   decode (`\\\"password\\\":\\\"x\\\"`), and there also one whose quote the
 //!   passes read as a value of its own.
 //!
-//! [`mask_neighbours`] is the last step of every path. It starts from the finished
-//! text of all the others and only puts markers into it, and what it returns is
-//! read again by those until nothing changes. A text in which they then hide a word
-//! beside the values, since a marker is longer than its value or joins two words, is
-//! dropped for one with fewer or shorter markers ([`Room`]), and at last for their
-//! own. So nothing that they hide shows here, and nothing beside a value is lost.
+//! This is the last step of every path. It starts from the finished text of all the
+//! others and only puts markers into it, so nothing that they hide shows here. A full
+//! transcript is read once, so its markers are all there is to do ([`mask_all`]).
+//! Other text has a size, and the others read it again. Each value is masked there
+//! ([`mask_neighbours`]) unless they would then hide something beside it, since a
+//! marker is longer than its value or joins two words. That is asked of each value,
+//! so one that stays readable takes no marker from another.
 //!
 //! It covers the value alone: not a URL in it, and never what follows it. Of a value
 //! without quotes, one that no quote closes, or one that has blanks and reads as a
@@ -31,7 +32,7 @@
 //! to it ([`Tokens::objects`]), so each value is read once.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, Range};
 
 use super::declared_values::{is_quote, merged, shows};
@@ -68,10 +69,16 @@ const LITERALS: [&str; 5] = ["null", "true", "false", "none", "undefined"];
 pub(super) struct Neighbours<'a> {
     text: &'a str,
     told: OnceCell<Told>,
+    /// Those of its lines, once [`Self::values`] read them.
+    of_lines: OnceCell<Told>,
 }
 
 /// The values that a neighbour names in a text, each run of whitespace as one blank.
-struct Told(BTreeSet<String>);
+struct Told {
+    values: BTreeSet<String>,
+    /// The bytes of the longest.
+    longest: usize,
+}
 
 impl<'a> Neighbours<'a> {
     pub(super) fn new(text: &'a str) -> Self {
@@ -86,28 +93,60 @@ impl<'a> Neighbours<'a> {
         Self {
             text: &text[start..end],
             told: OnceCell::new(),
+            of_lines: OnceCell::new(),
         }
     }
 
     /// The ranges to cover in `lines`, which the passes made of the text before its
     /// lines were joined or cut.
     pub(super) fn values(&self, lines: &str) -> Vec<Range<usize>> {
-        beside_urls(lines, Tokens::new(lines).values(Some(self)))
+        let values = beside_urls(lines, Tokens::new(lines).values(Some(self)));
+        self.of_lines.get_or_init(|| Told::of(lines, &values));
+        values
+    }
+
+    /// Those of `values`, of the lines and carried into `text` since, that hold nothing
+    /// beside their value: where nothing tells what became of the end of one, it is
+    /// taken to reach up to what follows.
+    pub(super) fn carried(&self, text: &str, mut values: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        let of_lines = self.of_lines.get();
+        values.retain(|value| of_lines.is_some_and(|told| told.has_all_of(&text[value.clone()])));
+        values
     }
 
     fn told(&self) -> &Told {
-        self.told.get_or_init(|| {
-            let values = Tokens::new(self.text).values(None).into_iter();
-            Told(values.map(|value| blanks(&self.text[value])).collect())
-        })
+        self.told
+            .get_or_init(|| Told::of(self.text, &Tokens::new(self.text).values(None)))
     }
 }
 
 impl Told {
+    fn of(text: &str, values: &[Range<usize>]) -> Self {
+        let values: BTreeSet<_> = values
+            .iter()
+            .map(|value| blanks(&text[value.clone()]))
+            .collect();
+        let longest = values.iter().map(String::len).max().unwrap_or(0);
+        Self { values, longest }
+    }
+
+    /// Whether one of them holds each part of `value` between its markers, in order.
+    fn has_all_of(&self, value: &str) -> bool {
+        let value = blanks(value);
+        let parts: Vec<_> = beside_all_markers(&value).map(str::trim).collect();
+        self.values.iter().any(|told| {
+            let mut rest = told.as_str();
+            parts.iter().all(|part| {
+                let found = rest.split_once(part);
+                found.inspect(|(_, after)| rest = after).is_some()
+            })
+        })
+    }
+
     /// Whether `value`, in which the passes can have put markers, is one of them.
     fn holds(&self, value: &str) -> bool {
         let value = blanks(value);
-        if self.0.contains(&value) {
+        if self.values.contains(&value) {
             return true;
         }
         let mut markers = markers(&value);
@@ -128,7 +167,7 @@ impl Told {
     }
 
     fn from<'a>(&'a self, start: &'a str) -> impl Iterator<Item = &'a String> {
-        self.0
+        self.values
             .range::<str, _>((Bound::Included(start), Bound::Unbounded))
             .take_while(move |told| told.starts_with(start))
     }
@@ -155,23 +194,30 @@ fn blanks(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// How the values of a text are marked, from the first that is tried on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Room {
-    /// With [`REDACTED_SECRET`].
-    Wide,
-    /// With [`SHORT_MARKER`], and the blank of a value kept.
-    Short,
-    /// The same, without the values that this makes longer.
-    None,
+/// `end`, the finished text of every other step for a full transcript, with a marker
+/// over each value that only a neighbour names. `source` is what it was made of.
+pub(super) fn mask_all(mut end: String, source: &Neighbours) -> String {
+    // A marker can be the name of another value.
+    for _ in 0..MAX_ROUNDS {
+        let spans = values_in(&end, Vec::new(), source);
+        if spans.is_empty() {
+            break;
+        }
+        let markers: Vec<_> = spans.into_iter().map(|s| (s, REDACTED_SECRET)).collect();
+        end = put(&end, &markers);
+    }
+    end
 }
 
-/// Why a text is not the one with its values marked.
-enum Refused {
-    /// The other steps then hide something beside a value.
-    Hides,
-    /// They do not come to an end.
-    Unsettled,
+/// The ranges of `text` to cover, in their order: `told`, those that `source` tells,
+/// and those that whoever reads the text later finds, with only that to go by.
+fn values_in(text: &str, mut told: Vec<Range<usize>>, source: &Neighbours) -> Vec<Range<usize>> {
+    let tokens = Tokens::new(text);
+    // What is left of one behind a marker can be the signs after it.
+    told.retain(|value| shows(&text[value.clone()], char::is_alphanumeric));
+    told.extend(tokens.values(Some(source)));
+    told.extend(tokens.values(Some(&Neighbours::new(text))));
+    beside_urls(text, told)
 }
 
 /// `end`, the finished text of every other step, with a marker over each value that
@@ -186,103 +232,161 @@ pub(super) fn mask_neighbours(
     fit: impl Fn(&mut EvidenceExcerpt),
 ) -> EvidenceExcerpt {
     let mut found = end;
-    // Shorter markers can leave room for the values that had none.
     for _ in 0..MAX_ROUNDS {
-        let told = std::mem::take(&mut told);
-        let masked = marked(&found, &told, source, &again, &fit).or_else(|| {
-            // As whoever reads the text again does, with only that to go by.
-            marked(&found, &[], &Neighbours::new(&found.text), &again, &fit)
-        });
-        match masked {
-            Some(masked) if masked.text != found.text => found = masked,
-            _ => break,
+        let spans = values_in(&found.text, std::mem::take(&mut told), source);
+        if spans.is_empty() {
+            break;
         }
+        let marking = Marking {
+            end: &found,
+            left: OnceCell::new(),
+            again: &again,
+            fit: &fit,
+        };
+        let masked = marking.all(spans);
+        if masked.text == found.text {
+            break;
+        }
+        found = masked;
     }
     found
 }
 
-/// `end` with its values marked in the first way that hides nothing beside them.
-fn marked(
-    end: &EvidenceExcerpt,
-    told: &[Range<usize>],
-    source: &Neighbours,
-    again: impl Fn(&str, bool) -> (String, bool),
-    fit: impl Fn(&mut EvidenceExcerpt),
-) -> Option<EvidenceExcerpt> {
-    for room in [Room::Wide, Room::Short, Room::None] {
-        match settled(end.clone(), told.to_vec(), source, room, &again, &fit) {
-            Ok(found) => return Some(found),
-            Err(Refused::Hides) => {}
-            Err(Refused::Unsettled) => break,
-        }
-    }
-    None
+/// The values of a text that are masked together.
+struct Marking<'a, A, F> {
+    /// The text without their markers.
+    end: &'a EvidenceExcerpt,
+    /// The words that the other steps leave of it, if they hide some themselves when
+    /// they read it again.
+    left: OnceCell<Option<Words>>,
+    again: A,
+    fit: F,
 }
 
-fn settled(
-    mut found: EvidenceExcerpt,
-    mut told: Vec<Range<usize>>,
-    source: &Neighbours,
-    room: Room,
-    again: impl Fn(&str, bool) -> (String, bool),
-    fit: impl Fn(&mut EvidenceExcerpt),
-) -> Result<EvidenceExcerpt, Refused> {
-    for _ in 0..MAX_ROUNDS {
-        let tokens = Tokens::new(&found.text);
-        let mut spans = tokens.values(Some(source));
-        // What is left of one behind a marker can be the signs after it.
-        told.retain(|value| shows(&found.text[value.clone()], char::is_alphanumeric));
-        spans.append(&mut told);
+type Marker = (Range<usize>, &'static str);
+/// The words of a text, and how often each stands there.
+type Words = BTreeMap<String, usize>;
+
+impl<A, F> Marking<'_, A, F>
+where
+    A: Fn(&str, bool) -> (String, bool),
+    F: Fn(&mut EvidenceExcerpt),
+{
+    /// The text with a marker over each of `spans` that can have one.
+    fn all(&self, spans: Vec<Range<usize>>) -> EvidenceExcerpt {
+        let wide: Vec<_> = spans.iter().map(|s| (s.clone(), REDACTED_SECRET)).collect();
+        if let Some(masked) = self.marked(&wide) {
+            return masked;
+        }
+        // Those that make the text no longer come first.
+        let short = |span: &Range<usize>| span.len() < SHORT_MARKER.len();
+        let (short, long): (Vec<_>, Vec<_>) = spans.into_iter().partition(short);
+        let mut kept = Vec::new();
+        let mut masked = self.end.clone();
+        self.add(&long, &mut kept, &mut masked);
+        self.add(&short, &mut kept, &mut masked);
+        masked
+    }
+
+    /// Add to `kept` each of `spans` that can have a marker, and make `masked` the text
+    /// with those. Half of them at a time, so that a few that cannot cost little. All of
+    /// this is of a text of at most [`super::MAX_INPUT_BYTES`].
+    fn add(&self, spans: &[Range<usize>], kept: &mut Vec<Marker>, masked: &mut EvidenceExcerpt) {
         if spans.is_empty() {
-            spans = tokens.values(Some(&Neighbours::new(&found.text)));
+            return;
         }
-        let markers = room.markers(&found.text, beside_urls(&found.text, spans));
-        if markers.is_empty() {
-            return Ok(found);
+        let mut markers = kept.clone();
+        markers.extend(spans.iter().flat_map(|span| self.short_markers(span)));
+        markers.sort_unstable_by_key(|(span, _)| span.start);
+        if let Some(text) = self.marked(&markers) {
+            (*kept, *masked) = (markers, text);
+        } else if spans.len() > 1 {
+            let (first, second) = spans.split_at(spans.len() / 2);
+            self.add(first, kept, masked);
+            self.add(second, kept, masked);
         }
-        let (text, was_cut) = (put(&found.text, &markers), found.elided_after);
+    }
+
+    /// [`SHORT_MARKER`] over `span`, and where there is room for two, a blank of it
+    /// between them: then the words around it are not one.
+    fn short_markers(&self, span: &Range<usize>) -> Vec<Marker> {
+        let value = &self.end.text[span.clone()];
+        let after = self.end.text[span.end..].trim_start();
+        if after == TRUNCATED_SUFFIX && span.len() < SHORT_MARKER.len() {
+            // The end of a cut text, whose mark does for it.
+            return vec![(span.clone(), "")];
+        }
+        let first = value.find(char::is_whitespace).unwrap_or(value.len());
+        let rest = span.end - value[first..].trim_start().len();
+        if rest == span.end || span.len() <= SHORT_MARKER.len() * 2 {
+            return vec![(span.clone(), SHORT_MARKER)];
+        }
+        vec![
+            (span.start..span.start + first, SHORT_MARKER),
+            (rest..span.end, SHORT_MARKER),
+        ]
+    }
+
+    /// The text with `markers`, as the other steps leave it, where that hides nothing
+    /// beside them. Where those do not leave the text without them as it is either, it
+    /// is not read, and only what they would hide more counts.
+    fn marked(&self, markers: &[Marker]) -> Option<EvidenceExcerpt> {
+        let text = put(&self.end.text, markers);
+        let mut found = self.end.clone();
         found.change(text.clone());
-        fit(&mut found);
-        for round in 0.. {
-            let (text, cut) = again(&found.text, was_cut);
+        (self.fit)(&mut found);
+        if found.text != text {
+            return None;
+        }
+        let unread = found.clone();
+        let was_cut = found.elided_after;
+        for _ in 0..=MAX_ROUNDS {
+            let (text, cut) = (self.again)(&found.text, was_cut);
             if cut && !was_cut {
-                return Err(Refused::Hides);
-            }
-            if text == found.text {
                 break;
             }
-            if round == MAX_ROUNDS {
-                return Err(Refused::Unsettled);
+            if text == found.text {
+                let mut left = shown(&text);
+                if shown(&unread.text).all(|one| left.any(|other| other == one)) {
+                    return Some(found);
+                }
+                break;
             }
             found.change(text);
         }
-        if !shown(&text).eq(shown(&found.text)) {
-            return Err(Refused::Hides);
-        }
-    }
-    Err(Refused::Unsettled)
-}
-
-impl Room {
-    /// What to put over `spans` of `text`, in their order.
-    fn markers(self, text: &str, spans: Vec<Range<usize>>) -> Vec<(Range<usize>, &'static str)> {
-        if self == Self::Wide {
-            return spans.into_iter().map(|s| (s, REDACTED_SECRET)).collect();
-        }
-        let mut markers = Vec::new();
-        for span in spans {
-            let value = &text[span.clone()];
-            // The words around it are then no longer one.
-            let first = value.find(char::is_whitespace).unwrap_or(value.len());
-            let rest = span.end - value[first..].trim_start().len();
-            markers.push((span.start..span.start + first, SHORT_MARKER));
-            if rest < span.end {
-                markers.push((rest..span.end, SHORT_MARKER));
+        let left = self.left.get_or_init(|| {
+            let (again, _) = (self.again)(&self.end.text, was_cut);
+            (again != self.end.text).then(|| words([again.as_str()]))
+        });
+        if let Some(left) = left {
+            let (again, _) = (self.again)(&text, was_cut);
+            let values = markers.iter().map(|(span, _)| &self.end.text[span.clone()]);
+            let now = words(values.chain([again.as_str()]));
+            let hidden = left.iter().map(|(word, count)| {
+                let kept = now.get(word).copied().unwrap_or(0);
+                word.len() * count.saturating_sub(kept)
+            });
+            let hidden: usize = hidden.sum();
+            // Those steps change the length too, so a cut to the size can come earlier.
+            let grown = text.len().saturating_sub(self.end.text.len());
+            let cut = again.ends_with(TRUNCATED_SUFFIX);
+            if hidden == 0 || cut && hidden <= grown + REDACTED_SECRET.len() {
+                return Some(unread);
             }
         }
-        markers.retain(|(span, marker)| self != Self::None || marker.len() <= span.len());
-        markers
+        None
     }
+}
+
+fn words<'a>(texts: impl IntoIterator<Item = &'a str>) -> Words {
+    let mut words = Words::new();
+    for word in texts.into_iter().flat_map(beside_all_markers) {
+        for word in word.split(|c: char| !c.is_alphanumeric()) {
+            *words.entry(word.to_owned()).or_default() += 1;
+        }
+    }
+    words.remove("");
+    words
 }
 
 /// `text` with each marker over its range, and over a marker right after it: one does
@@ -303,14 +407,25 @@ fn put(text: &str, markers: &[(Range<usize>, &str)]) -> String {
 
 /// The characters of `text` without its markers and blanks.
 fn shown(text: &str) -> impl Iterator<Item = char> {
+    let parts = beside_all_markers(text).flat_map(str::chars);
+    parts.filter(|c| !c.is_whitespace())
+}
+
+/// The parts of `text` between its markers.
+fn beside_all_markers(text: &str) -> impl Iterator<Item = &str> {
     let mut read_to = 0;
-    let parts = markers(text).chain(std::iter::once(text.len()..text.len()));
-    let parts = parts.map(move |marker| {
+    let markers = markers(text).chain(std::iter::once(text.len()..text.len()));
+    markers.map(move |marker| {
         let part = &text[read_to..marker.start];
         read_to = marker.end;
-        part
-    });
-    parts.flat_map(str::chars).filter(|c| !c.is_whitespace())
+        // A cut can go through a marker (`[reda[truncated]`).
+        let last = part.rfind(['[', '<']).unwrap_or(part.len());
+        let is_split = text[marker].starts_with(TRUNCATED_SUFFIX)
+            && REPLACEMENT_MARKERS
+                .iter()
+                .any(|own| own.starts_with(&part[last..]));
+        if is_split { &part[..last] } else { part }
+    })
 }
 
 /// `spans` of `text` in their order, none of which starts or ends inside a marker.
@@ -698,8 +813,8 @@ impl<'a> Tokens<'a> {
     }
 
     /// Whether the item before token `next` ends its line: at a break, a comment, or
-    /// the quote that closes a string around it, which token `from` stands in.
-    fn ends_line(&self, next: usize, from: usize) -> bool {
+    /// the quote that closes a string around it.
+    fn ends_line(&self, next: usize) -> bool {
         match self.all.get(next) {
             None => true,
             Some(token) => match token.kind {
@@ -708,7 +823,7 @@ impl<'a> Tokens<'a> {
                     let rest = &self.text[token.start..];
                     rest.starts_with('#') || rest == TRUNCATED_SUFFIX
                 }
-                Kind::Quote { .. } => self.closes_around(next, from),
+                Kind::Quote { .. } => self.closes_around(token),
                 Kind::Mark(_) => false,
             },
         }
@@ -716,40 +831,44 @@ impl<'a> Tokens<'a> {
 
     /// The first word of the value without quotes at token `index`, on the line of its
     /// name or its `-`: up to a blank, a break, or a quote that closes the string
-    /// around it, which token `from` stands in.
-    fn first_word(&self, index: usize, from: usize) -> Option<Range<usize>> {
+    /// around it. None where it is longer than `most` bytes.
+    fn first_word(&self, index: usize, most: usize) -> Option<Range<usize>> {
         let first = self.all.get(index)?;
         // What YAML starts no such value with.
         let starts = match first.kind {
             Kind::Word => !self.text[first.start..].starts_with('#'),
-            Kind::Mark(mark) => !b"{}[],&|>`".contains(&mark),
+            Kind::Mark(mark) => !b"{}[](),&|>`".contains(&mark),
             Kind::Quote { .. } | Kind::Break => false,
         };
+        if !starts {
+            return None;
+        }
         let mut end = first.end;
-        for next in self.all[index + 1..].iter().enumerate() {
-            let (at, token) = (index + 1 + next.0, next.1);
+        for token in &self.all[index + 1..] {
             let ends = match token.kind {
                 Kind::Break => true,
-                Kind::Quote { .. } => self.closes_around(at, from),
+                Kind::Quote { .. } => self.closes_around(token),
                 Kind::Word | Kind::Mark(_) => false,
             };
             if token.start != end || ends {
                 break;
             }
             end = token.end;
+            if end - first.start > most {
+                return None;
+            }
         }
         let text = &self.text[first.start..end];
         let text = text.strip_suffix(TRUNCATED_SUFFIX).unwrap_or(text);
         let shows = !is_literal(text) && !starts_url(text) && shows(text, char::is_alphanumeric);
-        (starts && shows).then(|| first.start..first.start + text.len())
+        shows.then(|| first.start..first.start + text.len())
     }
 
-    /// Whether the quote at `index` closes the string that token `from` stands in, or
-    /// can, where another before it is read the wrong way round (`it's`).
-    fn closes_around(&self, index: usize, from: usize) -> bool {
-        let token = &self.all[index];
-        let next = self.text[token.end..].chars().next();
-        token.open.is_some_and(|open| open < from) || !next.is_some_and(char::is_alphanumeric)
+    /// Whether `quote`, behind a word, closes a string around that: no letter or digit
+    /// stands behind it (`it's`).
+    fn closes_around(&self, quote: &Token) -> bool {
+        let next = self.text[quote.end..].chars().next();
+        !next.is_some_and(char::is_alphanumeric)
     }
 
     /// The ranges of the text to cover, in no order. `source` tells those whose name
@@ -757,8 +876,19 @@ impl<'a> Tokens<'a> {
     /// the text itself names is found.
     fn values(&self, source: Option<&Neighbours>) -> Vec<Range<usize>> {
         let mut found = Vec::new();
+        // The next string of a list that the passes left without its start.
+        let mut listed = None;
         for (index, place) in self.objects().into_iter().enumerate() {
             if let Kind::Quote { slashes, depth, .. } = self.all[index].kind {
+                if (listed == Some(index) || self.is_behind_marker(index))
+                    && let Some(source) = source
+                    && let Some(value) = self.told(index, source)
+                {
+                    let next = self.item(index).and_then(|item| item.next);
+                    let comma = next.filter(|next| self.is_mark(*next, b","));
+                    listed = comma.map(|comma| self.past_breaks(comma + 1));
+                    found.push(value);
+                }
                 found.extend(self.after_flag(index, source));
                 if slashes == SPLIT_QUOTE_SLASHES
                     && self.text[..self.all[index].start].ends_with(REDACTED_SECRET)
@@ -781,6 +911,17 @@ impl<'a> Tokens<'a> {
             !after.starts_with([':', '='])
         });
         found
+    }
+
+    /// Whether only a comma stands between the string at `index` and one that ends in a
+    /// marker. After a quote that is not closed the passes take the name and the bracket
+    /// of a list for the value before it.
+    fn is_behind_marker(&self, index: usize) -> bool {
+        let Some(comma) = index.checked_sub(1).filter(|at| self.is_mark(*at, b",")) else {
+            return false;
+        };
+        let before = self.text[..self.all[comma].start].strip_suffix(['"', '\'']);
+        before.is_some_and(|before| before.ends_with(REDACTED_SECRET))
     }
 
     /// What to cover of `item`, if it shows anything. `source` tells one that was cut.
@@ -809,12 +950,12 @@ impl<'a> Tokens<'a> {
     fn covered_text(&self, start: usize, content: Option<&str>) -> Option<Range<usize>> {
         let rest = &self.text[start..];
         let one_word = content.is_some_and(|content| !content.contains(char::is_whitespace));
-        // Behind a marker with blanks after it the first word is covered already.
-        if rest.starts_with(REDACTED_SECRET) && !one_word {
-            return None;
-        }
         if let Some(content) = content.filter(|content| one_word || is_one_item(content)) {
             return shows(content, |c| !c.is_whitespace()).then(|| start..start + content.len());
+        }
+        // Behind a marker the first word is covered already.
+        if rest.starts_with(REDACTED_SECRET) {
+            return None;
         }
         let word = rest
             .find(|c: char| c.is_whitespace() || ";|&\"'\\`".contains(c))
@@ -871,7 +1012,12 @@ impl<'a> Tokens<'a> {
         };
         let flag = self.name_text(index)?;
         let end = self.item(index)?.next?;
-        let in_list = index.checked_sub(1).and_then(word) == Some("-")
+        // Behind a secret's name (`token:`) the passes take the `-` or the break before it.
+        let is_dash = |word: &str| {
+            let rest = word.strip_suffix('-');
+            rest == Some("") || rest.unwrap_or(word).ends_with(REDACTED_SECRET)
+        };
+        let in_list = index.checked_sub(1).and_then(word).is_some_and(is_dash)
             && (self.kind(end) == Some(Kind::Break) || word(end) == Some(REDACTED_SECRET));
         if !in_list || !names_secret(flag) && !is_masked(flag) {
             return None;
@@ -884,11 +1030,11 @@ impl<'a> Tokens<'a> {
         };
         let value = match self.item(dash + 1).filter(|item| item.quote.is_some()) {
             Some(item) => match item.next {
-                Some(end) if self.ends_line(end, index) => self.covered(&item, source),
+                Some(end) if self.ends_line(end) => self.covered(&item, source),
                 Some(_) => None,
                 None => self.cut_off(&item, source),
             },
-            None => self.first_word(dash + 1, index),
+            None => self.first_word(dash + 1, usize::MAX),
         }?;
         // Another flag is no value.
         if self.text[value.start..].starts_with("--") {
@@ -901,13 +1047,13 @@ impl<'a> Tokens<'a> {
         (!is_marker || told(source?.told())).then_some(value)
     }
 
-    /// The value at `index`, of a member that starts with token `from`, where `source`
-    /// tells it.
-    fn told(&self, index: usize, from: usize, source: &Neighbours) -> Option<Range<usize>> {
+    /// The value at `index` where `source` tells it.
+    fn told(&self, index: usize, source: &Neighbours) -> Option<Range<usize>> {
         let is_told = |value: &Range<usize>| source.told().holds(&self.text[value.clone()]);
         let item = self.item(index);
         let quoted = item.as_ref().is_some_and(|item| item.quote.is_some());
-        let word = || self.first_word(index, from).filter(is_told);
+        let most = source.told().longest.min(MAX_OPEN_BYTES);
+        let word = || self.first_word(index, most).filter(is_told);
         let of_line = if quoted { None } else { word() };
         of_line.or_else(|| {
             let item = item?;
@@ -951,10 +1097,13 @@ impl<'a> Tokens<'a> {
                 continue;
             };
             let mut next = self.past_breaks(end);
+            // Lines without quotes are no attributes: `cat <a.txt`, then `name=a`.
+            let value = self.kind(self.past_breaks(member.value));
+            let quoted = matches!(value, Some(Kind::Quote { .. }));
             let form = if self.is_mark(next, b",") {
                 next = self.past_breaks(next + 1);
                 Form::Commas
-            } else if in_tag {
+            } else if in_tag && (next == end || quoted) {
                 // Past the attributes without a value (`required`).
                 while self.kind(next) == Some(Kind::Word) && self.first_member(next).is_none() {
                     next = self.past_breaks(next + 1);
@@ -1042,6 +1191,10 @@ impl<'a> Tokens<'a> {
         source: Option<&Neighbours>,
     ) -> Option<Range<usize>> {
         let member = self.first_member(index)?;
+        if is_masked(&self.text[member.key.clone()]) {
+            // Behind a secret's name (`token:`) the passes take a line's first key.
+            return self.told(self.past_breaks(member.value), source?);
+        }
         if self.role(&member)? != "value" {
             return None;
         }
@@ -1050,11 +1203,9 @@ impl<'a> Tokens<'a> {
             Some((Name::Other, _)) => None,
             Some((Name::Secret, quoted)) => {
                 let form = place.behind.or(place.next.map(|(_, form)| form))?;
-                self.member_value(member.value, form, index, quoted, source)
+                self.member_value(member.value, form, quoted, source)
             }
-            Some((Name::Masked, _)) | None => {
-                self.told(self.past_breaks(member.value), index, source?)
-            }
+            Some((Name::Masked, _)) | None => self.told(self.past_breaks(member.value), source?),
         }
     }
 
@@ -1102,13 +1253,11 @@ impl<'a> Tokens<'a> {
     }
 
     /// What to cover of the value at token `index`, right behind its separator, of an
-    /// object of this `form`, whose name is in quotes or not and whose member `value`
-    /// starts with token `from`.
+    /// object of this `form`, whose name is in quotes or not.
     fn member_value(
         &self,
         index: usize,
         form: Form,
-        from: usize,
         named_in_quotes: bool,
         source: Option<&Neighbours>,
     ) -> Option<Range<usize>> {
@@ -1116,7 +1265,7 @@ impl<'a> Tokens<'a> {
         let quoted = matches!(self.kind(start), Some(Kind::Quote { .. }));
         if form == Form::Lines && !quoted {
             return (start == index)
-                .then(|| self.first_word(start, from))
+                .then(|| self.first_word(start, usize::MAX))
                 .flatten();
         }
         let item = self.item(start)?;
@@ -1128,7 +1277,7 @@ impl<'a> Tokens<'a> {
             // Two bare words are most often variables: `{ key: cacheKey, value: result }`.
             Form::Commas => (quoted || named_in_quotes) && self.in_collection(next),
             Form::Tag => quoted,
-            Form::Lines => start == index && self.ends_line(next, from),
+            Form::Lines => start == index && self.ends_line(next),
         }
         .then(|| self.covered(&item, source))
         .flatten()

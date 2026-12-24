@@ -61,6 +61,22 @@ fn texts(count: usize) -> Vec<(&'static str, String)> {
             "attributes of an open tag",
             format!("{told}<a {}name=\"a_token\"", "b ".repeat(count * 5)),
         ),
+        (
+            "values in the brackets of a value",
+            format!(
+                "{told}\n{}x{}",
+                "value:(".repeat(count * 2),
+                ")\nname:token".repeat(count * 2)
+            ),
+        ),
+        (
+            "values in the lists of a value",
+            format!(
+                "{told}\n{}x{}",
+                "value:[".repeat(count * 2),
+                "]\nname:token".repeat(count * 2)
+            ),
+        ),
     ]
 }
 

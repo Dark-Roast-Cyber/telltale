@@ -20,7 +20,7 @@ use cover::{End, beside_script, carried, cover, cover_values, joined, opened_val
 use declared_values::{
     Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
 };
-use neighbour_values::{Neighbours, mask_neighbours};
+use neighbour_values::{Neighbours, mask_all, mask_neighbours};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -448,7 +448,7 @@ impl PrivacySanitizer {
         let (text, told) = Self::sanitize_uncovered(context, text, charge, &cut, Some(&named))?;
         let end = accepted(text.clone());
         let told = carried(&text, &end, told);
-        Ok(mask_named(end, told, &named, |text| {
+        Ok(mask_named(end, told, &named, &cut, |text| {
             accepted(sanitize_again(context, text, &cut))
         }))
     }
@@ -490,7 +490,7 @@ impl PrivacySanitizer {
     ) -> Result<String, E> {
         let named = named_in(text);
         let (end, told) = Self::sanitize_uncovered(context, text, charge, &cut, Some(&named))?;
-        Ok(mask_named(end, told, &named, |text| {
+        Ok(mask_named(end, told, &named, &cut, |text| {
             sanitize_again(context, text, &cut)
         }))
     }
@@ -577,15 +577,18 @@ fn named_in(text: &str) -> Neighbours<'_> {
     Neighbours::around(text, 0..text.len().min(MAX_INPUT_BYTES))
 }
 
-/// [`mask_neighbours`] for a text that is no excerpt.
+/// [`mask_neighbours`] for a text that is no excerpt, whose size `cut` keeps.
 fn mask_named(
     end: String,
     told: Vec<Range<usize>>,
     named: &Neighbours,
+    cut: impl Fn(&str) -> String,
     again: impl Fn(&str) -> String,
 ) -> String {
+    let told = named.carried(&end, told);
     let again = |text: &str, _| (again(text), false);
-    mask_neighbours(EvidenceExcerpt::whole(end), told, named, again, |_| ()).text
+    let fit = |found: &mut EvidenceExcerpt| found.text = cut(&found.text);
+    mask_neighbours(EvidenceExcerpt::whole(end), told, named, again, fit).text
 }
 
 /// [`PrivacySanitizer::sanitize_uncovered`] without a charge.
@@ -1094,8 +1097,8 @@ fn without_cut(text: &str, truncated: bool) -> &str {
 /// joined, the text is withheld from the first of the two on. This covers
 /// a construct within two chunks, not a wider one.
 ///
-/// This reads the raw text, once. Redacting its result again can cut that: a marker
-/// moves where the chunks end.
+/// This reads the raw text, once. Redacting its result again can cut that: the
+/// markers of [`mask_all`], which come last, move where the chunks end.
 #[doc(hidden)]
 pub fn redact_multiline_full(text: &str) -> (String, bool) {
     redact_multiline_full_with_limits(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES)
@@ -1106,61 +1109,26 @@ fn redact_multiline_full_with_limits(
     chunk_limit: usize,
     input_limit: usize,
 ) -> (String, bool) {
-    let redact = |text: &str, truncated| {
-        let mut full = FullSessionText::new(text, chunk_limit, input_limit);
-        full.over |= truncated;
-        let source = Source::new(&full.input);
-        let values = full.cover_values(&source);
-        let read = |text: &str, truncated| full.read(text, truncated);
-        let covered = beside_script(values, &source, read, |_| ());
-        (covered.text, covered.elided_after)
-    };
-    mask_named_lines(text, redact(text, false), input_limit, true, redact)
-}
-
-/// [`mask_neighbours`] in `end`, what `redact` made of session text, and whether it
-/// was cut. `redact` reads a text that was cut before, or not. With `only_once`,
-/// nothing reads the text again, so it does not matter where that would cut it.
-fn mask_named_lines(
-    text: &str,
-    (end, truncated): (String, bool),
-    input_limit: usize,
-    only_once: bool,
-    redact: impl Fn(&str, bool) -> (String, bool),
-) -> (String, bool) {
+    let full = FullSessionText::new(text, chunk_limit, input_limit);
+    let source = Source::new(&full.input);
+    let values = full.cover_values(&source);
+    let read = |text: &str, truncated| full.read(text, truncated);
+    let covered = beside_script(values, &source, read, |_| ());
     // A name can stand after the cut.
-    let source = Neighbours::around(text, 0..text.len().min(input_limit));
-    let again = |text: &str, truncated| {
-        let kept = without_cut(text, truncated);
-        let (again, cut) = redact(kept, truncated);
-        if only_once && cut && kept.starts_with(without_cut(&again, true)) {
-            return (text.to_owned(), truncated);
-        }
-        (again, cut)
-    };
-    let end = EvidenceExcerpt {
-        elided_after: truncated,
-        ..EvidenceExcerpt::whole(end)
-    };
-    let masked = mask_neighbours(end, Vec::new(), &source, again, |_| ());
-    (masked.text, masked.elided_after)
+    let named = Neighbours::around(text, 0..text.len().min(input_limit));
+    (mask_all(covered.text, &named), covered.elided_after)
 }
 
 /// [`redact_multiline_full`]'s text without the marker over a token beside a
 /// letter of another script (see [`cover()`]): such a marker splits a word into
-/// parts a command does not show on their own. Once before [`mask_neighbours`], and
+/// parts a command does not show on their own. Once before [`mask_all`], and
 /// once after it.
 fn redact_multiline_full_values(text: &str) -> [String; 2] {
-    let redact = |text: &str, truncated| {
-        let mut full = FullSessionText::new(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES);
-        full.over |= truncated;
-        let values = full.cover_values(&Source::new(&full.input));
-        let covered = values.unwrap_or_else(|end| end);
-        (covered.text, covered.elided_after)
-    };
-    let end = redact(text, false);
-    let named = mask_named_lines(text, end.clone(), MAX_MULTILINE_INPUT_BYTES, true, redact);
-    [end.0, named.0]
+    let full = FullSessionText::new(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES);
+    let values = full.cover_values(&Source::new(&full.input));
+    let end = values.unwrap_or_else(|end| end).text;
+    let named = Neighbours::around(text, 0..text.len().min(MAX_MULTILINE_INPUT_BYTES));
+    [end.clone(), mask_all(end, &named)]
 }
 
 /// Session text that [`redact_multiline_full`] redacts, in chunks of at most
@@ -1358,7 +1326,20 @@ fn redact_multiline_with_limits(
     let redact = |text: &str, truncated| {
         redact_multiline_unnamed(text, truncated, max_output_bytes, chunk_limit, input_limit)
     };
-    mask_named_lines(text, redact(text, false), input_limit, false, redact)
+    let (end, truncated) = redact(text, false);
+    let end = EvidenceExcerpt {
+        elided_after: truncated,
+        ..EvidenceExcerpt::whole(end)
+    };
+    // A name can stand after the cut.
+    let named = Neighbours::around(text, 0..text.len().min(input_limit));
+    let again = |text: &str, truncated| redact(without_cut(text, truncated), truncated);
+    let fit = |found: &mut EvidenceExcerpt| {
+        let end = floor_char_boundary(&found.text, max_output_bytes.min(MAX_INPUT_BYTES));
+        found.text.truncate(end);
+    };
+    let masked = mask_neighbours(end, Vec::new(), &named, again, fit);
+    (masked.text, masked.elided_after)
 }
 
 /// [`redact_multiline_with_limits`] before its last step, [`mask_neighbours`], of a
@@ -2358,7 +2339,8 @@ impl PrivacySanitizer {
             EvidenceExcerpt::fit,
         );
         let covered = record_text::record_excerpt(covered);
-        let mut told = carried(&before, &covered.text, told);
+        let told = carried(&before, &covered.text, told);
+        let mut told = named.carried(&covered.text, told);
         told.extend(shown.map_or_else(Vec::new, |shown| shown.named(&covered.text)));
         let again = |text: &str, _| {
             let text = sanitize_again(SanitizationContext::Evidence, text, fit);
