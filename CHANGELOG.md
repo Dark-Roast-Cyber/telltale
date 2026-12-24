@@ -109,9 +109,9 @@
   `evidence_omitted`, the scan summary counts it in
   `source_processing.evidence_match_omitted_count`, and embedding hosts read
   `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
-  Sources that scanned before are unchanged. A detection already reported that
-  starts to show less in the first scan after the upgrade may be reported once
-  more. See
+  Session files that scanned before are unchanged. A detection already reported
+  that starts to show less in the first scan after the upgrade may be reported
+  once more. See
   [busy sources](docs/embedding.md#busy-sources).
 - Fixed, detection: one long word no longer hides a source or a call. Redacting
   a long word was charged for far more work than it takes. A file could lose all
@@ -165,6 +165,11 @@
   when an OpenCode call leaves the ten minutes that are read again. Any new match,
   chain or higher severity is still reported. See
   [deduplication](docs/telemetry-output.md#event-families).
+- Changed, detection: a scan of an OpenCode store that had to read messages in small
+  parts, because text that matched was costly to redact, now evaluates more of
+  them together. The score of a session can change, usually upward, and a
+  session can reach review that did not before. A detection already reported may be
+  reported once more after the upgrade with its higher score.
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan
