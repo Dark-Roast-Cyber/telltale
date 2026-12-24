@@ -1017,7 +1017,7 @@ fn correlation_result(
         .and_then(|(matched, _)| observations.get(matched.observation).copied())
         .ok_or(DetectionError::RuntimeEvaluation)?;
     if let Some(session_id) = anchor.session_id() {
-        metadata = metadata.with_session_id(session_id.value())?;
+        metadata = metadata.with_reported_session(session_id.value());
     }
     let observation_ids = matched
         .iter()
@@ -1030,7 +1030,7 @@ fn correlation_result(
         detector,
         EvaluationStatus::EvaluatedMatch,
         None,
-        observation_ids,
+        super::types::cited_steps(observation_ids),
         metadata,
         None,
         Vec::new(),

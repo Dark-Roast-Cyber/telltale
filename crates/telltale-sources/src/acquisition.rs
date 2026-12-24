@@ -633,7 +633,8 @@ pub enum AcquisitionError {
     InvalidContribution,
     /// Native contributions exceed capacity.
     ContributionCapacity,
-    /// Session attestations exceed capacity.
+    /// Session attestations exceed capacity. No source fails with this any more:
+    /// sessions past the limit are counted outside session scope.
     AttestationCapacity,
     /// Native accounting overflowed.
     AccountingOverflow,

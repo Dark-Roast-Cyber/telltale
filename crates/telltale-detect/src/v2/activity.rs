@@ -40,7 +40,8 @@ pub fn evaluate_activity(
         return Err(ProcessingError::Projection);
     }
     let mut identities = BTreeSet::new();
-    let mut budget = RetentionBudget::new();
+    // Its bounds grow with the bytes the names come from.
+    let mut budget = RetentionBudget::within_bounds(Default::default(), evaluation.bounds);
     let mut events = Vec::new();
     let mut summaries = BTreeMap::<BaselineKey, BaselineSummary>::new();
     for session in &accounting.sessions {

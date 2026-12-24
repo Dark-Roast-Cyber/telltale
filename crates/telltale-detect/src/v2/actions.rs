@@ -3520,9 +3520,7 @@ impl<'a> ActionEvaluator<'a> {
                 .with_semantic_identity(&self.semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
             if let Some(session) = observation.session_id() {
-                metadata = metadata
-                    .with_session_id(session.value())
-                    .map_err(|_| ProcessingError::Evaluation)?;
+                metadata = metadata.with_reported_session(session.value());
             }
             let support = candidate
                 .completed
@@ -3532,7 +3530,7 @@ impl<'a> ActionEvaluator<'a> {
             if !candidate.hits.iter().any(|hit| &hit.rule.id == id) {
                 metadata = metadata.with_correlation_scope(super::CorrelationScope::Session);
             }
-            let observation_ids = support
+            let observation_ids = super::types::cited_steps(support)
                 .iter()
                 .map(|i| {
                     ObservationId::new(observations[*i].observation_id())
