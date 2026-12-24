@@ -698,7 +698,7 @@ each link of a chain, its rules, tags, agent and model, and a severity and a sco
 no higher than the highest reported. The same command run again is a new match. A
 match is known by a hash of its rule, observation, time and text before redaction,
 so another redaction alone repeats nothing. Turning on
-[related-step scoring](detection-model.md) repeats nothing either; turning it off
+[related-step scoring](detection-model.md#related-step-scoring) repeats nothing either; turning it off
 can repeat a detection once, with its higher score.
 
 Such a detection is still decided by its content, so lost evidence can repeat it,
