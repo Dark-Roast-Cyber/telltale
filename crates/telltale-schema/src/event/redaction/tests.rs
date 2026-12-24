@@ -358,6 +358,7 @@ mod multiline_quote_gaps;
 mod multiline_quote_limits;
 mod multiline_quote_review;
 mod multiline_quotes;
+mod neighbour_markers;
 mod neighbour_values;
 mod record_text;
 mod secrets;
