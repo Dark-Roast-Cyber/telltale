@@ -402,9 +402,8 @@ or detailed results are not mapped. System and reasoning text are ignored.
 The native `permission.requested` and `permission.completed` events are
 quarantined; a denied tool result alone does not reconstruct approvals.
 Each read rebuilds call associations in file order. A request without a
-completion remains a request. A malformed JSON line fails the read under
-the standard JSONL policy; a later scan can retry after Copilot finishes
-writing. Same-file resume was verified; forked and synced history were not.
+completion remains a request. A malformed JSON line is quarantined by itself;
+a last line that Copilot is still writing is read by a later scan. Same-file resume was verified; forked and synced history were not.
 
 ### Copilot CLI qualification gap
 
@@ -560,9 +559,9 @@ Codex adapter notes:
     status is `unknown`; an empty `results` array is a result, and no status
     is reported.
 
-  In both cases the item is checked first: one of another shape fails the
-  source, and one with an unknown action is quarantined by itself
-  (`unknown_discriminator`).
+  In both cases the item is checked first: one of another shape
+  (`unreadable_record`) or with an unknown action (`unknown_discriminator`) is
+  quarantined by itself.
 - Completed `Extension` items of the kinds `clock.sleep` and
   `image_gen.generation`, and of any other kind, are not mapped and are
   quarantined by themselves (`unsupported_completed_item`). A
@@ -577,8 +576,11 @@ Codex adapter notes:
   values is evaluated instead, with those values replaced, and reported by the
   same coordinates as a bounded unit.
   A call id, tool name or model value that cannot be one is left out of its
-  record and reported the same way. Coordinate and wrapper errors, and a record
-  that names two sessions, still fail the whole source.
+  record and reported the same way. So is an ordinal out of order: the record
+  keeps its place in the file. The whole source still fails where nothing
+  certain says whose its records are: a first record or later `session_meta`
+  that cannot be read, a wrong ordinal in a copied prefix, and a record that
+  names two sessions.
 - Compressed rollouts are not read. With Codex's opt-in
   `local_thread_store_compression` feature (off by default), rollouts older
   than seven days are rewritten as `.jsonl.zst` under `sessions` and
@@ -703,10 +705,11 @@ Claude Code adapter notes:
   tool-result budget and the source's remaining byte budget. Otherwise the
   notice and its preview remain the result, as before. An unresolved spill is
   not yet counted separately in the scan summary.
-- An unknown record type or content block, or a record whose own values
-  exceed a canonical bound, is quarantined by itself and reported by session,
+- An unknown record type or content block, a value of the wrong type, or a
+  record whose own values exceed a canonical bound, is reported by session,
   record `uuid`, sequence and bound, never content; the rest of the
-  transcript is still evaluated and coverage is reported as partial. A tool
+  transcript, and what can be read of that record, is still evaluated and
+  coverage is reported as partial. A tool
   call or result whose only over-bound values are its argument or result
   values is evaluated instead, with those values replaced, and reported by the
   same coordinates as a bounded unit.
@@ -733,9 +736,10 @@ Qwen adapter notes:
   are a tool request and result correlated on their `id`, and `thought` and
   media parts are dropped. `type: system` records are counted, not projected.
 - In `qwen.projects` and the older OpenClaw JSONL transcripts, a record whose
-  own values exceed a canonical bound, such as a message over 256 KiB, is
-  quarantined by itself. The rest of the session is evaluated and coverage is
-  reported as partial. An unknown record shape still fails the source.
+  own values exceed a canonical bound, such as a message over 256 KiB, or of an
+  unknown shape, is quarantined by itself. What can be read of it, such as its
+  tool calls, and the rest of the session is evaluated and coverage is reported
+  as partial.
 
 Pi adapter notes:
 
@@ -755,9 +759,8 @@ Pi adapter notes:
   (extension context) and `context_edit` (a later rewrite of an earlier
   entry's model context) are skipped as well: the append-only record of what
   was requested and returned is the evidence, not a later view of it.
-- An unknown entry type or role, or an unknown content block, quarantines that
-  entry alone. A content block that is not an object with a string `type`
-  fails the source.
+- An unknown entry type or role quarantines that entry alone. Of an entry with a
+  content block of an unknown or invalid shape the other blocks are evaluated.
 - A tool part in a message carries only the call ID and name; the arguments
   live once, on the tool observation. `bash` and `powershell` commands,
   `write` content and a top-level `edit` `oldText`/`newText` are authored

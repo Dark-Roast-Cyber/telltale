@@ -251,21 +251,30 @@ otherwise ambiguous zero-detection result without exposing session content:
   unit's session ID equals another one of the source once Unicode-normalized,
   and is not the one stored in that form), `missing_session_id` (the record
   states no session, so no event can report it), `invalid_tool_request` (a call
-  with neither a name nor arguments) or
+  with neither a name nor arguments; the record's other calls are evaluated),
+  `unreadable_record` (a line that is no JSON object, or a record of a shape its
+  harness does not write, of which nothing could be evaluated) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for, and for those of the sessions it
   leaves out: of more than 4,096, the ones written last are evaluated.
+  Of a record over a bound or with an unknown content part, the calls, results
+  and text that can be read by themselves are evaluated.
   A record with a value its harness never writes is listed here too, but it is
   evaluated without that value. Its `code` names the first one:
+  `unusable_content` (a content part, text or state that cannot be read),
   `unusable_session_id` (its session is named `unusable-session-` and a hash of
   the stated id, apart from every other session; events show that name as
   `[session:<hash>]`), `unusable_call_id`
   (the call and its result are not linked), `unusable_tool_name`,
   `colliding_names` (names in the arguments or result that are one once
   Unicode-normalized; that name then holds a list of every value),
-  `unusable_record_id`, or `unusable_session_metadata` (an agent, model or
-  provider). These records also cause the warning `damaged_records_observed`. A
-  source of which no record can be read fails instead. These are coordinates
+  `unusable_record_id` (it is no identifier, out of order, or an earlier record
+  has it too), or `unusable_session_metadata` (an agent, model or
+  provider). These records, and those listed as `missing_session_id`,
+  `invalid_tool_request` or `unreadable_record`, also cause the warning
+  `damaged_records_observed`. A source of which no record can be read fails
+  instead. A last line that has no line end and is not complete is still being
+  written: it is not listed, and a later scan reads it. These are coordinates
   only, never content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
@@ -290,7 +299,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   evaluated window of such a source emits one `scanner_error` with `error`
   evidence `canonical_values_bounded`, or `canonical_units_quarantined` when
   a unit of the same window was also quarantined, so a source drained in
-  several windows can emit both. When units were not evaluated for capacity,
+  several windows can emit both. For damaged records, those that cause
+  `damaged_records_observed`, the latter has one `damage` evidence for each
+  `code` among them and `damaged_units` with their number. It is reported again
+  when a source has a further kind of damage, not when it has more of one. When units were not evaluated for capacity,
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
@@ -447,6 +459,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   `damaged_records_observed`, which reports that at least one record states no
   usable session, or holds a call, ID, name or session value that its harness
   does not write; the rest of its source is evaluated,
+  `source_mostly_unread`, which reports that more than half of the records of at
+  least one source are such records and could not be read, wholly or in part, as
+  after a change of the harness's format,
   `evaluation_capacity_exceeded`, which reports that at least one unit was
   quarantined with that code, and `source_activity_omitted`, which reports that
   the activity and MCP usage events of at least one source could not be built.

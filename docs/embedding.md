@@ -462,7 +462,9 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   when the bound reports one, bound context) without content. A unit is
   excluded for an unsupported shape or an oversized or invalid value of its own.
   A unit with an `unusable_…` code was evaluated, without the call id, tool name,
-  session id, entry id or model value the code names.
+  session id, entry id, model value or content the code names. Of a message over
+  a bound or with an unknown content part, what can be read by itself, such as
+  its tool calls, was evaluated.
   Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds

@@ -105,15 +105,25 @@
   password in an environment variable or a password file, not in the command.
 - Fixed, sources: one value that its harness would never write no longer makes a
   whole session file or store unreadable, for any client. This covers call IDs,
-  tool names, session and entry IDs, agents, models and providers. The value is
+  tool names, session and entry IDs, agents, models, providers, content parts and
+  records that are no JSON, of another shape or with the ID of an earlier one.
+  What cannot be read is
   left out, and the rest of the record and every other record are scanned. A
   record under such a session ID is reported in a session of its own name, a hash
   of that ID. Each record is listed in `source_processing.quarantined_units` with a new code, and the
   source is partial. `scan --once --fail-on-source-errors` still exits with
   status 3 for such a source, with the new warning `damaged_records_observed`. A
-  source of which no record can be read still fails. New detections can appear.
+  source of which no record can be read still fails. A source that failed before
+  can now report its older findings once, with their original event times.
+  Events name what was damaged.
   See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
+- Fixed, sources: a message over a size bound, or with a content part Telltale does
+  not know, no longer hides the tool calls and results in the same record.
+- Fixed, sources: a last line that a harness is still writing no longer fails its
+  session file. A later scan reads it.
+- Added, CLI: the scan summary warns with `source_mostly_unread` when more than
+  half of a source's records could not be read, wholly or in part.
 - Fixed, sources: a call or result with two names that are equal once
   Unicode-normalized no longer makes a whole session unreadable. That name then
   holds a list of every value, and the record is listed as damaged.
