@@ -16,6 +16,12 @@ use super::Severity;
 /// all.
 pub(crate) const MAX_KEPT_MATCHES: usize = 1_024;
 pub(crate) const MAX_KEPT_SOURCE_MATCHES: usize = 65_536;
+/// Process-chain results a source over its bounds shows, per MiB read and in all.
+pub(crate) const MAX_KEPT_CHAINS: usize = 256;
+pub(crate) const MAX_KEPT_SOURCE_CHAINS: usize = 16_384;
+/// Process-chain matches such a source holds to decide its sessions, per MiB
+/// read: some 200 bytes each.
+pub(crate) const MAX_CHAIN_MATCHES: usize = 65_536;
 /// Action records a source over its bounds keeps.
 pub(crate) const MAX_KEPT_ACTIONS: usize = 65_536;
 /// Text of action excerpts and context such a source keeps, unless its scaled
@@ -28,13 +34,13 @@ pub(crate) const ITEM_BYTES: usize = 64;
 pub(crate) const MAX_RETAINED_PAST_BOUND_BYTES: usize = 256 * 1024 * 1024;
 
 /// What a match contributes to its session, highest last: the severity of its
-/// rule or chain, then the score.
+/// rule or chain, a chain before a single rule, then the score.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Weight(usize);
 
 impl Weight {
     const SCORES: usize = 1_000;
-    const MOST: usize = 5 * Self::SCORES - 1;
+    const MOST: usize = 2 * 5 * Self::SCORES - 1;
 
     pub(crate) fn new(severity: Severity, score: u64) -> Self {
         let severity = match severity {
@@ -46,17 +52,61 @@ impl Weight {
         };
         let score =
             usize::try_from(score).map_or(Self::SCORES - 1, |score| score.min(Self::SCORES - 1));
-        Self(severity * Self::SCORES + score)
+        Self(2 * severity * Self::SCORES + score)
     }
 
-    /// A chain that contributes is as severe as its action is reported.
-    pub(crate) fn of_chain(score: u64) -> Self {
-        let severity = if score == 0 {
-            Severity::Informational
+    /// A chain that adds `score` to what its steps contribute. It is as severe as
+    /// its action is reported, or as its most severe step, and brings about the
+    /// scores of all of them. One that adds nothing ranks below every rule that
+    /// contributes.
+    pub(crate) fn of_chain(score: u64, steps: impl IntoIterator<Item = (Severity, u64)>) -> Self {
+        if score == 0 {
+            return Self::new(Severity::Informational, 0);
+        }
+        let (severity, score) = steps.into_iter().fold(
+            (Severity::High, score),
+            |(most, total), (severity, score)| (most.max(severity), total.saturating_add(score)),
+        );
+        let Self(weight) = Self::new(severity, score);
+        Self(weight + Self::SCORES)
+    }
+}
+
+/// One of the times a chain links in a session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Link {
+    weight: Weight,
+    /// The lowest level at which the matches it rests on are kept: the first
+    /// link of every chain by its weight, then one more from both ends per level.
+    level: Level,
+}
+
+impl Link {
+    /// The link at `place` of a chain's `links`.
+    pub(crate) fn new(weight: Weight, place: usize, links: usize) -> Self {
+        let from_end = links.saturating_sub(place + 1);
+        let level = if place == 0 {
+            Level::of(weight)
         } else {
-            Severity::High
+            Level(DEPTH + place.min(from_end) + 1)
         };
-        Self::new(severity, score)
+        Self { weight, level }
+    }
+
+    pub(crate) fn level(self) -> Level {
+        self.level
+    }
+
+    /// Whether it is the first of its chain.
+    fn is_first(self) -> bool {
+        self.level <= Level::FIRST
+    }
+
+    /// Keeps it at every level if it is the one that contributes `most`.
+    pub(crate) fn keep_if(&mut self, most: Option<Self>) {
+        if most == Some(*self) {
+            self.level = Level::LOWEST;
+        }
     }
 }
 
@@ -67,25 +117,29 @@ pub(crate) struct Group {
     pub(crate) matches: usize,
     /// The most a single match of the group costs.
     pub(crate) width: usize,
-    /// Ascending places of the matches that complete a chain, with the weight
-    /// of the chain.
-    pub(crate) chain: Vec<(usize, Weight)>,
+    /// Ascending places of the matches a chain rests on, with its link.
+    pub(crate) chain: Vec<(usize, Link)>,
     /// The place of the match that contributes most to the session, when it is
-    /// in this group.
+    /// in this group and no link contributes more.
     pub(crate) best: Option<usize>,
 }
 
-/// How much every group keeps. The lowest level keeps the match of each session
-/// that contributes most. Below [`DEPTH`], every level adds the first match of
-/// the rules, and the matches of the chains, of one more [`Weight`]. Then come
-/// the last match of every rule and one more from each end per level.
+/// How much every group keeps. The lowest level keeps the match or link of each
+/// session that contributes most. Below [`DEPTH`], every level adds the first match of
+/// the rules, and the first link of the chains, of one more [`Weight`]. Then come
+/// the last match of every rule and link of every chain, and one more from each
+/// end per level.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct Level(usize);
 
-/// The first level that keeps every rule's first match and every chain.
+/// The first level that keeps every rule's first match and every chain's first
+/// link.
 const DEPTH: usize = 1 + Weight::MOST;
 
 impl Level {
+    /// Keeps the first match of every rule and the first link of every chain.
+    pub(crate) const FIRST: Self = Self(DEPTH);
+
     /// Keeps one match per session and never less.
     pub(crate) const LOWEST: Self = Self(0);
 
@@ -110,15 +164,14 @@ impl Group {
         if self.best == Some(place) {
             return Level::LOWEST;
         }
+        let own = if place == 0 {
+            Level::of(self.weight)
+        } else {
+            let from_end = self.matches.saturating_sub(place + 1);
+            Level(DEPTH + place.min(from_end) + 1)
+        };
         let chain = self.chain.binary_search_by_key(&place, |(place, _)| *place);
-        let first = (place == 0).then_some(self.weight);
-        match chain.ok().map(|at| self.chain[at].1).max(first) {
-            Some(weight) => Level::of(weight),
-            None => {
-                let from_end = self.matches.saturating_sub(place + 1);
-                Level(DEPTH + place.min(from_end) + 1)
-            }
-        }
+        chain.map_or(own, |at| own.min(self.chain[at].1.level()))
     }
 
     pub(crate) fn keeps(&self, level: Level, place: usize) -> bool {
@@ -129,7 +182,7 @@ impl Group {
         self.kept(level) == self.matches
     }
 
-    fn kept(&self, level: Level) -> usize {
+    pub(crate) fn kept(&self, level: Level) -> usize {
         let ends = level.ends();
         if 2 * ends >= self.matches {
             return self.matches;
@@ -145,26 +198,44 @@ impl Group {
     }
 }
 
-/// Marks the match that contributes most to a session, given its groups: the
-/// first match of a rule or a match of a chain, the first of equal ones.
-pub(crate) fn mark_best<'a>(session: impl Iterator<Item = &'a mut Group>) {
-    let mut best: Option<(Weight, usize, &mut Group)> = None;
-    for group in session.filter(|group| group.matches > 0) {
-        let first = (group.weight, 0);
-        let (weight, place) = group.chain.iter().fold(first, |best, (place, weight)| {
-            if *weight > best.0 {
-                (*weight, *place)
+/// Marks what contributes most to a session, given its groups: the first match
+/// of a rule or the first link of a chain, the first of equal ones. Gives the
+/// link if it is one, as it was, for the steps no group holds.
+pub(crate) fn mark_best<'a>(session: impl Iterator<Item = &'a mut Group>) -> Option<Link> {
+    let mut groups = session
+        .filter(|group| group.matches > 0)
+        .collect::<Vec<_>>();
+    let links = groups.iter().flat_map(|group| &group.chain);
+    let link = links
+        .map(|(_, link)| *link)
+        .filter(|link| link.is_first())
+        .reduce(|best, link| {
+            if link.weight > best.weight {
+                link
             } else {
                 best
             }
         });
-        if best.as_ref().is_none_or(|best| weight > best.0) {
-            best = Some((weight, place, group));
+    let mut best = None;
+    for group in &mut groups {
+        if best
+            .as_ref()
+            .is_none_or(|(weight, _)| group.weight > *weight)
+        {
+            best = Some((group.weight, group));
         }
     }
-    if let Some((_, place, group)) = best {
-        group.best = Some(place);
+    let (weight, group) = best?;
+    let link = link.filter(|link| link.weight > weight);
+    if link.is_none() {
+        group.best = Some(0);
     }
+    for group in groups {
+        for (_, step) in &mut group.chain {
+            step.keep_if(link);
+        }
+    }
+    link
 }
 
 /// The level that keeps every match.
@@ -183,6 +254,16 @@ pub(crate) fn fit(groups: &[&Group], limit: usize) -> Level {
             .fold(0usize, usize::saturating_add)
             <= limit
     })
+}
+
+/// The highest level at which no more than `limit` things of these levels are
+/// kept, or the lowest.
+pub(crate) fn fit_levels(mut levels: Vec<Level>, limit: usize) -> Level {
+    levels.sort_unstable();
+    match levels.get(limit) {
+        Some(over) => over.below().unwrap_or(Level::LOWEST),
+        None => levels.last().copied().unwrap_or(Level::LOWEST),
+    }
 }
 
 /// The highest level up to `top` that `fits`, or the lowest.

@@ -2,8 +2,10 @@
 //! extraction. A known schema failure is terminal; there is no fallback
 //! parser.
 
-use crate::acquisition::{AcquisitionError, SessionMetadata, session_identity};
+use crate::acquisition::{AcquisitionError, RecordReader, SessionMetadata, session_identity};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use crate::acquisition::transcript::InjectedText;
@@ -116,38 +118,108 @@ pub(crate) struct CodexNativeRecord {
 pub(crate) fn extract_codex_native_records(
     source: &Source,
 ) -> Result<Vec<CodexNativeRecord>, SourceReadError> {
-    extract_codex_native_records_with_limits(source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    crate::acquisition::read_native_records(source, CodexReader::new(source))
 }
 
-pub(crate) fn extract_codex_native_records_with_limits(
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-) -> Result<(Vec<CodexNativeRecord>, usize), SourceReadError> {
-    let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
-    let ordinals =
-        validate_native_ordinals(&values).map_err(|detail| SourceReadError::SchemaDrift {
-            client: source.client,
-            source_id: source.source_id.clone(),
-            detail,
-        })?;
-    let ordinal_mode = ordinals.is_some();
-    let inherited = ordinals.unwrap_or_default();
-    let mut records = Vec::with_capacity(values.len());
-    let mut inherited_session_id = None;
-    let mut import_turns = std::collections::BTreeMap::new();
-    let mut inherited_root_id = None;
-    let mut paginated = false;
+/// Reads one record from each value of a rollout, with what later records
+/// need of earlier ones.
+#[derive(Clone)]
+pub(crate) struct CodexReader<'a> {
+    source: &'a Source,
+    position: u64,
+    ordinals: Ordinals,
+    inherited_session_id: Option<String>,
+    inherited_root_id: Option<String>,
+    paginated: bool,
+    import_turns: BTreeMap<Option<String>, bool>,
+    owner: Option<OwnerKey>,
+    calls: PrecedingCalls,
+    completed: CompletedMessages,
+    /// Whether `completed` holds the whole rollout: the second pass.
+    settled: bool,
+}
 
-    for (position, value) in values.into_iter().enumerate() {
-        let source_sequence = if ordinal_mode {
-            value
-                .get("ordinal")
-                .and_then(Value::as_u64)
-                .expect("validated native ordinal")
-        } else {
-            position as u64
+impl<'a> CodexReader<'a> {
+    pub(crate) fn new(source: &'a Source) -> Self {
+        Self {
+            source,
+            position: 0,
+            ordinals: Ordinals::Unread,
+            inherited_session_id: None,
+            inherited_root_id: None,
+            paginated: false,
+            import_turns: BTreeMap::new(),
+            owner: None,
+            calls: PrecedingCalls::new(),
+            completed: CompletedMessages::default(),
+            settled: false,
+        }
+    }
+
+    fn drift(&self, detail: &'static str) -> SourceReadError {
+        SourceReadError::SchemaDrift {
+            client: self.source.client,
+            source_id: self.source.source_id.clone(),
+            detail,
+        }
+    }
+}
+
+impl RecordReader for CodexReader<'_> {
+    type Record = CodexNativeRecord;
+
+    fn read(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
+        let mut record = self.record(value)?;
+        let Some(owner) = record.effective_session_id.as_deref() else {
+            return Ok(record);
         };
+        if self.owner.as_ref().is_none_or(|last| last.id != owner) {
+            self.owner = Some(OwnerKey::new(owner));
+        }
+        let Some(OwnerKey { key: owner, .. }) = &self.owner else {
+            return Ok(record);
+        };
+        if self.settled {
+            record.mirrored = self.completed.mirrors(owner, &record);
+        } else if let Err(detail) = self.completed.observe(owner, &record) {
+            return Err(self.drift(detail));
+        }
+        resolve_completed_duplicates(&mut self.calls, owner, &mut record);
+        Ok(record)
+    }
+
+    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+        self.ordinals
+            .finish()
+            .map_err(|detail| self.drift(detail))?;
+        let assistant = &mut self.completed.assistant;
+        assistant.retain(|_, item| item.completed.is_some());
+        *self = Self {
+            completed: std::mem::take(&mut self.completed),
+            settled: true,
+            ..Self::new(self.source)
+        };
+        Ok(())
+    }
+}
+
+impl CodexReader<'_> {
+    fn record(&mut self, value: &Value) -> Result<CodexNativeRecord, SourceReadError> {
+        let position = self.position;
+        self.position += 1;
+        let (source_sequence, inherited_unit) = self
+            .ordinals
+            .observe(value, position)
+            .map_err(|detail| self.drift(detail))?;
+        let Self {
+            source,
+            ordinals,
+            inherited_session_id,
+            inherited_root_id,
+            paginated,
+            import_turns,
+            ..
+        } = self;
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -156,13 +228,13 @@ pub(crate) fn extract_codex_native_records_with_limits(
             });
         }
 
-        let record_value = codex_record_value(&value);
+        let record_value = codex_record_value(value);
         let drift = |detail| SourceReadError::SchemaDrift {
             client: source.client,
             source_id: source.source_id.clone(),
             detail,
         };
-        if inherited.contains(&source_sequence) {
+        if inherited_unit {
             // Copied parent model context, never this thread's evidence: it
             // is not interpreted, changes no ownership state, and each unit is
             // quarantined by itself under the file's owner. The parent's own
@@ -172,34 +244,30 @@ pub(crate) fn extract_codex_native_records_with_limits(
                     "Codex inherited history record requires a typed envelope",
                 ));
             }
-            records.push(foreign_record(
+            return Ok(foreign_record(
                 source,
                 source_sequence,
                 inherited_session_id.clone(),
                 inherited_root_id.clone(),
-                paginated,
+                *paginated,
                 None,
                 None,
             ));
-            continue;
         }
-        let auxiliary = is_codex_auxiliary(&value).map_err(drift)?;
-        if !auxiliary && codex_discriminator(&value) == Some("item_completed") {
-            records.push(
-                completed_record(
-                    &value,
-                    source,
-                    source_sequence,
-                    inherited_session_id.as_deref(),
-                    inherited_root_id.clone(),
-                    paginated,
-                )
-                .map_err(drift)?,
-            );
-            continue;
+        let auxiliary = is_codex_auxiliary(value).map_err(drift)?;
+        if !auxiliary && codex_discriminator(value) == Some("item_completed") {
+            return completed_record(
+                value,
+                source,
+                source_sequence,
+                inherited_session_id.as_deref(),
+                inherited_root_id.clone(),
+                *paginated,
+            )
+            .map_err(drift);
         }
-        let envelope = codex_envelope(&value);
-        let semantic_value = codex_semantic_value(&value, envelope);
+        let envelope = codex_envelope(value);
+        let semantic_value = codex_semantic_value(value, envelope);
         let response_message = envelope == CodexEnvelope::ResponseItem
             && value
                 .get("payload")
@@ -215,10 +283,10 @@ pub(crate) fn extract_codex_native_records_with_limits(
                     && p.get("payload").is_none()
             });
         let legacy_message = !inter_agent
-            && [&value, record_value]
+            && [value, record_value]
                 .into_iter()
                 .any(|value| codex_discriminator(value) == Some("agent_message"));
-        let web_search = [&value, record_value]
+        let web_search = [value, record_value]
             .into_iter()
             .any(|value| codex_discriminator(value) == Some("web_search_call"));
         for (selected, kind, wrapper) in [
@@ -251,12 +319,12 @@ pub(crate) fn extract_codex_native_records_with_limits(
         let public_meta = metadata_payload.filter(|p| p.get("id").is_some());
         // A forked thread's history base or a subagent's inherited-prefix
         // boundary is only valid on the first record of an ordinal source,
-        // where validate_native_ordinals checked it.
+        // where native_ordinals checked it.
         if metadata_payload.is_some_and(|p| {
             ["history_base", "subagent_history_start_ordinal"]
                 .into_iter()
                 .any(|key| p.get(key).is_some_and(|v| !v.is_null()))
-                && !(ordinal_mode && position == 0)
+                && !(position == 0 && matches!(ordinals, Ordinals::Native { .. }))
         }) {
             return Err(drift("Codex inherited history coordinates are unsupported"));
         }
@@ -282,15 +350,13 @@ pub(crate) fn extract_codex_native_records_with_limits(
                     ),
             )
         } else {
-            session_identity(
-                codex_envelopes(&value, semantic_value)
-                    .into_iter()
-                    .flat_map(|envelope| {
-                        ["session_id", "sessionID", "sessionId"]
-                            .into_iter()
-                            .filter_map(move |key| envelope.get(key))
-                    }),
-            )
+            session_identity(codex_envelopes(value, semantic_value).into_iter().flat_map(
+                |envelope| {
+                    ["session_id", "sessionID", "sessionId"]
+                        .into_iter()
+                        .filter_map(move |key| envelope.get(key))
+                },
+            ))
         };
         let session_id = ownership.as_ref().ok().cloned().flatten();
         let discriminator = codex_discriminator(record_value).map(ToOwned::to_owned);
@@ -313,7 +379,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             .copied()
             .unwrap_or(false);
         if response_message || legacy_message || web_search {
-            for envelope in [&value, semantic_value] {
+            for envelope in [value, semantic_value] {
                 if let Some(thread) = envelope.get("thread_id")
                     && (thread.as_str().is_none_or(|id| id.trim().is_empty())
                         || effective_session_id
@@ -325,7 +391,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
             }
         }
         let response_turn_id = if response_message {
-            raw_message_turn_id(&value, semantic_value).map_err(drift)?
+            raw_message_turn_id(value, semantic_value).map_err(drift)?
         } else {
             None
         };
@@ -362,17 +428,17 @@ pub(crate) fn extract_codex_native_records_with_limits(
         } else if auxiliary || web_search || inter_agent {
             None
         } else {
-            codex_role(&value, semantic_value)
+            codex_role(value, semantic_value)
         };
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;
         let native = CodexNativeRecord {
-            attestation: ownership.and_then(|_| codex_attestation(&value, semantic_value)),
+            attestation: ownership.and_then(|_| codex_attestation(value, semantic_value)),
             source_sequence,
             adapter_id: source.source_id.clone(),
             effective_session_id,
-            timestamp: nested_string_field(&value, "timestamp"),
+            timestamp: nested_string_field(value, "timestamp"),
             discriminator,
             envelope,
             message_phase,
@@ -409,7 +475,7 @@ pub(crate) fn extract_codex_native_records_with_limits(
                 })
                 .flatten(),
             response_turn_id,
-            paginated,
+            paginated: *paginated,
             mirrored: false,
             quarantine,
             injected: response_message
@@ -421,26 +487,18 @@ pub(crate) fn extract_codex_native_records_with_limits(
             && value.get("type").and_then(Value::as_str) == Some("session_meta")
             && let Some(session_id) = session_id
         {
-            inherited_session_id = Some(session_id);
-            inherited_root_id = public_meta
+            *inherited_session_id = Some(session_id);
+            *inherited_root_id = public_meta
                 .and_then(|p| p.get("session_id"))
                 .and_then(Value::as_str)
                 .filter(|v| !v.is_empty())
                 .map(ToOwned::to_owned);
-            paginated = public_meta.is_some_and(|p| {
+            *paginated = public_meta.is_some_and(|p| {
                 p.get("history_mode").and_then(Value::as_str) == Some("paginated")
             });
         }
-        records.push(native);
+        Ok(native)
     }
-
-    resolve_mirrors(&mut records).map_err(|detail| SourceReadError::SchemaDrift {
-        client: source.client,
-        source_id: source.source_id.clone(),
-        detail,
-    })?;
-    resolve_completed_duplicates(&mut records);
-    Ok((records, bytes))
 }
 
 fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, &'static str> {
@@ -538,13 +596,74 @@ fn web_search_action(
     Ok(Some(Value::Object(fields)))
 }
 
-/// `None` without native ordinals; otherwise the ordinals of an inherited
-/// subagent prefix, empty when there is none.
-fn validate_native_ordinals(values: &[Value]) -> Result<Option<Range<u64>>, &'static str> {
-    if !values.iter().any(|value| value.get("ordinal").is_some()) {
-        return Ok(None);
+/// Whether a rollout numbers its records itself. The first record decides:
+/// every record of such a rollout has an ordinal, and no record of another.
+#[derive(Clone)]
+enum Ordinals {
+    Unread,
+    /// No native ordinals, and why one on a later record is refused.
+    Absent(&'static str),
+    Native {
+        /// The ordinals of an inherited subagent prefix, empty without one.
+        inherited: Range<u64>,
+        expected: Option<u64>,
+    },
+}
+
+impl Ordinals {
+    /// The record's source sequence, and whether it is an inherited unit.
+    fn observe(&mut self, value: &Value, position: u64) -> Result<(u64, bool), &'static str> {
+        let missing = "Codex native ordinal mode requires a u64 ordinal on every record";
+        if matches!(self, Self::Unread) {
+            let native = native_ordinals(value);
+            *self = if value.get("ordinal").is_some() {
+                let (inherited, start) = native?;
+                Self::Native {
+                    inherited,
+                    expected: Some(start),
+                }
+            } else {
+                Self::Absent(native.err().unwrap_or(missing))
+            };
+        }
+        match self {
+            Self::Native {
+                inherited,
+                expected,
+            } => {
+                let ordinal = value
+                    .get("ordinal")
+                    .and_then(Value::as_u64)
+                    .ok_or(missing)?;
+                if *expected != Some(ordinal) {
+                    return Err(
+                        "Codex native ordinals must start at the history base and remain consecutive",
+                    );
+                }
+                *expected = ordinal.checked_add(1);
+                Ok((ordinal, inherited.contains(&ordinal)))
+            }
+            Self::Absent(refusal) if value.get("ordinal").is_some() => Err(refusal),
+            Self::Absent(_) | Self::Unread => Ok((position, false)),
+        }
     }
-    let first = values.first().expect("ordinal mode has a record");
+
+    /// The harness writes the whole copied prefix before any child record; a
+    /// file that ends inside it is an incomplete initialization.
+    fn finish(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Native {
+                inherited,
+                expected: Some(next),
+            } if *next < inherited.end => Err("Codex subagent inherited history is incomplete"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The inherited ordinals and the first ordinal that the first record of a
+/// rollout with native ordinals declares.
+fn native_ordinals(first: &Value) -> Result<(Range<u64>, u64), &'static str> {
     let metadata = first
         .get("payload")
         .filter(|v| v.is_object())
@@ -557,26 +676,10 @@ fn validate_native_ordinals(values: &[Value]) -> Result<Option<Range<u64>>, &'st
         return Err("Codex native ordinal mode requires exact paginated session metadata first");
     }
     required_string(metadata, "id")?;
-    let inherited = subagent_inherited_ordinals(metadata)?;
-    let mut expected = Some(history_base_end(metadata)?);
-    for value in values {
-        let ordinal = value
-            .get("ordinal")
-            .and_then(Value::as_u64)
-            .ok_or("Codex native ordinal mode requires a u64 ordinal on every record")?;
-        if expected != Some(ordinal) {
-            return Err(
-                "Codex native ordinals must start at the history base and remain consecutive",
-            );
-        }
-        expected = ordinal.checked_add(1);
-    }
-    // The harness writes the whole copied prefix before any child record; a
-    // file that ends inside it is an incomplete initialization.
-    if expected.is_some_and(|next| next < inherited.end) {
-        return Err("Codex subagent inherited history is incomplete");
-    }
-    Ok(Some(inherited))
+    Ok((
+        subagent_inherited_ordinals(metadata)?,
+        history_base_end(metadata)?,
+    ))
 }
 
 /// A copied-fork subagent's rollout holds its own metadata at ordinal 0, then
@@ -1141,70 +1244,128 @@ fn object_key(path: &str) -> Option<String> {
     }
 }
 
-fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str> {
-    use std::collections::{BTreeMap, BTreeSet};
-    let mut assistant = BTreeMap::new();
-    let mut user_turns = BTreeSet::new();
-    for (index, record) in records.iter().enumerate() {
+/// Stands for a session, or for a turn, item or call of one. What is compared
+/// across a rollout is held under such a digest and not under the IDs, which
+/// the rollout chooses and can make long. No two are known to share one.
+type Key = [u8; 32];
+
+fn key(owner: &Key, ids: &[&str]) -> Key {
+    let mut digest = Sha256::new_with_prefix(owner);
+    for id in ids {
+        digest.update((id.len() as u64).to_le_bytes());
+        digest.update(id);
+    }
+    digest.finalize().into()
+}
+
+/// The session of the last record that named one, and its key.
+#[derive(Clone)]
+struct OwnerKey {
+    id: String,
+    key: Key,
+}
+
+impl OwnerKey {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            key: Sha256::digest(id).into(),
+        }
+    }
+}
+
+/// The completed messages of a rollout, which repeat raw responses. A raw
+/// response can precede or follow the completed message it mirrors, so only
+/// the whole rollout decides.
+#[derive(Clone, Default)]
+struct CompletedMessages {
+    /// Assistant messages by owner, turn and item.
+    assistant: BTreeMap<Key, MirroredTexts>,
+    /// Owner and turn of each completed user message of a paginated rollout.
+    user_turns: BTreeSet<Key>,
+}
+
+/// Digests of the texts that the completed messages and the raw responses of
+/// one item hold.
+#[derive(Clone, Default)]
+struct MirroredTexts {
+    completed: Option<Key>,
+    raw: Option<Key>,
+    raw_differ: bool,
+}
+
+impl CompletedMessages {
+    /// Fails once a completed message disagrees with another one of its item
+    /// or with a raw response it mirrors.
+    fn observe(&mut self, owner: &Key, record: &CodexNativeRecord) -> Result<(), &'static str> {
+        if let Some(key) = record.mirror_key(owner) {
+            let texts = message_texts_digest(record);
+            let item = self.assistant.entry(key).or_default();
+            item.raw_differ |= item.raw.replace(texts).is_some_and(|raw| raw != texts);
+            return item.check_mirror();
+        }
         // A quarantined completed message cannot stand in for its raw mirror.
-        let (Some(coords), Some(owner), None) = (
-            &record.completed,
-            &record.effective_session_id,
-            record.quarantine,
-        ) else {
-            continue;
+        let (Some(coords), None) = (&record.completed, record.quarantine) else {
+            return Ok(());
         };
         if record.role.as_deref() == Some("assistant")
             && record.discriminator.as_deref() == Some("assistant_message")
         {
-            let key = (
-                owner.clone(),
-                coords.turn_id.clone(),
-                coords.item_id.clone(),
-            );
-            if let Some(previous) = assistant.insert(key, index)
-                && records[previous].blocks != record.blocks
+            let key = key(owner, &[&coords.turn_id, &coords.item_id]);
+            let texts = message_texts_digest(record);
+            let item = self.assistant.entry(key).or_default();
+            if item
+                .completed
+                .replace(texts)
+                .is_some_and(|previous| previous != texts)
             {
                 return Err("Codex stable-ID completed messages disagree");
             }
-        } else if record.role.as_deref() == Some("user") && record.paginated {
-            user_turns.insert((owner.clone(), coords.turn_id.clone()));
+            return item.check_mirror();
         }
+        if record.role.as_deref() == Some("user") && record.paginated {
+            self.user_turns.insert(key(owner, &[&coords.turn_id]));
+        }
+        Ok(())
     }
-    let mut mirrored = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        let (Some(owner), Some(turn)) = (&record.effective_session_id, &record.response_turn_id)
-        else {
-            continue;
-        };
-        if record.discriminator.as_deref() != Some("message")
-            || !record.blocks.as_ref().is_some_and(|b| {
-                b.iter()
-                    .all(|p| matches!(p, CodexContentBlock::Text { text: Some(_) }))
-            })
+
+    fn mirrors(&self, owner: &Key, record: &CodexNativeRecord) -> bool {
+        if self.assistant.is_empty() && self.user_turns.is_empty() {
+            return false;
+        }
+        if let Some(key) = record.mirror_key(owner) {
+            return self.assistant.contains_key(&key);
+        }
+        record.may_be_mirrored()
+            && record
+                .response_turn_id
+                .as_deref()
+                .is_some_and(|turn| self.user_turns.contains(&key(owner, &[turn])))
+    }
+}
+
+impl MirroredTexts {
+    fn check_mirror(&self) -> Result<(), &'static str> {
+        if self.completed.is_some()
+            && self.raw.is_some()
+            && (self.raw_differ || self.raw != self.completed)
         {
-            continue;
+            return Err("Codex stable-ID message mirrors disagree");
         }
-        if record.role.as_deref() == Some("assistant") {
-            if let Some(id) = &record.response_id
-                && let Some(completed) = assistant.get(&(owner.clone(), turn.clone(), id.clone()))
-            {
-                if records[*completed].blocks != record.blocks {
-                    return Err("Codex stable-ID message mirrors disagree");
-                }
-                mirrored.push(index);
-            }
-        } else if record.role.as_deref() == Some("user")
-            && record.paginated
-            && user_turns.contains(&(owner.clone(), turn.clone()))
-        {
-            mirrored.push(index);
+        Ok(())
+    }
+}
+
+/// A digest of the texts of a message that holds only text blocks.
+fn message_texts_digest(record: &CodexNativeRecord) -> Key {
+    let mut digest = Sha256::new();
+    for block in record.blocks.iter().flatten() {
+        if let CodexContentBlock::Text { text: Some(text) } = block {
+            digest.update((text.len() as u64).to_le_bytes());
+            digest.update(text);
         }
     }
-    for index in mirrored {
-        records[index].mirrored = true;
-    }
-    Ok(())
+    digest.finalize().into()
 }
 
 /// A completed standalone search that follows its `web.run` call in the
@@ -1226,39 +1387,39 @@ fn resolve_mirrors(records: &mut [CodexNativeRecord]) -> Result<(), &'static str
 /// gives a script's nested call the id `exec-` and a fresh UUID v4
 /// (`core/src/tools/code_mode/delegate.rs` at the pinned commit), which no
 /// call of the model shares.
-fn resolve_completed_duplicates(records: &mut [CodexNativeRecord]) {
-    let mut calls = std::collections::BTreeMap::<(String, String), PrecedingCall>::new();
-    for record in records {
-        if record.quarantine.is_some() {
-            continue;
+fn resolve_completed_duplicates(
+    calls: &mut PrecedingCalls,
+    owner: &Key,
+    record: &mut CodexNativeRecord,
+) {
+    if record.quarantine.is_some() {
+        return;
+    }
+    let preceding = record
+        .completed
+        .as_ref()
+        .and_then(|completed| calls.get(&key(owner, &[&completed.item_id])));
+    if record.envelope == CodexEnvelope::ResponseItem
+        && record.discriminator.as_deref() == Some("function_call")
+        && let Some(call) = record.tool.call_id.as_deref()
+    {
+        let call = calls.entry(key(owner, &[call])).or_default();
+        if record.tool.web_run_call {
+            call.web_run = true;
         }
-        let Some(owner) = record.effective_session_id.clone() else {
-            continue;
-        };
-        let item = record
-            .completed
-            .as_ref()
-            .map(|c| (owner.clone(), c.item_id.clone()));
-        let preceding = item.as_ref().and_then(|item| calls.get(item));
-        if record.envelope == CodexEnvelope::ResponseItem
-            && record.discriminator.as_deref() == Some("function_call")
-            && let Some(call) = record.tool.call_id.clone()
-        {
-            let call = calls.entry((owner, call)).or_default();
-            if record.tool.web_run_call {
-                call.web_run = true;
-            }
-        } else if record.tool.completed_search && preceding.is_some_and(|call| call.web_run) {
-            record.auxiliary = true;
-            record.tool = CodexToolFields::default();
-        } else if preceding.is_some() {
-            record.tool.structured_text = None;
-        }
+    } else if record.tool.completed_search && preceding.is_some_and(|call| call.web_run) {
+        record.auxiliary = true;
+        record.tool = CodexToolFields::default();
+    } else if preceding.is_some() {
+        record.tool.structured_text = None;
     }
 }
 
+/// The function calls read so far, by session and call id.
+type PrecedingCalls = BTreeMap<Key, PrecedingCall>;
+
 /// A `function_call` seen earlier in the session under one call id.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PrecedingCall {
     /// Whether any call with this id was `web.run`.
     web_run: bool,
@@ -1358,6 +1519,59 @@ pub(crate) fn codex_record_value(value: &Value) -> &Value {
 }
 
 impl CodexNativeRecord {
+    /// Whether the record and its neighbors decide together which of them is
+    /// projected: legacy events and the raw response they repeat (see
+    /// [`legacy_message_group`]). A raw response of a paginated rollout is
+    /// told by its IDs, not by its neighbors.
+    pub(crate) fn joins_run(&self) -> bool {
+        self.is_legacy_agent_message()
+            || !self.paginated
+                && !self.mirrored
+                && self.envelope == CodexEnvelope::ResponseItem
+                && self.role.as_deref() == Some("assistant")
+                && self.has_only_message_text()
+    }
+
+    /// Whether no legacy event is between this record and the next one of its
+    /// run. A group has one raw response, so it ends between two of them.
+    pub(crate) fn parts_from(&self, next: &Self) -> bool {
+        !self.is_legacy_agent_message() && !next.is_legacy_agent_message()
+    }
+
+    /// Whether a completed message may repeat this raw response.
+    fn may_be_mirrored(&self) -> bool {
+        self.effective_session_id.is_some()
+            && self.response_turn_id.is_some()
+            && self.has_only_message_text()
+            && match self.role.as_deref() {
+                Some("assistant") => self.response_id.is_some(),
+                Some("user") => self.paginated,
+                _ => false,
+            }
+    }
+
+    /// Owner, turn and item of a raw assistant response that a completed
+    /// message may repeat.
+    fn mirror_key(&self, owner: &Key) -> Option<Key> {
+        if !self.may_be_mirrored() || self.role.as_deref() != Some("assistant") {
+            return None;
+        }
+        let ids = [
+            self.response_turn_id.as_deref()?,
+            self.response_id.as_deref()?,
+        ];
+        Some(key(owner, &ids))
+    }
+
+    fn has_only_message_text(&self) -> bool {
+        self.discriminator.as_deref() == Some("message")
+            && self.blocks.as_ref().is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .all(|part| matches!(part, CodexContentBlock::Text { text: Some(_) }))
+            })
+    }
+
     pub(crate) fn is_legacy_agent_message(&self) -> bool {
         !self.paginated
             && self.envelope == CodexEnvelope::EventMessage

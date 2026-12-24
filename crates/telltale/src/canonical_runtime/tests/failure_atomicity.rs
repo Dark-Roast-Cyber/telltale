@@ -19,6 +19,8 @@ fn pre_policy_compatibility_retention_failure_remains_diagnostic_only() {
             bounded: Vec::new(),
             skipped_contributions: 0,
             message_overlap_from: None,
+            row_times: None,
+            more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations,
@@ -74,6 +76,8 @@ fn pre_policy_true_shared_work_exhaustion_discards_authoritative_success() {
             bounded: Vec::new(),
             skipped_contributions: 0,
             message_overlap_from: None,
+            row_times: None,
+            more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations,
@@ -145,6 +149,8 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
                 bounded: Vec::new(),
                 skipped_contributions: 0,
                 message_overlap_from: None,
+                row_times: None,
+                more_sessions: Vec::new(),
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
                 observations: vec![message("one", Some("s"))],
@@ -163,8 +169,9 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
             },
         )
     };
-    // An overflow in session activity fails the source without MCP servers
-    // too; one in MCP tool usage alone fails it only through MCP projection.
+    // An overflow in session activity costs the source its activity without MCP
+    // servers too; one in MCP tool usage alone only through MCP projection. The
+    // detection is reported either way.
     for in_activity in [true, false] {
         let mut accounting = accounting.clone();
         let counts = &mut accounting.sessions[0].counts;
@@ -173,20 +180,18 @@ fn mcp_projection_is_atomic_with_late_activity_failure() {
         } else {
             counts.tool_usage.get_mut("lookup").unwrap().count = u64::from(u32::MAX) + 1;
         }
-        assert_eq!(scan(accounting.clone(), &[]).is_err(), in_activity);
-        assert!(matches!(
-            scan(accounting, &servers),
-            Err(SourceFailure {
-                stage: FailureStage::Activity,
-                processing: Some(ProcessingError::Projection),
-                ..
-            })
-        ));
+        for (servers, omitted) in [(&[][..], in_activity), (&servers[..], true)] {
+            let result = scan(accounting.clone(), servers).unwrap();
+            assert_eq!(result.omissions.activity, omitted);
+            let kinds = result.events.iter().map(|event| event.event_type.as_str());
+            let kinds = kinds.collect::<Vec<_>>();
+            assert_eq!(kinds.contains(&"activity"), !omitted, "{kinds:?}");
+        }
     }
 }
 
 #[test]
-fn activity_failure_discards_successful_source_output() {
+fn activity_that_cannot_be_built_costs_no_detection() {
     use telltale_sources::acquisition::{AccountingCoverage, SessionAccounting};
     let source = source("synthetic".into());
     let mut accounting = SourceAccounting {
@@ -209,6 +214,8 @@ fn activity_failure_discards_successful_source_output() {
             bounded: Vec::new(),
             skipped_contributions: 0,
             message_overlap_from: None,
+            row_times: None,
+            more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             observations: vec![message("one", Some("s"))],
@@ -228,12 +235,23 @@ fn activity_failure_discards_successful_source_output() {
             tokenization: None,
         },
     );
-    let error = result
-        .err()
-        .expect("activity overflow must discard source output");
-    assert_eq!(error.stage, FailureStage::Activity);
+    let result = result.unwrap();
+    let [detection] = result.events.as_slice() else {
+        panic!("{} events", result.events.len())
+    };
+    assert_eq!(detection.event_type, "detection");
+    assert!(result.omissions.activity);
+    // What is missing establishes no baseline.
     assert_eq!(
-        error.progress,
+        result.accounting.coverage,
+        AccountingCoverage::PartialSource
+    );
+    assert_eq!(
+        result.baseline_replacement,
+        telltale_detect::v2::activity::BaselineReplacement::NoReplacement
+    );
+    assert_eq!(
+        result.progress,
         AcquisitionProgress::OpenCodeSqlite {
             part_max_time_updated: Some(42),
         }
@@ -271,6 +289,8 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
                 bounded: Vec::new(),
                 skipped_contributions: 0,
                 message_overlap_from: None,
+                row_times: None,
+                more_sessions: Vec::new(),
                 transcript_positions: Default::default(),
                 source_scale: telltale_schema::observation::SourceScale::FLOOR,
                 accounting: SourceAccounting::default(),
@@ -307,6 +327,8 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
             bounded: Vec::new(),
             skipped_contributions: 0,
             message_overlap_from: None,
+            row_times: None,
+            more_sessions: Vec::new(),
             transcript_positions: Default::default(),
             source_scale: telltale_schema::observation::SourceScale::FLOOR,
             accounting: SourceAccounting::default(),
@@ -328,4 +350,51 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         result.err().expect("wrong source").stage,
         FailureStage::Evaluation
     );
+}
+
+/// Some stores number their rows per session, so the same row ID in two sessions
+/// is two units.
+#[test]
+fn units_of_two_sessions_with_one_row_id_are_both_listed() {
+    use telltale_schema::observation::*;
+    let call = |session: &str| {
+        let provenance = SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude_code",
+            "claude.projects",
+            Fidelity::FullNative,
+        )
+        .unwrap()
+        .with_native_id("e1")
+        .unwrap();
+        CanonicalObservationV2::builder(
+            ObservationBody::Tool(
+                ToolObservation::new()
+                    .with_name("shell")
+                    .unwrap()
+                    .with_arguments(JsonValue::string("ls")),
+            ),
+            ObservationStage::ToolRequested,
+            clock(),
+            provenance,
+        )
+        .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+        .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+        .capability_context(
+            CapabilityContext::new()
+                .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+        )
+        .session_id(CorrelationId::source_reported(session).unwrap())
+        .build()
+        .unwrap()
+    };
+    // The second one of session b is of the same row.
+    let observations = [
+        message("e1", Some("a")),
+        call("b"),
+        message("e1", Some("b")),
+    ];
+    let units = window_units(observations.iter());
+    let sessions = units.iter().map(|unit| unit.session_id.as_deref());
+    assert_eq!(sessions.collect::<Vec<_>>(), [Some("a"), Some("b")]);
 }

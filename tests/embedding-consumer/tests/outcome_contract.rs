@@ -249,6 +249,10 @@ fn bundled_default_scans_are_complete_and_limits_name_closed_reasons() {
             VisibilityLimit::ActionRecordsOmitted,
             "action_records_omitted",
         ),
+        (
+            VisibilityLimit::ProcessEventsOmitted,
+            "process_events_omitted",
+        ),
     ] {
         assert_eq!(limit.as_str(), code);
     }

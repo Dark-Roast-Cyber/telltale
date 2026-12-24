@@ -341,10 +341,10 @@ fn long_message_cli_suffix_parts_exclusions_roles_privacy_and_atomic_persistence
         )
     );
     assert!(!late.contains("SYNTHETIC-CLI-LONG-SECRET"));
-    // Individually valid messages still fail atomically when repeated no-match
-    // scans cost more source-wide work than the bytes read admit.
+    // Individually valid messages are reported as not evaluated when repeated
+    // no-match scans cost more than twice the work the bytes read admit.
     let document = fs::read_to_string(&rules).unwrap();
-    let repeated = (0..512)
+    let repeated = (0..1_100)
         .map(|index| format!("title: Synthetic {index}\nid: 00000000-0000-4000-8000-{index:012}\nname: synthetic.no{index}\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|re: NEVER-MATCH\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n"))
         .collect::<Vec<_>>()
         .join("---\n");
@@ -352,7 +352,11 @@ fn long_message_cli_suffix_parts_exclusions_roles_privacy_and_atomic_persistence
     let record = serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":"x".repeat(60_000)}).to_string();
     fs::write(&source, format!("{}\n", vec![record; 16].join("\n"))).unwrap();
     let offset = fs::metadata(&log).unwrap().len() as usize;
-    assert_eq!(scan()["activity_count"], 0);
+    let partial = scan();
+    let processing = &partial["source_processing"];
+    assert_eq!(processing["parse_error_source_count"], 0);
+    let left = processing["quarantined_unit_count"].as_u64().unwrap();
+    assert!(left > 0 && left < 16, "{processing}");
     let after: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     for key in [
         "baseline_snapshots",
@@ -370,22 +374,20 @@ fn long_message_cli_suffix_parts_exclusions_roles_privacy_and_atomic_persistence
         late.iter()
             .any(|event| event["event_type"] == "scanner_error")
     );
-    assert!(
-        !late
-            .iter()
-            .any(|event| event["event_type"] == "detection" || event["event_type"] == "activity")
-    );
-    // The punctuation records alone cost about 200 byte visits per byte read,
-    // within the scaled budget; with the no-match rules they exceed it.
+    assert!(!late.iter().any(|event| event["event_type"] == "detection"));
+    // Matching messages that cost more than that are detected as far as they
+    // are evaluated.
     fs::write(&rules, format!("{document}---\n{repeated}")).unwrap();
     let record =
-        serde_json::json!({"type":"user", "session_id":"synthetic-session", "content":punctuation})
+        serde_json::json!({"type":"user", "session_id":"synthetic-late-session", "content":punctuation})
             .to_string();
     fs::write(&source, format!("{}\n", vec![record; 1_024].join("\n"))).unwrap();
     let offset = fs::metadata(&log).unwrap().len() as usize;
-    let failed = scan();
-    assert_eq!(failed["activity_count"], 0);
-    assert_eq!(failed["source_processing"]["parse_error_source_count"], 1);
+    let partial = scan();
+    let processing = &partial["source_processing"];
+    assert_eq!(processing["parse_error_source_count"], 0);
+    let left = processing["quarantined_unit_count"].as_u64().unwrap();
+    assert!(left > 0 && left < 1_024, "{processing}");
     let after: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
     for key in [
         "baseline_snapshots",
@@ -400,13 +402,8 @@ fn long_message_cli_suffix_parts_exclusions_roles_privacy_and_atomic_persistence
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
-    // The previous source-wide work failure has the same scanner diagnostic;
-    // existing error deduplication can suppress its second persisted copy.
-    assert!(
-        !late
-            .iter()
-            .any(|event| event["event_type"] == "detection" || event["event_type"] == "activity")
-    );
+    let detections = late.iter().filter(|e| e["event_type"] == "detection");
+    assert_eq!(detections.count(), 1);
 }
 
 #[test]

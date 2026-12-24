@@ -788,6 +788,8 @@ mod investigate_transcript;
 mod long_messages;
 #[path = "cli/long_tool_arguments.rs"]
 mod long_tool_arguments;
+#[path = "cli/many_sessions.rs"]
+mod many_sessions;
 #[path = "cli/migration.rs"]
 mod migration;
 

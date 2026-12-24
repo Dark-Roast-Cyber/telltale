@@ -727,24 +727,6 @@ impl fmt::Debug for FindingMetadata {
 }
 
 impl FindingMetadata {
-    pub(crate) fn clone_bytes(&self) -> usize {
-        self.category.len()
-            + self.tags.iter().map(String::len).sum::<usize>()
-            + self.techniques.iter().map(String::len).sum::<usize>()
-            + self
-                .evidence_refs
-                .iter()
-                .map(|reference| {
-                    reference.reference.len()
-                        + reference.field.as_ref().map_or(0, String::len)
-                        + reference.observation_id.as_ref().map_or(0, String::len)
-                })
-                .sum::<usize>()
-            + self.dedupe_key.as_ref().map_or(0, String::len)
-            + self.session_id.as_ref().map_or(0, String::len)
-            + self.semantic_identity.as_ref().map_or(0, String::len)
-    }
-
     pub fn new(
         finding_kind: FindingKind,
         category: impl AsRef<str>,
@@ -828,6 +810,19 @@ impl FindingMetadata {
     pub fn with_session_id(mut self, value: impl AsRef<str>) -> Result<Self, DetectionError> {
         self.session_id = Some(bounded_opaque(value.as_ref(), MAX_ID_BYTES)?);
         Ok(self)
+    }
+    /// The session an observation reports. One that is no opaque ID of this
+    /// contract, such as one over [`MAX_ID_BYTES`], is named by its digest: it
+    /// must not cost the source its findings.
+    pub(crate) fn with_reported_session(mut self, value: &str) -> Self {
+        let session = bounded_opaque(value, MAX_ID_BYTES).unwrap_or_else(|_| {
+            let mut digest = Sha256::new();
+            digest.update(b"telltale:finding-session:v1\0");
+            digest.update(value.as_bytes());
+            format!("session:sha256:{}", hex::encode(digest.finalize()))
+        });
+        self.session_id = Some(session);
+        self
     }
     pub fn with_semantic_identity(
         mut self,
@@ -1605,6 +1600,24 @@ pub(crate) fn bounded_opaque(value: &str, max: usize) -> Result<String, Detectio
         return Err(DetectionError::InvalidText);
     }
     Ok(value)
+}
+
+/// The steps of a chain that one finding cites: all, or the first ones and the
+/// one that completes it.
+pub(crate) fn cited_steps<T: Ord + Clone>(mut steps: Vec<T>) -> Vec<T> {
+    if steps
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > MAX_OBSERVATION_IDS
+    {
+        let last = steps.pop();
+        let mut seen = std::collections::BTreeSet::new();
+        steps.retain(|step| seen.insert(step.clone()));
+        steps.truncate(MAX_OBSERVATION_IDS - 1);
+        steps.extend(last);
+    }
+    steps
 }
 
 fn bounded_list(

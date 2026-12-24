@@ -582,6 +582,7 @@ fn openclaw_rows(
 ) -> Result<StoreWindow, AcquisitionError> {
     use crate::sources::openclaw::sqlite::{ADAPTER, SessionTranscript, read_session_transcript};
     use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
+    use telltale_schema::observation::SourceScale;
 
     let window = match read_session_transcript(
         source,
@@ -616,15 +617,11 @@ fn openclaw_rows(
             }),
         }
     }
-    let projection = project_pi_native_records(
-        &records,
-        &PiCanonicalOptions::new(options.observed_at)
-            .with_adapter(ADAPTER)
-            .with_scale(telltale_schema::observation::SourceScale::for_source_bytes(
-                window.bytes,
-            )),
-    )
-    .map_err(super::map_canonical_error)?;
+    let mut canonical = PiCanonicalOptions::new(options.observed_at).with_adapter(ADAPTER);
+    canonical.retained_limit = SourceScale::for_source_bytes(window.bytes)
+        .apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES);
+    let projection =
+        project_pi_native_records(&records, &canonical).map_err(super::map_canonical_error)?;
     for unit in projection.quarantined {
         let native_id = records
             .iter()

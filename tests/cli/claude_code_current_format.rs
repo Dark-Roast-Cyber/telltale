@@ -1326,6 +1326,7 @@ fn counts_summary_omits_only_the_per_unit_lists() {
             "parse_error_source_count",
             "parse_success_source_count",
             "parsed_record_count",
+            "process_event_omitted_count",
             "quarantined_unit_count",
             "record_kind_counts",
             "selected_source_count",

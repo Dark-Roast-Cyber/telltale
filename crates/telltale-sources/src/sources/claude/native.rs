@@ -3,7 +3,7 @@
 //! parser.
 
 use crate::acquisition::{
-    AcquisitionError, DirectRead, SessionMetadata, SourceAccess, session_identity,
+    AcquisitionError, DirectRead, RecordReader, SessionMetadata, SourceAccess, session_identity,
 };
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -68,30 +68,51 @@ pub(crate) struct ClaudeNativeRecord {
 pub(crate) fn extract_claude_native_records(
     source: &Source,
 ) -> Result<Vec<ClaudeNativeRecord>, SourceReadError> {
-    extract_claude_native_records_with_limits(source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    crate::acquisition::read_native_records(source, ClaudeReader::new(source, SourceAccess::ByName))
 }
 
-pub(crate) fn extract_claude_native_records_with_limits(
-    source: &Source,
-    access: SourceAccess<'_>,
-) -> Result<(Vec<ClaudeNativeRecord>, usize), SourceReadError> {
-    let (values, bytes) =
-        crate::source_read::read_jsonl_mapped_with_limits(source, access, |value, line| {
-            (value, line)
-        })?;
-    let mut records = Vec::with_capacity(values.len());
-    // Spilled results share the source's byte budget with the transcript.
-    let mut spill_budget = match access {
-        SourceAccess::Direct(direct) => direct.limits.bytes,
-        SourceAccess::Anchored(anchored) => anchored.max_bytes,
-        SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
-    }
-    .saturating_sub(bytes);
+/// Reads one record from each value; no record depends on another.
+#[derive(Clone)]
+pub(crate) struct ClaudeReader<'a> {
+    source: &'a Source,
+    access: SourceAccess<'a>,
+    /// The bytes spilled results may take. Only the second pass reads them:
+    /// the transcript is then closed, and its size known.
+    spill_budget: Option<usize>,
+    source_sequence: u64,
+}
 
-    let mut extracted = ParsedValueRun::default();
-    for (source_sequence, (value, line_bytes)) in values.into_iter().enumerate() {
-        extracted.make_room(line_bytes);
+impl<'a> ClaudeReader<'a> {
+    pub(crate) fn new(source: &'a Source, access: SourceAccess<'a>) -> Self {
+        Self {
+            source,
+            access,
+            spill_budget: None,
+            source_sequence: 0,
+        }
+    }
+}
+
+impl RecordReader for ClaudeReader<'_> {
+    type Record = ClaudeNativeRecord;
+
+    /// Claude writes a tool's result twice: in the message, which is mapped,
+    /// and in the tool's own form beside it. Only a record that makes a call
+    /// contributes all of its strings. The key stays, because some records are
+    /// told by their exact keys.
+    fn observe(&mut self, value: &mut Value) {
+        let calls = content_blocks(value).is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        });
+        if !calls && let Some(copy) = value.get_mut("toolUseResult") {
+            *copy = Value::Null;
+        }
+    }
+
+    fn read(&mut self, value: &Value) -> Result<ClaudeNativeRecord, SourceReadError> {
+        let source = self.source;
         let Some(envelope) = value.as_object() else {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -113,14 +134,14 @@ pub(crate) fn extract_claude_native_records_with_limits(
             &["session_id", "sessionID", "sessionId"]
         };
         let ownership = session_identity(
-            claude_envelopes(&value)
+            claude_envelopes(value)
                 .into_iter()
                 .flat_map(|envelope| keys.iter().filter_map(move |key| envelope.get(*key))),
         );
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let discriminator = claude_discriminator(&value);
+        let discriminator = claude_discriminator(value);
         let conversational = discriminator.is_none_or(is_known_claude_discriminator);
-        let source_blocks = conversational.then(|| content_blocks(&value)).flatten();
+        let source_blocks = conversational.then(|| content_blocks(value)).flatten();
         // Only mapped records interpret these arrays as content-block envelopes.
         // Skipped bookkeeping and unknown record payloads remain opaque.
         if source_blocks.is_some_and(|blocks| {
@@ -136,8 +157,12 @@ pub(crate) fn extract_claude_native_records_with_limits(
         }
         let mut blocks =
             source_blocks.map(|blocks| blocks.iter().map(claude_content_block).collect::<Vec<_>>());
-        if let (Some(blocks), Some(session_id)) = (blocks.as_mut(), session_id.as_deref()) {
-            resolve_spilled_results(source, access, session_id, blocks, &mut spill_budget);
+        if let (Some(budget), Some(blocks), Some(session_id)) = (
+            self.spill_budget.as_mut(),
+            blocks.as_mut(),
+            session_id.as_deref(),
+        ) {
+            resolve_spilled_results(source, self.access, session_id, blocks, budget);
         }
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
@@ -145,71 +170,42 @@ pub(crate) fn extract_claude_native_records_with_limits(
                 .any(|block| matches!(block, ClaudeContentBlock::ToolUse { .. }))
         });
         let native = ClaudeNativeRecord {
-            attestation: ownership.and_then(|_| claude_attestation(&value)),
-            source_sequence: source_sequence as u64,
+            attestation: ownership.and_then(|_| claude_attestation(value)),
+            source_sequence: self.source_sequence,
             native_id: value
                 .get("uuid")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
             session_id,
-            timestamp: nested_string_field(&value, "timestamp"),
+            timestamp: nested_string_field(value, "timestamp"),
             discriminator: discriminator.map(ToOwned::to_owned),
             is_bookkeeping: is_claude_bookkeeping(envelope, discriminator),
-            role: nested_string_field(&value, "role"),
+            role: nested_string_field(value, "role"),
             message_content: (conversational && blocks.as_ref().is_none_or(Vec::is_empty))
-                .then(|| claude_message_content(&value))
+                .then(|| claude_message_content(value))
                 .flatten(),
             contribution_strings: if is_tool_call {
-                collect_string_values(&value)
+                collect_string_values(value)
             } else {
                 Vec::new()
             },
             blocks,
-            injected: super::injected::injected(&value),
+            injected: super::injected::injected(value),
         };
-        records.push(native);
-        extracted.keep(value, line_bytes);
+        self.source_sequence += 1;
+        Ok(native)
     }
 
-    Ok((records, bytes))
-}
-
-// On dense Claude scans with glibc, releasing values in runs was faster than
-// releasing each value immediately; releasing the whole source raised peak
-// RSS. The budget is small because records built during a run cannot reuse
-// its parsed memory, and it is an input proxy, not a heap bound: a value can
-// be many times its line.
-pub(super) const PARSED_VALUE_DROP_RUN: usize = 1024;
-pub(super) const PARSED_VALUE_DROP_BYTES: usize = 256 * 1024;
-
-/// Parsed values whose records are built, released together. While a record
-/// is built, the run and its line stay within both limits, except that a line
-/// over the byte budget is built with the run empty and then dropped.
-#[derive(Default)]
-pub(super) struct ParsedValueRun {
-    pub(super) values: Vec<Value>,
-    pub(super) bytes: usize,
-}
-
-impl ParsedValueRun {
-    /// Before a line's record is built: release the run if it is full or the
-    /// line would take it over the byte budget.
-    pub(super) fn make_room(&mut self, line_bytes: usize) {
-        if self.values.len() == PARSED_VALUE_DROP_RUN
-            || self.bytes.saturating_add(line_bytes) > PARSED_VALUE_DROP_BYTES
-        {
-            self.values.clear();
-            self.bytes = 0;
-        }
-    }
-
-    /// After the record is built: keep the value for the run, or drop it now
-    /// if its line alone is over the byte budget.
-    pub(super) fn keep(&mut self, value: Value, line_bytes: usize) {
-        if line_bytes <= PARSED_VALUE_DROP_BYTES {
-            self.values.push(value);
-            self.bytes += line_bytes;
-        }
+    /// Spilled results share the source's byte budget with the transcript.
+    fn rewind(&mut self, bytes: usize) -> Result<(), SourceReadError> {
+        let limit = match self.access {
+            SourceAccess::Direct(direct) => direct.limits.bytes,
+            SourceAccess::Anchored(anchored) => anchored.max_bytes,
+            SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
+        };
+        self.spill_budget = Some(limit.saturating_sub(bytes));
+        self.source_sequence = 0;
+        Ok(())
     }
 }
 
@@ -752,6 +748,31 @@ fn is_derived_session(session: &Value) -> bool {
             .is_none_or(|started| is_short_token(Some(started)))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Spill files opened on this thread.
+    pub(crate) static SPILL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a spill read, and checks that the transcript is closed by then: a
+/// process with one free descriptor must still get the whole result.
+#[cfg(test)]
+fn note_spill_read(transcript: &Path) {
+    SPILL_READS.set(SPILL_READS.get() + 1);
+    #[cfg(target_os = "linux")]
+    {
+        let transcript = transcript.canonicalize().unwrap();
+        for descriptor in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+            assert_ne!(
+                std::fs::read_link(descriptor.path()).ok().as_ref(),
+                Some(&transcript)
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = transcript;
+}
+
 /// Claude Code writes a tool result over its inline limit to
 /// `<session>/tool-results/<name>` and leaves only a `<persisted-output>`
 /// notice with a short preview in the transcript. Replace such a notice with
@@ -783,6 +804,8 @@ fn resolve_spilled_results(
             continue;
         };
         let cap = TOOL_RESULT_MAX_TEXT_BYTES.min(*budget);
+        #[cfg(test)]
+        note_spill_read(&source.path);
         let bytes = match access {
             SourceAccess::Direct(DirectRead { root, .. }) => confined_file_bytes(root, &path, cap),
             SourceAccess::Anchored(anchored) => anchored_file_bytes(anchored.root, &path, cap),
