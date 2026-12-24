@@ -922,6 +922,7 @@ pub struct Pipeline {
     skipped_overrides: Vec<SkippedOverride>,
     /// Event 3 severity bands for every event this pipeline projects.
     risk_thresholds: RiskThresholds,
+    max_source_bytes: Option<u64>,
 }
 
 /// Builder for [`Pipeline`]. It includes bundled core rules and the embedded
@@ -942,6 +943,7 @@ pub struct PipelineBuilder {
     without_community: bool,
     skip_unknown_overrides: bool,
     risk_thresholds: RiskThresholds,
+    max_source_bytes: Option<u64>,
 }
 
 impl Pipeline {
@@ -1305,6 +1307,16 @@ impl Pipeline {
         (rules, process_rules): Semantics<'_>,
         control: Option<&ScanControl>,
     ) -> SourceOutcome {
+        if self.is_over_limit(source) {
+            return Err(canonical_runtime::SourceFailure {
+                stage: canonical_runtime::FailureStage::Acquisition,
+                progress: telltale_sources::acquisition::AcquisitionProgress::None,
+                acquisition: Some(AcquisitionError::BoundedSourceRead(
+                    BoundedReadError::LimitExceeded,
+                )),
+                processing: None,
+            });
+        }
         let prior = telltale_detect::baseline::BaselineSnapshotStore::default();
         let process_config = telltale_detect::process_chain::ProcessChainConfig::default();
         let context = canonical_runtime::SourceContext {
@@ -1337,6 +1349,13 @@ impl Pipeline {
             ),
             (None, _) => canonical_runtime::process_source(source, observed_at, read, context),
         }
+    }
+
+    fn is_over_limit(&self, source: &Source) -> bool {
+        self.max_source_bytes.is_some_and(|most| {
+            source.kind != SourceKind::Sqlite
+                && std::fs::metadata(&source.path).is_ok_and(|file| file.len() > most)
+        })
     }
 
     /// Materialize a deterministic, privacy-safe identity for this pipeline's
@@ -1465,6 +1484,18 @@ impl PipelineBuilder {
         self
     }
 
+    /// The largest JSONL session file the pipeline's scans read. A file over it
+    /// is not read and fails with
+    /// [`BoundedReadError::LimitExceeded`](telltale_sources::acquisition::BoundedReadError::LimitExceeded),
+    /// as every file over 128 MiB did before such files were scanned: set
+    /// 134,217,728 to keep that. Unset, a file of any size is scanned, and of one
+    /// over 1 GiB the first GiB. The size is the file's length just before it is
+    /// read. SQLite stores and session record reads are not limited by this.
+    pub fn max_source_bytes(mut self, bytes: u64) -> Self {
+        self.max_source_bytes = Some(bytes);
+        self
+    }
+
     /// Resolve bundled core rules, rule packages, organization and supplied
     /// rule documents by tier, apply override documents, and compile with the
     /// optional policy, as the CLI does.
@@ -1574,6 +1605,7 @@ impl PipelineBuilder {
             .into_pipeline(self.risk_thresholds)
             .map(|pipeline| Pipeline {
                 documents: supplied_documents,
+                max_source_bytes: self.max_source_bytes,
                 skipped_overrides: skipped_overrides
                     .into_iter()
                     .map(|entry| entry.into_diagnostic())
@@ -1695,6 +1727,7 @@ impl Pipeline {
             documents: Vec::new(),
             skipped_overrides: Vec::new(),
             risk_thresholds,
+            max_source_bytes: None,
         })
     }
 }
