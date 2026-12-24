@@ -42,12 +42,13 @@ impl Watched {
             &stores.join("opencode.db"),
         ));
         prepare(temp.path());
-        // Windows reports what was written shortly before.
-        thread::sleep(Duration::from_millis(if cfg!(windows) {
-            3_000
-        } else {
+        // Windows and macOS report what was written shortly before.
+        let settle = if cfg!(target_os = "linux") {
             100
-        }));
+        } else {
+            3_000
+        };
+        thread::sleep(Duration::from_millis(settle));
         let mut command = isolated_session_store_command(&home, temp.path(), "watch");
         command
             .args(["--client", "claude", "--client", "opencode"])
