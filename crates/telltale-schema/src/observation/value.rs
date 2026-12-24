@@ -1408,6 +1408,59 @@ impl Bounder {
         }
     }
 
+    /// The names of the members of `value` that say nothing about the call, and
+    /// the bytes that dropping them saves. No member of a result does.
+    fn plain_members(&self, value: &JsonValue, declared: &ArgumentText) -> (Vec<String>, usize) {
+        let mut names = Vec::new();
+        let mut bytes = 0usize;
+        if let JsonValue::Object(members) = value {
+            for (key, item) in members {
+                let text = matches!(item, JsonValue::String(_));
+                if self.target == BoundedTarget::Arguments && declared.worth(key, text) != PLAIN {
+                    continue;
+                }
+                // A member is its name, a colon, its value and a comma.
+                let item = item.encoded_byte_len().unwrap_or(0);
+                bytes = bytes.saturating_add(escaped_string_bytes(key) + 2 + item);
+                names.push(key.clone());
+            }
+        }
+        (names, bytes)
+    }
+
+    /// Drop the members `names` and record that, with what was recorded of them.
+    fn drop_members(&mut self, value: &mut JsonValue, names: &[String]) {
+        let JsonValue::Object(members) = value else {
+            return;
+        };
+        let mut dropped = 0usize;
+        for name in names {
+            let mut pointer = String::new();
+            push_segment(&mut pointer, name);
+            if let Some(item) = members.remove(name) {
+                dropped = dropped
+                    .saturating_add(escaped_string_bytes(name))
+                    .saturating_add(item.encoded_byte_len().unwrap_or(0));
+            }
+            self.entries.retain(|entry| {
+                let covered = within(&entry.pointer, &pointer);
+                if covered {
+                    dropped = dropped.saturating_add(usize::try_from(entry.bytes).unwrap_or(0));
+                }
+                !covered
+            });
+        }
+        // The names dropped before for their length are of the same object.
+        self.entries.retain(|entry| {
+            let earlier = entry.pointer.is_empty() && entry.dimension == BoundDimension::KeyBytes;
+            if earlier {
+                dropped = dropped.saturating_add(usize::try_from(entry.bytes).unwrap_or(0));
+            }
+            !earlier
+        });
+        self.dropped("", dropped);
+    }
+
     /// A whole field that is direct text: kept whole or replaced whole.
     fn text(&mut self, text: &str) -> Result<JsonValue, ObservationError> {
         match JsonValue::try_from_source_tool_text(text) {
@@ -1503,7 +1556,9 @@ impl Bounder {
 
     /// Replace top-level members until the value fits `budget`, in the order of
     /// [`next_to_replace`] (ties in pointer order); with nothing left to
-    /// replace, the whole value. The skeleton pass counts declared text as
+    /// replace, the whole value. Before a member that says what the call does
+    /// is replaced, those that do not are dropped with their names, if that
+    /// makes the room. The skeleton pass counts declared text as
     /// `null` and never replaces it.
     fn fit(
         &mut self,
@@ -1569,6 +1624,13 @@ impl Bounder {
                 *value = self.replace("", BoundDimension::EncodedBytes, size);
                 return Ok(());
             };
+            if candidates[next].0 != PLAIN {
+                let (names, bytes) = self.plain_members(value, declared);
+                if bytes >= size - budget {
+                    self.drop_members(value, &names);
+                    continue;
+                }
+            }
             let (bytes, segment) = (candidates[next].1, segments.swap_remove(next));
             let mut pointer = String::new();
             push_segment(&mut pointer, &segment);
@@ -1727,6 +1789,31 @@ pub(crate) fn fit_tool_values(
             });
             break;
         };
+        if candidates[next].0 != PLAIN {
+            let plain: Vec<_> = fields
+                .iter()
+                .zip(&bounders)
+                .map(|((_, field), bounder)| {
+                    field.as_ref().map_or_else(Default::default, |field| {
+                        bounder.plain_members(field, declared)
+                    })
+                })
+                .collect();
+            // The names of a result are dropped only where those of the
+            // arguments are not enough.
+            let needed = (1..=plain.len()).find(|count| {
+                let bytes = plain[..*count].iter().map(|(_, bytes)| bytes);
+                bytes.sum::<usize>() >= size - room
+            });
+            if let Some(count) = needed {
+                for (index, (names, _)) in plain[..count].iter().enumerate() {
+                    if let Some(field) = fields[index].1.as_mut() {
+                        bounders[index].drop_members(field, names);
+                    }
+                }
+                continue;
+            }
+        }
         let (bytes, (index, segment)) = (candidates[next].1, places.swap_remove(next));
         let bounder = &mut bounders[index];
         let field = fields[index].1.as_mut().expect("a candidate's field");

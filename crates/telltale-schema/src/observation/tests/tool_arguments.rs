@@ -486,3 +486,113 @@ fn equal_names_with_replacements_are_refused_as_before() {
         ObservationError::new(ValidationCode::DuplicateObjectKey)
     );
 }
+
+/// Names take room too. Members that say nothing about a call give up theirs,
+/// whatever they hold, before a value that says what it does is given up.
+#[test]
+fn members_that_say_nothing_never_displace_what_a_call_does() {
+    let command = serde_json::json!(
+        (0..3)
+            .map(|n| format!("{n}{}", "c".repeat(4_000)))
+            .collect::<Vec<_>>()
+    );
+    let declared = ArgumentText::new().with_own_operand_key("command");
+    let name = |index: usize| format!("{}{index:02}", "\u{1}".repeat(62));
+    for (kind, filler) in [
+        ("null", serde_json::json!(null)),
+        ("small", serde_json::json!(1)),
+        ("long", serde_json::json!("x".repeat(5_000))),
+        (
+            "list",
+            serde_json::json!(["x".repeat(4_000), "x".repeat(4_000)]),
+        ),
+    ] {
+        // More long values than are recorded one by one leave only the operands.
+        let fillers = if kind == "long" { 16 } else { 31 };
+        let mut members = serde_json::Map::new();
+        members.insert("command".to_owned(), command.clone());
+        members.extend((0..fillers).map(|index| (name(index), filler.clone())));
+        // Names of a few bytes are no reason to drop anything.
+        members.insert("timeout".to_owned(), serde_json::json!(5));
+        members.remove(&name(30));
+        let source = serde_json::Value::Object(members);
+        let (value, entries) =
+            JsonValue::try_from_source_tool_arguments_bounded(&declared, &source).unwrap();
+        let JsonValue::Object(kept) = &value else {
+            panic!("{kind}: {entries:?}");
+        };
+        assert_eq!(
+            kept.get("command"),
+            Some(&JsonValue::try_from_source_value(&command).unwrap()),
+            "{kind}"
+        );
+        assert!(value.encoded_byte_len().unwrap() <= LOCAL_MAX_VALUE_BYTES);
+        let [dropped] = entries.as_slice() else {
+            panic!("{kind}: {entries:?}");
+        };
+        assert_eq!(dropped.pointer(), "", "{kind}");
+        assert_eq!(dropped.dimension(), BoundDimension::KeyBytes, "{kind}");
+        super::super::value::validate_bounded_values(&entries, Some(&value), None, [false; 2])
+            .unwrap();
+    }
+
+    // What is worth nothing is kept where dropping it makes no room.
+    let source = serde_json::json!({"command": ["c".repeat(4_000), "c".repeat(4_000), "c".repeat(4_000),
+        "c".repeat(4_000), "c".repeat(4_000)], "timeout": 5});
+    let (value, entries) =
+        JsonValue::try_from_source_tool_arguments_bounded(&declared, &source).unwrap();
+    assert_eq!(
+        value,
+        JsonValue::try_from_source_value(&serde_json::json!({"command": null, "timeout": 5}))
+            .unwrap()
+    );
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].pointer(), "/command");
+}
+
+/// The same holds where the arguments and the result share the room: the names
+/// of the result go only where those of the arguments are not enough.
+#[test]
+fn names_of_a_result_never_displace_what_a_call_does() {
+    let command = "c".repeat(30_000);
+    let declared = ArgumentText::new()
+        .with_key("command")
+        .with_own_operand_key("command");
+    let named = |count: usize| {
+        let names = (0..count).map(|index| {
+            (
+                format!("{}{index:02}", "\u{1}".repeat(62)),
+                serde_json::json!(1),
+            )
+        });
+        serde_json::Value::Object(names.collect())
+    };
+    let (mut arguments, result) = (named(20), named(30));
+    arguments["command"] = serde_json::json!(command);
+    let body = ToolObservation::new()
+        .with_argument_text(declared.clone())
+        .with_arguments(JsonValue::try_from_source_tool_arguments(&declared, &arguments).unwrap())
+        .with_result(JsonValue::try_from_source_value(&result).unwrap());
+    for (room, result_kept) in [(60_000, true), (43_000, true), (31_000, false)] {
+        let fitted = body.clone().with_values_fitted_to(room).unwrap();
+        let Some(JsonValue::Object(members)) = fitted.arguments() else {
+            panic!("{room}");
+        };
+        assert_eq!(members.get("command"), Some(&JsonValue::string(&command)));
+        let names = match fitted.result() {
+            Some(JsonValue::Object(names)) => names.len(),
+            other => panic!("{room}: {other:?}"),
+        };
+        assert_eq!(names == 30, result_kept, "{room}");
+        let entries = fitted.bounded_values();
+        let expected = usize::from(room < 60_000) + usize::from(!result_kept);
+        assert_eq!(entries.len(), expected, "{room} {entries:?}");
+        super::super::value::validate_bounded_values(
+            entries,
+            fitted.arguments(),
+            fitted.result(),
+            [false; 2],
+        )
+        .unwrap();
+    }
+}
