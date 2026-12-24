@@ -601,7 +601,9 @@ impl RetentionBudget {
             if self.whole.0 > self.bounds.projection_items
                 || self.whole.1 > self.bounds.compatibility_bytes
             {
-                if self.limiting {
+                // A caller with a smaller scan to make instead has no use for a
+                // selection.
+                if self.limiting && self.accounts {
                     // Nothing built of them is kept, so none of it counts.
                     self.items = self.items.saturating_sub(self.whole.0 - items);
                     self.bytes = self.bytes.saturating_sub(self.whole.1 - bytes);

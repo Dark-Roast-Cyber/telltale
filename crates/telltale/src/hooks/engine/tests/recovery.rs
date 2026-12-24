@@ -605,7 +605,11 @@ fn a_window_that_leaves_out_chain_results_is_refused() {
     let history: Vec<Line> = (0..240).map(|index| line(index, command).0).collect();
     let (pending, focus) = line(240, DENY);
     let (dir, engine) = engine();
-    let mut budget = RecoveryBudget::start(time_for_every_piece());
+    // Time for every scan, however slow the machine is.
+    let mut budget = RecoveryBudget::start(Limits {
+        recovery: Duration::from_secs(3600),
+        ..time_for_every_piece()
+    });
     let evaluation = engine
         .evaluate(
             Request {
@@ -625,5 +629,5 @@ fn a_window_that_leaves_out_chain_results_is_refused() {
     let omitted = |limit: &String| limit.ends_with("_omitted");
     assert!(!evaluation.visibility_limits.iter().any(omitted));
     assert!(evaluation.history_kept > 0 && evaluation.history_kept < history.len());
-    assert!(says_unscanned(&evaluation) || evaluation.failure_code.is_some());
+    assert!(evaluation.failure_code.is_some());
 }
