@@ -104,6 +104,20 @@ struct Reads {
     shell_links: bool,
 }
 
+/// An observation of the batch that is being read.
+struct Begun<'o> {
+    o: &'o CanonicalObservationV2,
+    at: u32,
+    fact: Fact,
+    /// The session of one without any.
+    unscoped: Option<Session>,
+    /// The rules that matched it, with the selectors each matched.
+    matched: Vec<(usize, u16)>,
+    /// Whether the source had work left to read all of it.
+    read: bool,
+    kept: Kept,
+}
+
 /// Raw observations read together.
 const BATCH_BYTES: usize = 256 * 1024;
 
@@ -217,7 +231,7 @@ impl<'a> SourceStream<'a> {
 
     fn evaluate(&mut self, batch: &[CanonicalObservationV2]) -> Result<(), ProcessingError> {
         let Some(compiled) = self.tokenization else {
-            return batch.iter().try_for_each(|o| self.observe(o, None));
+            return self.observe(batch, None);
         };
         let budget = &mut self.budget;
         let mut free = budget.detached();
@@ -232,43 +246,100 @@ impl<'a> SourceStream<'a> {
             report: &tokenized.report,
         };
         let tokens = SourceTokens::new(report, &tokenized.observations)?;
-        let mut observations = tokenized.observations.iter();
-        observations.try_for_each(|o| self.observe(o, Some(&tokens)))
+        self.observe(&tokenized.observations, Some(&tokens))
     }
 
+    /// Reads a batch: what the rules say of all of it, then its actions, then its
+    /// process chains. Each has tables of its own that fill the processor's cache,
+    /// so that taking turns for every observation costs much more.
     fn observe(
         &mut self,
-        o: &CanonicalObservationV2,
+        batch: &[CanonicalObservationV2],
         tokens: Option<&SourceTokens<'_>>,
     ) -> Result<(), ProcessingError> {
+        let mut begun = Vec::with_capacity(batch.len());
+        for o in batch {
+            begun.extend(self.score(o, begun.len(), tokens)?);
+        }
+        for one in &mut begun {
+            self.read_action(one, tokens)?;
+        }
+        for one in &mut begun {
+            self.keep_fields(one)?;
+            one.read &= self.read_chains(one.at, one.o, &mut one.kept)?;
+        }
+        for one in begun {
+            self.place(one)?;
+        }
+        if self.store.kept.len() >= self.let_go_at || self.store.kept_bytes > self.let_go_bytes {
+            self.let_go()?;
+            let growth = self.limits.recent.max(self.store.facts.len() / 16);
+            self.let_go_at = self.store.kept.len() + growth;
+            // What stays may be most of it, and is not decided again for little.
+            let grown = self.store.kept_bytes + self.limits.bytes / 2;
+            self.let_go_bytes = grown.max(self.limits.bytes);
+        }
+        Ok(())
+    }
+
+    /// Reads the rules of an observation, which `before` others of its batch
+    /// precede; `None` past what is held.
+    fn score<'o>(
+        &mut self,
+        o: &'o CanonicalObservationV2,
+        before: usize,
+        tokens: Option<&SourceTokens<'_>>,
+    ) -> Result<Option<Begun<'o>>, ProcessingError> {
         if o.source().adapter_id() != self.source_id || o.source().adapter_type() != self.adapter {
             return Err(ProcessingError::InvalidSource);
         }
         if let Some(session_id) = o.session_id() {
             RetentionBudget::validate_text(session_id.value())?;
         }
-        let room = self.store.facts.len() < self.limits.observations;
+        let at = self.store.facts.len() + before;
+        let room = at < self.limits.observations;
         let Some(number) = self.session_of(o).filter(|_| room) else {
             self.store.pass_over(o);
-            return Ok(());
+            return Ok(None);
         };
-        let at = u32::try_from(self.store.facts.len()).map_err(|_| ProcessingError::Bounds)?;
-        let mut fact = Fact::of(o, number)?;
-        let mut session = match self.store.sessions.get_mut(number as usize) {
-            Some(session) => std::mem::take(session),
-            None => Session::new(self.rules),
+        let mut unscoped = (number == Fact::NO_SESSION).then(|| Session::new(self.rules));
+        let session = match &mut unscoped {
+            Some(session) => session,
+            None => &mut self.store.sessions[number as usize],
         };
-        let mut kept = Kept::of(o, &mut self.store.tools);
-        let (matched, scored) = session
+        let (matched, read) = session
             .tallies
             .read(self.rules, o, &mut self.budget, tokens)?;
-        let mut read = scored;
-        self.read_action(at, o, &mut fact, !matched.is_empty(), tokens, &mut kept)?;
-        self.keep_fields(at, o, &fact, &matched, &mut session, &mut kept)?;
-        read &= self.read_chains(at, o, &mut kept)?;
+        Ok(Some(Begun {
+            o,
+            at: u32::try_from(at).map_err(|_| ProcessingError::Bounds)?,
+            fact: Fact::of(o, number)?,
+            unscoped,
+            matched,
+            read,
+            kept: Kept::of(o, &mut self.store.tools),
+        }))
+    }
+
+    /// Puts an observation that was read among the others.
+    fn place(&mut self, one: Begun<'_>) -> Result<(), ProcessingError> {
+        let Begun {
+            o,
+            at,
+            mut fact,
+            unscoped,
+            matched,
+            read,
+            kept,
+        } = one;
         if !read {
             self.store.unevaluated.push(at);
         }
+        let number = fact.session;
+        let mut session = match unscoped {
+            Some(session) => session,
+            None => std::mem::take(&mut self.store.sessions[number as usize]),
+        };
         session.summary.add(fact.order(at), o)?;
         session.imports |= fact.has(Fact::IMPORT);
         let place = session.placed;
@@ -301,16 +372,7 @@ impl<'a> SourceStream<'a> {
         }
         self.store.facts.push(fact);
         self.store.keep(at, kept);
-        self.store.let_go_texts(self.detailed, &self.budget)?;
-        if self.store.kept.len() >= self.let_go_at || self.store.kept_bytes > self.let_go_bytes {
-            self.let_go()?;
-            let growth = self.limits.recent.max(self.store.facts.len() / 16);
-            self.let_go_at = self.store.kept.len() + growth;
-            // What stays may be most of it, and is not decided again for little.
-            let grown = self.store.kept_bytes + self.limits.bytes / 2;
-            self.let_go_bytes = grown.max(self.limits.bytes);
-        }
-        Ok(())
+        self.store.let_go_texts(self.detailed, &self.budget)
     }
 
     /// The number of the observation's session, which one without any gets only
@@ -357,13 +419,18 @@ impl<'a> SourceStream<'a> {
     /// and run. A plain scan needs only the files.
     fn read_action(
         &mut self,
-        at: u32,
-        o: &CanonicalObservationV2,
-        fact: &mut Fact,
-        rule_matched: bool,
+        one: &mut Begun<'_>,
         tokens: Option<&SourceTokens<'_>>,
-        kept: &mut Kept,
     ) -> Result<(), ProcessingError> {
+        let Begun {
+            o,
+            at,
+            fact,
+            matched: rules_matched,
+            kept,
+            ..
+        } = one;
+        let (o, at) = (*o, *at);
         // What a source held whole reads only of the actions it shows, or of
         // sessions a download was found in, costs the source nothing here.
         let mut free = self.budget.detached();
@@ -386,7 +453,7 @@ impl<'a> SourceStream<'a> {
         if action.is_none() {
             self.budget.limit_output();
             self.store.actions_unread = true;
-            if rule_matched {
+            if !rules_matched.is_empty() {
                 action = self.budget.reporting(1, self.limits.actions, read)?;
                 self.store.unread_actions += usize::from(action.is_none());
             }
@@ -421,18 +488,20 @@ impl<'a> SourceStream<'a> {
 
     /// Keeps the matches of the session rules, the hashes that identify what
     /// they are about, and what may be shown of it.
-    fn keep_fields(
-        &mut self,
-        at: u32,
-        o: &CanonicalObservationV2,
-        fact: &Fact,
-        matched: &[(usize, u16)],
-        session: &mut Session,
-        kept: &mut Kept,
-    ) -> Result<(), ProcessingError> {
-        if matched.is_empty() {
+    fn keep_fields(&mut self, one: &mut Begun<'_>) -> Result<(), ProcessingError> {
+        if one.matched.is_empty() {
             return Ok(());
         }
+        let Begun {
+            o,
+            at,
+            fact,
+            unscoped,
+            matched,
+            kept,
+            ..
+        } = one;
+        let (o, at) = (*o, *at);
         let shell = |rule: usize| {
             let rule = &self.rules.action_export().rules()[rule];
             rule.id == crate::v2::rule_v1::SHELL_RULE
@@ -440,7 +509,14 @@ impl<'a> SourceStream<'a> {
         let order = fact.order(at);
         // Of the shell rule a session shows its first match, and those that are
         // steps of its links.
-        let first = session.first_shell.is_none_or(|first| order < first);
+        let first_shell = match unscoped {
+            Some(session) => &mut session.first_shell,
+            None => &mut self.store.sessions[fact.session as usize].first_shell,
+        };
+        let first = first_shell.is_none_or(|first| order < first);
+        if first && matched.iter().any(|(rule, _)| shell(*rule)) {
+            *first_shell = Some(order);
+        }
         let runs = fact.has(Fact::PIPED) || self.store.runs_files(at);
         let shows_shell = first || runs || self.reads.shell_links;
         let shown = matched
@@ -459,13 +535,10 @@ impl<'a> SourceStream<'a> {
             kept.fields.push((field, text.into()));
         }
         for (rule, paths) in matched {
-            if shell(*rule) && first {
-                session.first_shell = Some(order);
-            }
             self.store.matches.push(RuleMatch {
                 at,
                 rule: u16::try_from(*rule).map_err(|_| ProcessingError::Bounds)?,
-                paths: paths & !without_text,
+                paths: *paths & !without_text,
             });
         }
         Ok(())

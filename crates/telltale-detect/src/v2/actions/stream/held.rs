@@ -301,7 +301,7 @@ impl<'a> Store<'a> {
     }
 
     pub(super) fn runs_files(&self, at: u32) -> bool {
-        self.files.runs.last().is_some_and(|file| file.at == at)
+        self.files.runs.of(at, |file| file.at).next().is_some()
     }
 
     /// The command, if it may be shown to run a download. A download that comes

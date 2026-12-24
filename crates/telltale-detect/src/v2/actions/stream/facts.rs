@@ -38,10 +38,6 @@ impl<T> Blocks<T> {
         self.0.len().saturating_sub(1) * BLOCK + last
     }
 
-    pub(super) fn last(&self) -> Option<&T> {
-        self.0.last()?.last()
-    }
-
     pub(super) fn get(&self, index: usize) -> &T {
         &self.0[index / BLOCK][index % BLOCK]
     }
