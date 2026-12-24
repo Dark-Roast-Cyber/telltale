@@ -284,9 +284,13 @@ impl Writer {
                 }
             }
             9..=12 => {
-                // A running call settles: its part alone is written.
-                if let Some(message) = self.step() {
-                    self.settle(&message, false);
+                // Running calls settle, some in several sessions at one time:
+                // their parts alone are written.
+                let calls = [1, 1, 3, 8][self.random.below(4)];
+                for _ in 0..calls {
+                    if let Some(message) = self.step() {
+                        self.settle(&message, false);
+                    }
                 }
             }
             13 | 14 => {

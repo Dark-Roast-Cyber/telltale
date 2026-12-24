@@ -26,7 +26,6 @@ struct Host {
     reported: BTreeSet<(String, String)>,
     /// Markers of messages older than a sample that was reported as shortened.
     before_sample: BTreeSet<String>,
-    log: Vec<String>,
 }
 
 const OLD: &str = "session_message";
@@ -58,30 +57,6 @@ impl Host {
         let Ok(batch) = acquire_opencode_read(&self.source, options, read) else {
             return false;
         };
-        self.log.push(format!(
-            "window saved {:?} limits {limits:?} lost {lost} -> {:?} ids {:?} q {:?}",
-            self.saved
-                .iter()
-                .map(|p| (
-                    p.stream,
-                    p.checkpoint - 1700000000000,
-                    p.continue_after.map(|c| c - 1700000000000)
-                ))
-                .collect::<Vec<_>>(),
-            batch.progress,
-            batch
-                .observations
-                .iter()
-                .map(|o| o.source().native_id().unwrap()[4..]
-                    .trim_start_matches('0')
-                    .to_owned())
-                .collect::<BTreeSet<_>>(),
-            batch
-                .quarantined
-                .iter()
-                .map(|u| (u.native_id.clone(), u.code))
-                .collect::<Vec<_>>()
-        ));
         for observation in &batch.observations {
             let value = match observation.body() {
                 ObservationBody::Message(message) => message.content(),
@@ -140,11 +115,6 @@ impl Host {
             None if self.saved.is_empty() => writer.inline_markers(i64::MIN, i64::MAX),
             None => writer.inline_markers(i64::MIN, 3),
         };
-        self.log.push(format!(
-            "OLD library newest {} read {}",
-            newest - 1700000000000,
-            read.len()
-        ));
         self.seen.extend(read);
         self.save(ResumePosition {
             stream: OLD,
@@ -167,7 +137,6 @@ fn run(seed: u64) -> Result<usize, String> {
         seen: BTreeSet::new(),
         reported: BTreeSet::new(),
         before_sample: BTreeSet::new(),
-        log: Vec::new(),
     };
     writer.work(40);
     if random.one_in(2) {
@@ -213,19 +182,9 @@ fn run(seed: u64) -> Result<usize, String> {
             None => host.seen.contains(&item.marker),
         } || told("oversized_native_cell")
             || told("session_capacity_exceeded")
+            || told("timestamp_capacity_exceeded")
             || host.before_sample.contains(&item.marker);
         if !accounted {
-            for line in &host.log {
-                eprintln!("  {line}");
-            }
-            for line in writer.strings(&format!("select 'ROW '||type||' seq '||seq||' t '||(time_updated-1700000000000)||' '||data||' '||session_id from session_message where id='{0}' union all select 'PART '||ordinal||' rowid '||rowid||' of '||(select max(rowid) from session_part)||' t '||(time_updated-1700000000000)||' '||data from session_part where message_id='{0}'", item.message)) { eprintln!("  {line}"); }
-            eprintln!(
-                "  reported {:?}",
-                host.reported
-                    .iter()
-                    .filter(|r| r.0 == item.message)
-                    .collect::<Vec<_>>()
-            );
             return Err(format!("seed {seed}: {item:?} was lost"));
         }
     }
@@ -242,6 +201,8 @@ fn a_host_loses_nothing_whatever_is_written_between_its_windows() {
         sample_bytes: 12_000,
         recent_parts: 6,
         lost: 6,
+        group_rows: 6,
+        named: 200,
         sessions: 3,
     };
     let seeds = std::env::var("TELLTALE_INTERLEAVING_SEEDS")
