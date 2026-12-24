@@ -491,19 +491,22 @@ fn a_correlation_ranks_with_its_steps() {
 }
 
 /// A rule that matched once is shown before the later matches of another that is
-/// as important.
+/// as important, wherever in the session it matched.
 #[test]
 fn an_equal_rule_does_not_hide_a_rare_one() {
-    let mut observations = session_with_a_sequence("a");
-    observations.push(call("a", 60, "ipconfig"));
+    let observations = (0..60).map(|place| {
+        let text = if place == 30 {
+            "systeminfo"
+        } else {
+            "ipconfig"
+        };
+        call("a", place, text)
+    });
+    let observations = observations.collect::<Vec<_>>();
     let rules = pack(
         &[("systeminfo", ("low", 20)), ("ipconfig", ("low", 20))],
         None,
     );
-    // `ipconfig` surrounds the rare one, which the first and last places miss.
-    let mut early = call("a", 0, "ipconfig");
-    observations.retain(|o| o.sequence() != Some(0));
-    std::mem::swap(&mut observations[0], &mut early);
     let (_, projected) = run_with(&rules, &config(), &observations, false, &keeping(3)).unwrap();
     let shown = process_events(&projected);
     assert!(shown.len() <= 3);
