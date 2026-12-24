@@ -353,8 +353,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   line per format, such as `warning: OpenCode: unsupported message/part
   SQLite format; sessions not scanned; last modified 2026-12-20T14:32:00Z.`
   The entry repeats on every full scan while the artifact exists; targeted
-  watch scans do not search for Copilot artifacts and report an OpenCode
-  store only when it changes.
+  watch scans do not search for Copilot artifacts. Watch reports an OpenCode
+  store whenever it looks for new sources.
 - `detection_flow` reports effective detection candidates before state
   deduplication, matched rule-ID references, allowlist-marked candidates,
   state-deduplicated candidates, and emitted detections. Effective candidates
@@ -380,8 +380,12 @@ otherwise ambiguous zero-detection result without exposing session content:
   `basis=current_full_scan` and performs checked discovery for that scan. A
   targeted watch scan uses the retained
   `basis=watch_source_index_snapshot` and sets
-  `performed_for_current_scan=false`; a full watch reconciliation refreshes the
-  current discovery result. `returned_source_count` counts sources found for the
+  `performed_for_current_scan=false`; every other watch scan refreshes the
+  current discovery result. A watch scan with `basis=current_full_scan` can
+  leave out the sources it knows to be unchanged;
+  `source_processing.unchanged_source_count` counts them. They are not in
+  `selected_source_count`, and coverage describes the selected ones. The key is
+  absent when no source was left out. `returned_source_count` counts sources found for the
   requested clients before `max_sources`. `operational_source_count` is the capped
   count for a full scan or the canonical path-keyed watch index size.
 - Checked discovery reports only the first error category (`invalid_root`,
@@ -577,7 +581,8 @@ Common event types include:
   something changed, and optionally on an interval as a
   [liveness heartbeat](#liveness-heartbeat). Its `scanner_error_count` counts
   the scan's `scanner_error` candidates before deduplication, except
-  `canonical_values_bounded` (replaced over-bound tool values).
+  `canonical_values_bounded` (replaced over-bound tool values). For sources a
+  watch scan left out as unchanged, it adds what their last read counted.
 - `scanner_error`: source-acquisition or scan errors that should be visible to operators.
 - `operational_alert`: operator-facing threshold and delivery alerts, including
   `alert_type=sink_delivery_failure` when a configured remote sink (Splunk HEC,
@@ -648,7 +653,9 @@ safe historical version metadata.
 
 Without it, a scan writes `health` only when something changed: a source
 inventory change, a new `scanner_error` or an alert (and on every `--backfill`
-scan). The first scan always writes one, as the inventory baseline, even when it
+scan). A `watch` that has not read every existing session since it started
+reports an inventory change with a later scan, because it cannot count the
+errors of the others. The first scan always writes one, as the inventory baseline, even when it
 finds no sources. Ordinary full scans suppress unchanged standing warnings, so a
 quiet, healthy host writes no events, and a stopped timer, crashed service or
 removed binary looks the same. Full backfill scans repeat those alerts.

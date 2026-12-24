@@ -52,6 +52,20 @@
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.
   Watch now runs a full scan when Windows reports lost notifications.
+- Fixed, watch: `telltale watch` ended when another Telltale process, such as a
+  scheduled scan, held the scanner state or the durable outbox. It now keeps the
+  changes, says so once on stderr and tries again until the other is done.
+- Changed, watch: a new session file no longer makes `telltale watch` read every
+  old session. A scan for a change reads what is new or changed. Every session
+  is read by `--initial-scan`, a due heartbeat, after a rule or allowlist change,
+  and when notifications were lost, which watch now says on stderr. Sessions
+  written while watch was not running are no longer picked up by the way: **use
+  `--initial-scan` where watch runs as a service.** A file that is no session, or
+  a deleted one, starts no scan and does not count for `--iterations`. Without
+  `--initial-scan` or a heartbeat, inventory changes are reported by a later
+  scan. The scan summary counts the sources left out in
+  `source_processing.unchanged_source_count`. See
+  [watch mode](docs/install.md#optional-watch-mode).
 - Changed, watch: `telltale watch` keeps running when a session-store root is
   deleted or becomes unreadable after startup. It warns on stderr, retries that
   root every five seconds while the other roots stay watched, and runs a full

@@ -300,7 +300,8 @@ failure:
   `source_processing.unsupported_formats` and adds the
   `unsupported_harness_format` warning (`coverage_limitation`) on every full
   scan while the artifact exists. Targeted watch scans do not search for
-  Copilot artifacts, and report an OpenCode store only when it changes. A
+  Copilot artifacts. Watch reports an OpenCode store whenever it looks for new
+  sources. A
   selected source skipped this way makes `selected_source_coverage`
   `partial`; a Copilot artifact, which is no selected source, does not. The
   Copilot search stops after 64 files per format and reports `truncated`,

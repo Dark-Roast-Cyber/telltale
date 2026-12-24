@@ -1105,6 +1105,29 @@ with `telltale watch: ready`. It reports the number of watched roots and
 whether the initial scan ran, and it never includes paths. Each scan still
 prints its summary on stdout.
 
+A scan for a change reads the session files and stores that are new or changed,
+and no others, however many old ones there are. Every session is read:
+
+- by `--initial-scan` and by a due heartbeat;
+- when it is not known what changed: notifications were lost, or a watched root
+  was gone for a while. Watch says so on stderr;
+- after a scan that found other rules or another allowlist than before. An edit
+  alone starts no scan; the next change does.
+
+Sessions written while watch was not running are therefore read only once they
+change again, or by one of these scans. Until 0.8.6 the next new session file
+made watch read all of them. **If watch runs as a service, or is restarted, use
+`--initial-scan`** to read what it missed; scanner state keeps findings already
+reported from being reported again. For a deleted session file nothing is
+scanned; the inventory change is reported with a later scan.
+
+Another Telltale process, such as a scheduled `scan --once`, can hold the
+scanner state or the durable outbox. Watch then keeps the changes, says so once
+on stderr, and tries again after 1 second, later up to every 10 seconds. It
+repeats the message every 10 minutes while this lasts. This also applies to the
+initial scan, so the ready line can come late. Any other failure to use the
+state or the outbox still ends watch.
+
 Watch reads settings, environment variables and the set of discovered config
 files once, when it starts. Restart it to apply an edit to `settings.d`; a new
 process picks up the change. Rule and allowlist files that were already
@@ -1169,6 +1192,9 @@ enabled-mode health event, no marker timestamp can be parsed from otherwise
 readable state, or the selected timestamp lies in the future (the
 [liveness heartbeat](telemetry-output.md#liveness-heartbeat)). Health events
 written while the heartbeat is off do not create or update the marker.
+A `watch` scan of single changed sources does not report inventory changes. One
+that looked for new sources does, once watch has read every existing session
+since it started; before that, only the first scan of an installation does.
 Targeted scans do not add a heartbeat, `--history` never adds one, and
 `--dry-run` persists neither events nor state.
 A heartbeat is an ordinary health event: alerts recorded before it no longer
