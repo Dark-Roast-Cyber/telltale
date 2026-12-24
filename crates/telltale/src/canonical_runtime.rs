@@ -505,8 +505,8 @@ fn semantic_provenance(
     }
 }
 
-/// Coordinates of each native unit among `observations`. One without a native
-/// ID is known by its place in the source.
+/// Coordinates of each native unit among `observations`. A native ID can repeat
+/// in another session; a unit without one is known by its place in the source.
 fn window_units<'a>(
     observations: impl Iterator<Item = &'a telltale_schema::observation::CanonicalObservationV2>,
 ) -> Vec<QuarantinedUnit> {
@@ -516,13 +516,15 @@ fn window_units<'a>(
             let source = observation.source();
             let native_id = source.native_id().unwrap_or_default();
             let place = source.source_sequence().filter(|_| native_id.is_empty());
-            seen.insert((native_id, place)).then(|| QuarantinedUnit {
-                session_id: observation.session_id().map(|id| id.value().to_owned()),
-                native_id: native_id.to_owned(),
-                source_sequence: source.source_sequence().unwrap_or_default(),
-                code: EVALUATION_CAPACITY_EXCEEDED,
-                bound: None,
-            })
+            let session = observation.session_id().map(CorrelationId::value);
+            seen.insert((session, native_id, place))
+                .then(|| QuarantinedUnit {
+                    session_id: session.map(str::to_owned),
+                    native_id: native_id.to_owned(),
+                    source_sequence: source.source_sequence().unwrap_or_default(),
+                    code: EVALUATION_CAPACITY_EXCEEDED,
+                    bound: None,
+                })
         })
         .collect()
 }

@@ -1264,6 +1264,12 @@ impl ScanSourceFingerprints {
             None => hex::encode(source_path_hasher(source).finalize()),
         }
     }
+
+    /// How many sources were read for their fingerprint.
+    #[cfg(test)]
+    pub(crate) fn sampled(&self) -> usize {
+        self.content.len()
+    }
 }
 
 /// A single unshared sample, as one scan's first use would take it.

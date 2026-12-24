@@ -333,3 +333,50 @@ fn evaluation_and_projection_failures_discard_successful_source_output() {
         FailureStage::Evaluation
     );
 }
+
+/// Some stores number their rows per session, so the same row ID in two sessions
+/// is two units.
+#[test]
+fn units_of_two_sessions_with_one_row_id_are_both_listed() {
+    use telltale_schema::observation::*;
+    let call = |session: &str| {
+        let provenance = SourceProvenance::new(
+            IngestionMode::SessionStore,
+            "claude_code",
+            "claude.projects",
+            Fidelity::FullNative,
+        )
+        .unwrap()
+        .with_native_id("e1")
+        .unwrap();
+        CanonicalObservationV2::builder(
+            ObservationBody::Tool(
+                ToolObservation::new()
+                    .with_name("shell")
+                    .unwrap()
+                    .with_arguments(JsonValue::string("ls")),
+            ),
+            ObservationStage::ToolRequested,
+            clock(),
+            provenance,
+        )
+        .fact_metadata("tool.name", FactMetadata::reported().unwrap())
+        .fact_metadata("tool.arguments", FactMetadata::reported().unwrap())
+        .capability_context(
+            CapabilityContext::new()
+                .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+        )
+        .session_id(CorrelationId::source_reported(session).unwrap())
+        .build()
+        .unwrap()
+    };
+    // The second one of session b is of the same row.
+    let observations = [
+        message("e1", Some("a")),
+        call("b"),
+        message("e1", Some("b")),
+    ];
+    let units = window_units(observations.iter());
+    let sessions = units.iter().map(|unit| unit.session_id.as_deref());
+    assert_eq!(sessions.collect::<Vec<_>>(), [Some("a"), Some("b")]);
+}

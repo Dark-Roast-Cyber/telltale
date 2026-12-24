@@ -1305,9 +1305,9 @@ fn select_source_events(
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
         let matches = evidence.matches.get(&detection.event_id);
-        let source_fingerprint = source_fingerprints.get(&source);
-        let should_emit = backfill
-            || match evidence.unevaluated.get(&detection.event_id) {
+        let should_emit = backfill || {
+            let source_fingerprint = source_fingerprints.get(&source);
+            match evidence.unevaluated.get(&detection.event_id) {
                 Some(units) => state.should_emit_unevaluated(source_fingerprint, &detection, units),
                 None => state.should_emit_detection(
                     source_fingerprint,
@@ -1315,7 +1315,8 @@ fn select_source_events(
                     &evidence.routine_rules,
                     matches,
                 ),
-            };
+            }
+        };
         if matches.is_some_and(|matches| matches.limited) && !backfill {
             let notice = telltale_core::canonical_runtime::omitted_evidence_event(
                 &source,
