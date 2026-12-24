@@ -3884,6 +3884,9 @@ fn safe_session_id(text: &str, budget: &mut RetentionBudget) -> Result<String, P
     Ok(terminal_session_id(text))
 }
 
+/// What takes output away and keeps no file.
+const NO_FILE: &str = "/dev/null";
+
 /// How many of the files a `tee` writes are read.
 const MAX_TEE_FILES: usize = 8;
 
@@ -3906,7 +3909,7 @@ fn saved_files(
 ) -> Result<BTreeMap<usize, SavedFile>, ProcessingError> {
     let mut saved = BTreeMap::<usize, SavedFile>::new();
     for (name, stage) in downloaded_artifacts(&view.commands, false, budget)? {
-        if !matches!(name.as_str(), "-" | "/dev/null") {
+        if name != "-" {
             saved.entry(stage).or_default().plain = Some(name);
         }
     }
@@ -3929,10 +3932,13 @@ fn saved_files(
     if tees {
         let prints = |stage, budget: &mut _| prints_download(view, stage, budget);
         for (_, stage) in piped_code(view, false, budget, prints, tee)? {
-            let words = view.commands[stage].iter();
-            let words = words.skip_while(|word| !tee(std::slice::from_ref(word)));
-            let words = words.skip(1).take_while(|word| !word.contains('>'));
+            let tokens = &view.commands[stage];
+            let at = tokens
+                .iter()
+                .position(|word| tee(std::slice::from_ref(word)));
+            let (words, _) = run_forms::redirections(&tokens[at.map_or(0, |at| at + 1)..]);
             let files = words
+                .into_iter()
                 .filter(|word| !word.starts_with('-'))
                 .take(MAX_TEE_FILES);
             saved.entry(stage).or_default().names.extend(files.cloned());
@@ -4201,7 +4207,8 @@ fn runs_input(tokens: &[String]) -> bool {
 }
 
 /// The stages `feeds` accepts whose output a pipe carries to a program that `takes`
-/// it, each with that program's stage; or the `first` alone.
+/// it, each with that program's stage; or the `first` alone. A program further on in
+/// the pipeline takes it too.
 fn piped_code(
     view: &ActionView,
     first: bool,
@@ -4253,6 +4260,7 @@ fn piped_code(
             // first thing between two of them that is not a pipe.
             let mut after = *pipe;
             walked = index + 1;
+            let mut waiting = vec![from];
             loop {
                 let to = spans.partition_point(|span| span.start <= after);
                 let Some(right) = spans.get(to) else {
@@ -4262,11 +4270,16 @@ fn piped_code(
                 let tokens = tokenize(&command[right.clone()]);
                 charge_tokens(&tokens, budget)?;
                 if takes(&tokens) {
-                    found.push((from, to));
+                    if waiting.is_empty() {
+                        waiting.push(from);
+                    }
+                    found.extend(waiting.drain(..).map(|from| (from, to)));
                     if first {
                         return Ok(found);
                     }
-                    break;
+                }
+                if !first && feeds(to, budget)? {
+                    waiting.push(to);
                 }
                 let Some(next) = pipes.get(walked).copied().filter(|next| {
                     command

@@ -62,14 +62,26 @@ pub(in crate::v2) fn session(steps: &[(&str, Option<&str>)]) -> (u64, Vec<String
     )
 }
 
-/// The calls, a second apart, whose action finding has the chain.
-pub(in crate::v2) fn chained_calls(commands: &[&str]) -> Vec<usize> {
+/// Calls a second apart.
+fn calls(commands: &[&str]) -> Vec<CanonicalObservationV2> {
     let time = |index: usize| format!("2026-09-17T00:00:{index:02}Z");
     let calls = commands.iter().enumerate();
-    let calls = calls
+    calls
         .map(|(index, command)| tool(&format!("call-{index}"), command, Some(&time(index))))
-        .collect::<Vec<_>>();
-    super::action::chained(&calls, CHAIN)
+        .collect()
+}
+
+/// The calls, a second apart, whose action finding has the chain.
+pub(in crate::v2) fn chained_calls(commands: &[&str]) -> Vec<usize> {
+    super::action::chained(&calls(commands), CHAIN)
+}
+
+/// The observations behind every link the session view finds in the same calls.
+pub(in crate::v2) fn session_links(commands: &[&str]) -> Vec<Vec<usize>> {
+    let calls = calls(commands);
+    let calls = calls.iter().collect::<Vec<_>>();
+    let budget = &mut RetentionBudget::new();
+    crate::v2::actions::download_runs(&calls, usize::MAX, budget).unwrap()
 }
 
 /// What evaluating one timed call charges.
