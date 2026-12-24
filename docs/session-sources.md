@@ -80,7 +80,7 @@ than by exact private path or transcript content.
 | Qwen CLI | `qwen.projects` | `~/.qwen/projects` | `~/.qwen/projects` | `%USERPROFILE%\.qwen\projects` | Candidate; Windows unvalidated | Telltale supports this path through the platform-aware home root; upstream and live Windows validation remain incomplete. `$QWEN_RUNTIME_DIR/projects` and `$QWEN_HOME/projects` are searched as well; see [relocation variables](#relocation-variables). |
 | OpenClaw | `openclaw.agents` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Existing JSONL fixtures only | Older JSONL transcripts (`*.jsonl*`) under this root, except files ending in `.zst` and `.jsonl.deleted.` or `.jsonl.reset.` names with a generation of 32 lowercase hexadecimal digits: those deletion, reset and cold-storage archives of agent-store rows are [not read](source-validation-matrix.md#openclaw-compatibility-boundary). Deletion and reset names without a generation are still selected. Since v2026.8.1 OpenClaw keeps transcripts in `openclaw.sqlite` instead. `$OPENCLAW_STATE_DIR/agents` and `$OPENCLAW_HOME/.openclaw/agents` are searched as well; see [relocation variables](#relocation-variables). |
 | OpenClaw | `openclaw.sqlite` | `~/.openclaw/agents` | `~/.openclaw/agents` | `%USERPROFILE%\.openclaw\agents` | Synthetic v2026.10.2 cases; bounded live validation on macOS and Windows with v2026.12.1 | The default agent store, `<agentId>/agent/openclaw-agent.sqlite`, read-only and whole on each scan. Needs the `opencode-sqlite` build feature (on in the released CLI). Rows stored zstd-compressed are decoded under the 8 MiB record bound and read like text rows; see the [compatibility boundary](source-validation-matrix.md#openclaw-compatibility-boundary). Same relocation variables as `openclaw.agents`. |
-| OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
+| OpenCode | `opencode.sqlite` | XDG OpenCode data directory; exact `$OPENCODE_DB` when configured | XDG OpenCode data directory (`~/.local/share/opencode` by default, also below an explicit `--root`) plus retained `~/Library/Application Support/opencode/opencode.db`; exact `$OPENCODE_DB` | XDG OpenCode data directory plus retained Windows platform data and `~/.local/share` candidates; exact `%OPENCODE_DB%` | Default paths have prior bounded validation; relocation/channel discovery is synthetic-conformance tested | Environment-resolved mode adds direct-child channel databases and one configured file; see the OpenCode root rules below. Prior Desktop validation does not qualify these new paths or every version. |
 | Pi | `pi.sessions` | `~/.pi/agent/sessions` | `~/.pi/agent/sessions` | `%USERPROFILE%\.pi\agent\sessions` | Candidate; Windows bounded live dry-run (2026-11-18) | Pi writes one JSONL file per session under a directory named for the working directory. `$PI_CODING_AGENT_SESSION_DIR` (files directly in it) and `$PI_CODING_AGENT_DIR/sessions` are searched as well; see [relocation variables](#relocation-variables). |
 | Copilot | `copilot.session_events` | `~/.copilot/session-state` | `~/.copilot/session-state` | `%USERPROFILE%\.copilot\session-state` | Bounded live validation, CLI 1.0.117: Linux (2026-11-30) and macOS arm64 (2026-12-03), unauthenticated; Windows sessions unvalidated | Exact direct-child session directories containing `events.jsonl`; default `--root .` also checks `$COPILOT_HOME/session-state`; explicit roots ignore environment. |
 
@@ -188,7 +188,7 @@ escaping rules.
   defaults or channels and rejects symlinked `opencode.db` files, including
   dangling links. Best-effort skips rejected targets while retaining healthy
   candidates; watch registers only validated directories, never a linked default
-  directory target. Non-`.` explicit-root behavior remains unchanged.
+  directory target. Explicit roots follow links, as described below.
   Native filesystem aliases can still be case-insensitive. The pinned
   [filename resolver](https://github.com/anomalyco/opencode/blob/a517687fde98a7329ada3ae644a01a9fc6c4e99e/packages/cli/src/database-path.ts#L4-L13)
   sanitizes the baked build channel; setting runtime `OPENCODE_CHANNEL` does not
@@ -245,8 +245,11 @@ escaping rules.
   and the original nonrecursive-watch regression. This is not live-host qualification;
   metadata sampling is not a promise to detect writes that deliberately preserve
   all compared metadata.
-- A non-`.` explicit `--root` ignores `OPENCODE_DB` and retains exact
-  `opencode.db` matching and its existing home/data-home candidates. Fixture
+- A non-`.` explicit `--root` ignores `OPENCODE_DB` and matches exactly
+  `opencode.db`, so it does not find channel databases. On every platform it
+  looks in `<root>/.local/share/opencode`, in the platform `DataHome` below the
+  root, and in `<root>/opencode`. It follows links there; if two of these
+  locations name one database, it is read once. Fixture
   layout is unchanged. Relocation is additive: the scanner may not share the
   harness's environment, and older default stores remain useful. The variable
   must be available to the **scanner process**; the checked-in system service

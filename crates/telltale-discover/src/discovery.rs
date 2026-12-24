@@ -808,6 +808,9 @@ fn discover_source(
                 .map(|path| new_source(client, source_def, path)),
         );
     }
+    if layout::store_files(&source_def).is_some() {
+        drop_store_aliases(&mut sources);
+    }
     Ok(sources)
 }
 
@@ -1038,7 +1041,15 @@ pub fn source_search_root(
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> PathBuf {
-    let root = &root.into();
+    source_search_root_on(current_host_platform(), &root.into(), source_def, registry)
+}
+
+fn source_search_root_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> PathBuf {
     if root.is_fixture(registry) {
         return source_def.fixture_path(root.path());
     }
@@ -1049,7 +1060,7 @@ pub fn source_search_root(
                 .project_relative_path
                 .unwrap_or(source_def.relative_path),
         ),
-        _ => resolve_path_root(root, source_def.root).join(source_def.relative_path),
+        _ => resolve_path_root(platform, root, source_def.root).join(source_def.relative_path),
     }
 }
 
@@ -1071,11 +1082,24 @@ fn source_search_roots(
     source_def: ClientSourceDef,
     registry: &[ClientDef],
 ) -> Vec<PathBuf> {
+    source_search_roots_on(current_host_platform(), root, source_def, registry)
+}
+
+/// The locations discovery searches for one source on `platform`, so the
+/// registry's owner can compare platforms from any of them. Not a supported
+/// interface.
+#[doc(hidden)]
+pub fn source_search_roots_on(
+    platform: HostPlatform,
+    root: &DiscoveryRoot,
+    source_def: ClientSourceDef,
+    registry: &[ClientDef],
+) -> Vec<PathBuf> {
     if root.is_fixture(registry) {
-        return vec![source_search_root(root, source_def, registry)];
+        return vec![source_search_root_on(platform, root, source_def, registry)];
     }
     let Some(store) = layout::store_files(&source_def) else {
-        let default = source_search_root(root, source_def, registry);
+        let default = source_search_root_on(platform, root, source_def, registry);
         let Some(profile) = root.profile() else {
             return vec![default];
         };
@@ -1083,7 +1107,6 @@ fn source_search_roots(
             profile.setting(name)
         });
     };
-    let platform = current_host_platform();
     let mut context = match root.profile() {
         Some(profile) => profile_root_context(platform, profile),
         None => rooted_path_context(platform, root.path()),
@@ -1111,13 +1134,30 @@ fn source_search_roots(
             store_data_directory(store, &context.home, xdg_data_home.as_deref())
                 .join(store.default_file),
         );
+        roots.sort_unstable();
+        roots.dedup();
     } else {
-        // Also accept an explicit data-home root without classifying it as fixtures.
-        roots.push(root.path().join(source_def.relative_path));
+        // Also accept an explicit data-home root without classifying it as
+        // fixtures. The harness's own directory is appended last, where the
+        // platform candidates lack it (macOS): if it is an alias of an earlier
+        // one, `drop_store_aliases` keeps the coordinate scanner state knows.
+        for candidate in [
+            root.path().join(source_def.relative_path),
+            store_data_directory(store, root.path(), None).join(store.default_file),
+        ] {
+            if !roots.contains(&candidate) {
+                roots.push(candidate);
+            }
+        }
     }
-    roots.sort_unstable();
-    roots.dedup();
     roots
+}
+
+/// Keep the first source of each store file. Ordinary discovery of an explicit
+/// root follows links, so two of its locations can name one database.
+fn drop_store_aliases(sources: &mut Vec<Source>) {
+    let mut seen = BTreeSet::new();
+    sources.retain(|source| fs::canonicalize(&source.path).map_or(true, |path| seen.insert(path)));
 }
 
 /// The store-file layout profile discovery applies to this source, if any.
@@ -1621,8 +1661,9 @@ fn store_search_roots(
     roots
 }
 
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-enum HostPlatform {
+pub enum HostPlatform {
     Linux,
     MacOs,
     Windows,
@@ -1639,8 +1680,7 @@ struct RootResolutionContext {
     data_home: Option<PathBuf>,
 }
 
-fn resolve_path_root(root: &DiscoveryRoot, path_root: PathRoot) -> PathBuf {
-    let platform = current_host_platform();
+fn resolve_path_root(platform: HostPlatform, root: &DiscoveryRoot, path_root: PathRoot) -> PathBuf {
     let context = match root.profile() {
         Some(profile) => profile_root_context(platform, profile),
         None => rooted_path_context(platform, root.path()),

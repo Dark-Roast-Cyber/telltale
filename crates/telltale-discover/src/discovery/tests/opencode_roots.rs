@@ -79,6 +79,92 @@ fn opencode_data_home_is_not_a_fixture_and_supports_bounded_discovery_and_watch(
     ));
 }
 
+/// OpenCode writes here on every platform; macOS keeps no store in its
+/// platform data home.
+#[test]
+fn explicit_home_finds_the_opencode_store_in_scans_bounded_discovery_and_watch() {
+    let temp = tempdir().unwrap();
+    let home = temp.path();
+    let directory = home.join(".local/share/opencode");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("opencode.db"), b"synthetic metadata only").unwrap();
+
+    let sources = discover_sources(home, supported_clients()).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].path, directory.join("opencode.db"));
+    assert_eq!(
+        discover_sources_best_effort(home, supported_clients()),
+        sources
+    );
+    assert_eq!(
+        super::super::discover_sources_bounded(home, ClientId::OpenCode, 1, supported_clients())
+            .unwrap(),
+        sources
+    );
+    assert_eq!(
+        discover_watch_roots_for_clients(home, &[ClientId::OpenCode], supported_clients()),
+        vec![directory]
+    );
+}
+
+/// Two locations of an explicit root that name one store read it once, under
+/// the location searched before the harness's own directory was, and watch
+/// covers the directory SQLite writes to.
+#[cfg(unix)]
+#[test]
+fn explicit_home_reads_a_linked_opencode_store_once() {
+    use std::os::unix::fs::symlink;
+    // The platform data home on macOS; elsewhere that is the harness's own
+    // directory, so the data-home-root location is the alias.
+    let (alias, kept) = if cfg!(target_os = "macos") {
+        let alias = "Library/Application Support/opencode";
+        (alias, alias)
+    } else {
+        ("opencode", ".local/share/opencode")
+    };
+    for link_directory in [true, false] {
+        let temp = tempdir().unwrap();
+        let home = temp.path();
+        let directory = home.join(".local/share/opencode");
+        let alias = home.join(alias);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("opencode.db"), b"synthetic metadata only").unwrap();
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        if link_directory {
+            symlink(&directory, &alias).unwrap();
+        } else {
+            fs::create_dir(&alias).unwrap();
+            symlink(directory.join("opencode.db"), alias.join("opencode.db")).unwrap();
+        }
+        let sources = discover_sources(home, supported_clients()).unwrap();
+        assert_eq!(sources.len(), 1, "directory link: {link_directory}");
+        assert_eq!(sources[0].path, home.join(kept).join("opencode.db"));
+        assert!(
+            discover_watch_roots_for_clients(home, &[ClientId::OpenCode], supported_clients())
+                .contains(&directory)
+        );
+    }
+}
+
+#[test]
+fn macos_explicit_home_searches_the_known_location_first() {
+    let home = Path::new("/synthetic/home");
+    assert_eq!(
+        super::super::source_search_roots_on(
+            HostPlatform::MacOs,
+            &home.into(),
+            lookup_source("opencode.sqlite").1,
+            supported_clients()
+        ),
+        [
+            "Library/Application Support/opencode/opencode.db",
+            "opencode/opencode.db",
+            ".local/share/opencode/opencode.db",
+        ]
+        .map(|path| home.join(path))
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_opencode_home_discovery_keeps_both_stores_and_watch_roots() {

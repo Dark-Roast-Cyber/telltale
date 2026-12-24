@@ -21,10 +21,12 @@ pub struct HomeReplacement {
     pub home_relative: &'static str,
 }
 
-/// Store files a harness keeps in one data directory, applied by
-/// environment-resolved discovery (root `.`) only; explicit roots and fixtures
-/// match the source's own pattern. Its fixture layout is also its real
-/// data-home layout, so a store-file source never identifies a fixture root.
+/// Store files a harness keeps in one data directory. Environment-resolved
+/// discovery (root `.`) applies all of it. An explicit root also searches the
+/// default directory below it, for the default file only, and reads no
+/// variable; fixtures match the source's own pattern. Its fixture layout is
+/// also its real data-home layout, so a store-file source never identifies a
+/// fixture root.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct StoreFiles {
     /// How messages name the store, such as "OpenCode database".

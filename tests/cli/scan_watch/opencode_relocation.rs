@@ -419,6 +419,75 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
     }
 }
 
+/// `--root "$HOME"`, the form the scheduled scans use, reads the store where
+/// OpenCode writes it on every platform, and a commit there wakes watch.
+#[test]
+fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
+    use std::io::BufRead;
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let work = root.join("work");
+    let store = home.join(".local/share/opencode");
+    fs::create_dir_all(&work).unwrap();
+    let writer = seed_relocated_opencode(&store.join("opencode.db"));
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+
+    // An explicit root ignores every location variable.
+    let elsewhere = root.join("elsewhere");
+    drop(seed_relocated_opencode(
+        &elsewhere.join("opencode/opencode.db"),
+    ));
+    let explicit = |subcommand: &str| {
+        let mut command = relocated_opencode_command(&home, &work, subcommand);
+        command.arg("--root").arg(&home);
+        for name in ["XDG_DATA_HOME", "LOCALAPPDATA", "APPDATA"] {
+            command.env(name, &elsewhere);
+        }
+        command
+    };
+    let output = explicit("scan").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["source_counts"]["opencode.sqlite"], 1, "{summary}");
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 1);
+
+    let mut child = explicit("watch")
+        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                let _ = send.send(summary);
+            }
+        }
+    });
+    let (ready, stderr_lines) = watch_ready_line(&mut child);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready
+            .recv_timeout(Duration::from_secs(60))
+            .expect("watch must report readiness");
+        append_relocated_opencode(&writer, 2);
+        let summary = receive_committed_rows(&receive, 2);
+        assert_eq!(summary["source_processing"]["selected_source_count"], 1);
+    }));
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let stderr = stderr_lines.join().unwrap().join("\n");
+    if let Err(panic) = result {
+        eprintln!("explicit-home watch status: {status:?}; stderr: {stderr}");
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// SQLite writes a commit's WAL frames, which notify the watcher, before it
 /// publishes the commit to readers, which notifies nothing. A scan that reads
 /// in between sees the previous snapshot; watch must still read the commit

@@ -6,6 +6,13 @@
 
 ## Unreleased
 
+- Fixed, sources: on macOS, `--root "$HOME"` now finds OpenCode's store in
+  `~/.local/share/opencode`. The scheduled LaunchAgent scan and
+  `telltale watch --root "$HOME"` use that form and skipped OpenCode without a
+  warning. The first scan after the upgrade reads the newest 5,000 messages of
+  the store, so it can report detections from past sessions once, with their
+  original event times. To inspect older messages, run a
+  [history scan](docs/opencode-live-ingestion.md#native-schemas).
 - Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
   built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
   unchanged. See the
