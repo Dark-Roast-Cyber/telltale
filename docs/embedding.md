@@ -476,18 +476,15 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   values of a converted call's arguments and result until both fit a fixed
   allowance, `with_values_fitted_to` until they fit the room the observation
   leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
-  replaces both whole; each records its replacements the same way. A member
-  that alone holds more than 16 replacements is replaced by itself. Arguments
-  replaced whole because they hold more than 16 replacements or more than 32
-  members are `null` in `tool.arguments`, as before, but the call keeps the
+  replaces both whole; each records its replacements the same way. Arguments
+  replaced whole because they hold too many replacements or members are `null` in `tool.arguments`, as before, but the call keeps the
   members that name its command, paths and URLs and its declared text
   (`with_operands_of`, `arguments_or_operands`), and rules read those. A
   result replaced whole that is a list of content blocks is `null` in
   `tool.result` too, and the call keeps text of its blocks
   (`with_result_text_of`, `result_or_text`), which rules and session records
   read. At most 64 KiB of text is kept, less where the observation has less
-  room: half from the start of the list and the rest from its end, each block's
-  text whole or not at all. A rule that finds nothing in it is not evaluated.
+  room, each block's text whole or not at all. A rule that finds nothing in it is not evaluated.
   In any list that lost a text, a text that redaction reads otherwise beside the
   lost one is left out and recorded too: it can be the value of a secret whose
   name is gone. A
@@ -509,6 +506,11 @@ growing at 64 MiB. The floors are 256 MiB of evaluation byte visits, 65,536 obse
 items and 4 MiB of compatibility text. Limits on one value, such as a record's
 8 MiB or a retained string's 4,096 bytes, do not scale. OpenCode windows keep
 the floors.
+
+A record, an OpenCode message or a source over its canonical retention is read
+again with less of its calls' values, those of the largest records first. Each
+replacement is recorded and reported as a `BoundedUnit`, and only a record that
+still does not fit is quarantined (`unbounded_value`).
 
 - A larger source keeps the 64 MiB bounds. It is evaluated whole when it fits
   them and the reader's limits (128 MiB read, 8 MiB per record), and otherwise

@@ -164,4 +164,5 @@ mod aggregate_bounds;
 mod bound_diagnostics;
 mod message_retention;
 mod replaced_values;
+mod source_retention;
 mod tool_results;

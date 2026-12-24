@@ -23,6 +23,7 @@ fn build_fitted_omits_searchable_text_before_fitting_values() {
         let mut seen = Vec::new();
         let outcome = build_fitted(
             bounds,
+            Retention::Full,
             |error: &&str| (*error == "bound").then_some(ValueBound { room: None }),
             |attempt| {
                 seen.push(attempt);
@@ -122,6 +123,7 @@ fn build_fitted_fits_to_the_measured_room() {
     let mut seen = Vec::new();
     let outcome = build_fitted(
         Replace,
+        Retention::Full,
         |room: &usize| Some(ValueBound { room: Some(*room) }),
         |attempt| {
             seen.push(attempt);
@@ -309,7 +311,7 @@ fn pi_declares_its_authored_text_arguments() {
 fn codex_declares_its_authored_text_arguments() {
     let expected: &[TextRow] = &[
         ("shell", &["command"], true, false),
-        ("local_shell", &["command"], false, false),
+        ("local_shell", &["command"], true, false),
         ("shell_command", &["command"], true, false),
         ("exec_command", &["cmd"], true, false),
         ("apply_patch", &["input", "command", "patch"], true, false),

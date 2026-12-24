@@ -124,6 +124,16 @@ fn a_hashed_or_cut_name_is_its_tools() {
             let batch = acquire(source, &[meta(), call, item(server, tool, "first")]).unwrap();
             assert_eq!(requested(&batch), [(&*name, text.clone())], "{namespace}");
         }
+        // A name of which only separators are left names no tool.
+        for name in [
+            format!("{}{hash}", "_".repeat(120)),
+            format!("mcp__{}{hash}____0123456789ab", &server[..108]),
+        ] {
+            let call = named_call(None, &name, &text);
+            let other = item(&server[..108], "read", "first");
+            let batch = acquire(source, &[meta(), call, other]).unwrap();
+            assert_eq!(requested(&batch).len(), 2, "{name}");
+        }
         // The start of another tool's name is cut only at the limit, and other
         // endings are no hash. Such a name is read too, as one call.
         for name in [

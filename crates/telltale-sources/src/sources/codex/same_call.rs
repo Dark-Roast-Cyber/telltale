@@ -328,7 +328,8 @@ fn is_named(call: &McpCallRecord, item: Option<&ItemName>) -> bool {
     let is = |name: &str, full: &str| {
         name == full
             || without_hash(name).is_some_and(|start| {
-                start == full || call.cut && full.starts_with(start.trim_end_matches('_'))
+                let cut = start.trim_end_matches('_');
+                start == full || call.cut && !cut.is_empty() && full.starts_with(cut)
             })
     };
     let tool = item.tool.trim_start_matches('_');
@@ -515,15 +516,10 @@ fn runs(call: &Value, item: &CodexToolFields) -> bool {
 }
 
 /// The argument strings of a request whose arguments are a value, not JSON
-/// text: one read from its completed item, or a local shell call. One with a
-/// control character other than white space is left out: accounting would
-/// reject the token holding it, and with it the item's result.
+/// text: one read from its completed item, or a local shell call.
 pub(super) fn argument_contributions(tool: &CodexToolFields) -> Vec<String> {
-    let mut strings = tool
-        .arguments
+    tool.arguments
         .as_ref()
         .map(collect_string_values)
-        .unwrap_or_default();
-    strings.retain(|text| !text.chars().any(|c| c.is_control() && !c.is_whitespace()));
-    strings
+        .unwrap_or_default()
 }

@@ -15,8 +15,8 @@ use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, ObservedAt,
-    SourceScale,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2,
+    MAX_CANONICAL_RETAINED_BYTES, ObservationError, ObservedAt, SourceScale, ValidationCode,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
@@ -164,53 +164,181 @@ fn bounded_units(observations: &[CanonicalObservationV2]) -> Vec<BoundedUnit> {
     units
 }
 
+/// How much of a call's values its record keeps ([`largest_within`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Retention {
+    /// Every value within its own bounds.
+    #[default]
+    Full,
+    /// The most valuable of them within
+    /// [`SMALL_VALUES_BYTES`](crate::tool_operation::SMALL_VALUES_BYTES) for a
+    /// call: a structured command, a path and more. With that no record holds as
+    /// much for its size as a source has room for.
+    Small,
+}
+
+impl Retention {
+    fn less(self) -> Option<Self> {
+        match self {
+            Self::Full => Some(Self::Small),
+            Self::Small => None,
+        }
+    }
+}
+
+/// The observations of one record or row, with as much of its calls' values as
+/// fits `whole` retained bytes, or with the least of them. What is left out is
+/// recorded on its call.
+pub(crate) fn largest_within<E>(
+    whole: usize,
+    mut project: impl FnMut(&mut CanonicalCollector) -> Result<(), E>,
+) -> Result<Vec<CanonicalObservationV2>, E> {
+    let mut retention = Retention::Full;
+    loop {
+        let mut unit = CanonicalCollector {
+            retention,
+            ..CanonicalCollector::default()
+        };
+        let projected = project(&mut unit);
+        let over = unit.over || unit.retained_bytes > whole;
+        match retention.less().filter(|_| over) {
+            Some(less) => retention = less,
+            None => return projected.map(|()| unit.observations),
+        }
+    }
+}
+
 /// One source projection owns this collector; capacity is checked before each
 /// canonical observation is retained, not after an adapter returns its batch.
 pub(crate) struct CanonicalCollector {
     observations: Vec<CanonicalObservationV2>,
     retained_bytes: usize,
     limit: usize,
+    retention: Retention,
+    /// What was to be retained did not fit.
+    over: bool,
+    /// The retained bytes a record of this source may have and keep all its
+    /// calls' values.
+    whole: usize,
+    /// Nothing is read again, so what does not fit is an error.
+    last: bool,
+    /// The retained bytes of every record, also of those that did not fit.
+    sizes: Vec<usize>,
 }
 
 impl Default for CanonicalCollector {
     fn default() -> Self {
-        Self {
-            observations: Vec::new(),
-            retained_bytes: 0,
-            limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
-        }
+        Self::scaled(SourceScale::FLOOR)
     }
 }
 
 impl CanonicalCollector {
     /// A source-wide collector whose retention budget scales with the source.
-    pub(crate) fn scaled(scale: telltale_schema::observation::SourceScale) -> Self {
+    pub(crate) fn scaled(scale: SourceScale) -> Self {
         Self {
-            limit: scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
-            ..Self::default()
+            observations: Vec::new(),
+            retained_bytes: 0,
+            limit: scale.apply(MAX_CANONICAL_RETAINED_BYTES),
+            retention: Retention::Full,
+            over: false,
+            whole: usize::MAX,
+            last: true,
+            sizes: Vec::new(),
         }
+    }
+
+    /// The observations `map` retains of a source, within a budget that scales
+    /// with it. Where they do not fit, `map` runs again and the largest records
+    /// lose values of their calls, so what one record holds never hides another.
+    /// Only a record that does not fit even with the least of every record is
+    /// left out: its [`Self::extend`] fails. A `strict` source gets one attempt.
+    pub(crate) fn retain_source<T, E>(
+        scale: SourceScale,
+        strict: bool,
+        map: impl Fn(&mut Self) -> Result<T, E>,
+    ) -> Result<(Vec<CanonicalObservationV2>, T), E> {
+        let mut whole = usize::MAX;
+        loop {
+            let mut collector = Self {
+                whole,
+                last: strict || whole == 0,
+                ..Self::scaled(scale)
+            };
+            let mapped = map(&mut collector)?;
+            if !collector.over || collector.last {
+                return Ok((collector.observations, mapped));
+            }
+            whole = if whole == usize::MAX {
+                fair_share(collector.sizes, collector.limit)
+            } else {
+                0
+            };
+        }
+    }
+
+    /// How much of its calls' values an adapter puts in this collector.
+    pub(crate) fn retention(&self) -> Retention {
+        self.retention
+    }
+
+    /// See [`Self::retain_source`].
+    pub(crate) fn whole(&self) -> usize {
+        self.whole
     }
 
     pub(crate) fn push(
         &mut self,
         observation: CanonicalObservationV2,
-    ) -> Result<(), telltale_schema::observation::ObservationError> {
-        use telltale_schema::observation::{ObservationError, ValidationCode};
-        let bytes = self
-            .retained_bytes
-            .checked_add(observation.retained_byte_len())
-            .filter(|bytes| *bytes <= self.limit)
-            .ok_or_else(|| {
-                ObservationError::from_validation_code(ValidationCode::UnboundedValue)
-            })?;
-        self.observations.push(observation);
-        self.retained_bytes = bytes;
-        Ok(())
+    ) -> Result<(), ObservationError> {
+        self.extend(vec![observation])
+    }
+
+    /// Retains all of a record's `observations` or none.
+    pub(crate) fn extend(
+        &mut self,
+        observations: Vec<CanonicalObservationV2>,
+    ) -> Result<(), ObservationError> {
+        let size = retained_bytes(&observations);
+        self.sizes.push(size);
+        let bytes = self.retained_bytes.saturating_add(size);
+        if bytes <= self.limit {
+            self.observations.extend(observations);
+            self.retained_bytes = bytes;
+            return Ok(());
+        }
+        self.over = true;
+        if !self.last {
+            return Ok(());
+        }
+        Err(ObservationError::from_validation_code(
+            ValidationCode::UnboundedValue,
+        ))
     }
 
     pub(crate) fn finish(self) -> Vec<CanonicalObservationV2> {
         self.observations
     }
+}
+
+/// The retained size of `observations`.
+pub(crate) fn retained_bytes(observations: &[CanonicalObservationV2]) -> usize {
+    observations
+        .iter()
+        .map(CanonicalObservationV2::retained_byte_len)
+        .fold(0, usize::saturating_add)
+}
+
+/// The largest size such that `sizes`, each cut to it, fit `room` together.
+fn fair_share(mut sizes: Vec<usize>, mut room: usize) -> usize {
+    sizes.sort_unstable();
+    for (index, size) in sizes.iter().enumerate() {
+        let share = room / (sizes.len() - index);
+        if *size > share {
+            return share;
+        }
+        room -= size;
+    }
+    usize::MAX
 }
 
 /// The projection of a source whose records map on their own.
@@ -232,26 +360,44 @@ pub(crate) struct QuarantinedRecord {
 }
 
 /// Maps records one at a time. The adapter owns the mapping of a record and
-/// which failures quarantine it (`quarantine_code`); any other failure, and
-/// the source-wide retained budget, fails the source.
-pub(crate) struct RecordProjector {
-    observations: CanonicalCollector,
+/// which failures quarantine it (`quarantine_code`); any other failure fails the
+/// source. Over a retained budget the values of calls go first
+/// ([`CanonicalCollector::retain_source`]), then the record that does not fit.
+pub(crate) struct RecordProjector<'a> {
+    observations: &'a mut CanonicalCollector,
     quarantined: Vec<QuarantinedRecord>,
     bounded: Vec<BoundedRecord>,
     quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
+    strict: bool,
 }
 
-impl RecordProjector {
-    pub(crate) fn new(
+impl RecordProjector<'_> {
+    /// The projection of a source by `map`, which hands every record to the
+    /// projector and may run more than once. A `strict` source, a hook journal,
+    /// keeps every value and fails over its budget.
+    pub(crate) fn project(
         scale: SourceScale,
         quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
-    ) -> Self {
-        Self {
-            observations: CanonicalCollector::scaled(scale),
-            quarantined: Vec::new(),
-            bounded: Vec::new(),
-            quarantine_code,
-        }
+        strict: bool,
+        map: impl Fn(&mut RecordProjector<'_>) -> Result<(), CanonicalError>,
+    ) -> Result<RecordProjection, CanonicalError> {
+        let (observations, (quarantined, bounded)) =
+            CanonicalCollector::retain_source(scale, strict, |observations| {
+                let mut projector = RecordProjector {
+                    observations,
+                    quarantined: Vec::new(),
+                    bounded: Vec::new(),
+                    quarantine_code,
+                    strict,
+                };
+                map(&mut projector)?;
+                Ok::<_, CanonicalError>((projector.quarantined, projector.bounded))
+            })?;
+        Ok(RecordProjection {
+            observations,
+            quarantined,
+            bounded,
+        })
     }
 
     /// Projects one record into its own collector and returns whether it was
@@ -259,18 +405,19 @@ impl RecordProjector {
     pub(crate) fn record(
         &mut self,
         source_sequence: u64,
-        project: impl FnOnce(&mut CanonicalCollector) -> Result<(), CanonicalError>,
+        project: impl Fn(&mut CanonicalCollector) -> Result<(), CanonicalError>,
     ) -> Result<bool, CanonicalError> {
-        let mut unit = CanonicalCollector::default();
-        match project(&mut unit) {
-            Ok(()) => {
-                let unit = unit.finish();
-                self.bounded.extend(bounded_records(source_sequence, &unit));
-                for observation in unit {
-                    self.observations.push(observation)?;
-                }
-                Ok(true)
+        let mut projected = largest_within(self.observations.whole(), project);
+        if let Ok(unit) = &mut projected {
+            let bounded = bounded_records(source_sequence, unit);
+            match self.observations.extend(std::mem::take(unit)) {
+                Ok(()) => self.bounded.extend(bounded),
+                Err(error) if self.strict => return Err(error.into()),
+                Err(error) => projected = Err(error.into()),
             }
+        }
+        match projected {
+            Ok(_) => Ok(true),
             Err(error) => match (self.quarantine_code)(&error) {
                 Some(code) => {
                     self.quarantined.push(QuarantinedRecord {
@@ -285,14 +432,6 @@ impl RecordProjector {
                 }
                 None => Err(error),
             },
-        }
-    }
-
-    pub(crate) fn finish(self) -> RecordProjection {
-        RecordProjection {
-            observations: self.observations.finish(),
-            quarantined: self.quarantined,
-            bounded: self.bounded,
         }
     }
 }
@@ -1056,13 +1195,9 @@ fn acquire_source_impl(
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
             label(&mut (0..).zip(events.iter().map(session_events::injected)));
-            let observations = session_events::project(
-                &events,
-                &options.observed_at,
-                source_scale,
-                &mut accounting,
-                &mut quarantined,
-            )?;
+            let observations;
+            (observations, (accounting, quarantined)) =
+                session_events::project(&events, &options.observed_at, source_scale)?;
             bounded = bounded_units(&observations);
             observations
         }
@@ -1223,7 +1358,6 @@ pub fn acquire_opencode_sqlite(
     }
     #[cfg(feature = "opencode-sqlite")]
     {
-        use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
         let order = options.transcript_positions.as_ref();
         let extraction =
             extract_opencode_native_source(source, read, order).map_err(|error| match error {
@@ -1245,79 +1379,85 @@ pub fn acquire_opencode_sqlite(
                 .map_or(MAX_CANONICAL_RETAINED_BYTES, |bytes| {
                     bytes.min(MAX_CANONICAL_RETAINED_BYTES)
                 });
-            let mut projector = SessionMessageProjector::new(&options.observed_at);
-            let mut window = Vec::new();
-            let mut retained = 0usize;
-            let mut cut = false;
-            for record in &extraction.records {
-                let tools = record.tool_accounting();
-                let mut outcome = match projector.row(record).map_err(map_canonical_error)? {
-                    RowProjection::Mapped(observations) => {
-                        // A row with replaced values takes no part in
-                        // contribution accounting.
-                        let replaced = bounded_records(record.seq, &observations);
-                        Ok((observations, replaced))
-                    }
-                    RowProjection::Quarantined(code, bound) => Err((code, bound)),
-                    RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
-                };
-                if let Ok((observations, _)) = &outcome {
-                    let bytes = observations
-                        .iter()
-                        .map(CanonicalObservationV2::retained_byte_len)
-                        .fold(0usize, usize::saturating_add);
-                    if retained.saturating_add(bytes) > window_bytes {
-                        let first_group = extraction
-                            .records
-                            .first()
-                            .is_some_and(|first| first.time_updated == record.time_updated);
-                        if !window.is_empty()
-                            && (!first_group
-                                || retained.saturating_add(bytes) > MAX_CANONICAL_RETAINED_BYTES)
-                        {
-                            cut = true;
-                            break;
+            let mut whole = MAX_CANONICAL_RETAINED_BYTES;
+            let (mut window, window_complete) = loop {
+                let mut projector =
+                    SessionMessageProjector::new(&options.observed_at).keeping_whole(whole);
+                let mut window = Vec::new();
+                let mut retained = 0usize;
+                let mut cut = false;
+                for record in &extraction.records {
+                    let tools = record.tool_accounting();
+                    let outcome = match projector.row(record).map_err(map_canonical_error)? {
+                        RowProjection::Mapped(observations) => {
+                            // A row with replaced values takes no part in
+                            // contribution accounting.
+                            let replaced = bounded_records(record.seq, &observations);
+                            Ok((observations, replaced))
                         }
-                        if bytes > MAX_CANONICAL_RETAINED_BYTES {
-                            // A single row larger than any window.
-                            outcome = Err(("unbounded_value", None));
-                        } else {
-                            // The first cursor-safe timestamp group fits a
-                            // reduced target, subject to the hard budget.
-                            retained += bytes;
+                        RowProjection::Quarantined(code, bound) => Err((code, bound)),
+                        RowProjection::OversizedCell => Err(("oversized_native_cell", None)),
+                    };
+                    if let Ok((observations, _)) = &outcome {
+                        let bytes = observations
+                            .iter()
+                            .map(CanonicalObservationV2::retained_byte_len)
+                            .fold(0usize, usize::saturating_add);
+                        if retained.saturating_add(bytes) > window_bytes {
+                            let first_group = extraction
+                                .records
+                                .first()
+                                .is_some_and(|first| first.time_updated == record.time_updated);
+                            if !window.is_empty()
+                                && (!first_group
+                                    || retained.saturating_add(bytes)
+                                        > MAX_CANONICAL_RETAINED_BYTES)
+                            {
+                                cut = true;
+                                break;
+                            }
+                            // The first cursor-safe timestamp group fits a reduced
+                            // target, subject to the hard budget.
                         }
-                    } else {
                         retained += bytes;
                     }
+                    window.push((record, tools, outcome));
                 }
-                window.push((record, tools, outcome));
-            }
-            let window_complete = !cut && !extraction.truncated;
-            // The first row this window left out.
-            let next = if cut {
-                extraction
-                    .records
-                    .get(window.len())
-                    .map(|record| record.time_updated)
-            } else {
-                extraction.next_time_updated
+                let window_complete = !cut && !extraction.truncated;
+                // The first row this window left out.
+                let next = if cut {
+                    extraction
+                        .records
+                        .get(window.len())
+                        .map(|record| record.time_updated)
+                } else {
+                    extraction.next_time_updated
+                };
+                let last = window.last().map(|(record, ..)| record.time_updated);
+                if !window_complete && next.is_none_or(|next| Some(next) == last) {
+                    // A cut window ends on a whole `time_updated` group, so
+                    // continuing strictly after its high-water skips nothing.
+                    while window.len() > 1
+                        && window.last().map(|(record, ..)| record.time_updated) == last
+                    {
+                        window.pop();
+                    }
+                    if window.last().map(|(record, ..)| record.time_updated) == last {
+                        if cut && whole == MAX_CANONICAL_RETAINED_BYTES {
+                            // Its rows are read again, each within its share.
+                            let group = extraction.records.iter();
+                            let group = group.filter(|row| Some(row.time_updated) == last);
+                            whole /= group.count();
+                            continue;
+                        }
+                        // One timestamp holds more rows than a whole window.
+                        return Err(AcquisitionError::BoundedSourceRead(
+                            BoundedReadError::LimitExceeded,
+                        ));
+                    }
+                }
+                break (window, window_complete);
             };
-            let last = window.last().map(|(record, ..)| record.time_updated);
-            if !window_complete && next.is_none_or(|next| Some(next) == last) {
-                // A cut window ends on a whole `time_updated` group, so
-                // continuing strictly after its high-water skips nothing.
-                while window.len() > 1
-                    && window.last().map(|(record, ..)| record.time_updated) == last
-                {
-                    window.pop();
-                }
-                if window.last().map(|(record, ..)| record.time_updated) == last {
-                    // One timestamp holds more rows than a whole window.
-                    return Err(AcquisitionError::BoundedSourceRead(
-                        BoundedReadError::LimitExceeded,
-                    ));
-                }
-            }
             let high_water = window.last().map(|(record, ..)| record.time_updated);
             if !window_complete {
                 // Whole `time_updated` groups from the end, while they

@@ -11,6 +11,12 @@ fn shell_call(argv: Value) -> Value {
             "working_directory":"/synthetic","env":null,"user":null}}})
 }
 
+/// A direct call of another tool, with its arguments as text.
+fn call(name: &str, arguments: &Value) -> Value {
+    json!({"type":"response_item","payload":{"type":"function_call","call_id":"call-a",
+        "name":name,"arguments":arguments.to_string()}})
+}
+
 fn output() -> Value {
     json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-a",
         "output":"synthetic output"}})
@@ -161,10 +167,10 @@ fn a_local_shell_call_of_another_shape_is_quarantined_alone() {
 #[test]
 fn a_local_shell_call_over_a_bound_keeps_the_call_and_its_result() {
     each(|source| {
-        let long = "x".repeat(5_000);
         for (argv, bounded) in [
-            (json!(["bash", "-lc", long]), true),
-            (json!(vec!["x"; 65]), true),
+            (json!(["bash", "-lc", "x".repeat(70_000)]), true),
+            (json!(["bash", "-lc", "x".repeat(5_000)]), false),
+            (json!(vec!["x"; 65]), false),
             (json!(["printf", "\u{1b}[0m\u{0}"]), false),
         ] {
             let batch = acquire(source, &[meta(), shell_call(argv), output()]).unwrap();
@@ -326,11 +332,9 @@ fn a_replaced_value_beside_the_command_leaves_the_command_read() {
                 "{key}"
             );
         }
-        let batch = with("command", json!(["cat", "x".repeat(4_097)]));
+        let batch = with("command", json!(["cat", "x".repeat(70_000)]));
         assert_eq!(requested(&batch), [None]);
-        let (_, tool, _) = tools(&batch)[0];
-        let text = tool.searchable_arguments().unwrap();
-        assert!(!text.contains("cat") && text.contains("/synthetic"));
+        assert_eq!(batch.bounded.len(), 1);
     });
 }
 
@@ -455,6 +459,68 @@ fn no_other_value_of_an_action_hides_its_command() {
                 Some(text) => assert!(text.contains("synthetic-command"), "{case}"),
                 None => assert!(tool.bounded_values().iter().any(omitted), "{case}"),
             }
+        }
+    });
+}
+
+/// The output of a call whose id is none that can be used is read like the call,
+/// linked to nothing.
+#[test]
+fn the_output_under_an_unusable_id_costs_no_other_record() {
+    each(|source| {
+        for id in ["a/b", "a..b"] {
+            let mut call = shell_call(json!(["bash", "-lc", "synthetic-command"]));
+            let mut returned = output();
+            for record in [&mut call, &mut returned] {
+                record["payload"]["call_id"] = json!(id);
+            }
+            let batch = acquire(source, &[meta(), call, returned]).unwrap();
+            assert!(batch.quarantined.is_empty(), "{id}");
+            assert_eq!(batch.observations.len(), 2, "{id}");
+            for observation in &batch.observations {
+                assert!(observation.correlation().call_id().is_none(), "{id}");
+            }
+        }
+    });
+}
+
+/// Its argv has the budget the `shell` tool's has.
+#[test]
+fn a_long_argv_is_read_as_the_shell_tools_is() {
+    let script = format!("{}synthetic-end", "true; ".repeat(5_000));
+    let words = vec!["word"; 200];
+    each(|source| {
+        for argv in [json!(["bash", "-lc", script]), json!(words)] {
+            let mut shell = call("shell", &json!({"command": argv}));
+            shell["payload"]["call_id"] = json!("call-a");
+            let commands = [shell, shell_call(argv)].map(|record| {
+                let batch = acquire(source, &[meta(), record]).unwrap();
+                assert!(batch.quarantined.is_empty() && batch.bounded.is_empty());
+                let ObservationBody::Tool(tool) = batch.observations[0].body() else {
+                    panic!("tool")
+                };
+                tool.operation().unwrap().commands().to_vec()
+            });
+            assert_eq!(commands[0].len(), 1);
+            assert_eq!(commands[0], commands[1]);
+        }
+    });
+}
+
+/// A control character hides nothing beside it from the counts.
+#[test]
+fn a_control_character_hides_no_host() {
+    let script = "printf '\u{1b}[0m'; curl https://host.example.invalid/x";
+    let mut item = super::mcp_results::mcp_call("srv", "run");
+    item["payload"]["item"]["arguments"] = json!({"script": script});
+    each(|source| {
+        for record in [shell_call(json!(["bash", "-lc", script])), item.clone()] {
+            let batch = acquire(source, &[meta(), record]).unwrap();
+            let counts = &batch.accounting.sessions[0].counts;
+            assert_eq!(
+                counts.contributions.network_hosts["host.example.invalid"],
+                1
+            );
         }
     });
 }

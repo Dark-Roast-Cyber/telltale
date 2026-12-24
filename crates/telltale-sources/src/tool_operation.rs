@@ -30,11 +30,11 @@ use std::collections::BTreeMap;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::{
     ArgumentText, BoundDimension, BoundedTarget, BoundedValue, CanonicalFieldCategory,
-    CanonicalObservationV2, JsonValue, ObservationBody, ObservationError, ObservationStage,
-    SEMANTIC_MAX_TOTAL_BYTES, ToolKind, ToolObservation, ToolOperation,
+    CanonicalObservationV2, JsonValue, LOCAL_MAX_STRING_BYTES, ObservationBody, ObservationError,
+    ObservationStage, SEMANTIC_MAX_TOTAL_BYTES, ToolKind, ToolObservation, ToolOperation,
 };
 
-use crate::acquisition::{CanonicalError, ToolTableCounts};
+use crate::acquisition::{CanonicalError, Retention, ToolTableCounts};
 use crate::sources::{claude, codex, copilot, openclaw, opencode, pi, qwen};
 
 /// One built-in tool of one harness.
@@ -398,6 +398,10 @@ pub(crate) enum ValueBounds {
     /// [`ValueBounds::FitTo`] with a fixed allowance, for an observation whose
     /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
+    /// [`ValueBounds::FitTo`] with [`SMALL_VALUES_BYTES`], and without a text
+    /// derived from arguments that are kept: for a source with no room for all
+    /// its calls hold ([`Retention::Small`]).
+    Small,
     /// [`ValueBounds::OmitText`], then replace the arguments and the result
     /// whole ([`ToolObservation::with_replaced_values`]): [`build_fitted`]'s
     /// last attempt.
@@ -419,12 +423,21 @@ pub(crate) enum ValueBounds {
 /// fail on a bound as well, a last attempt replaces both values whole
 /// ([`ValueBounds::Whole`]). A call that builds takes exactly its first
 /// attempt; one that no attempt builds keeps the first attempt's error.
-/// `bound` names a value-bound failure in the adapter's error.
+/// `bound` names a value-bound failure in the adapter's error. Under
+/// [`Retention::Small`] a call that replaces values gets the small ones, or the
+/// last attempt.
 pub(crate) fn build_fitted<T, E>(
     bounds: ValueBounds,
+    retention: Retention,
     bound: impl Fn(&E) -> Option<ValueBound>,
     mut build: impl FnMut(ValueBounds) -> Result<T, E>,
 ) -> Result<T, E> {
+    if bounds == ValueBounds::Replace && retention == Retention::Small {
+        return match build(ValueBounds::Small) {
+            Err(error) if bound(&error).is_some() => build(ValueBounds::Whole).or(Err(error)),
+            outcome => outcome,
+        };
+    }
     let error = match build(bounds) {
         Err(error) if bounds == ValueBounds::Replace && bound(&error).is_some() => error,
         outcome => return outcome,
@@ -447,6 +460,10 @@ pub(crate) fn build_fitted<T, E>(
         };
     }
 }
+
+/// The encoded bytes of a call's arguments and result together where its source
+/// has no room for more.
+pub(crate) const SMALL_VALUES_BYTES: usize = 3 * LOCAL_MAX_STRING_BYTES;
 
 /// How often [`build_fitted`] fits a call's values to a measured room.
 const FIT_ATTEMPTS: usize = 3;
@@ -479,11 +496,16 @@ pub(crate) enum ToolParts {
 
 /// Build a message's observation. One with tool parts that fails a value
 /// bound is built again with references to the calls, so a long argument or
-/// result never fails a message whose own text fits.
+/// result never fails a message whose own text fits. Under [`Retention::Small`]
+/// the parts are references.
 pub(crate) fn build_message_parts<T>(
     has_tool_parts: bool,
+    retention: Retention,
     build: impl Fn(ToolParts) -> Result<T, CanonicalError>,
 ) -> Result<T, CanonicalError> {
+    if retention == Retention::Small {
+        return build(ToolParts::References);
+    }
     match build(ToolParts::Values) {
         Err(error) if has_tool_parts && error.is_value_bound() => build(ToolParts::References),
         built => built,
@@ -503,10 +525,7 @@ pub(crate) fn with_searchable_text(
     text: &str,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    let omit = matches!(
-        bounds,
-        ValueBounds::OmitText | ValueBounds::FitTo(_) | ValueBounds::Fit | ValueBounds::Whole
-    );
+    let omit = !matches!(bounds, ValueBounds::Replace | ValueBounds::Strict);
     match (target, omit) {
         (BoundedTarget::SearchableArguments, false) => body.with_searchable_arguments(text),
         (BoundedTarget::SearchableArguments, true) => body.with_bounded_searchable_arguments(text),
@@ -557,6 +576,7 @@ pub(crate) fn with_source_arguments(
 fn fitted(body: ToolObservation, bounds: ValueBounds) -> Result<ToolObservation, ObservationError> {
     match bounds {
         ValueBounds::FitTo(room) => body.with_values_fitted_to(room),
+        ValueBounds::Small => body.with_values_fitted_to(SMALL_VALUES_BYTES),
         ValueBounds::Fit => body.with_fitted_values(),
         ValueBounds::Whole => body.with_replaced_values(),
         ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Strict => Ok(body),
@@ -614,6 +634,7 @@ fn with_result_of(
     let room = match bounds {
         ValueBounds::Replace | ValueBounds::OmitText => SEMANTIC_MAX_TOTAL_BYTES,
         ValueBounds::FitTo(room) => room,
+        ValueBounds::Small => SMALL_VALUES_BYTES,
         ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => 0,
     };
     body.with_result_text_of(blocks, room)

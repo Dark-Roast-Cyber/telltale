@@ -54,12 +54,8 @@ fn completed_mcp_call_is_a_reported_result_under_its_qualified_name() {
             o.fact_metadata()["tool.name"].provenance(),
             FactProvenance::Derived
         );
-        assert_eq!(
-            t.arguments(),
-            Some(
-                &JsonValue::object([("query".to_owned(), JsonValue::string("synthetic"))]).unwrap()
-            )
-        );
+        // The request holds the arguments.
+        assert!(t.arguments().is_none());
         // The text content is the direct result; structured content repeats it.
         assert_eq!(t.result(), Some(&JsonValue::string("{\"items\":[]}")));
         assert_eq!(t.is_error(), Some(false));
@@ -175,7 +171,9 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
             .collect::<Vec<_>>()
     };
     let item = with(text("1 item"), json!({"items": ["synthetic"]}));
-    let content = (Some(JsonValue::string("1 item")), true);
+    // A result holds the arguments where the item is not the request.
+    let content = (Some(JsonValue::string("1 item")), false);
+    let beside_its_call = (content.0.clone(), true);
     let structured = (
         Some(JsonValue::string("{\"items\":[\"synthetic\"]}")),
         false,
@@ -205,30 +203,33 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
             ),
             (
                 vec![meta(), item.clone(), call("call-mcp")],
-                vec![content.clone(), structured.clone()],
+                vec![beside_its_call.clone(), structured.clone()],
             ),
             (
                 vec![meta(), call("call-mcp"), item.clone()],
-                vec![content.clone()],
+                vec![beside_its_call.clone()],
             ),
             (
                 vec![meta(), with(text(pretty), json!({"items": ["synthetic"]}))],
-                vec![(Some(JsonValue::string(pretty)), true)],
+                vec![(Some(JsonValue::string(pretty)), false)],
             ),
             (
                 vec![meta(), with(text(escaped), json!({"items": ["synthetic"]}))],
-                vec![(Some(JsonValue::string(escaped)), true), structured.clone()],
+                vec![
+                    (Some(JsonValue::string(escaped)), false),
+                    structured.clone(),
+                ],
             ),
             (
                 vec![meta(), with(text(escaped_slash), json!({"path": "a/b"}))],
                 vec![
-                    (Some(JsonValue::string(escaped_slash)), true),
+                    (Some(JsonValue::string(escaped_slash)), false),
                     path(r#"{"path":"a/b"}"#),
                 ],
             ),
             (
                 vec![meta(), with(text(windows), json!({"path": "C:\\users"}))],
-                vec![(Some(JsonValue::string(windows)), true)],
+                vec![(Some(JsonValue::string(windows)), false)],
             ),
             (
                 vec![
@@ -236,13 +237,13 @@ fn completed_mcp_call_structured_content_is_a_second_result_without_a_preceding_
                     with(text(after_backslash), json!({"path": "C:\\synthetic"})),
                 ],
                 vec![
-                    (Some(JsonValue::string(after_backslash)), true),
+                    (Some(JsonValue::string(after_backslash)), false),
                     path(r#"{"path":"C:\\synthetic"}"#),
                 ],
             ),
             (
                 vec![meta(), with(text(&serialized), control.clone())],
-                vec![(Some(JsonValue::string(&serialized)), true)],
+                vec![(Some(JsonValue::string(&serialized)), false)],
             ),
         ] {
             let batch = acquire(source, &values).unwrap();

@@ -14,7 +14,7 @@ use telltale_schema::observation::{
 
 use telltale_schema::observation::BoundedTarget;
 
-use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
+use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, Retention, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
     ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
@@ -55,38 +55,40 @@ pub(crate) fn project_codex_native_records(
     records: &[CodexNativeRecord],
     options: &CodexCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code);
-    let mut index = 0;
-    while index < records.len() {
-        if let Some((raw, end)) = legacy_message_group(records, index) {
-            if !project_unit(&records[raw], options, &mut projector)? {
-                // A quarantined raw message cannot hide usable legacy text.
-                for (offset, record) in records[index..end].iter().enumerate() {
-                    if index + offset != raw {
-                        project_unit(record, options, &mut projector)?;
+    let map = |projector: &mut RecordProjector<'_>| {
+        let mut index = 0;
+        while index < records.len() {
+            if let Some((raw, end)) = legacy_message_group(records, index) {
+                if !project_unit(&records[raw], options, projector)? {
+                    // A quarantined raw message cannot hide usable legacy text.
+                    for (offset, record) in records[index..end].iter().enumerate() {
+                        if index + offset != raw {
+                            project_unit(record, options, projector)?;
+                        }
                     }
                 }
-            }
-            index = end;
-        } else {
-            // An unmatched event run is visited once, not rescanned for every
-            // event while looking for an adjacent raw response.
-            let end = if records[index].is_legacy_agent_message() {
-                index
-                    + records[index..]
-                        .iter()
-                        .take_while(|record| record.is_legacy_agent_message())
-                        .count()
+                index = end;
             } else {
-                index + 1
-            };
-            for record in &records[index..end] {
-                project_unit(record, options, &mut projector)?;
+                // An unmatched event run is visited once, not rescanned for every
+                // event while looking for an adjacent raw response.
+                let end = if records[index].is_legacy_agent_message() {
+                    index
+                        + records[index..]
+                            .iter()
+                            .take_while(|record| record.is_legacy_agent_message())
+                            .count()
+                } else {
+                    index + 1
+                };
+                for record in &records[index..end] {
+                    project_unit(record, options, projector)?;
+                }
+                index = end;
             }
-            index = end;
         }
-    }
-    let mut projection = projector.finish();
+        Ok(())
+    };
+    let mut projection = RecordProjector::project(options.scale, quarantine_code, false, map)?;
     projection
         .quarantined
         .sort_by_key(|record| record.source_sequence);
@@ -99,7 +101,7 @@ pub(crate) fn project_codex_native_records(
 fn project_unit(
     record: &CodexNativeRecord,
     options: &CodexCanonicalOptions,
-    projector: &mut RecordProjector,
+    projector: &mut RecordProjector<'_>,
 ) -> Result<bool, CanonicalError> {
     projector.record(record.source_sequence, |unit| {
         project_record(record, options, unit).map_err(|error| match error {
@@ -247,6 +249,13 @@ fn project_record(
         ),
         Some("tool_result" | "custom_tool_call_output" | "function_call_output") => {
             let tool = &record.tool;
+            let retention = observations.retention();
+            // The request holds the arguments, so the result does not hold
+            // them again.
+            let returned = CodexToolFields {
+                arguments: tool.arguments.clone().filter(|_| !tool.requested_by_item),
+                ..tool.clone()
+            };
             if tool.requested_by_item {
                 // The request shares the result's ordinal, as the stages of
                 // one call do, so the result keeps its identity.
@@ -264,14 +273,16 @@ fn project_record(
                     &request,
                     ObservationStage::ToolRequested,
                     child_ordinal,
+                    retention,
                 )?)?;
             }
             let result = fitted_tool_observation(
                 record,
                 options,
-                tool,
+                &returned,
                 ObservationStage::ToolResultReturned,
                 child_ordinal,
+                retention,
             )?;
             let repeated = tool
                 .structured_repeated
@@ -581,7 +592,7 @@ fn emit_message(
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
     let has_tool_parts = blocks.iter().any(CodexContentBlock::is_tool);
-    let observation = build_message_parts(has_tool_parts, |tools| {
+    let observation = build_message_parts(has_tool_parts, observations.retention(), |tools| {
         build_message(record, options, role, blocks, *child_ordinal, tools)
     })?;
     observations.push(observation)?;
@@ -629,7 +640,14 @@ fn emit_tool(
     child_ordinal: &mut usize,
     observations: &mut crate::acquisition::CanonicalCollector,
 ) -> Result<(), CanonicalError> {
-    let observation = fitted_tool_observation(record, options, &fields, stage, *child_ordinal)?;
+    let observation = fitted_tool_observation(
+        record,
+        options,
+        &fields,
+        stage,
+        *child_ordinal,
+        observations.retention(),
+    )?;
     observations.push(observation)?;
     *child_ordinal += 1;
     Ok(())
@@ -641,9 +659,11 @@ fn fitted_tool_observation(
     fields: &CodexToolFields,
     stage: ObservationStage,
     child_ordinal: usize,
+    retention: Retention,
 ) -> Result<CanonicalObservationV2, CanonicalError> {
     build_fitted(
         ValueBounds::Replace,
+        retention,
         CanonicalError::value_bound,
         |bounds| {
             let view = CommandView::Quoted;
@@ -734,7 +754,10 @@ fn tool_observation(
             },
         ));
     }
-    if let Some(arguments) = &fields.arguments {
+    let encoded = fields.arguments.as_ref().filter(|_| local_shell);
+    let encoded = encoded.and_then(long_argv_text);
+    let arguments = encoded.as_ref().or(fields.arguments.as_ref());
+    if let Some(arguments) = arguments {
         body = with_source_arguments(
             super::tools::TOOLS,
             fields.name.as_deref(),
@@ -789,7 +812,7 @@ fn tool_observation(
     // An item and a local shell call hold them as a value, so such a request
     // carries that text as well: of the members it keeps, so no value hides
     // the others.
-    let text = match &fields.arguments {
+    let text = match arguments {
         Some(Value::Object(members)) if fields.requested_by_item && requested || local_shell => {
             let kept = members
                 .iter()
@@ -804,7 +827,11 @@ fn tool_observation(
         _ => None,
     };
     if let Some(text) = text {
-        body = with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?;
+        body = if bounds == ValueBounds::Small {
+            body.with_omitted_searchable_arguments(text.len())
+        } else {
+            with_searchable_text(body, BoundedTarget::SearchableArguments, &text, bounds)?
+        };
         if body.searchable_arguments().is_some() {
             paths.push(("tool.searchable_arguments", FactProvenance::Derived));
         }
@@ -991,6 +1018,16 @@ fn tool_observation(
         }
         built => Ok(built?),
     }
+}
+
+/// The arguments of a local shell call as JSON text, as the `shell` tool holds
+/// the same argv, where the argv is over the bounds of a value: such a text has
+/// the budget of a command.
+fn long_argv_text(arguments: &Value) -> Option<Value> {
+    let argv = arguments.get("command")?;
+    let error = JsonValue::try_from_source_value(argv).err()?;
+    error.bound_dimension()?;
+    Some(Value::String(arguments.to_string()))
 }
 
 /// Whether a bounded conversion replaced any value of `target`.

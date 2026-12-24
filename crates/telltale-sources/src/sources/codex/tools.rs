@@ -21,7 +21,8 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
         .session_whole_text(),
     ToolSpec::new("local_shell", Shell)
         .commands(&["command"])
-        .session_text(&["command"]),
+        .session_text(&["command"])
+        .session_whole_text(),
     ToolSpec::new("shell_command", Shell)
         .commands(&["command"])
         .session_text(&["command"])
