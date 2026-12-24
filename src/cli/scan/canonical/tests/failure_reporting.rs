@@ -288,9 +288,10 @@ fn a_store_admission_limit_fails_the_store_with_its_class_and_nothing_to_install
     rusqlite::Connection::open(&opencode.path)
         .unwrap()
         .execute_batch(
-            // Joined session context over the cell limit is charged on each
-            // selected row, so the store fails admission as a whole.
-            "UPDATE session_v2 SET agent = cast(zeroblob(8388609) as text);",
+            // Together these rows are over the bytes that one read admits.
+            "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 26)
+             INSERT INTO session_message SELECT 'm' || i, 's', 'user', i, i, i, \
+             '{\"text\":\"' || replace(hex(zeroblob(4000000)), '0', 'x') || '\"}' FROM n;",
         )
         .unwrap();
     let openclaw = Source {

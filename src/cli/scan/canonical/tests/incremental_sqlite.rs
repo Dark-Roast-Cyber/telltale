@@ -83,7 +83,7 @@ fn malformed_message_after_valid_message_never_stages_scan_progress_or_baseline(
     let source = database(&dir.path().join("synthetic.db"));
     let conn = rusqlite::Connection::open(&source.path).unwrap();
     conn.execute(
-        "INSERT INTO session_message VALUES ('bad', 's', 'user', 2, 1001, 1001, '[]')",
+        "INSERT INTO session_message VALUES ('bad', 's', 'synthetic-unknown', 2, 1001, 1001, '{}')",
         [],
     )
     .unwrap();

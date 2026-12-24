@@ -144,11 +144,10 @@ telltale:
     fs::copy(&log_path, &backup_log).unwrap();
     let baseline_log = fs::read(&backup_log).unwrap();
 
-    // Joined session context is admission scope even though mapping only
-    // reads its size-bounded fields.
+    // A message type this release does not know fails the store.
     let admission_writer = Connection::open(&db_path).unwrap();
     admission_writer
-        .execute_batch("update session_v2 set agent=cast(zeroblob(8388609) as text);")
+        .execute_batch("update session_message set type='synthetic-unknown'")
         .unwrap();
     let oversized = scan();
     assert!(
@@ -187,7 +186,7 @@ telltale:
     );
     // Repair and restart through a new process; keep the existing test's schema.
     admission_writer
-        .execute_batch("update session_v2 set agent=null")
+        .execute_batch("update session_message set type='assistant'")
         .unwrap();
     drop(admission_writer);
     assert!(scan().status.success());
@@ -216,7 +215,7 @@ telltale:
         .unwrap();
     writer
         .execute(
-            "update session_message set time_updated='invalid' where id='extra-4999'",
+            "update session_message set type='synthetic-unknown' where id='extra-4999'",
             [],
         )
         .unwrap();
@@ -258,7 +257,7 @@ telltale:
     );
     writer
         .execute(
-            "update session_message set time_updated=1775000002000 where id='extra-4999'",
+            "update session_message set type='assistant' where id='extra-4999'",
             [],
         )
         .unwrap();

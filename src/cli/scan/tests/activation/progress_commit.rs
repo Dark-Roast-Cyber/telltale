@@ -140,9 +140,9 @@ fn dry_run_and_backfill_never_install_baseline_or_cursor() {
 #[test]
 fn late_canonical_failure_has_no_success_output_or_progress_for_that_source() {
     let fixture = Fixture::new();
-    // A valid first message cannot escape a later ambiguous-identity failure.
+    // A valid first message cannot escape a later unknown-variant failure.
     let conn = rusqlite::Connection::open(&fixture.sources[1].path).unwrap();
-    conn.execute_batch(r#"INSERT INTO session_message VALUES ('late','s','assistant',2,20,20,'{"type":"assistant","content":[]}');"#).unwrap();
+    conn.execute_batch(r#"INSERT INTO session_message VALUES ('late','s','synthetic-unknown',2,20,20,'{"content":[]}');"#).unwrap();
     drop(conn);
     fixture.scan(&fixture.sinks(), true, false, false).unwrap();
     let state = fixture.load();

@@ -251,7 +251,7 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         serde_json::json!({"type":"system"}),
     );
     tx.execute(
-        "UPDATE session_message SET data = 'not-json' WHERE id = 'broken'",
+        "UPDATE session_message SET type = 'synthetic-unknown' WHERE id = 'broken'",
         [],
     )
     .unwrap();
@@ -385,6 +385,12 @@ fn opencode_v2_unfinished_overlap_restarts_after_a_later_window_failure() {
         T0 + 1_000_000,
         serde_json::json!({"type":"system"}),
     );
+    writer
+        .execute(
+            "UPDATE session_message SET type = 'system' WHERE id = 'broken'",
+            [],
+        )
+        .unwrap();
     update(
         &writer,
         "broken",
