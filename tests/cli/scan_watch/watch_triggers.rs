@@ -81,8 +81,9 @@ fn watch_scans_changed_source_and_exits_after_iterations() {
     let has_mcp_inventory = events.iter().any(|event| {
         event["session_id"] == "mcp_inventory" && event["tool_name"] == "mcp::watch-boundary"
     });
-    // The Windows trigger forces a full scan; other platforms target the
-    // known changed source and must not walk host-wide MCP configuration.
+    // The Windows trigger is a new session, for which watch looks at everything
+    // there is; other platforms target the known changed source and must not
+    // walk host-wide MCP configuration.
     assert_eq!(has_mcp_inventory, cfg!(windows));
     let changed_detection = events
         .iter()

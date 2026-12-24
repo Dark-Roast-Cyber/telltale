@@ -517,14 +517,16 @@ fn watch_admission_limit_defers_then_readmits_a_changed_source() {
         changed["source_processing"]["admission"]["deferred_source_count"],
         0
     );
-    let expected_parses = match changed["source_discovery"]["basis"].as_str() {
-        Some("watch_source_index_snapshot") => 1,
-        Some("current_full_scan") if cfg!(windows) => 2,
+    let parsed = changed["source_processing"]["parse_success_source_count"].as_u64();
+    let expected = match changed["source_discovery"]["basis"].as_str() {
+        Some("watch_source_index_snapshot") => 1..=1,
+        // A notification that comes late can name the other session too.
+        Some("current_full_scan") if cfg!(windows) => 1..=2,
         other => panic!("unexpected watch discovery basis: {other:?}"),
     };
-    assert_eq!(
-        changed["source_processing"]["parse_success_source_count"],
-        expected_parses
+    assert!(
+        parsed.is_some_and(|parsed| expected.contains(&parsed)),
+        "{changed}"
     );
     assert_eq!(
         changed["source_processing"]["selected_source_coverage"],
