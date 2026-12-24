@@ -329,9 +329,19 @@ pub(crate) struct AccountingBuilder {
     sessions_left_out: bool,
     /// Their metadata, where they have any.
     more_sessions: BTreeMap<String, SessionMetadata>,
+    /// Whether their metadata is only held once [`Self::describe`] names them.
+    drops_more_metadata: bool,
 }
 
 impl AccountingBuilder {
+    /// Of a source that can have as many sessions as a large one has records.
+    pub(super) fn of_large_source() -> Self {
+        Self {
+            drops_more_metadata: true,
+            ..Self::default()
+        }
+    }
+
     /// The outcome of a fact of a session that is not held.
     fn session_not_held(&self) -> Result<(), AcquisitionError> {
         if self.sessions_left_out {
@@ -449,7 +459,7 @@ impl AccountingBuilder {
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
                 self.sessions_left_out = true;
-                if *metadata != SessionMetadata::default() {
+                if !self.drops_more_metadata && *metadata != SessionMetadata::default() {
                     let more = self.more_sessions.entry(session.to_owned());
                     more.or_default().merge(metadata);
                 }
@@ -472,6 +482,24 @@ impl AccountingBuilder {
             .ok_or(AcquisitionError::InvalidAttestation)?;
         entry.metadata.merge(metadata);
         entry.counts.add_unit(kinds, tool_calls)
+    }
+
+    /// Holds what a record says of its session if that is past
+    /// [`MAX_ATTESTED_SESSIONS`] and `evaluated`.
+    pub(super) fn describe(
+        &mut self,
+        session: &str,
+        metadata: &SessionMetadata,
+        evaluated: impl FnOnce() -> bool,
+    ) {
+        if self.sessions_left_out
+            && *metadata != SessionMetadata::default()
+            && !self.sessions.contains_key(session)
+            && evaluated()
+        {
+            let more = self.more_sessions.entry(session.to_owned());
+            more.or_default().merge(metadata);
+        }
     }
 
     pub(super) fn contribute<'a>(

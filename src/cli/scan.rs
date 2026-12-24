@@ -1772,8 +1772,7 @@ struct SourceProcessingAccounting {
     accounting_complete_source_count: usize,
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
-    /// Whether a source over 128 MiB was not read, or its activity not counted,
-    /// completely.
+    /// Whether a source over 128 MiB was not read completely.
     large_source_incomplete: bool,
     /// Sources over 128 MiB that `watch` reads later: they changed, or were not
     /// read completely.

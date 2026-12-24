@@ -52,9 +52,10 @@ pub struct SourceResult {
     pub interruption: Option<telltale_detect::v2::ScanStop>,
     /// What the source matched but its events and action findings do not show.
     pub omissions: telltale_detect::v2::OutputOmissions,
-    /// Whether a source over 128 MiB was read, or its activity counted, without
-    /// something that fails a smaller source. What was read and not evaluated is
-    /// quarantined with [`EVALUATION_CAPACITY_EXCEEDED`], as in any source.
+    /// Whether a source over 128 MiB was read without something that fails a
+    /// smaller source. What was read and not evaluated is quarantined with
+    /// [`EVALUATION_CAPACITY_EXCEEDED`], and activity that was not counted is in
+    /// `omissions`, as in any source.
     pub large_source_incomplete: bool,
     /// Every match behind each detection event.
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
@@ -574,6 +575,20 @@ fn semantic_provenance(
     }
 }
 
+/// The coordinates of an observation that was not evaluated.
+fn window_unit(
+    observation: &telltale_schema::observation::CanonicalObservationV2,
+) -> QuarantinedUnit {
+    let source = observation.source();
+    QuarantinedUnit {
+        session_id: observation.session_id().map(|id| id.value().to_owned()),
+        native_id: source.native_id().unwrap_or_default().to_owned(),
+        source_sequence: source.source_sequence().unwrap_or_default(),
+        code: EVALUATION_CAPACITY_EXCEEDED,
+        bound: None,
+    }
+}
+
 /// Coordinates of each native unit among `observations`. A native ID can repeat
 /// in another session; a unit without one is known by its place in the source.
 fn window_units<'a>(
@@ -587,26 +602,20 @@ fn window_units<'a>(
             let place = source.source_sequence().filter(|_| native_id.is_empty());
             let session = observation.session_id().map(CorrelationId::value);
             seen.insert((session, native_id, place))
-                .then(|| QuarantinedUnit {
-                    session_id: session.map(str::to_owned),
-                    native_id: native_id.to_owned(),
-                    source_sequence: source.source_sequence().unwrap_or_default(),
-                    code: EVALUATION_CAPACITY_EXCEEDED,
-                    bound: None,
-                })
+                .then(|| window_unit(observation))
         })
         .collect()
 }
 
-/// Sessions of one source that are evaluated. What each one holds until the
-/// source is reported does not depend on its size, so a file of tiny sessions
-/// would need more than a hundred times its own size.
-pub const MAX_EVALUATED_SESSIONS: usize = 4096;
+pub use telltale_sources::acquisition::MAX_EVALUATED_SESSIONS;
 
 /// The sessions of a source past [`MAX_EVALUATED_SESSIONS`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionsLeftOut {
     pub ids: std::collections::BTreeSet<String>,
+    /// How many more there are in a source over 128 MiB, of which no unit is
+    /// listed any more.
+    pub unlisted: usize,
     /// Observations without a session, which count as a session each.
     pub without_id: usize,
     /// The latest place in the source of what was left out: a time, or an index
@@ -618,12 +627,30 @@ pub struct SessionsLeftOut {
 
 impl SessionsLeftOut {
     pub fn count(&self) -> usize {
-        self.ids.len() + self.without_id
+        self.ids.len() + self.unlisted + self.without_id
+    }
+
+    /// Notes the next observation of the source, and whether its session is
+    /// `evaluated`. The caller names the session of one that is not.
+    fn note(
+        &mut self,
+        observation: &telltale_schema::observation::CanonicalObservationV2,
+        place: i64,
+        evaluated: bool,
+    ) {
+        let digest = observation.observation_id().rsplit(':').next();
+        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
+        self.read.push((place, digest.unwrap_or_default()));
+        if !evaluated {
+            self.latest = self.latest.max(place);
+            self.without_id += usize::from(observation.session_id().is_none());
+        }
     }
 
     /// Adds those of the next window of the source.
     pub fn extend(&mut self, next: Self) {
         self.ids.extend(next.ids);
+        self.unlisted += next.unlisted;
         self.without_id += next.without_id;
         self.latest = self.latest.max(next.latest);
         self.read.extend(next.read);
@@ -713,18 +740,12 @@ fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -
     use telltale_sources::acquisition::TranscriptPositions;
     let mut sessions = SessionsLeftOut::default();
     for ((observation, &place), evaluated) in batch.observations.iter().zip(places).zip(evaluated) {
-        let digest = observation.observation_id().rsplit(':').next();
-        let digest = digest.and_then(|digest| u64::from_str_radix(digest.get(..16)?, 16).ok());
-        sessions.read.push((place, digest.unwrap_or_default()));
-        if !evaluated {
-            sessions.latest = sessions.latest.max(place);
-            match observation.session_id() {
-                None => sessions.without_id += 1,
-                Some(session) if !sessions.ids.contains(session.value()) => {
-                    sessions.ids.insert(session.value().to_owned());
-                }
-                Some(_) => {}
-            }
+        sessions.note(observation, place, *evaluated);
+        if !evaluated
+            && let Some(session) = observation.session_id()
+            && !sessions.ids.contains(session.value())
+        {
+            sessions.ids.insert(session.value().to_owned());
         }
     }
     sessions.read.sort_unstable();
@@ -751,7 +772,6 @@ fn leave_out(batch: &mut AcquisitionBatch, places: &[i64], evaluated: &[bool]) -
         .observations
         .retain(|_| evaluated.next().is_some_and(|evaluated| *evaluated));
     batch.observations.shrink_to_fit();
-    batch.accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     sessions
 }
 
@@ -982,7 +1002,7 @@ fn report(
         // Their actions can be missing without a record that says so.
         accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;
     }
-    if !unevaluated.is_empty() {
+    if !unevaluated.is_empty() || sessions_left_out.count() > 0 {
         // The rest of the source was evaluated. These units are reported like
         // rows no window holds, and what is left establishes no baseline.
         accounting.coverage = telltale_sources::acquisition::AccountingCoverage::PartialSource;

@@ -45,6 +45,7 @@ use crate::sources::envelope::native::extract_envelope_records;
 mod accounting;
 mod contributions;
 mod records;
+mod sessions;
 pub(crate) mod transcript;
 pub(crate) use accounting::AccountingBuilder;
 pub(crate) use accounting::session_identity;
@@ -60,6 +61,7 @@ pub(crate) use records::RecordReader;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
 use records::{AcquiredRecords, Missed, acquire_jsonl_records, acquire_native_records};
+pub use sessions::{LatestSessions, MAX_EVALUATED_SESSIONS};
 pub use transcript::{
     MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
     TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -829,8 +831,8 @@ struct Counted<'s> {
 }
 
 impl ObservationSink for Counted<'_> {
-    fn start(&mut self, scale: SourceScale) {
-        self.sink.start(scale);
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
+        self.sink.start(scale, latest);
     }
 
     fn take(&mut self, observations: Vec<CanonicalObservationV2>) {
@@ -1145,7 +1147,7 @@ fn acquire_source_impl(
                 &mut quarantined,
             )?;
             let bounded = bounded_units(&projected);
-            sink.start(source_scale);
+            sink.start(source_scale, &LatestSessions::default());
             if !projected.is_empty() {
                 sink.take(projected);
             }

@@ -89,6 +89,74 @@ fn a_session_over_128_mib_is_scanned_and_reports_what_it_could_not_read() {
     assert_eq!(errors.count(), 1);
 }
 
+/// More sessions than are evaluated are reported as in a smaller file, also by the
+/// scans after the file grew past what is read whole: once as an event, unless
+/// sessions were missed since, and by every scan's summary and status.
+#[test]
+fn a_large_file_of_too_many_sessions_reports_those_left_out() {
+    use std::io::Write;
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let project = root.join(".claude/projects/demo");
+    fs::create_dir_all(&project).unwrap();
+    let mut file = fs::File::create(project.join("many.jsonl")).unwrap();
+    let mut add = |session: usize, command: Option<&str>| {
+        let line = match command {
+            None => serde_json::json!({"type": "user", "sessionId": format!("s{session}"),
+                "uuid": format!("u{session}"), "message": {"role": "user", "content": "hello"}}),
+            Some(name) => {
+                let line = ATTACK.replace("large", &format!("s{session}"));
+                serde_json::from_str(&line.replace("u1", name)).unwrap()
+            }
+        };
+        writeln!(file, "{line}").unwrap();
+        file.try_clone().unwrap()
+    };
+    // The first two are left out, one of them with an attack.
+    add(0, Some("a0"));
+    (1..4_097).for_each(|session| _ = add(session, None));
+    let mut end = add(4_097, Some("a1"));
+    let (log, state) = (
+        temp.path().join("events.jsonl"),
+        temp.path().join("state.json"),
+    );
+    // The sessions detected and how often the file was reported, so far.
+    let scan = |left_out: u64| {
+        let output = source_failure_scan(&root, &log, &state)
+            .arg("--fail-on-source-errors")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let processing = &summary["source_processing"];
+        assert_eq!(processing["quarantined_unit_count"], left_out);
+        assert_eq!(processing["selected_source_coverage"], "partial");
+        let warnings = summary["diagnostic_warnings"].as_array().unwrap();
+        let codes = warnings.iter().map(|warning| warning["code"].as_str());
+        let codes = codes.flatten().collect::<Vec<_>>();
+        assert!(codes.contains(&"evaluation_capacity_exceeded"), "{codes:?}");
+        assert!(!codes.contains(&"large_source_incomplete"), "{codes:?}");
+        let events = log_events(&log);
+        let of = |kind: &str| {
+            let events = events.iter().filter(|event| event["event_type"] == kind);
+            events.cloned().collect::<Vec<_>>()
+        };
+        let detected = of("detection").into_iter().map(|e| e["session_id"].clone());
+        (detected.collect::<Vec<_>>(), of("scanner_error").len())
+    };
+    assert_eq!(scan(2), (vec!["s4097".into()], 1));
+    pad(&mut end, 129);
+    assert_eq!(scan(2), (vec!["s4097".into()], 1));
+
+    // A session that comes back is evaluated whole, for one read before.
+    add(0, Some("a2"));
+    assert_eq!(scan(2), (vec!["s4097".into(), "s0".into()], 1));
+    // Two of them no scan evaluated. The one that came back has two messages.
+    (5_000..5_000 + 4_098).for_each(|session| _ = add(session, None));
+    let (detected, reported) = scan(4_101);
+    assert_eq!((detected.len(), reported), (2, 2));
+}
+
 /// What ends the process at a large session costs none of the others, which are
 /// reported and remembered before it is read.
 #[test]

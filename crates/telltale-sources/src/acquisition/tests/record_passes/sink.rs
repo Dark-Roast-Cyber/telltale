@@ -4,7 +4,7 @@ use super::super::super::{
     AccountingCoverage, LargeSource, ObservationSink, QuarantinedUnit, acquire_large_source,
 };
 use super::*;
-use crate::acquisition::LargeSourceBytes;
+use crate::acquisition::{LargeSourceBytes, LatestSessions};
 use telltale_schema::observation::SourceScale;
 
 /// Keeps what a sink is told.
@@ -17,8 +17,9 @@ struct Told {
 }
 
 impl ObservationSink for Told {
-    fn start(&mut self, scale: SourceScale) {
+    fn start(&mut self, scale: SourceScale, latest: &LatestSessions) {
         assert!(self.scale.is_none() && self.observations.is_empty());
+        assert!(!latest.leaves_out());
         self.scale = Some(scale);
     }
 

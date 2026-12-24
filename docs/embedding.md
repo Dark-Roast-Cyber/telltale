@@ -562,8 +562,9 @@ What differs from a smaller file:
 - A last line that is still being written, without a line feed and not yet a
   whole JSON value, is no failure. It is read by a later scan. In a smaller file
   it fails that scan.
-- At most 16,384 sessions are evaluated. Observations of others are listed with
-  `evaluation_capacity_exceeded`.
+- Of more than 4,096 sessions the ones written last are evaluated, as in a
+  [smaller source](#busy-sources). At most 65,536 calls and messages of the
+  others are listed. The sessions are all counted.
 - Activity accounting that is full, for example with more than 4,096 network
   hosts, does not fail the source: `omissions().activity` is set, and coverage
   is `Partial`.

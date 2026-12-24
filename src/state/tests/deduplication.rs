@@ -476,6 +476,7 @@ fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
                 .collect(),
             sessions_left_out: SessionsLeftOut {
                 ids: ["x".to_owned(), "y".to_owned()].into(),
+                unlisted: 0,
                 without_id: 3,
                 latest,
                 read: read.to_vec(),
