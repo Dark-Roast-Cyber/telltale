@@ -213,8 +213,10 @@ pub struct DetailedEvaluationOptions {
     /// Whether a call completes a chain for good only once it has a successful
     /// result. A chain's first step completes it once; with this, a call that has
     /// no result, or one that reports an error, leaves the step for a later call.
-    /// For hosts that evaluate calls before they run, where a stopped call is
-    /// tried again. Off, a call counts as run.
+    /// A chain with `within_calls` ends by that distance and leaves its first step
+    /// for every call within it: one that did run may have been harmless. For hosts
+    /// that evaluate calls before they run, where a stopped call is tried again.
+    /// Off, a call counts as run.
     pub chains_need_results: bool,
 }
 impl DetailedEvaluationOptions {
@@ -3122,9 +3124,10 @@ impl<'a> ActionEvaluator<'a> {
         };
         let mut link_steps = super::modifier_link::Steps::default();
         let mut downloads = Downloads::counting(options.chains_need_results);
-        // A call that did not run leaves its first steps. What each chain has left
-        // when every call uses its first step up is searched beside it: a chain that
-        // links only with a step that was left is a repeat.
+        // A call that did not run leaves its first steps, and any call those of a
+        // declared link. What each chain has left when every call uses its first step
+        // up is searched beside it: a chain that links only with a step that was left
+        // is a repeat.
         let keeps_steps = options.chains_need_results;
         let mut sequences = modifiers
             .sequences
@@ -3377,7 +3380,7 @@ impl<'a> ActionEvaluator<'a> {
                     if !first {
                         repeated += modifier.score;
                     }
-                    if uses_up {
+                    if !keeps_steps {
                         starts.remove(&support[0]);
                     }
                     let mut support = support.iter().map(|key| key.1).collect::<Vec<_>>();

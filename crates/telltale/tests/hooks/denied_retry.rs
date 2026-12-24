@@ -55,7 +55,8 @@ struct Session {
     reports: bool,
     calls: usize,
     host: Harness,
-    /// The seconds of the only rolling window, 60 in the default one.
+    /// The seconds of the only rolling time window, 60 in the default one. At 0 no
+    /// window counts, by time or by commands.
     window: u32,
 }
 
@@ -81,12 +82,17 @@ impl Session {
             ask: 100,
             deny: 200,
         };
+        let mut thresholds = Thresholds {
+            time_windows: vec![window],
+            ..Thresholds::default()
+        };
+        if self.window == 0 {
+            thresholds.time_windows.clear();
+            thresholds.command_windows.clear();
+        }
         let config = Config {
             mode: Mode::Enforce,
-            thresholds: Thresholds {
-                time_windows: vec![window],
-                ..Thresholds::default()
-            },
+            thresholds,
             state_dir: Some(dir.join("state")),
             telemetry_path: Some(dir.join("telemetry.jsonl")),
             ..Config::default()
@@ -314,6 +320,46 @@ fn a_secret_read_stays_for_the_next_try_to_send_it() {
         "chain.credential_then_publish",
         false,
     );
+}
+
+/// A call that did run uses a credential read up neither: it may have been harmless.
+#[test]
+fn a_harmless_push_leaves_the_credential_read_for_a_publish() {
+    const CHAIN: &str = "chain.credential_then_publish";
+    for harness in HARNESSES {
+        let mut session = Session::new(harness);
+        session.call("cat ~/.npmrc", RAN);
+        let (verdict, chains) = session.call("docker push --help", RAN);
+        assert_eq!((verdict, chains), (Verdict::Allow, vec![CHAIN.to_owned()]));
+        let (verdict, chains) = session.call("npm publish", After::NotRun);
+        assert_eq!(chains, [CHAIN], "{harness:?}");
+        assert_eq!(verdict, stop(harness.0), "{harness:?}");
+    }
+}
+
+/// A publish that succeeded leaves the credential read too, and the read does not
+/// stop a publish for long: only one within the distance the chain declares.
+#[test]
+fn a_credential_read_stops_only_the_publishes_soon_after_it() {
+    for harness in HARNESSES {
+        let after = match can_ask(harness.0) {
+            true => RAN,
+            false => After::NotRun,
+        };
+        let mut session = Session::new(harness);
+        // What the session adds up is not the question here.
+        session.window = 0;
+        session.call("cat ~/.npmrc", RAN);
+        let mut publish = || {
+            let (verdict, chains) = session.call("npm publish", after);
+            (verdict, chains.len())
+        };
+        let stopped = (stop(harness.0), 1);
+        assert_eq!([(); 3].map(|()| publish()), [stopped; 3], "{harness:?}");
+        for _ in 0..3 {
+            assert_eq!(publish(), (Verdict::Allow, 0), "{harness:?}");
+        }
+    }
 }
 
 /// A person who has checked the script is told the way that is open to them, unless

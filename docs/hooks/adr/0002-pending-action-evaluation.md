@@ -373,6 +373,10 @@ Consequences:
   `hooks.ask: model`), it never finishes without a grant, so its first step is never
   used up. OpenCode and Pi report no finished calls at all. The step still leaves by
   the chain's own limits and with the history.
+- A chain that declares `within_calls` ends by that distance, so no call uses its first
+  step up, not even one that ran. A harmless `docker push --help` after a credential read
+  completed the chain below the ask threshold, and the publish after it was then allowed.
+  In return, a publish soon after a successful publish asks again.
 - Each try is decided on its full score. Adding that score up each time would let five
   tries of one command stop every unrelated scored call after them, so the rolling
   windows and the lifetime thresholds take the chain's points once per first step

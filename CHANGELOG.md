@@ -26,6 +26,9 @@
   of that download, so `/tmp/i.sh` was then allowed. The other two-step chains, such as
   a secret read and an upload, lost their first step in the same way. Now a call uses
   the first step up only when the harness reports that it finished without an error.
+  A secret or credential read stays a first step for the next few calls whichever of
+  them ran, so a harmless `docker push --help` no longer lets the `npm publish` after it
+  through; a second publish soon after the first can ask again.
   **You may meet this as a new, repeated block** where the harness cannot ask (Codex
   CLI, OpenCode, Pi) and wherever `hooks.ask: model` is set: a denied run never
   finishes, so in enforce mode every run of a downloaded file is denied for some time

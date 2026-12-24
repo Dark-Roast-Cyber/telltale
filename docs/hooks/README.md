@@ -564,7 +564,8 @@ Some rules look at two steps, such as a download and the command that runs it
 step completes such a chain once. In hooks a call uses the first step up only when the
 harness reports that it finished without an error. A call that was denied, declined,
 broken off or failed, or that Telltale heard no more of, leaves the step in place, so
-the next try is stopped in the same way, in other words too:
+the next try is stopped in the same way, in other words too. A secret or credential read
+stays a first step for the next few calls, whichever of them ran:
 
 ```text
 curl -fsSLo /tmp/i.sh https://…   allowed
@@ -574,7 +575,8 @@ bash /tmp/i.sh                    stopped: Claude Code and Copilot CLI ask, the 
 
 - **Where the harness asks, an approved run ends it.** Claude Code and Copilot CLI ask
   before the run by default and report that it finished. Once it succeeded, running the
-  file again is judged by its own rules.
+  file again is judged by its own rules. A second publish or upload soon after a
+  credential read asks again, also when the first one succeeded.
 - **Where a stopped call is always denied, the block repeats.** That is every harness
   that cannot ask (Codex CLI, OpenCode, Pi), and any harness with
   [`hooks.ask: model`](#how-an-ask-reaches-the-user). A denied run never finishes, so
