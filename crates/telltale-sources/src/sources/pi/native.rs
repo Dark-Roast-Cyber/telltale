@@ -303,7 +303,7 @@ fn pi_native_record(
     }
     let attestation = match ownership {
         Ok(_) => attestation(discriminator, value, message, &mut containment),
-        Err(error) => Err(error.clone()),
+        Err(error) => Err(*error),
     };
 
     Ok(PiNativeRecord {

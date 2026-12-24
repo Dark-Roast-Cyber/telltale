@@ -193,7 +193,7 @@ impl RecordReader for ClaudeReader<'_> {
                 _ => {}
             }
         }
-        let attestation = ownership.and_then(|_| claude_attestation(&value, &mut containment));
+        let attestation = ownership.and_then(|_| claude_attestation(value, &mut containment));
         let is_tool_call = blocks.as_ref().is_some_and(|blocks| {
             blocks
                 .iter()

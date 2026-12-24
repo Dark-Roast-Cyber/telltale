@@ -161,7 +161,7 @@ impl RecordReader for EnvelopeReader<'_> {
                 },
             )
         });
-        let mut native_id = message_native_id(&value, discriminator.as_deref());
+        let mut native_id = message_native_id(value, discriminator.as_deref());
         containment.record_id(&mut native_id);
         let native = EnvelopeRecord {
             attestation,

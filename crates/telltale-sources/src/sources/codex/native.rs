@@ -465,7 +465,7 @@ impl CodexReader<'_> {
             .flatten();
         containment.record_id(&mut response_id);
         let attestation =
-            ownership.and_then(|_| codex_attestation(&value, semantic_value, &mut containment));
+            ownership.and_then(|_| codex_attestation(value, semantic_value, &mut containment));
         let is_tool_call = !auxiliary
             && codex_accounting_kind(discriminator.as_deref(), role.as_deref(), &blocks, &tool)
                 == RecordKind::ToolCall;
