@@ -21,7 +21,9 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
+use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
+use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
@@ -150,6 +152,18 @@ impl ScanState {
         event: &Event,
         routine_evidence_rules: &BTreeSet<String>,
     ) -> bool {
+        self.should_emit_detection(source_fingerprint, event, routine_evidence_rules, None)
+    }
+
+    /// [`Self::should_emit`] for an event that may be a detection; `matches`
+    /// then identifies every match behind it, shown or not.
+    pub(crate) fn should_emit_detection(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: Option<&DetectionMatches>,
+    ) -> bool {
         // Summaries must not re-emit when only evidence or event time changed.
         // Activities and other non-detection events still hash every evidence
         // item through `detection_fingerprint`, except that canonical process
@@ -160,14 +174,52 @@ impl ScanState {
             return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
         if event.event_type == "detection" {
+            // What it shows identifies a detection. One that lost evidence which
+            // is not routine is identified by all of its matches instead: a new
+            // match emits it again whether shown or not, and showing others does
+            // not. Both kinds record their matches, so that a detection which
+            // starts or stops showing all of them is not a new one. An event cut
+            // to its size records nothing about the matches it does not show.
+            let every_match = matches.and_then(|matches| {
+                detection_matches_fingerprint(
+                    event,
+                    &source_fingerprint,
+                    routine_evidence_rules,
+                    matches,
+                )
+            });
+            let hides = event.evidence.iter().any(|evidence| {
+                evidence.field == EVIDENCE_OMITTED_FIELD
+                    && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
+            });
+            let (hidden, shown) = ("detection_matches_limited", "detection_matches_shown");
+            if let Some(every_match) = &every_match
+                && hides
+                && matches.is_some_and(|matches| matches.limited)
+            {
+                let known = self.has_posture(&source_fingerprint, event, shown, every_match);
+                return self.should_emit_posture(source_fingerprint, event, hidden, every_match)
+                    && !known;
+            }
             let posture =
                 detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
+            let known = every_match.is_some_and(|every_match| {
+                if !hides {
+                    self.should_emit_posture(
+                        source_fingerprint.clone(),
+                        event,
+                        shown,
+                        &every_match,
+                    );
+                }
+                self.has_posture(&source_fingerprint, event, hidden, &every_match)
+            });
             return self.should_emit_posture(
                 source_fingerprint,
                 event,
                 "detection_emission",
                 &posture,
-            );
+            ) && !known;
         }
         if let Some(posture) = process_correlation_emission_fingerprint(event, &source_fingerprint)
         {
@@ -200,6 +252,18 @@ impl ScanState {
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
 
+    fn has_posture(
+        &self,
+        source_fingerprint: &str,
+        event: &Event,
+        kind: &str,
+        posture: &str,
+    ) -> bool {
+        let (_, classified) = posture_prefixes(source_fingerprint, event, kind);
+        self.seen_detection_fingerprints
+            .contains(&format!("{classified}{posture}"))
+    }
+
     fn should_emit_posture(
         &mut self,
         source_fingerprint: String,
@@ -210,10 +274,7 @@ impl ScanState {
         // Legacy keys omitted classification. Learn exact historical events
         // only while all learned classifications for this posture agree. Once
         // classification changes, legacy evidence can never hide that change.
-        let mut hasher = Sha256::new();
-        hash_event_posture(&mut hasher, event, &source_fingerprint);
-        let prefix = format!("telltale:{kind}:{}:", hex::encode(hasher.finalize()));
-        let classified = format!("{prefix}{}:", classification_fingerprint(event));
+        let (prefix, classified) = posture_prefixes(&source_fingerprint, event, kind);
         let fingerprint = format!("{classified}{posture}");
         if self.seen_detection_fingerprints.contains(&fingerprint) {
             return false;
@@ -1253,11 +1314,52 @@ fn detection_emission_fingerprint(
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
     for evidence in &event.evidence {
-        if detection_evidence_reemits(evidence, routine_evidence_rules) {
+        if rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules) {
             hash_evidence_item(&mut hasher, evidence);
         }
     }
     hex::encode(hasher.finalize())
+}
+
+/// Identifies a detection by its posture and every match that is not routine,
+/// shown or not. `None` when all of them are routine.
+fn detection_matches_fingerprint(
+    event: &Event,
+    source_fingerprint: &str,
+    routine_evidence_rules: &BTreeSet<String>,
+    matches: &DetectionMatches,
+) -> Option<String> {
+    let mut hasher = Sha256::new();
+    hash_event_posture(&mut hasher, event, source_fingerprint);
+    for evidence in &event.evidence {
+        let counted = evidence
+            .rule_id
+            .as_ref()
+            .is_some_and(|id| matches.rule_digests.contains_key(id));
+        if !counted && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules) {
+            hash_evidence_item(&mut hasher, evidence);
+        }
+    }
+    let mut any = false;
+    for (rule_id, digest) in &matches.rule_digests {
+        if rule_reemits(Some(rule_id), routine_evidence_rules) {
+            any = true;
+            hasher.update((rule_id.len() as u64).to_le_bytes());
+            hasher.update(rule_id.as_bytes());
+            hasher.update(digest.as_bytes());
+        }
+    }
+    any.then(|| hex::encode(hasher.finalize()))
+}
+
+/// The key prefix of a posture's emissions, without and with the event's
+/// classification.
+fn posture_prefixes(source_fingerprint: &str, event: &Event, kind: &str) -> (String, String) {
+    let mut hasher = Sha256::new();
+    hash_event_posture(&mut hasher, event, source_fingerprint);
+    let prefix = format!("telltale:{kind}:{}:", hex::encode(hasher.finalize()));
+    let classified = format!("{prefix}{}:", classification_fingerprint(event));
+    (prefix, classified)
 }
 
 fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &str) {
@@ -1322,11 +1424,8 @@ fn hash_evidence_item(hasher: &mut Sha256, evidence: &Evidence) {
     }
 }
 
-fn detection_evidence_reemits(
-    evidence: &Evidence,
-    routine_evidence_rules: &BTreeSet<String>,
-) -> bool {
-    evidence.rule_id.as_deref().is_none_or(|rule_id| {
+fn rule_reemits(rule_id: Option<&str>, routine_evidence_rules: &BTreeSet<String>) -> bool {
+    rule_id.is_none_or(|rule_id| {
         rule_id == "network.download" || !routine_evidence_rules.contains(rule_id)
     })
 }

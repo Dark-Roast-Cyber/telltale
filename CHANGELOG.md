@@ -63,6 +63,75 @@
 - Fixed, sources: a Codex message that holds a tool call with an argument over
   4 KiB is no longer left out, and long commands in Codex `exec` calls are read
   whole.
+- Known limit, privacy: long arguments, results and messages that earlier
+  versions dropped for their length are now shown, with the same redaction as
+  short text. So a secret in a form that redaction does not recognize, which was
+  already readable in short text, can now also appear in long text, in events and
+  in transcripts: `mysql -pVALUE`, `curl -u user:VALUE` or
+  `["DB_PASSWORD", "VALUE"]`, for example. The
+  [privacy model](docs/privacy-model.md) lists the forms that are not recognized.
+  Give a program its password in an environment variable or a password file, not
+  in the command.
+- Fixed, privacy: secrets that only a neighbouring field or argument names are
+  now masked in events, evidence, action records, hook output and session
+  transcripts: the item after a flag in a list (`["--password", "…"]`, also as
+  YAML), the `value` of an object, call or tag whose `name` or `key` names a
+  secret (`{"name": "DB_PASSWORD", "value": "…"}`, in either order, also as
+  YAML), the strings after the first in a list that a secret's name holds, and a
+  password in JSON text nested in several strings. A few values in
+  events and previews stay readable, as before, where a marker has no room or
+  would hide the text beside it. Nothing masked before becomes readable, no
+  other word goes missing, and detections do not change. A finding
+  whose evidence text changes can be reported once more after the upgrade.
+  Records stored earlier can still show such values. A session record whose text
+  changes gets a new `record_key`: a cursor saved on one fails with
+  `session_record_cursor_changed`, and the session has to be read again from its
+  start. The password in `mysql -pVALUE`, `sshpass -p VALUE` and
+  `docker login -p VALUE` stays readable, as before, in the text of a command and
+  in a list: use an environment variable or a password file instead. See the
+  [privacy model](docs/privacy-model.md) for what else is not recognized.
+- Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
+  built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
+  unchanged. See the
+  [systems tested](docs/platform-support.md#linux-archive-tests).
+- Added, packaging: `linux-musl` release archives for `x86_64` and `aarch64`,
+  built for Alpine, with no dynamic libc dependency. See
+  [which Linux archive](docs/install.md#which-linux-archive).
+- Fixed, sources: two session IDs in one store or file that differ only in
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Known limit, detection: any scan can still lose a source as a whole, even a
+  small one, when matching text is costly to redact. In `telltale scan`, two
+  matching messages with one hyphenated word of 4 KB each, or three
+  uploads of one unbroken 3.9 KB word, were enough. In a file of up to 1 MiB it
+  also happens when process-chain results alone fill the retained items (more
+  than about 2,000 matching calls, or 90 short sessions with three results
+  each), and in `Pipeline::scan_sources_detailed` and the resuming and
+  controlled scans at 2,000 matching uploads or 3,000 matching downloads in a
+  session. Embedding hosts can
+  [fall back to `scan_sessions`](docs/embedding.md#session-only-scans), which
+  the last case does not reach. A source of any size is also lost when its
+  distinct tool names exceed 4 MiB. When a session holds more than it shows,
+  the first download that is run is sure to be among the evidence, but neither
+  the command that runs it nor a later such download is. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

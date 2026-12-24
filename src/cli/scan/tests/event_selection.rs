@@ -30,7 +30,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
         activities.clone(),
         detections.clone(),
         summaries.clone(),
-        &BTreeSet::new(),
+        &EvidenceIdentity::default(),
     );
     assert_eq!(
         first
@@ -57,7 +57,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
         activities.clone(),
         detections.clone(),
         summaries.clone(),
-        &BTreeSet::new(),
+        &EvidenceIdentity::default(),
     );
     assert!(repeated.events.is_empty());
     assert_eq!(repeated.emitted_detection_count, 0);
@@ -74,7 +74,7 @@ fn source_event_selection_preserves_order_accounting_and_backfill_state() {
             activities.clone(),
             detections.clone(),
             summaries.clone(),
-            &BTreeSet::new(),
+            &EvidenceIdentity::default(),
         );
         assert_eq!(backfill.events.len(), 6);
         assert_eq!(backfill.emitted_detection_count, 2);
@@ -108,7 +108,7 @@ fn source_event_selection_records_the_scan_sample_and_next_scan_resamples() {
             event("activity"),
             event("detection"),
             event("session_risk_summary"),
-            &BTreeSet::new(),
+            &EvidenceIdentity::default(),
         )
     };
 
@@ -143,6 +143,10 @@ fn second_shell_occurrence_does_not_reemit_until_download_or_api_key_evidence() 
     assert!(!routine_rules.contains("credential.api_key.pattern"));
     assert!(routine_rules.contains("execution.shell"));
     assert!(!routine_rules.contains("network.download"));
+    let identity = EvidenceIdentity {
+        routine_rules,
+        ..EvidenceIdentity::default()
+    };
 
     let source = Source {
         client: ClientId::Codex,
@@ -187,7 +191,7 @@ fn second_shell_occurrence_does_not_reemit_until_download_or_api_key_evidence() 
             Vec::new(),
             vec![(source.clone(), event)],
             Vec::new(),
-            &routine_rules,
+            &identity,
         )
     };
 

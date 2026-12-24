@@ -396,7 +396,8 @@ fn other_text_in_these_places_reads_as_before() {
         (r#"password = foo["bar"]"#, r#"password = {S}"bar"]"#),
         (r#"password = {"a": "bar"}"#, r#"password = {S}"a": "bar"}"#),
         (r#"secret={"a"="bar"}"#, r#"secret={S}"a"="bar"}"#),
-        (r#"password = [ "bar" ]"#, r#"password = {S} "bar" ]"#),
+        // The strings of the list have a step of their own.
+        (r#"password = [ "bar" ]"#, r#"password = {S} "{S}" ]"#),
         ("password = Bob's and Al's", "password = {S}'s and Al's"),
         ("password = $'a b'", "password = {S}'a b'"),
         (r#"password = "a" "bar""#, r#"password = "{S}" "bar""#),

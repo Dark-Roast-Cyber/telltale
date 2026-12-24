@@ -6,12 +6,12 @@
 //! A message row keeps `id` and `type` in columns and every other field in `data`;
 //! `seq` orders a session and `time_updated` changes on every in-place update.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value};
 use telltale_schema::event::terminal_session_id;
-use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
+use telltale_schema::observation::{CorrelationId, MAX_CANONICAL_RETAINED_BYTES};
 use telltale_schema::record::RecordKind;
 
 use super::native::{
@@ -163,6 +163,8 @@ pub(crate) struct OpenCodeSessionMessageExtraction {
     pub(crate) ordered_sessions: BTreeSet<String>,
     /// Of those, the ones whose transcript read does not reach them.
     pub(crate) unfound_sessions: BTreeSet<String>,
+    /// See [`equal_sessions`].
+    pub(crate) equal_sessions: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -407,12 +409,65 @@ pub(super) fn extract_session_messages(
         None => extract_bootstrap_messages(conn, limit, admission)?,
     };
     Ok(OpenCodeSessionMessageExtraction {
-        records,
         truncated,
         next_time_updated,
         ordered_sessions: BTreeSet::new(),
         unfound_sessions: BTreeSet::new(),
+        equal_sessions: equal_sessions(conn, &records)?,
+        records,
     })
+}
+
+/// Session ids anywhere in the store that are reported as the same session as
+/// one of `records` stored in another form: the id stored as reported, if there
+/// is one, and up to two others, which decide whether the stored one is
+/// ambiguous. A session stored under the id it is reported by needs no lookup,
+/// so a store of ordinary ids pays nothing.
+fn equal_sessions(
+    conn: &Connection,
+    records: &[OpenCodeSessionMessageRecord],
+) -> Result<BTreeSet<String>, SourceReadError> {
+    let reported = |stored: &str| {
+        CorrelationId::source_reported(stored)
+            .ok()
+            .map(|id| id.value().to_owned())
+    };
+    let mut others = records
+        .iter()
+        .filter_map(|record| record.session_id.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|stored| reported(stored).filter(|id| id != stored))
+        .map(|reported| (reported, 0usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut equal = BTreeSet::new();
+    if others.is_empty() {
+        return Ok(equal);
+    }
+    let mut statement =
+        conn.prepare("select session_id from session_message where typeof(session_id) = 'text'")?;
+    let mut rows = statement.query([])?;
+    let mut previous = String::new();
+    while let Some(row) = rows.next()? {
+        // An id that is not UTF-8 is no session that can be reported.
+        let Ok(stored) = row.get_ref(0)?.as_str() else {
+            continue;
+        };
+        if stored == previous {
+            continue;
+        }
+        stored.clone_into(&mut previous);
+        if others.contains_key(stored) {
+            equal.insert(stored.to_owned());
+        } else if !stored.is_ascii()
+            && let Some(count) = reported(stored).and_then(|id| others.get_mut(&id))
+            && *count < 2
+            && equal.insert(stored.to_owned())
+        {
+            *count += 1;
+        }
+    }
+    Ok(equal)
 }
 
 /// Selected rows in update order, whether the row limit cut the selection,

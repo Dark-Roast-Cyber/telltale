@@ -198,8 +198,8 @@ pub use telltale_detect::v2::{
     ActionContextEntry, ActionContextKind, ActionContribution, ActionCoordinate, ActionEvidence,
     ActionFinding, ActionFindingKind, CanonicalActionFinding, ContextOptions,
     DEFAULT_ACTION_DOWNLOAD_LINK_SCORE, DetailedEvaluationOptions, EvaluationCompletion,
-    ReplayIdentity, ScanControl, ScanStop, SemanticProvenance, SessionRecordLink, Severity,
-    VisibilityLimit,
+    OutputOmissions, ReplayIdentity, ScanControl, ScanStop, SemanticProvenance, SessionRecordLink,
+    Severity, VisibilityLimit,
 };
 mod action_record;
 mod rule_catalog;
@@ -477,6 +477,7 @@ pub struct SourceScan {
     bounded: Vec<BoundedUnit>,
     resume_token: Option<ResumeToken>,
     interruption: Option<ScanStop>,
+    omissions: OutputOmissions,
 }
 
 /// The outcome of a batch scanned under [`ScanControl`]: every source either
@@ -787,6 +788,16 @@ impl SourceScan {
         self.interruption
     }
 
+    /// What this scan matched but does not show, because the source would
+    /// retain more than its bounds. Every observation was evaluated, and rules,
+    /// scores and chains come from every match. Evidence alone leaves
+    /// completion `Complete`; omitted action records make it
+    /// `VisibilityLimited` ([`VisibilityLimit::ActionRecordsOmitted`]). Empty
+    /// for failed sources.
+    pub fn omissions(&self) -> OutputOmissions {
+        self.omissions
+    }
+
     /// A source stopped before any of it was read.
     fn not_started(
         source: Source,
@@ -806,6 +817,7 @@ impl SourceScan {
             bounded: Vec::new(),
             resume_token: unchanged_resume_token(&source, resumed_from),
             interruption: Some(stop),
+            omissions: OutputOmissions::default(),
             source,
         }
     }
@@ -855,6 +867,7 @@ impl SourceScan {
                     resume_token(&source, result.progress, resumed_from)
                 },
                 interruption: result.interruption,
+                omissions: result.omissions,
                 source,
             },
             Err(error) => Self {
@@ -874,6 +887,7 @@ impl SourceScan {
                 bounded: Vec::new(),
                 resume_token: None,
                 interruption: None,
+                omissions: OutputOmissions::default(),
             },
         }
     }

@@ -1,0 +1,113 @@
+#!/bin/sh
+# Build one Linux release binary in its pinned build image, or run one there.
+#
+#   scripts/build-linux-release <target>
+#   scripts/build-linux-release --smoke <target> <binary>
+#
+# The first form writes target/linux-release/<target>/release/telltale and does
+# not run it. The second runs a binary on the oldest system it supports: glibc
+# 2.28, or Alpine for static musl. The release workflow, CI and local builds all
+# use this script.
+#
+# The Rust toolchain (rust-toolchain.toml) and the locked crates are fetched on
+# the host. Containers have no network and see the checkout, and the binary to
+# run, read-only. Release binaries run only there, never on the runner, which
+# can sign attestations.
+# Needs docker, or CONTAINER_ENGINE=podman; building also needs rustup and cargo.
+set -eu
+
+usage() { echo 'usage: build-linux-release [--smoke] <target> [<binary>]' >&2; exit 2; }
+smoke=
+if [ "${1-}" = --smoke ]; then
+    [ "$#" -eq 3 ] && [ -f "$3" ] || usage
+    smoke=$(CDPATH= cd -- "$(dirname -- "$3")" && pwd)/$(basename -- "$3")
+    shift
+else
+    [ "$#" -eq 1 ] || usage
+fi
+target=$1
+
+# PyPA build images: AlmaLinux 8 (glibc 2.28) and Alpine (musl 1.2), each with
+# a C compiler and Git. scripts/check-workflow-pins requires the digests. To
+# update, take the digest of a newer dated tag from quay.io/pypa.
+case "$target" in
+    x86_64-unknown-linux-gnu) # 2026.12.19-1
+        image=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7 ;;
+    aarch64-unknown-linux-gnu) # 2026.12.19-1
+        image=quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6 ;;
+    x86_64-unknown-linux-musl) # 2026.12.19-1
+        image=quay.io/pypa/musllinux_1_2_x86_64@sha256:a62adf52e11a6fe6ae5e89dab77a417eab03c015f2cc78367b88ae5757f26ec9 ;;
+    aarch64-unknown-linux-musl) # 2026.12.19-1
+        image=quay.io/pypa/musllinux_1_2_aarch64@sha256:8f1ab723cbb01b40f4be5573a9d27fb342a8f320b8321125d4f55c6c16e33673 ;;
+    *) echo "No Linux release build image for target: $target" >&2; exit 2 ;;
+esac
+case "$target" in
+    x86_64-*) platform=linux/amd64 ;;
+    aarch64-*) platform=linux/arm64 ;;
+esac
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+
+# The build reads the commit from .git inside the container. In a linked
+# worktree that is a pointer to a directory the container cannot see.
+[ -n "$smoke" ] || [ -d .git ] || {
+    echo 'Build from a normal clone: this checkout has no .git directory of its own (a linked worktree?).' >&2
+    exit 1
+}
+
+engine=${CONTAINER_ENGINE:-docker}
+
+# Mounted files belong to the caller; rootless podman needs its user mapped.
+userns=
+case "$("$engine" --version)" in podman*) userns=--userns=keep-id ;; esac
+
+# contain <engine options...> <image> <command...>
+contain() {
+    "$engine" run --rm --platform "$platform" --network none \
+        --user "$(id -u):$(id -g)" $userns \
+        --cap-drop ALL --security-opt no-new-privileges --security-opt label=disable \
+        -v "$root:/src:ro" -w /src -e HOME=/tmp "$@"
+}
+
+if [ -n "$smoke" ]; then
+    contain -v "$smoke:/smoke/telltale:ro" "$image" sh -euc '
+        version=$(/smoke/telltale --version)
+        printf "%s\n" "$version"
+        case "$version" in
+            *"($1)") ;;
+            *) echo "Binary does not report commit $1" >&2; exit 1 ;;
+        esac
+        /smoke/telltale rules validate --no-local-config >/dev/null
+        /smoke/telltale scan --once --dry-run --no-local-config --summary counts \
+            --root tests/fixtures/session_stores >/dev/null
+    ' smoke "$(git rev-parse --short=12 HEAD)"
+    exit 0
+fi
+
+# The compiler runs inside the image, so its host triple is the target.
+channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+toolchain="$channel-$target"
+rustup toolchain install "$toolchain" --profile minimal --no-self-update --force-non-host
+rust=$(rustup show home)/toolchains/$toolchain
+[ -x "$rust/bin/cargo" ] || { echo "Rust toolchain not found: $rust" >&2; exit 1; }
+
+cargo fetch --locked --target "$target"
+registry=${CARGO_HOME:-$HOME/.cargo}/registry
+
+out=$root/target/linux-release
+mkdir -p "$out"
+
+# Only the registry is mounted, never the rest of CARGO_HOME.
+contain \
+    --tmpfs /cargo:rw,exec,mode=1777 \
+    -v "$registry:/cargo/registry:ro" \
+    -v "$rust:/rust:ro" \
+    -v "$out:/out" \
+    -e CARGO_HOME=/cargo -e CARGO_TERM_COLOR -e CARGO_BUILD_JOBS \
+    "$image" sh -euc '
+        export PATH="/rust/bin:$PATH"
+        cargo build --frozen --release --target "$1" --target-dir /out
+    ' build "$target"
+
+echo "Built target/linux-release/$target/release/telltale"
