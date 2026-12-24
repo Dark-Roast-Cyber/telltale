@@ -71,7 +71,7 @@ const RUNS_DIRECT: [&str; 15] = [
 ];
 
 /// Calls that take a download as data.
-const READS_DIRECT: [&str; 14] = [
+const READS_DIRECT: [&str; 17] = [
     "GET | jq .",
     "GET | python3 -m json.tool",
     "GET | python3 -c 'import sys'",
@@ -82,10 +82,13 @@ const READS_DIRECT: [&str; 14] = [
     "GET | perl -MJSON -0777 -e 'x'",
     "GET | ruby -rjson -ne 'x'",
     "GET | bash -n",
+    "GET | sh -c 'cat > /tmp/a'",
     "GET | ruby --version",
     "GET | sudo tee /usr/local/bin/node",
     "GET | tee i.sh",
+    "GET | xargs bash",
     "GET | python3 - <<'EOF'\nimport sys\nEOF",
+    "GET | bash -s <<'EOF'\nls\nEOF",
 ];
 
 fn ctx(can_ask: bool) -> Context {

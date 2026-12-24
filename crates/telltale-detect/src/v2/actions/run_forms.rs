@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::program;
+use super::{NO_FILE, program};
 use crate::v2::http::{assignment, client_name};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use crate::v2::shell_text;
@@ -62,7 +62,8 @@ impl<'a> Names<'a> {
     }
 
     /// Takes the variables that every assignment in the call gives one plain value.
-    /// The stages at one of `spans` are readings of one text, which assigns once.
+    /// The stages at one of `spans` are readings of one text, which assigns once if
+    /// they read one value, up to where each of them ends it.
     fn assign(
         &mut self,
         spans: &[Range<usize>],
@@ -76,9 +77,10 @@ impl<'a> Names<'a> {
         let commands = self.commands;
         for (stage, tokens) in commands.iter().enumerate() {
             super::charge_tokens(tokens, budget)?;
-            // The script of `bash -c` is read as stages of its own.
+            // The script of `bash -c` or `eval` is read as stages of its own.
             let script = tokens.iter().position(|word| shell_text::script_flag(word));
-            let script = script.map(|flag| flag + 1);
+            let eval = tokens.first().filter(|word| *word == "eval").map(|_| 0);
+            let script = script.or(eval).map(|before| before + 1);
             let words = tokens.iter().enumerate();
             let words = words.filter(|(at, token)| Some(*at) != script && assignment(token));
             for (_, token) in words {
@@ -86,9 +88,11 @@ impl<'a> Names<'a> {
                     continue;
                 };
                 self.once.insert(name);
-                let place = (spans.get(stage), stage);
-                if let Some((span, last)) = read.insert(name, place)
-                    && (span != place.0 || last == stage)
+                let span = spans.get(stage);
+                if let Some((before, last, known)) = read.insert(name, (span, stage, value))
+                    && (span != before
+                        || last == stage
+                        || !(known.starts_with(value) || value.starts_with(known)))
                 {
                     again.insert(name);
                 }
@@ -198,9 +202,7 @@ impl<'a> Names<'a> {
         budget: &mut RetentionBudget,
     ) -> Result<Vec<String>, ProcessingError> {
         let name = self.fill(name, budget)?;
-        if matches!(name.as_str(), "" | "-" | "/dev/null")
-            || name.contains(['`', '*', '%', '(', ')'])
-        {
+        if matches!(name.as_str(), "" | "-" | NO_FILE) || name.contains(['`', '*', '%', '(', ')']) {
             return Ok(Vec::new());
         }
         // A variable of unknown value names one file in its call if set once there.
@@ -541,7 +543,7 @@ pub(super) fn code<'a>(name: &str, args: &'a [String]) -> Code<'a> {
 
 /// The words of a command without its redirections, and what is redirected to its
 /// standard input: a file, or none for a here-document. Quotes are gone here.
-fn redirections(args: &[String]) -> (Vec<&String>, Vec<Option<&str>>) {
+pub(super) fn redirections(args: &[String]) -> (Vec<&String>, Vec<Option<&str>>) {
     let (mut kept, mut inputs) = (Vec::new(), Vec::new());
     let mut words = args.iter();
     while let Some(word) = words.next() {

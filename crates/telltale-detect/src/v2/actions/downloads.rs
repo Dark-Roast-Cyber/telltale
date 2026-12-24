@@ -1,6 +1,6 @@
 //! Downloaded files waiting to be run, found by name.
 use super::run_forms::{Names, Runs};
-use super::{ACTION_CHAIN_WINDOW_SECONDS, ActionView, fed_files, saved_files};
+use super::{ACTION_CHAIN_WINDOW_SECONDS, ActionView, NO_FILE, fed_files, saved_files};
 use crate::v2::session::{ProcessingError, RetentionBudget};
 use std::collections::{BTreeMap, BTreeSet};
 use time::{Duration, OffsetDateTime};
@@ -12,6 +12,8 @@ type ByName = BTreeMap<String, BTreeSet<usize>>;
 #[derive(Default)]
 pub(super) struct Downloads {
     saved: Vec<Download>,
+    /// The last one with a plain name, unless a save to no file came after it.
+    last_plain: Option<usize>,
     /// By the name one plain option gives.
     plain: ByName,
     /// By what else a file is found by, see [`Names::saved`].
@@ -70,7 +72,12 @@ impl Downloads {
         let command = view.text("command");
         let spans = &view.stage_spans;
         let mut names = Names::read(&view.commands, command, spans, observation, budget)?;
-        for (stage, save) in saves {
+        for (stage, mut save) in saves {
+            // Nothing is kept of it, but the save before it is not repeated after it.
+            if save.plain.as_deref() == Some(NO_FILE) {
+                self.last_plain = None;
+                save.plain = None;
+            }
             let keys = names.saved(stage, &save.names, save.below.as_deref(), budget)?;
             if save.plain.is_some() || !keys.is_empty() {
                 self.add(save.plain, keys, (observation, stage), time);
@@ -90,11 +97,15 @@ impl Downloads {
         time: OffsetDateTime,
     ) {
         let (observation, stage) = at;
-        let last = self.saved.iter().rev();
-        let last = last
-            .take_while(|last| last.observation == observation)
-            .find(|last| last.plain.is_some() || plain.is_none())
-            .filter(|last| last.plain == plain && (plain.is_some() || last.keys == keys));
+        let last = match plain {
+            Some(_) => self.last_plain.map(|last| &self.saved[last]),
+            None => self.saved.last(),
+        };
+        let last = last.filter(|last| {
+            last.observation == observation
+                && last.plain == plain
+                && (plain.is_some() || last.keys == keys)
+        });
         let plain = plain.filter(|_| last.is_none());
         if let Some(last) = last {
             keys.retain(|key| !last.keys.contains(key));
@@ -108,6 +119,7 @@ impl Downloads {
                 let places = names.map(|names| names.entry(name.clone()).or_default());
                 places.map(|places| places.insert(place));
             }
+            self.last_plain = Some(place);
         }
         for key in &keys {
             self.keys.entry(key.clone()).or_default().insert(place);

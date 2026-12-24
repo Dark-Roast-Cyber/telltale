@@ -60,9 +60,9 @@ that runs it, for a limited time. A file runs when it is
   `bash -c "$(cat i.sh)"`, `bash <(cat i.sh)` or `eval "$(cat i.sh)"`.
 
 A download that is piped or substituted into an interpreter without being saved is
-read the same way. `sudo`, `env`, `timeout`, `nohup`, `xargs` and the other local
-wrappers may stand before it. Reading a file (`cat`, `less`) or checking it
-(`bash -n`, `perl -c`, `shellcheck`) does not run it.
+read the same way. `sudo`, `env`, `timeout`, `nohup` and other local wrappers may
+stand before it. Reading a file (`cat`, `less`) or checking it (`bash -n`, `perl -c`,
+`shellcheck`) does not run it.
 
 Names that are equal as written link, whatever directory each call works in: the
 records do not say where a session stands. So `curl -O https://…/setup.py` and
