@@ -426,20 +426,14 @@ fn opencode_relocation_watch_reads_wal_without_shm_loops_or_recursive_parent_wat
 /// commit to either wakes watch.
 #[test]
 fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
-    use std::io::BufRead;
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let home = root.join("home");
     let work = root.join("work");
     let store = home.join(".local/share/opencode");
     fs::create_dir_all(&work).unwrap();
-    let writers = ["opencode.db", "opencode-stable.db"].map(|name| {
-        let writer = seed_relocated_opencode(&store.join(name));
-        writer
-            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
-            .unwrap();
-        writer
-    });
+    let default = open_store_with_rows(&store.join("opencode.db"), 1);
+    let channel = open_store_with_rows(&store.join("opencode-stable.db"), 10);
 
     // An explicit root ignores every location variable.
     let elsewhere = root.join("elsewhere");
@@ -458,42 +452,93 @@ fn opencode_store_below_an_explicit_home_is_scanned_and_watched() {
     assert!(output.status.success(), "{output:?}");
     let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(summary["source_counts"]["opencode.sqlite"], 2, "{summary}");
-    assert_eq!(summary["source_processing"]["parsed_record_count"], 2);
+    assert_eq!(summary["source_processing"]["parsed_record_count"], 11);
 
-    // One watch per store, so each summary covers a single known commit.
-    for writer in &writers {
-        let mut child = explicit("watch")
-            .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (send, receive) = std::sync::mpsc::channel();
-        let reader = thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout).lines() {
-                if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
-                    let _ = send.send(summary);
-                }
-            }
-        });
-        let (ready, stderr_lines) = watch_ready_line(&mut child);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ready
-                .recv_timeout(Duration::from_secs(60))
-                .expect("watch must report readiness");
-            append_relocated_opencode(writer, 2);
-            let summary = receive_committed_rows(&receive, 2);
-            assert_eq!(summary["source_processing"]["selected_source_count"], 1);
-        }));
-        let _ = child.kill();
-        let status = child.wait().unwrap();
-        reader.join().unwrap();
-        let stderr = stderr_lines.join().unwrap().join("\n");
-        if let Err(panic) = result {
-            eprintln!("explicit-home watch status: {status:?}; stderr: {stderr}");
-            std::panic::resume_unwind(panic);
+    // Each commit leaves a row count that no earlier state of either store, or
+    // of both, has, so a late event for the other store cannot pass for it.
+    watch_reads_commit(explicit("watch"), &[2, 12], || {
+        append_relocated_opencode(&default, 2)
+    });
+    watch_reads_commit(explicit("watch"), &[15, 17], || {
+        channel.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for sequence in 11..=15 {
+            append_relocated_opencode(&channel, sequence);
         }
+        channel.execute_batch("COMMIT").unwrap();
+    });
+}
+
+/// A channel store is enough: the default one need not exist.
+#[test]
+fn opencode_channel_store_alone_below_an_explicit_home_is_watched() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let channel = open_store_with_rows(&home.join(".local/share/opencode/opencode-stable.db"), 1);
+    let mut command = relocated_opencode_command(&home, &work, "watch");
+    command.arg("--root").arg(&home);
+    watch_reads_commit(command, &[2], || append_relocated_opencode(&channel, 2));
+}
+
+/// A store in WAL mode with an open writer and `rows` committed messages.
+fn open_store_with_rows(path: &Path, rows: i64) -> rusqlite::Connection {
+    let writer = seed_relocated_opencode(path);
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    for sequence in 2..=rows {
+        append_relocated_opencode(&writer, sequence);
+    }
+    writer
+}
+
+/// Run `command`, a watch, and require that after `commit` some scan reads one
+/// of the row counts that only hold once the commit is included.
+fn watch_reads_commit(mut command: Command, committed: &[u64], commit: impl FnOnce()) {
+    use std::io::BufRead;
+    let mut child = command
+        .args(["--debounce-ms", "100", "--min-scan-interval-ms", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout).lines() {
+            if let Ok(summary) = serde_json::from_str::<Value>(&line.unwrap()) {
+                let _ = send.send(summary);
+            }
+        }
+    });
+    let (ready, stderr_lines) = watch_ready_line(&mut child);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ready
+            .recv_timeout(Duration::from_secs(60))
+            .expect("watch must report readiness");
+        commit();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let summary = receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("watch must read the commit");
+            let count = summary["source_processing"]["parsed_record_count"]
+                .as_u64()
+                .unwrap();
+            if committed.contains(&count) {
+                break;
+            }
+        }
+    }));
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let stderr = stderr_lines.join().unwrap().join("\n");
+    if let Err(panic) = result {
+        eprintln!("explicit-home watch status: {status:?}; stderr: {stderr}");
+        std::panic::resume_unwind(panic);
     }
 }
 
