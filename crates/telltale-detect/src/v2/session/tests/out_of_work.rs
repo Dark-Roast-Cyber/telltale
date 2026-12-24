@@ -248,3 +248,59 @@ fn an_exhausted_source_works_within_its_accounts() {
         assert!(charged <= work / 4 * 10, "{share}: {charged} of {work}");
     }
 }
+
+/// A share within another one is no more than that, and what it spends is gone
+/// from it. One that starts before the source runs out ends with its share too.
+#[test]
+fn shares_lie_within_the_ones_around_them() {
+    let work = 4_000;
+    let budget = || {
+        let mut budget = RetentionBudget::within_bounds(Default::default(), {
+            let mut bounds = SourceBounds::new(SourceScale::FLOOR);
+            bounds.work = work;
+            bounds
+        });
+        budget.limiting = true;
+        budget.accounts = true;
+        budget
+    };
+    // Charges one by one until refused, and gives how many were not.
+    let spend =
+        |budget: &mut RetentionBudget| (0..).take_while(|_| budget.charge(1).is_ok()).count();
+    let share = work / 4 / 4;
+
+    let mut out_of_work = budget();
+    out_of_work.on(Account::Report, |budget| {
+        budget.within(work, |budget| budget.charge(work)).unwrap();
+        assert!(
+            budget
+                .within(1, |budget| budget.charge(1))
+                .unwrap()
+                .is_some()
+        );
+    });
+    assert!(out_of_work.is_exhausted());
+    out_of_work
+        .reporting(1, 4, |budget| {
+            let left = share - 1;
+            assert!(
+                budget
+                    .within(100, |budget| {
+                        assert_eq!(spend(budget), 100);
+                        Ok(())
+                    })?
+                    .is_some()
+            );
+            assert_eq!(
+                budget.within(usize::MAX, |budget| Ok(spend(budget)))?,
+                Some(left - 100)
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let mut nearly = budget();
+    nearly.charge(work - 10).unwrap();
+    let spent = nearly.reporting(1, 4, |budget| Ok(spend(budget)));
+    assert_eq!(spent.unwrap(), Some(10 + share));
+}

@@ -219,3 +219,38 @@ fn steps_at_one_place_are_not_searched_for_every_end() {
         assert!(steps[2] <= 5 * steps[0], "{order:?} {steps:?}");
     }
 }
+
+/// Results of an earlier call that arrive after the end are entered at the end,
+/// not walked for every one.
+#[test]
+fn later_results_of_an_earlier_call_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    let link = ModifierLink {
+        calls: 4,
+        order: ModifierLinkOrder::Declared,
+        minutes: Some(3),
+    };
+    let steps_of = |count: usize| {
+        let mut index = super::super::Steps::default();
+        for at in 0..2 * count {
+            let (place, name) = if at < count { (1, "b") } else { (0, "a") };
+            // The results come an hour later.
+            let time =
+                time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours((at / count) as i64);
+            let names = BTreeSet::from([name.to_owned()]);
+            index.insert((place, at), Some(time), &BTreeSet::new(), &names);
+        }
+        let before = STEPS.get();
+        let budget = &mut RetentionBudget::new();
+        let links = super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+        assert!(links.unwrap().is_empty());
+        STEPS.get() - before
+    };
+    let steps = [100, 200, 400].map(steps_of);
+    assert!(steps[2] <= 8 * 2 * 400, "{steps:?}");
+}
