@@ -19,6 +19,11 @@ pub(super) struct Steps {
     times: BTreeMap<Key, Option<OffsetDateTime>>,
     ids: BTreeMap<String, BTreeSet<Key>>,
     categories: BTreeMap<String, BTreeSet<Key>>,
+    timed: BTreeSet<(OffsetDateTime, usize)>,
+    untimed: BTreeSet<usize>,
+    /// Whether the observations are not in the order of a session: by time, then
+    /// those without one.
+    out_of_order: bool,
 }
 
 impl Steps {
@@ -29,12 +34,37 @@ impl Steps {
         ids: &BTreeSet<String>,
         categories: &BTreeSet<String>,
     ) {
-        self.times.insert(key, time);
+        self.set_time(key, time);
         for (named, names) in [(&mut self.ids, ids), (&mut self.categories, categories)] {
             for name in names {
                 add(named, name, key);
             }
         }
+    }
+
+    fn set_time(&mut self, key: Key, time: Option<OffsetDateTime>) {
+        self.times.insert(key, time);
+        if let Some(time) = time {
+            let place = (time, key.1);
+            let before = self.timed.range(..place).next_back();
+            let after = self.timed.range(place..).next();
+            self.out_of_order |= before.is_some_and(|(_, before)| *before > key.1)
+                || after.is_some_and(|(_, after)| *after < key.1);
+            self.timed.insert(place);
+            self.out_of_order |= self.untimed.first().is_some_and(|at| *at < key.1);
+        } else {
+            let last = self.timed.last();
+            self.out_of_order |= last.is_some_and(|(_, at)| *at > key.1);
+            self.untimed.insert(key.1);
+        }
+    }
+
+    /// The first observation no older than `start`, as far as that is known.
+    fn first_since(&self, start: OffsetDateTime) -> usize {
+        let first = self.timed.range((start, 0)..).next();
+        first
+            .filter(|_| !self.out_of_order)
+            .map_or(0, |(_, at)| *at)
     }
 
     fn matching(&self, (category, name): (bool, &str)) -> Option<&BTreeSet<Key>> {
@@ -222,14 +252,15 @@ pub(super) fn session_steps(
                 return Err(ProcessingError::Bounds);
             };
             let key = (position, index);
-            if let std::collections::btree_map::Entry::Vacant(entry) = steps.times.entry(key) {
-                entry.insert(match observation.occurred_at() {
+            if !steps.times.contains_key(&key) {
+                let time = match observation.occurred_at() {
                     Some(time) => {
                         budget.charge(time.as_str().len())?;
                         OffsetDateTime::parse(time.as_str(), &Rfc3339).ok()
                     }
                     None => None,
-                });
+                };
+                steps.set_time(key, time);
             }
             add(&mut steps.ids, id, key);
             if let Some(category) = &category {
@@ -270,6 +301,11 @@ pub(super) fn support(
         .iter()
         .map(|requirement| steps.matching(*requirement))
         .collect::<Vec<_>>();
+    // At one place, only the observations from `since` up to the end can link.
+    let since = match (link.minutes, end_time) {
+        (Some(minutes), Some(time)) => steps.first_since(*time - Duration::minutes(minutes.into())),
+        _ => 0,
+    };
     // Whether a step that meets the requirement may fill it.
     let mut eligible = |requirement: usize, key: Key| {
         work.step(budget)?;
@@ -290,17 +326,39 @@ pub(super) fn support(
         let Some(keys) = matching[requirement] else {
             return Ok(None);
         };
-        let mut keys = if back {
-            keys.range(lowest..=from)
-        } else {
-            keys.range(from..=highest)
-        };
-        while let Some(key) = if back { keys.next_back() } else { keys.next() } {
-            if eligible(requirement, *key)? {
-                return Ok::<_, ProcessingError>(Some(*key));
+        // Each place is entered once, at the first observation that can link.
+        let mut at = from;
+        loop {
+            let next = if back {
+                (lowest <= at).then(|| keys.range(lowest..=at).next_back())
+            } else {
+                (at <= highest).then(|| keys.range(at..=highest).next())
+            };
+            let Some(&key) = next.flatten() else {
+                return Ok(None);
+            };
+            if eligible(requirement, key)? {
+                return Ok::<_, ProcessingError>(Some(key));
             }
+            let (place, index) = key;
+            let next = if back {
+                if index > end.1 {
+                    Some((place, end.1))
+                } else if index > since {
+                    Some((place, index - 1))
+                } else {
+                    place.checked_sub(1).map(|place| (place, usize::MAX))
+                }
+            } else if index >= end.1 {
+                place.checked_add(1).map(|place| (place, 0))
+            } else {
+                Some((place, since.max(index + 1)))
+            };
+            let Some(next) = next else {
+                return Ok(None);
+            };
+            at = next;
         }
-        Ok(None)
     };
     for (own, keys) in matching.iter().enumerate() {
         let meets = keys.is_some_and(|keys| keys.contains(&end));

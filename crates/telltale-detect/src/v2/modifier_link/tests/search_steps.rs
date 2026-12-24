@@ -180,3 +180,42 @@ fn ordinary_calls_do_not_add_to_the_search_for_links() {
 fn two_hundred_thousand_ordinary_calls_hide_no_run_download() {
     steps_to_link_a_run_after("echo", 200_000);
 }
+
+/// Messages between two calls share one place. A step of them that no link can
+/// use, too old or later than the end, is not looked at for every end.
+#[test]
+fn steps_at_one_place_are_not_searched_for_every_end() {
+    use telltale_rules::{ModifierLink, ModifierLinkOrder};
+    let start = time::OffsetDateTime::UNIX_EPOCH;
+    let modifier = telltale_rules::RuleV1CompatibilityModifier {
+        when_all_categories: vec!["a".to_owned(), "b".to_owned()],
+        when_all_rule_ids: Vec::new(),
+        ..random_modifier(&mut Numbers(1))
+    };
+    let names = |name: &str| BTreeSet::from([name.to_owned()]);
+    for order in [ModifierLinkOrder::Declared, ModifierLinkOrder::Any] {
+        let steps_of = |count: usize| {
+            let link = ModifierLink {
+                calls: 4,
+                order,
+                minutes: Some(3),
+            };
+            let mut index = super::super::Steps::default();
+            for at in 0..3 * count {
+                // First steps, an hour later last steps, an hour later first ones.
+                let name = ["a", "b", "a"][at / count];
+                let time = start + time::Duration::hours((at / count) as i64);
+                index.insert((0, at), Some(time), &BTreeSet::new(), &names(name));
+            }
+            let before = STEPS.get();
+            let budget = &mut RetentionBudget::new();
+            let links =
+                super::super::links_in_session(&modifier, &link, &index, usize::MAX, budget);
+            assert!(links.unwrap().is_empty());
+            STEPS.get() - before
+        };
+        let steps = [100, 200, 400].map(steps_of);
+        assert!(steps[2] <= 8 * 3 * 400, "{order:?} {steps:?}");
+        assert!(steps[2] <= 5 * steps[0], "{order:?} {steps:?}");
+    }
+}
