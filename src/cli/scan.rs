@@ -518,6 +518,10 @@ fn run_scan_part(
         Default::default()
     };
     let mcp_servers = so_far.map_or(&mcp_scan.servers, |report| &report.mcp_servers);
+    if let Some(large) = config.large_sources {
+        let allowlist = format!("{allowlist:?}");
+        large.borrow_mut().evaluate_with(&rules, allowlist);
+    }
     recorder.enter(ScanPhase::SourceProcessing);
     let mut large_sources = Vec::new();
     let mut waiting_large_source_count = 0;
@@ -1754,7 +1758,8 @@ struct SourceProcessingAccounting {
     /// Whether a source over 128 MiB was not read, or its activity not counted,
     /// completely.
     large_source_incomplete: bool,
-    /// Changed sources over 128 MiB that `watch` reads later.
+    /// Sources over 128 MiB that `watch` reads later: they changed, or were not
+    /// read completely.
     waiting_large_source_count: usize,
     quarantined_unit_count: usize,
     /// Tool requests whose name no source tool table lists and that are not

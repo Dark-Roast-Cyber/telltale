@@ -138,3 +138,93 @@ fn a_large_session_is_read_after_the_others_are_saved() {
     assert_eq!(summary["detection_count"], 2);
     assert_eq!(summary["detection_flow"]["emitted_detection_count"], 1);
 }
+
+/// `watch` scans a large session at once when it first sees it, and again only
+/// after a wait, without another change of it. Full scans leave it out until then,
+/// and once nothing is new in it.
+#[test]
+fn watch_reads_a_large_session_again_after_a_wait() {
+    use std::io::Write;
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("home");
+    let project = root.join(".claude/projects/demo");
+    fs::create_dir_all(&project).unwrap();
+    let log = temp.path().join("events.jsonl");
+    let small = |name: &str| {
+        let session = ATTACK.replace("large", name) + "\n";
+        fs::write(project.join(format!("{name}.jsonl")), session).unwrap();
+    };
+    small("first");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
+    command
+        .env_clear()
+        .env("HOME", temp.path())
+        .args(["watch", "--initial-scan", "--allow-fixtures"])
+        .args(["--no-local-config", "--install-inventory-disabled"])
+        .args(["--client", "claude", "--debounce-ms", "100"])
+        .args(["--min-scan-interval-ms", "0", "--root"])
+        .arg(&root)
+        .arg("--log-path")
+        .arg(&log)
+        .arg("--state-path")
+        .arg(temp.path().join("state.json"));
+    let mut watch = WatchProcess::spawn(command);
+    let count = |summary: &Value, key: &str| summary["source_processing"][key].as_u64();
+    let reads_large = |summary: &Value| count(summary, "parsed_record_count") > Some(100);
+    let waited = |summary: &Value| count(summary, "waiting_large_source_count").is_some();
+    let detections = || {
+        let events = log_events(&log);
+        let detections = events.iter().filter(|e| e["event_type"] == "detection");
+        detections.filter(|e| e["session_id"] == "large").count()
+    };
+    // The first summary that is wanted, and those before it.
+    let mut until = |wanted: &dyn Fn(&Value) -> bool| {
+        let mut passed = Vec::new();
+        loop {
+            let summary = watch.next_summary(Duration::from_secs(120));
+            if wanted(&summary) {
+                return (passed, summary);
+            }
+            passed.push(summary);
+        }
+    };
+
+    let path = project.join("large.jsonl");
+    let written = temp.path().join("written");
+    let mut file = fs::File::create(&written).unwrap();
+    pad(&mut file, 129);
+    writeln!(file, "{ATTACK}").unwrap();
+    drop(file);
+    fs::rename(&written, &path).unwrap();
+    let (before, _) = until(&reads_large);
+    assert!(!before.iter().any(waited), "{before:?}");
+    assert_eq!(detections(), 1);
+
+    let mut file = fs::File::options().append(true).open(&path).unwrap();
+    let next = ATTACK.replace("i.sh", "other.sh").replace("u1", "u2");
+    writeln!(file, "{next}").unwrap();
+    drop(file);
+    small("second");
+    let (before, waiting) = until(&waited);
+    assert!(!before.iter().any(reads_large), "{before:?}");
+    assert_eq!(count(&waiting, "waiting_large_source_count"), Some(1));
+    assert_eq!(
+        waiting["source_processing"]["selected_source_coverage"],
+        "partial"
+    );
+    assert_eq!(detections(), 1);
+    until(&reads_large);
+    assert_eq!(detections(), 2);
+
+    // Nothing is new in it, so a full scan neither reads nor awaits it.
+    small("third");
+    let third = |_: &Value| {
+        let events = log_events(&log);
+        events.iter().any(|e| e["session_id"] == "third")
+    };
+    let (mut scans, last) = until(&third);
+    scans.push(last);
+    assert!(!scans.iter().any(|s| reads_large(s) || waited(s)));
+    watch.child.kill().unwrap();
+    watch.child.wait().unwrap();
+}

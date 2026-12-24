@@ -38,8 +38,8 @@ use super::{
 use crate::state::ScanState;
 
 mod large_sources;
-pub(super) use large_sources::Admission as LargeAdmission;
 pub(crate) use large_sources::LargeSources;
+pub(super) use large_sources::{Admission as LargeAdmission, Stamp};
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod sqlite_metadata;
 

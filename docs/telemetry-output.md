@@ -255,8 +255,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   `evaluation_capacity_exceeded`, which any source also reports for calls and
   messages it had no evaluation work left for. These are coordinates only,
   never content. Quarantine makes `selected_source_coverage` `partial`.
-  `waiting_large_source_count` is present when `watch` left changed files over
-  128 MiB for a [later scan](install.md#optional-watch-mode), which makes the
+  `waiting_large_source_count` is present when `watch` left files over
+  128 MiB that changed or were not read completely for a [later scan](install.md#optional-watch-mode), which makes the
   coverage `partial` too.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
