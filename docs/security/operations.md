@@ -70,6 +70,14 @@ comment together, then run:
 make workflow-pins-check
 ```
 
+The Linux release binaries are built inside PyPA `manylinux_2_28` and
+`musllinux_1_2` images. `scripts/build-linux-release` names each image by
+`sha256` digest and the same check rejects a tag. Dependabot does not update
+these: take the digest of a newer dated tag from `quay.io/pypa`, change all
+four together, and let the `Linux release build` CI job build with them. The
+build has no network access and sees the checkout and the crate cache
+read-only.
+
 Dependabot proposes weekly updates for GitHub Actions and Cargo dependencies.
 Review action diffs, tool-version changes, lockfile changes, advisory output,
 and the complete security/release gates before accepting an update. A tool
@@ -100,14 +108,15 @@ the artifacts, the release job runs
 `scripts/generate-sbom.py --check release-downloads/telltale-sbom.cdx.json`
 against the tagged checkout and lockfile before generating `SHA256SUMS`. It
 then requires the fixed asset, validates its CycloneDX shape through
-`release-artifact-manifest`, and publishes it beside the five archives. Archive
+`release-artifact-manifest`, and publishes it beside the seven archives. Archive
 attestations remain in place, and the SBOM has its own attestation subject.
 
 ## Release integrity verification
 
 The tagged release path is ordered as: security gates and SBOM generation in
 preflight; existing format, Clippy, tests, package, public-boundary, and
-fixture gates; native archive builds and archive attestations; exact artifact
+fixture gates; native archive builds, a check that each Linux binary needs at
+most glibc 2.28 or is static musl, and archive attestations; exact artifact
 set validation; SBOM/checksum/manifest validation; then the existing immutable
 Release reservation and publication. Publication cannot bypass a failed
 preflight or build job.
