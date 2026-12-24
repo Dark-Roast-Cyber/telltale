@@ -211,6 +211,7 @@ fn metadata_origin_must_match_not_just_visible_session_id() {
         },
         SourceContext {
             risk_thresholds: Default::default(),
+            large_source_bytes: Default::default(),
             mcp_servers: &[],
             rules: &plan("user_context"),
             pre_policy_rules: None,

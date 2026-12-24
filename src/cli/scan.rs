@@ -38,7 +38,9 @@ use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::{ResumeDescriptor, ResumePosition, SourceRead};
+use telltale_sources::acquisition::{
+    LargeSourceBytes, ResumeDescriptor, ResumePosition, SourceRead,
+};
 
 mod admission;
 mod canonical;
@@ -540,6 +542,9 @@ fn run_scan_part(
             canonical::CanonicalProcessingOptions {
                 mcp_servers,
                 risk_thresholds: config.execution.risk_thresholds,
+                large_source_bytes: LargeSourceBytes::admitted_by(
+                    config.execution.max_source_bytes,
+                ),
                 dry_run: config.execution.dry_run,
                 backfill: config.backfill,
                 history: config.history,

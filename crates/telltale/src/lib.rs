@@ -1328,6 +1328,9 @@ impl Pipeline {
             baseline_deviation: telltale_detect::baseline::BaselineDeviationConfig::default(),
             tokenization: None,
             risk_thresholds: self.risk_thresholds,
+            large_source_bytes: telltale_sources::acquisition::LargeSourceBytes::admitted_by(
+                self.max_source_bytes,
+            ),
         };
         match (detailed, control) {
             (Some(options), Some(control)) => {
@@ -1489,7 +1492,8 @@ impl PipelineBuilder {
     /// [`BoundedReadError::LimitExceeded`](telltale_sources::acquisition::BoundedReadError::LimitExceeded),
     /// as every file over 128 MiB did before such files were scanned: set
     /// 134,217,728 to keep that. Unset, a file of any size is scanned, and of one
-    /// over 1 GiB the first GiB. The size is the file's length just before it is
+    /// over 512 MiB the first 512 MiB. A file is read up to a higher limit set
+    /// here, at most 1 GiB, which takes more memory. The size is the file's length just before it is
     /// read. SQLite stores and session record reads are not limited by this.
     pub fn max_source_bytes(mut self, bytes: u64) -> Self {
         self.max_source_bytes = Some(bytes);

@@ -110,6 +110,7 @@ mod pinned_read {
             None,
             SourceContext {
                 risk_thresholds: Default::default(),
+                large_source_bytes: Default::default(),
                 mcp_servers: &[],
                 rules: &plan("user_context"),
                 pre_policy_rules: None,
@@ -216,6 +217,7 @@ mod pinned_read {
                 None,
                 SourceContext {
                     risk_thresholds: Default::default(),
+                    large_source_bytes: Default::default(),
                     mcp_servers: &[],
                     rules: &rules,
                     pre_policy_rules: None,

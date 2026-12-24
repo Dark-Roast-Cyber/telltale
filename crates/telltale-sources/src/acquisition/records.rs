@@ -26,8 +26,9 @@ use telltale_schema::source::Source;
 
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
-    Excluded, NativeUnit, QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess,
-    account_unit, ambiguous_sessions, map_canonical_error, map_source_read, unit_tool_calls,
+    Excluded, LargeSourceBytes, NativeUnit, QuarantinedUnit, RecordProjection, SessionMetadata,
+    SourceAccess, account_unit, ambiguous_sessions, map_canonical_error, map_source_read,
+    unit_tool_calls,
 };
 use crate::source_read::{
     Cut, HeldValues, SourceReadError, each_jsonl_value, each_large_jsonl_value,
@@ -285,11 +286,14 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     sink: &mut dyn ObservationSink,
     project: impl FnMut(&[T::Record], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<(AcquiredRecords, SourceScale), AcquisitionError> {
-    let large = matches!(access, SourceAccess::Large);
+    let large = match access {
+        SourceAccess::Large(bytes) => Some(bytes),
+        _ => None,
+    };
     let read_error = |error| map_source_read(error, access);
     let mut values = HeldValues::default();
-    let (bytes, cut) = if large {
-        let read = each_large_jsonl_value(source, |value| {
+    let (bytes, cut) = if let Some(LargeSourceBytes(most)) = large {
+        let read = each_large_jsonl_value(source, most, |value| {
             let value = value.map(|mut value| {
                 reader.observe(&mut value);
                 value
@@ -307,6 +311,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
         .map_err(read_error)?;
         (bytes, None)
     };
+    let large = large.is_some();
     let mut accounting = AccountingBuilder::default();
     let mut counted = Ok(());
     let mut sessions = Sessions::default();

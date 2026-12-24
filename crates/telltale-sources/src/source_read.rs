@@ -186,7 +186,7 @@ pub(crate) fn each_jsonl_value(
             open_anchored(root, &source.path).map_err(SourceReadError::Bounded)?,
             max_bytes,
         ),
-        SourceAccess::Resolved | SourceAccess::Large => (
+        SourceAccess::Resolved | SourceAccess::Large(_) => (
             open_resolved(&source.path).map_err(SourceReadError::Bounded)?,
             PRODUCTION_SOURCE_BYTES,
         ),
@@ -197,7 +197,7 @@ pub(crate) fn each_jsonl_value(
 
 pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
-/// What is read at most of a source over [`PRODUCTION_SOURCE_BYTES`].
+/// What can be read at most of a source over [`PRODUCTION_SOURCE_BYTES`].
 pub(crate) const LARGE_SOURCE_BYTES: usize = 1024 * 1024 * 1024;
 /// The native units read at most of such a source.
 const LARGE_NATIVE_UNITS: usize = 8 * 1024 * 1024;
@@ -297,21 +297,18 @@ pub(crate) enum Cut {
     Interrupted,
 }
 
-/// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible. Passes on
+/// Reads a source over [`PRODUCTION_SOURCE_BYTES`] as far as possible, and at
+/// most `most` bytes of it. Passes on
 /// the object each line holds, or `None` for a line that holds none or is over
 /// the record limit. A last line that is still being written is not passed on:
 /// it is read once it is whole. The source is closed when this returns.
 pub(crate) fn each_large_jsonl_value(
     source: &Source,
+    most: usize,
     visit: impl FnMut(Option<Value>),
 ) -> Result<LargeRead, SourceReadError> {
     let file = open_resolved(&source.path).map_err(SourceReadError::Bounded)?;
-    Ok(read_large_jsonl(
-        file,
-        LARGE_SOURCE_BYTES,
-        LARGE_NATIVE_UNITS,
-        visit,
-    ))
+    Ok(read_large_jsonl(file, most, LARGE_NATIVE_UNITS, visit))
 }
 
 /// Whether a line that no line feed ends is the start of a value.

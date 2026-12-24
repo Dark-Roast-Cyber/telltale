@@ -213,6 +213,8 @@ pub struct SourceContext<'a> {
     pub tokenization: Option<SourceTokenization<'a>>,
     /// Severity bands for every Event 3 this source projects.
     pub risk_thresholds: telltale_schema::scoring::RiskThresholds,
+    /// What is read at most of a source over 128 MiB.
+    pub large_source_bytes: telltale_sources::acquisition::LargeSourceBytes,
 }
 
 /// One tokenization configuration compiled for each plan a source is

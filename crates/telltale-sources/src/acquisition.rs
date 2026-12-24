@@ -736,9 +736,31 @@ pub fn acquire_resolved_source(
 #[doc(hidden)]
 pub const MAX_WHOLE_SOURCE_BYTES: usize = crate::source_read::PRODUCTION_SOURCE_BYTES;
 
-/// The bytes [`acquire_large_source`] reads at most of a source.
+/// The bytes [`acquire_large_source`] can read at most of a source.
 #[doc(hidden)]
 pub const MAX_LARGE_SOURCE_BYTES: usize = crate::source_read::LARGE_SOURCE_BYTES;
+
+/// How much [`acquire_large_source`] reads at most of a source.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct LargeSourceBytes(pub(crate) usize);
+
+impl Default for LargeSourceBytes {
+    fn default() -> Self {
+        Self(512 * 1024 * 1024)
+    }
+}
+
+impl LargeSourceBytes {
+    /// All of a source an operator's or host's own size limit admits, up to
+    /// [`MAX_LARGE_SOURCE_BYTES`].
+    pub fn admitted_by(limit: Option<u64>) -> Self {
+        limit.map_or_else(Self::default, |bytes| {
+            let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+            Self(bytes.min(MAX_LARGE_SOURCE_BYTES))
+        })
+    }
+}
 
 /// Whether [`acquire_large_source`] reads sources of this identity.
 #[doc(hidden)]
@@ -766,7 +788,7 @@ pub struct LargeSource {
 /// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose
 /// observations are handed to `sink` as they are made.
 ///
-/// At most the first GiB is read. A source that cannot be read further, and
+/// At most the first `most` bytes are read. A source that cannot be read further, and
 /// records that cannot be read, mapped or accounted, leave the rest valid: they
 /// are listed as quarantined, and accounting covers a part of the source. A
 /// source of which no record is left fails like any other.
@@ -774,6 +796,7 @@ pub struct LargeSource {
 pub fn acquire_large_source(
     source: &Source,
     options: AcquisitionOptions,
+    most: LargeSourceBytes,
     sink: &mut dyn ObservationSink,
 ) -> Result<LargeSource, AcquisitionError> {
     if !reads_large_sources(source) {
@@ -783,7 +806,7 @@ pub fn acquire_large_source(
     let batch = acquire_source_impl(
         source,
         options,
-        SourceAccess::Large,
+        SourceAccess::Large(most),
         Some((sink, &mut missed)),
     )?;
     Ok(LargeSource {
@@ -873,7 +896,7 @@ pub(crate) enum SourceAccess<'a> {
     Resolved,
     /// Production read of an already-resolved path whose source is over the
     /// limit of the others: as far as it can be read and mapped.
-    Large,
+    Large(LargeSourceBytes),
     /// Bounded investigation read under a discovery root.
     Direct(DirectRead<'a>),
     /// Transcript read (see `transcript::acquire_transcript`).
@@ -884,7 +907,7 @@ impl SourceAccess<'_> {
     pub(crate) fn limits(self) -> Option<DirectReadLimits> {
         match self {
             Self::Direct(direct) => Some(direct.limits),
-            Self::ByName | Self::Resolved | Self::Large | Self::Anchored(_) => None,
+            Self::ByName | Self::Resolved | Self::Large(_) | Self::Anchored(_) => None,
         }
     }
 

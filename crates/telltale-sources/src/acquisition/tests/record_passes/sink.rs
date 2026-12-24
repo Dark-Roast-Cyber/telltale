@@ -4,6 +4,7 @@ use super::super::super::{
     AccountingCoverage, LargeSource, ObservationSink, QuarantinedUnit, acquire_large_source,
 };
 use super::*;
+use crate::acquisition::LargeSourceBytes;
 use telltale_schema::observation::SourceScale;
 
 /// Keeps what a sink is told.
@@ -98,7 +99,8 @@ fn a_sink_takes_the_observations_of_a_batch() {
             batch,
             activity_incomplete,
             read_in_part,
-        } = acquire_large_source(&source, options(), &mut told).unwrap();
+        } = acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told)
+            .unwrap();
         assert!(!activity_incomplete && !read_in_part);
         assert!(batch.observations.is_empty());
         let shown = |observations: &[CanonicalObservationV2]| format!("{observations:?}");
@@ -125,7 +127,9 @@ fn a_sink_takes_the_observations_of_a_batch() {
         std::fs::write(&source.path, broken.concat()).unwrap();
         assert!(acquire_source(&source, options()).is_err());
         let mut told = Told::default();
-        let large = acquire_large_source(&source, options(), &mut told).unwrap();
+        let large =
+            acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told)
+                .unwrap();
         assert_eq!(told.observations.len(), expected.observations.len());
         let text = |o: &CanonicalObservationV2| format!("{:?} {:?}", o.session_id(), o.body());
         for (whole, large) in expected.observations.iter().zip(&told.observations) {
@@ -154,7 +158,8 @@ fn a_large_source_without_a_valid_record_fails() {
         std::fs::write(&path, text).unwrap();
         let source = jsonl_source(ClientId::Claude, "claude.projects", path);
         let mut told = Told::default();
-        let error = acquire_large_source(&source, options(), &mut told).err();
+        let error =
+            acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told).err();
         assert_eq!(error, Some(AcquisitionError::SourceRead));
         assert!(told.scale.is_none() && told.observations.is_empty());
     }
@@ -166,7 +171,8 @@ fn large(client: ClientId, source_id: &str, lines: &[String]) -> (Told, LargeSou
     std::fs::write(&path, lines.join("\n")).unwrap();
     let source = jsonl_source(client, source_id, path);
     let mut told = Told::default();
-    let large = acquire_large_source(&source, options(), &mut told).unwrap();
+    let large =
+        acquire_large_source(&source, options(), LargeSourceBytes::default(), &mut told).unwrap();
     (told, large)
 }
 
@@ -248,4 +254,25 @@ fn full_accounting_leaves_the_observations() {
         large.batch.accounting.coverage,
         AccountingCoverage::PartialSource
     );
+}
+
+/// What is over the limit of the read is reported, and the rest valid.
+#[test]
+fn a_large_source_is_read_up_to_its_limit() {
+    let line = |text: &str| json!({"type":"user","session_id":"s","content":text}).to_string();
+    let directory = tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("s.jsonl");
+    std::fs::write(&path, [line("a"), line("b"), line("c")].join("\n")).unwrap();
+    let source = jsonl_source(ClientId::OpenClaw, "openclaw.agents", path);
+    let bytes = |lines: u64| Some(lines * (line("a").len() as u64 + 1));
+    for (limit, read) in [(bytes(2), 2), (bytes(3), 3), (Some(u64::MAX), 3), (None, 3)] {
+        let mut told = Told::default();
+        let most = LargeSourceBytes::admitted_by(limit);
+        let large = acquire_large_source(&source, options(), most, &mut told).unwrap();
+        assert_eq!(told.observations.len(), read);
+        let codes = large.batch.quarantined.iter().map(|unit| unit.code);
+        let expected = (read == 2).then_some("source_ceiling_exceeded");
+        assert_eq!(codes.collect::<Vec<_>>(), Vec::from_iter(expected));
+        assert_eq!(large.read_in_part, read == 2);
+    }
 }

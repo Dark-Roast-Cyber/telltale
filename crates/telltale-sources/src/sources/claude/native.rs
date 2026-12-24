@@ -200,7 +200,7 @@ impl RecordReader for ClaudeReader<'_> {
             SourceAccess::Direct(direct) => direct.limits.bytes,
             SourceAccess::Anchored(anchored) => anchored.max_bytes,
             SourceAccess::ByName | SourceAccess::Resolved => PRODUCTION_SOURCE_BYTES,
-            SourceAccess::Large => LARGE_SOURCE_BYTES,
+            SourceAccess::Large(_) => LARGE_SOURCE_BYTES,
         };
         self.spill_budget = Some(limit.saturating_sub(bytes));
         self.source_sequence = 0;
@@ -808,7 +808,7 @@ fn resolve_spilled_results(
         let bytes = match access {
             SourceAccess::Direct(DirectRead { root, .. }) => confined_file_bytes(root, &path, cap),
             SourceAccess::Anchored(anchored) => anchored_file_bytes(anchored.root, &path, cap),
-            SourceAccess::Resolved | SourceAccess::Large => resolved_file_bytes(&path, cap),
+            SourceAccess::Resolved | SourceAccess::Large(_) => resolved_file_bytes(&path, cap),
             SourceAccess::ByName => bounded_file_bytes(&path, cap),
         };
         if let Some(text) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {

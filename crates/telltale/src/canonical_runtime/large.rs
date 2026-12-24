@@ -76,8 +76,13 @@ pub(super) fn process(
     };
     // Its actions get no links to session records, whose reader holds a source
     // whole.
-    let read = acquire_large_source(resolved, AcquisitionOptions::new(observed_at), &mut sink)
-        .map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
+    let read = acquire_large_source(
+        resolved,
+        AcquisitionOptions::new(observed_at),
+        context.large_source_bytes,
+        &mut sink,
+    )
+    .map_err(|error| fail(FailureStage::Acquisition, Some(error), None))?;
     let mut batch = read.batch;
     let Evaluating { work, stream, .. } = sink;
     let result = stream

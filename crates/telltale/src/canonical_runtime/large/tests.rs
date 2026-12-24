@@ -76,6 +76,7 @@ fn scan(
     let process = ProcessChainConfig::default();
     let context = SourceContext {
         risk_thresholds: Default::default(),
+        large_source_bytes: Default::default(),
         mcp_servers: &[],
         rules: plan(),
         pre_policy_rules: None,

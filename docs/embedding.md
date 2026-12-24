@@ -536,16 +536,17 @@ the floors.
 A Claude, Codex, OpenClaw JSONL, Qwen or Pi session file over 128 MiB is
 evaluated while it is read, and its observations are not kept. Rules, scores,
 chains and the evidence shown are decided as for a smaller file, by the same
-code. Copilot session events over 128 MiB still fail. No setting is needed.
-`PipelineBuilder::max_source_bytes(134_217_728)` keeps the former limit: a larger
-file is then not read and fails with `BoundedSourceRead(LimitExceeded)`, as
-before. In the CLI, [`scan.max_source_bytes`](install.md#source-admission) defers
-it instead.
+code. Copilot session events over 128 MiB still fail. No setting is needed up to
+512 MiB. `PipelineBuilder::max_source_bytes(134_217_728)` keeps the former
+limit: a larger file is then not read and fails with
+`BoundedSourceRead(LimitExceeded)`, as before. In the CLI,
+[`scan.max_source_bytes`](install.md#source-admission) defers it instead.
 
 What differs from a smaller file:
 
-- At most the first GiB is read, and at most 8,388,608 records and as many
-  observations of it.
+- By default at most the first 512 MiB are read. A larger file is then reported
+  as read in part, so set the limit to more, up to 1 GiB, if a session grows
+  past it. At most 8,388,608 records and as many observations are read.
 - It is not read whole or not at all. A record that cannot be read, mapped or
   counted is listed in `quarantined()` and the others are evaluated. The codes
   are `unreadable_record` (a line that is not a JSON object the adapter

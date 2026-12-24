@@ -7,19 +7,19 @@
 ## Unreleased
 
 - Added, sources: Claude, Codex, OpenClaw JSONL, Qwen and Pi session files over
-  128 MiB are now scanned. Until now such a file failed as a whole, so nothing in
-  it was reported. It is evaluated while it is read, with the same rules, scores,
-  chains and selection of evidence as a smaller file. At most the first GiB is
-  read. A line that cannot be read no longer costs the rest of such a file: it
-  is quarantined, and the scan is reported as partial. Its actions have no links
-  to session records, and pre-policy match counts are unavailable for a scan
-  that includes one. Files of up to 128 MiB are still read whole or not at all.
-  `scan.max_source_bytes` now accepts up to 1 GiB; set it to 134217728 to leave
-  larger files out as before. An embedding host does the same with the new
-  `PipelineBuilder::max_source_bytes`. A scan reads these files after all others
-  are reported and its state is saved. `watch` scans a changed file over 128 MiB again
-  after as long as its last scan took, at most 60 seconds. See
-  [large files](docs/embedding.md#large-files).
+  128 MiB are now scanned. Until now such a file failed as a whole, so nothing
+  in it was reported. It is evaluated while it is read, with the same rules,
+  scores, chains and selection of evidence as a smaller file. By default at most
+  the first 512 MiB are read, and with `scan.max_source_bytes` up to 1 GiB. A
+  line that cannot be read no longer costs the rest of such a file: it is
+  quarantined, and the scan is reported as partial. Its actions have no links to
+  session records, and pre-policy match counts are unavailable for a scan that
+  includes one. Files of up to 128 MiB are still read whole or not at all. Set
+  `scan.max_source_bytes` to 134217728 to leave larger files out as before. An
+  embedding host does the same with the new `PipelineBuilder::max_source_bytes`.
+  A scan reads these files after all others are reported and its state is saved.
+  `watch` scans a changed file over 128 MiB again after as long as its last scan
+  took, at most 60 seconds. See [large files](docs/embedding.md#large-files).
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
   session files takes less CPU, and long files take less memory. A file is now
   read completely, held in a compact form and mapped one record at a time.

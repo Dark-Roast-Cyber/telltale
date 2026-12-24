@@ -995,7 +995,8 @@ The [privacy model](privacy-model.md) still describes what output contains.
 #### Source admission
 
 Set `scan.max_source_bytes` in `settings.d` to defer large JSONL session
-files. Unset, the default, adds no limit. `scan` and `watch` check each file's
+files. Unset, the default, defers none, and reads at most the first 512 MiB of a
+file. `scan` and `watch` check each file's
 size just before acquiring it. A deferred file still counts as discovered,
 but adds no detections or baseline data and does not advance ingestion
 progress. Once the file fits, `scan --once` or `watch --initial-scan` can read
@@ -1010,7 +1011,9 @@ not produce a deferral event or trigger `--fail-on-source-errors`. A source
 that stays over the limit stays out of detection.
 
 The range is 1 to 1073741824 bytes (1 GiB); remove the key from the settings
-files to remove the limit. Session files over 128 MiB can take minutes to scan
+files to remove the limit. A file within a limit you set is read whole, so
+1073741824 reads sessions of up to 1 GiB, which takes more memory. Session files
+over 128 MiB can take minutes to scan, and are scanned after all others
 ([large files](embedding.md#large-files)); 134217728 leaves them out. The limit
 covers JSONL sessions, including archived and headless Codex sessions. SQLite
 stores keep their existing handling. This is a file-size check, not a memory ceiling:
