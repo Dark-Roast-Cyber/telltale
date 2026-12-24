@@ -9,9 +9,15 @@
 - Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
   session files takes less CPU, and long files take less memory. A file is now
   read completely, held in a compact form and mapped one record at a time.
-  Files made up almost only of content Telltale skips, or of very long IDs, can
-  take somewhat more CPU or slightly more memory than before. Results and
-  failures are unchanged.
+  Results and failures are unchanged, except that Claude tool results stored in
+  their own files are now read as their records are handled, not all beforehand,
+  so a scan can pick up a change made to such a file a little later than before.
+  Some unusual files cost more than before. In our measurements, a scan took up
+  to 20% more CPU for a file of nothing but skipped entries, 45% more for one
+  8 MB call made of small numbers, and up to 5% more memory for a file that ends
+  in a long skipped part. Reading records without evaluating them, as session
+  record pages do, took up to 80% more CPU and about 40% more memory for such
+  files, and between 5% less and 6% more CPU for ordinary ones.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

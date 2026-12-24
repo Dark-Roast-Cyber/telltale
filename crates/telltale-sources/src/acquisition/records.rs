@@ -229,7 +229,10 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
     let mut run = RecordRun::new(accounting, limit, project);
     for value in values.into_values() {
-        run.record(reader.read(&value).map_err(read_error)?)?;
+        let record = reader.read(&value).map_err(read_error)?;
+        // Its record holds what is projected of it.
+        drop(value);
+        run.record(record)?;
     }
     Ok((run.finish()?, scale))
 }

@@ -404,3 +404,31 @@ fn ascii_text_is_its_own_normal_form() {
         }
     }
 }
+
+/// Identities hash strings as `serde_json` writes them, and bounds count the
+/// same bytes.
+#[test]
+fn strings_are_encoded_and_counted_as_json() {
+    let mut values = (0..0x180)
+        .filter_map(char::from_u32)
+        .flat_map(|character| {
+            [
+                character.to_string(),
+                format!("a{character}{character}é\u{10ffff}b"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    values.push(String::new());
+    values.push("line \"one\"\r\n\tC:\\two\u{1b}[0m\u{7f}".repeat(50));
+    for value in values {
+        let expected = serde_json::to_string(&value).unwrap();
+        assert_eq!(
+            crate::observation::value::escaped_string_bytes(&value),
+            expected.len(),
+            "{value:?}"
+        );
+        let mut encoded = Vec::new();
+        crate::observation::identity::encode_string(&value, &mut encoded);
+        assert_eq!(encoded, expected.as_bytes(), "{value:?}");
+    }
+}

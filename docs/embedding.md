@@ -1047,7 +1047,7 @@ then set fields.
 | `max_records` | 256 | 1..=4,096 |
 | `max_record_bytes` | 4,096 | 64..=4,096; validated in both modes, applied only with `Bounded` |
 | `max_total_bytes` | 256 KiB | `max_record_bytes`..=4 MiB; a page always holds its first record |
-| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan |
+| `max_source_bytes` | 128 MiB | 1..=128 MiB; a JSONL or log source is read whole for every page, so memory follows the source's size, as for a scan (more than twice its size in some files) |
 | `after_ordinal`, `after_record_key` | none | the key requires the ordinal |
 | `since`, `until` | none | RFC 3339, `since` inclusive, `until` exclusive; records without a source time are left out when either is set |
 | `session_id` | none | the raw id, or the one that records, events and actions report, which is a hash unless the raw id is at most 128 lowercase letters, digits, `_`, `-`, `.` and `:` and holds nothing like a credential; text in the form of such a hash (`[session:<64 hex digits>]`) is always taken as one; required for `opencode.sqlite` and `openclaw.sqlite` |
