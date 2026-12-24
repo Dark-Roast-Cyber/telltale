@@ -90,11 +90,9 @@ fn a_records_returned_text_is_not_counted_with_its_call() {
         for blocks in [over, blocks("fetch\u{7}", json!("ok"))] {
             let record = json!({"type":"assistant","content":blocks});
             let batch = acquire(&record);
-            // An argument over the bound is replaced, so it contributes nothing;
-            // a name the counts cannot hold is skipped.
-            let label = record["content"][0]["name"] != json!("fetch");
+            // A name or a word of an argument the counts cannot hold is skipped.
             assert!(batch.quarantined.is_empty());
-            assert_eq!(batch.skipped_contributions > 0, label);
+            assert!(batch.skipped_contributions > 0);
         }
     }
 }

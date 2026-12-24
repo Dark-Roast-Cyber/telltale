@@ -1937,6 +1937,8 @@ fn validate_semantic_json_bounds(
     let mut retained = 0usize;
     let mut sizes = Vec::new();
     for (path, value) in body.semantic_fields() {
+        // The text of arguments held as a value adds no content.
+        let mut repeated_text = false;
         let bytes = (|| match (body, path.as_str(), &value) {
             (ObservationBody::Message(_), "message.content", JsonValue::String(text)) => {
                 value::bounded_message_text_bytes(text)
@@ -1955,6 +1957,12 @@ fn validate_semantic_json_bounds(
                 } else {
                     value::bounded_tool_arguments_bytes(tool.argument_text(), value)
                 }
+            }
+            (ObservationBody::Tool(tool), "tool.searchable_arguments", JsonValue::String(text))
+                if text.len() > LOCAL_MAX_STRING_BYTES && value::is_arguments_text(tool, text) =>
+            {
+                repeated_text = true;
+                value::bounded_tool_text_bytes(text)
             }
             (ObservationBody::Message(message), "message.content_parts", _) => {
                 if message.content_parts().len() > LOCAL_MAX_ARRAY_ITEMS {
@@ -1983,10 +1991,12 @@ fn validate_semantic_json_bounds(
             error.with_bound_category(CanonicalFieldCategory::semantic_field(&path))
         })?;
         let _ = bytes;
-        sizes.push((
-            CanonicalFieldCategory::semantic_field(&path),
-            value.encoded_byte_len()?,
-        ));
+        let encoded = value.encoded_byte_len()?;
+        if repeated_text {
+            retained = retained.saturating_add(encoded);
+            continue;
+        }
+        sizes.push((CanonicalFieldCategory::semantic_field(&path), encoded));
     }
     // What a call keeps of arguments replaced whole is no field of its own, but
     // it is content the observation holds.

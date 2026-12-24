@@ -161,9 +161,12 @@ impl JsonValue {
         value: &serde_json::Value,
     ) -> Result<Self, ObservationError> {
         let authored = match value {
-            serde_json::Value::Object(members) => authored_text_fields(text, |field| {
-                members.get(field).map(serde_json::Value::as_str)
-            })?
+            serde_json::Value::Object(members) => authored_text_fields(
+                text,
+                members
+                    .iter()
+                    .map(|(key, item)| (key.as_str(), item.is_string())),
+            )?
             .map(|fields| (members, fields)),
             _ => None,
         };
@@ -198,7 +201,7 @@ impl JsonValue {
             };
             for field in fields {
                 let text = members[field].as_str().expect("selected text field");
-                converted.insert(field.into(), Self::try_from_source_tool_text(text)?);
+                converted.insert(nfc(field), Self::try_from_source_tool_text(text)?);
             }
             return Ok(Self::Object(converted));
         }
@@ -262,9 +265,12 @@ impl JsonValue {
         value: &serde_json::Value,
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
         let authored = match value {
-            serde_json::Value::Object(members) => authored_text_fields(text, |field| {
-                members.get(field).map(serde_json::Value::as_str)
-            })?
+            serde_json::Value::Object(members) => authored_text_fields(
+                text,
+                members
+                    .iter()
+                    .map(|(key, item)| (key.as_str(), item.is_string())),
+            )?
             .map(|fields| (members, fields)),
             _ => None,
         };
@@ -297,6 +303,9 @@ impl JsonValue {
             }
             bounder.dropped("", dropped);
             let mut converted = Self::object(converted)?;
+            // The converted keys are normalized.
+            let fields = fields.into_iter().map(nfc).collect::<Vec<_>>();
+            let fields = fields.iter().map(String::as_str).collect::<Vec<_>>();
             bounder.fit(&mut converted, LOCAL_MAX_VALUE_BYTES, text, &fields, true)?;
             bounder.fit(
                 &mut converted,
@@ -925,12 +934,12 @@ pub(crate) fn bounded_tool_arguments_bytes(
     value: &JsonValue,
 ) -> Result<usize, ObservationError> {
     let authored = match value {
-        JsonValue::Object(members) => authored_text_fields(declared, |field| {
-            members.get(field).map(|item| match item {
-                JsonValue::String(text) => Some(text.as_str()),
-                _ => None,
-            })
-        })?
+        JsonValue::Object(members) => authored_text_fields(
+            declared,
+            members
+                .iter()
+                .map(|(key, item)| (key.as_str(), matches!(item, JsonValue::String(_)))),
+        )?
         .map(|fields| (members, fields)),
         _ => None,
     };
@@ -1006,7 +1015,7 @@ pub(crate) fn authored_command<'a>(
     arguments: &'a JsonValue,
     facet: &JsonValue,
 ) -> Option<Cow<'a, str>> {
-    let is_declared = |key: &&&str| declared.keys.iter().any(|declared| declared == **key);
+    let is_declared = |key: &&&str| declared.is_text_key(key);
     match arguments {
         JsonValue::String(text) if declared.whole => {
             if arguments != facet
@@ -1084,6 +1093,26 @@ pub(crate) fn is_quoted_argv(arguments: &JsonValue, command: &str) -> bool {
         .is_some_and(|quoted| nfc(&quoted) == command)
 }
 
+/// Whether `text` is the JSON text of a tool's arguments, but for members a
+/// bounded conversion replaced, which it lacks: their text again, within the
+/// bounds they already hold.
+pub(crate) fn is_arguments_text(tool: &super::ToolObservation, text: &str) -> bool {
+    let Some(JsonValue::Object(held)) = tool.arguments_or_operands() else {
+        return false;
+    };
+    let declared = tool.argument_text().lenient();
+    let Some(JsonValue::Object(read)) = serde_json::from_str(text)
+        .ok()
+        .and_then(|value| JsonValue::try_from_source_tool_arguments(&declared, &value).ok())
+    else {
+        return false;
+    };
+    read.iter().all(|(key, value)| held.get(key) == Some(value))
+        && held
+            .keys()
+            .all(|key| read.contains_key(key) || tool.bounded_member(BoundedTarget::Arguments, key))
+}
+
 /// Of a call's `commands`, the one the adapter reported as `facet`, or else the
 /// first.
 fn reported_or_first<'a>(
@@ -1116,6 +1145,7 @@ pub struct ArgumentText {
     strict: Vec<String>,
     operands: Vec<String>,
     own: Vec<String>,
+    every_key: bool,
 }
 
 impl ArgumentText {
@@ -1130,6 +1160,20 @@ impl ArgumentText {
             self.keys.push(key);
         }
         self
+    }
+    /// Every key whose value is a string holds authored text: for a tool no
+    /// table declares, whose keys say nothing of what they hold.
+    pub fn with_every_key(mut self) -> Self {
+        self.every_key = true;
+        self
+    }
+    /// Whether [`Self::with_every_key`] was declared.
+    pub fn every_key(&self) -> bool {
+        self.every_key
+    }
+    /// Whether a string under `key` is authored text.
+    fn is_text_key(&self, key: &str) -> bool {
+        self.every_key || self.keys.iter().any(|declared| declared == key)
     }
     /// The whole argument may be one authored string. An object argument keeps
     /// the declared keys.
@@ -1204,7 +1248,7 @@ impl ArgumentText {
             || is_url_argument_key(key)
         {
             (Tier::Operand, 0)
-        } else if holds(&self.keys) {
+        } else if holds(&self.keys) || self.every_key && is_text {
             (Tier::Text, 0)
         } else {
             return PLAIN;
@@ -1338,20 +1382,19 @@ fn operands_left(
 }
 
 /// The declared authored-text fields present as strings in these arguments,
-/// or `None` when none apply. A non-string field keeps ordinary conversion
+/// or `None` when none apply; `members` says which hold one. A non-string
+/// field keeps ordinary conversion
 /// unless the key is strict.
-fn authored_text_fields<'a, 'k>(
-    declared: &'k ArgumentText,
-    field_text: impl Fn(&str) -> Option<Option<&'a str>>,
-) -> Result<Option<Vec<&'k str>>, ObservationError> {
+fn authored_text_fields<'a>(
+    declared: &ArgumentText,
+    members: impl Iterator<Item = (&'a str, bool)>,
+) -> Result<Option<Vec<&'a str>>, ObservationError> {
     let mut present = Vec::new();
-    for field in &declared.keys {
-        match field_text(field) {
-            Some(Some(_)) => present.push(field.as_str()),
-            Some(None) if declared.strict.contains(field) => {
-                return Err(ObservationError::new(ValidationCode::InvalidBody));
-            }
-            _ => {}
+    for (key, is_text) in members {
+        if is_text && declared.is_text_key(key) {
+            present.push(key);
+        } else if !is_text && declared.strict.iter().any(|strict| strict == key) {
+            return Err(ObservationError::new(ValidationCode::InvalidBody));
         }
     }
     Ok((!present.is_empty()).then_some(present))

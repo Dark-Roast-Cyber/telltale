@@ -31,7 +31,7 @@ fn an_item_with_colliding_names_or_a_path_for_an_id_costs_no_other_record() {
         }
         // Nor do such names cost what the same arguments name beside them.
         for key in ["command", "path", "url"] {
-            for size in [1, 1_500] {
+            for size in [1, 1_500, 3_000] {
                 let mut arguments = json!({key: "/synthetic"});
                 arguments["caf\u{e9}"] = json!("x".repeat(size));
                 arguments["cafe\u{301}"] = json!("y".repeat(size));

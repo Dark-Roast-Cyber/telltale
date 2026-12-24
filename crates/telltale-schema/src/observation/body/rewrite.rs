@@ -479,6 +479,9 @@ fn rewrite_argument_text<R: ContentRewriter>(
     if declared.whole() {
         text = text.with_whole();
     }
+    if declared.every_key() {
+        text = text.with_every_key();
+    }
     text
 }
 

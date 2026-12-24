@@ -1358,3 +1358,7 @@ mod tool_call_text;
 #[cfg(feature = "opencode-sqlite")]
 #[path = "session_records/openclaw.rs"]
 mod openclaw;
+
+#[cfg(feature = "opencode-sqlite")]
+#[path = "session_records/undeclared_tools.rs"]
+mod undeclared_tools;

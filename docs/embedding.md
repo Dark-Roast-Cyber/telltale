@@ -1308,7 +1308,9 @@ out: a tool argument or result over a bound of that client's source read is
 replaced before redaction. A tool argument string over 4 KiB is kept whole,
 up to 64 KiB for the call, where the client's tool table declares it as
 authored text: shell commands, patches, written and replaced file text,
-notebook and script source, and prompts and messages to other agents. Any
+notebook and script source, and prompts and messages to other agents. A tool
+no table lists, such as an MCP server's, has every string argument kept that
+way, since its argument names say nothing certain about what they hold. Any
 other argument string over 4 KiB is replaced, also text nested inside an
 argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
 replaced. Where a call's values fit on their own but not together, other

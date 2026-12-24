@@ -383,7 +383,7 @@ fn oversized_tool_arguments_are_replaced_not_quarantined() {
     use telltale_schema::observation::{BoundDimension, BoundedTarget};
     let long = "z".repeat(5_000);
     let line = format!(
-        r#"{{"type":"assistant","sessionId":"s","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_x","name":"mcp__synthetic__run","input":{{"command":"{long}","file_path":"/synthetic/project/notes.txt"}}}}]}}}}"#
+        r#"{{"type":"assistant","sessionId":"s","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_x","name":"mcp__synthetic__run","input":{{"command":["{long}"],"file_path":"/synthetic/project/notes.txt"}}}}]}}}}"#
     );
     let turn =
         r#"{"type":"user","sessionId":"s","message":{"role":"user","content":"Synthetic turn."}}"#;
@@ -420,7 +420,10 @@ fn oversized_tool_arguments_are_replaced_not_quarantined() {
     let JsonValue::Object(arguments) = tool.arguments().unwrap() else {
         panic!("arguments stay an object")
     };
-    assert_eq!(arguments["command"], JsonValue::Null);
+    assert_eq!(
+        arguments["command"],
+        JsonValue::Array(vec![JsonValue::Null])
+    );
     assert_eq!(
         arguments["file_path"],
         JsonValue::string("/synthetic/project/notes.txt")

@@ -6,6 +6,15 @@
 
 ## Unreleased
 
+- Fixed, sources: rules now read long arguments of MCP tools, and of other tools
+  Telltale has no table for, up to 64 KiB for the call. Before, an argument over
+  4 KiB was left out, so a long command run through an MCP shell tool was not
+  checked and its session was reported as not fully evaluated. New detections
+  can appear on existing sessions, and full transcripts show the text, so the
+  `record_key` of such a record can change and a cursor saved on one with its
+  key can report `session_record_cursor_changed`. Text nested inside an argument
+  keeps the 4 KiB limit. Hook verdicts do not change: a hook already reads long
+  arguments in pieces.
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage. An

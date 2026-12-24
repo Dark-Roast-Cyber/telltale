@@ -167,7 +167,8 @@ fit ordinary structured bounds. No patch parser or execution claim is introduced
 OpenCode v2 stores get the same 65,536-byte budget for these exact argument
 fields: `shell`/`bash` `command`, `patch`/`apply_patch` `patchText`, `write`
 `content`, `edit` `oldString`/`newString`, `execute` `code` and
-`subagent`/`task` `prompt`. A `shell` or `bash` command's `command.text` carries
+`subagent`/`task` `prompt`. A tool that no table lists, such as an MCP server's,
+gets it for every string argument that is not nested in another. A `shell` or `bash` command's `command.text` carries
 the whole command, so a rule can match text at its end. For v2 results:
 - all-text results are joined into one text;
 - error results are their message text, with the reported error type kept as

@@ -454,6 +454,10 @@ fn every_formerly_shared_declaration_holds_for_every_table() {
         for name in [None, Some("NoSuchTool"), Some("mcp__server__write")] {
             assert_eq!(
                 argument_text(own, name, ValueBounds::Replace),
+                ArgumentText::new().with_every_key().with_whole()
+            );
+            assert_eq!(
+                argument_text(own, name, ValueBounds::Strict),
                 ArgumentText::new()
             );
         }

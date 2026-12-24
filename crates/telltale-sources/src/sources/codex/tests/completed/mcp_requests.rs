@@ -223,8 +223,61 @@ fn request_arguments_past_their_bounds_or_unusable_for_activity_keep_the_item() 
         };
         assert_eq!((t.arguments(), t.searchable_arguments()), (None, None));
 
-        // The values fit; their text together does not and is reported.
-        let batch = with(json!({"a": "x".repeat(3_000), "b": "y".repeat(3_000)}));
+        // Their text together is over the bound of one value, not of a call's.
+        for arguments in [
+            json!({"a": ["x".repeat(3_000)], "b": ["y".repeat(3_000)]}),
+            json!({"a": "\n".repeat(32_700)}),
+        ] {
+            let batch = with(arguments.clone());
+            assert!(batch.bounded.is_empty());
+            let ObservationBody::Tool(t) = batch.observations[0].body() else {
+                panic!("tool")
+            };
+            assert!(t.arguments().is_some());
+            assert_eq!(t.searchable_arguments(), Some(&*arguments.to_string()));
+        }
+
+        // Escaped, a text can be over a call's bound though it is not itself:
+        // it is left out of both views and reported, and the item and what it
+        // names are read.
+        for key in ["command", "path", "url"] {
+            for (text, escaped) in [("\n".repeat(40_000), 2), ("\u{1}".repeat(12_000), 6)] {
+                assert!(text.len() < 65_536 && text.len() * escaped > 65_536);
+                let batch = with(json!({"a": text, "query": "kept", key: "/synthetic"}));
+                assert!(batch.quarantined.is_empty());
+                assert_eq!(
+                    bounded_units(&batch),
+                    [(
+                        "call-mcp",
+                        1,
+                        BoundedTarget::Arguments,
+                        BoundDimension::EncodedBytes
+                    )],
+                    "{key}"
+                );
+                assert_eq!(stages(&batch).len(), 2);
+                let request = &batch.observations[0];
+                let ObservationBody::Tool(t) = request.body() else {
+                    panic!("tool")
+                };
+                let Some(JsonValue::Object(held)) = t.arguments() else {
+                    panic!("arguments stay an object")
+                };
+                assert_eq!(held["a"], JsonValue::Null);
+                assert_eq!(held[key], JsonValue::string("/synthetic"));
+                let read = json!({"query": "kept", key: "/synthetic"}).to_string();
+                assert_eq!(t.searchable_arguments(), Some(&*read));
+                assert_eq!(
+                    request.facets().contains_key("command.text"),
+                    key == "command"
+                );
+            }
+        }
+
+        // Arguments that are no object have the bound of one value for their
+        // text: it alone is left out and reported.
+        let batch = with(json!(["x".repeat(3_000), "y".repeat(3_000)]));
+        assert!(batch.quarantined.is_empty());
         assert_eq!(
             bounded_units(&batch),
             [(
@@ -234,14 +287,15 @@ fn request_arguments_past_their_bounds_or_unusable_for_activity_keep_the_item() 
                 BoundDimension::StringBytes
             )]
         );
+        assert_eq!(stages(&batch).len(), 2);
         let ObservationBody::Tool(t) = batch.observations[0].body() else {
             panic!("tool")
         };
-        assert!(t.arguments().is_some());
+        assert!(t.arguments().is_some() && t.searchable_arguments().is_none());
 
         // A replaced value is in neither view and hides no other; it is
         // reported once for the item.
-        let batch = with(json!({"a": "x".repeat(4_097), "b": "kept"}));
+        let batch = with(json!({"a": ["x".repeat(4_097)], "b": "kept"}));
         assert_eq!(
             bounded_units(&batch),
             [(
@@ -585,7 +639,8 @@ fn more_hosts_or_longer_words_than_the_counts_hold_cost_no_request() {
         assert_eq!(requests.count(), 4_201);
         let (_, text) = requested(&batch).pop().unwrap();
         assert!(text.contains("kept"));
-        assert_eq!(batch.bounded.len(), 1);
+        assert!(batch.bounded.is_empty());
+        assert!(batch.skipped_contributions > 0);
     });
 }
 
@@ -602,6 +657,7 @@ fn no_other_argument_of_an_item_hides_what_it_does() {
                 json!(vec![fits.clone(); 9]),
                 json!(vec![vec![0; 65]; 20]),
                 json!({"a": vec![long.clone(); 20]}),
+                json!("x".repeat(65_530)),
             ]
             .into_iter()
             .enumerate()

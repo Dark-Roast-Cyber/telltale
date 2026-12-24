@@ -17,7 +17,7 @@ use telltale_schema::observation::BoundedTarget;
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in, mcp_shaped,
     with_joined_result, with_searchable_text, with_source_arguments, with_source_result,
 };
 
@@ -737,7 +737,11 @@ fn tool_observation(
     if let Some(arguments) = &fields.arguments {
         body = with_source_arguments(
             super::tools::TOOLS,
-            fields.name.as_deref(),
+            fields
+                .namespace
+                .as_deref()
+                .filter(|name| mcp_shaped(name))
+                .or(fields.name.as_deref()),
             body,
             arguments,
             bounds,

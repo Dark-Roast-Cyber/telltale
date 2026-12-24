@@ -321,12 +321,13 @@ pub(crate) fn declare_in(
 /// together with every registered table's row of that exact name, so a name
 /// keeps its declaration wherever it is read (a hook journal can report a tool
 /// under another harness's spelling). Another harness's row only widens a
-/// bound: what makes the arguments invalid is `table`'s own to say. A name no
-/// table lists, and a name MCP servers give their tools, declare none: their
-/// arguments keep the structured bounds.
+/// bound: what makes the arguments invalid is `table`'s own to say. For no
+/// name, one no table lists, and one MCP servers give their tools, no key is
+/// known to be a control, so every string is text.
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
-/// [`ToolSpec::session_text`], and there any row's strict key is strict.
+/// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
+/// row's strict key is strict.
 pub(crate) fn argument_text(
     table: &[ToolSpec],
     name: Option<&str>,
@@ -334,9 +335,6 @@ pub(crate) fn argument_text(
 ) -> ArgumentText {
     let journal = bounds == ValueBounds::Strict;
     let mut declared = ArgumentText::new();
-    let Some(name) = name.filter(|name| !mcp_shaped(name)) else {
-        return declared;
-    };
     let own = table.iter().map(|spec| (spec, true));
     let shared = ClientId::ALL
         .iter()
@@ -344,7 +342,12 @@ pub(crate) fn argument_text(
         .flatten()
         .map(|spec| (spec, false));
     let mut strict = false;
-    for (spec, own) in own.chain(shared).filter(|(spec, _)| spec.name == name) {
+    let rows = own
+        .chain(shared)
+        .filter(|(spec, _)| name.is_some_and(|name| spec.name == name && !mcp_shaped(name)));
+    let mut listed = false;
+    for (spec, own) in rows {
+        listed = true;
         strict |= journal && spec.strict_text;
         let session_text = if journal { &[] } else { spec.session_text };
         for key in spec.text.iter().chain(session_text) {
@@ -372,6 +375,9 @@ pub(crate) fn argument_text(
                 declared = declared.with_own_operand_key(*key);
             }
         }
+    }
+    if !listed && !journal {
+        return declared.with_every_key().with_whole();
     }
     if strict {
         declared = declared.with_strict();
@@ -704,7 +710,7 @@ pub(crate) fn table(client: ClientId) -> Option<&'static [ToolSpec]> {
 }
 
 /// A name MCP servers give their tools, which no harness table lists.
-fn mcp_shaped(name: &str) -> bool {
+pub(crate) fn mcp_shaped(name: &str) -> bool {
     let name = name.trim_start().to_ascii_lowercase();
     name.strip_prefix("mcp")
         .is_some_and(|rest| rest.starts_with(['_', '-', '.', ':']))

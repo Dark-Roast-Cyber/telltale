@@ -309,7 +309,7 @@ fn an_mcp_request_with_replaced_arguments_is_a_call_without_usage_and_still_corr
         event("assistant", "assistant.message", json!({
             "content":"",
             "toolRequests":[{"toolCallId":"call-mcp","name":"docs-echo","type":"function",
-                "arguments":{"text":"n".repeat(5_000)},"mcpServerName":"docs","mcpToolName":"echo"}]
+                "arguments":{"text":["n".repeat(5_000)]},"mcpServerName":"docs","mcpToolName":"echo"}]
         })),
         event("done", "tool.execution_complete", json!({"toolCallId":"call-mcp","success":true,"result":{"content":"echoed"}})),
     ])
