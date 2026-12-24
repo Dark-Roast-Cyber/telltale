@@ -2,9 +2,9 @@
 //! Source semantics live in telltale_core::canonical_runtime;
 //! this adapter retains scanner policy and compatibility error events only.
 
-use std::collections::BTreeSet;
-
-use telltale_core::canonical_runtime::{SourceContext, SourceFailure, SourceResult};
+use telltale_core::canonical_runtime::{
+    SessionsLeftOut, SourceContext, SourceFailure, SourceResult,
+};
 use telltale_detect::baseline::BaselineDeviationConfig;
 use telltale_detect::v2::EvaluationCompletion;
 use telltale_detect::v2::RuleV1CompatibilityPlan;
@@ -50,9 +50,8 @@ pub(super) struct CanonicalProcessingResult {
     pub evidence_matches_omitted: usize,
     /// Process-chain detections without an event.
     pub process_events_omitted: usize,
-    /// Sessions of which nothing was evaluated, because the source has more than
-    /// that many.
-    pub sessions_left_out: BTreeSet<String>,
+    /// Sessions of which nothing was evaluated, because the source has too many.
+    pub sessions_left_out: SessionsLeftOut,
     /// Whether the activity and MCP usage events of a window are missing.
     pub activity_omitted: bool,
     pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
@@ -397,7 +396,7 @@ impl CanonicalProcessingResult {
             evidence_matches_omitted: 0,
             process_events_omitted: 0,
             activity_omitted: false,
-            sessions_left_out: BTreeSet::new(),
+            sessions_left_out: SessionsLeftOut::default(),
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
             retired_after_current_read: None,
@@ -473,7 +472,7 @@ fn adapt_result(
             evidence_matches_omitted: 0,
             process_events_omitted: 0,
             activity_omitted: false,
-            sessions_left_out: BTreeSet::new(),
+            sessions_left_out: SessionsLeftOut::default(),
             detection_matches: Vec::new(),
             unsupported_format: None,
             retired_after_current_read: None,

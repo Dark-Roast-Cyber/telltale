@@ -78,7 +78,8 @@ so a large backlog is read a window at a time. A v2 selection is evaluated in
   again on scoring and [shows less](embedding.md#busy-sources). Its rows that
   even this leaves unread, or read by only some rules, are quarantined as
   `evaluation_capacity_exceeded`, and the others are reported, so one dense row
-  or tied group cannot stop a drain;
+  or tied group cannot stop a drain. When that window holds more sessions than
+  are evaluated, the rows of the others are quarantined the same way;
 - `source_processing.evaluated_window_count` counts the windows. A source
   still cut after 64 windows is counted in `incomplete_window_source_count`;
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`

@@ -280,9 +280,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
-  is. The sessions left out because the source has more than 4,096 count as one
-  for this, whichever they are. The event is reported again only when a further session has such units or when their number
-  in the source reaches the next power of two. Growth from 17 to 18 units in a
+  is. The event is reported again only when a further session has such units, when
+  their number in the source reaches the next power of two, or when sessions that
+  are left out because the source has more than 4,096 were written to since the
+  last such scan, so that no scan evaluated them. Growth from 17 to 18 units in a
   session already reported writes no event; the next one comes at 32. Every scan
   that reads such units shows them in its summary (`quarantined_unit_count`,
   `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
@@ -481,6 +482,30 @@ compilation, evaluation, snapshot integrity, monotonicity, or aggregation
 fails, status is `unavailable` and all three counters are null. Without a
 configured policy, status remains `not_applicable` and no diagnostic matching
 work is performed.
+
+### Sources over a limit
+
+Telltale limits how much of one source it reads and evaluates, so that no single
+file can use up a machine's memory or keep a scan from the other sources. When a
+source as a whole exceeds these limits and calls or messages in it were not
+evaluated, that is always reported:
+
+- as a `scanner_error` event, `canonical_units_quarantined` with the number of
+  sessions and units, or the failure of the whole source. It is written when that
+  is first seen, and again as described above, not by every scan;
+- in the summary of every scan that reads those parts: `quarantined_units` or
+  `failures`, with `selected_source_coverage` `partial`;
+- by exit status 3 of `scan --once --fail-on-source-errors`.
+
+Treat such a source as unchecked, not as clean, also when it has other
+detections. Look at the source itself: what fills it, which agent wrote it, and
+whether that fits the work done there. Heavy ordinary use can exceed a limit, and
+so can a file made to do so.
+
+Three other cases are reported above and do not change the exit status: evidence
+that an event leaves out, where every match was evaluated and scored; a single
+value or record over its own bound, where the rest of the source was evaluated;
+and a source that the configured `scan.max_source_bytes` defers.
 
 ### Scan summary forms
 

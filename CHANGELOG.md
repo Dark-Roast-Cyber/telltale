@@ -34,14 +34,12 @@
   more. See
   [busy sources](docs/embedding.md#busy-sources).
 - Fixed, detection: one long word no longer hides a source or a call. Redacting
-  a word of about 4 KB, such as an encoded payload, was charged for hundreds of
-  times the work it takes. Three uploads that carried one lost a file all of its
-  detections, one lost it in `Pipeline::scan_sources_detailed`, and Telltale
-  Hooks did not evaluate such a call, so a command it denies was not denied.
+  a long word was charged for far more work than it takes. A file could lose all
+  of its detections, and Telltale Hooks did not evaluate such a call, so a
+  command it denies was not denied.
 - Fixed, detection: a source that runs out of evaluation work no longer loses its
-  detections. `Pipeline::scan_sources_detailed` lost a session with a few
-  thousand matching uploads or downloads. Such a source now keeps its rules,
-  scores and chains and shows fewer action records. One that needs more than
+  detections. Such a source now keeps its rules, scores and chains and shows
+  fewer action records. One that needs more than
   twice its allowance is reported as partial: findings so far are kept, and each
   call or message not evaluated is listed as quarantined with
   `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
@@ -52,43 +50,42 @@
   already listed such rows is reported once more after the upgrade.
   `omissions().unread_observations` counts what was not read for actions, which
   makes the coverage of a detailed scan partial. Scanning a source that runs out
-  can take up to about two and a half times as long. With tokenization on, a source whose tokenizing
-  alone uses up its work still fails. Telltale Hooks still refuses a call it
-  cannot evaluate within the allowance.
+  can take up to about two and a half times as long. With tokenization on, a
+  source whose tokenizing alone uses up its work still fails. Telltale Hooks
+  still refuses a call it cannot evaluate within the allowance.
 - Fixed, detection: a source with many process-chain matches no longer loses its
-  detections. More than about 2,000 calls of `whoami`, or 90 short sessions with
-  three results each, could fail a file of up to 1 MiB. All matches still decide
-  scores, repeats and correlations; the most severe chains of every session keep
-  their events, unless the source runs out of evaluation work and their call is
-  too costly to read again, and the others are counted in
-  `source_processing.process_event_omitted_count`, in
+  detections. All matches still decide scores, repeats and correlations; the most
+  severe chains of every session keep their events, unless the source runs out of
+  evaluation work and their call is too costly to read again, and the others are
+  counted in `source_processing.process_event_omitted_count`, in
   `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
   reported with a `canonical_process_events_omitted` scanner error.
 - Fixed, detection: the search for linked chains no longer fails a source after a
-  fixed number of steps, as in a session of thousands of matching calls beside a
-  chain rule. It costs what it reads, and gives the same links. A session that
-  shows less than it matched now ranks a linked chain above single rules of the
-  same severity, shows it with all its steps, and shows a download that is run
-  with the command that runs it.
+  fixed number of steps. It costs what it reads, and gives the same links. A
+  session that shows less than it matched now ranks a linked chain above single
+  rules of the same severity, shows it with all its steps, and shows a download
+  that is run with the command that runs it.
 - Fixed, detection: what is built beside the detections no longer costs a
   source its detections. Distinct tool names over 4 MiB, a session ID over 96
   bytes in a detailed scan, or an activity or MCP usage event that cannot be
   built failed the whole source. All tool names now count, and the ID is cited by
   its digest. Missing activity is reported with a `canonical_activity_failed`
-  scanner error and `SourceScan::omissions()`. It,
-  or more than 4,096 sessions, makes the source's accounting partial, which
-  replaces no baseline. Missing activity makes `scan --once
-  --fail-on-source-errors` exit with status 3 (`source_activity_omitted`).
+  scanner error and `SourceScan::omissions()`. It, or more than 4,096 sessions,
+  makes the source's accounting partial, which replaces no baseline. Missing
+  activity makes `scan --once --fail-on-source-errors` exit with status 3
+  (`source_activity_omitted`).
 - Fixed, detection: a source with more than 4,096 sessions no longer loses its
   detections. The 4,096 sessions written last are evaluated whole. The calls and
   messages of the others are listed as quarantined with
   `evaluation_capacity_exceeded`, which makes the source partial and `scan --once
-  --fail-on-source-errors` exit with status 3. A session that is evaluated again
-  after it was left out is not reported again for what it already reported.
-- Known limit, detection: a source can still be lost as a whole when its rules
-  and results take 256 MiB more than its bounds, or when it names more than 4,096
-  tools, hosts and kinds of path, counted for each session. See
-  [sources that still fail](docs/embedding.md#sources-that-still-fail).
+  --fail-on-source-errors` exit with status 3. An event reports sessions among
+  them that no scan evaluated. A session that is evaluated again after it was left
+  out is not reported again for what it already reported.
+- Known limit, detection: what is evaluated of one source stays limited, and a
+  source can still be lost as a whole. A source that exceeds those limits is
+  always reported, by an event, in the scan summary and by exit status 3 of `scan
+  --once --fail-on-source-errors`. Treat such a source as unchecked, not as clean.
+  See [sources over a limit](docs/telemetry-output.md#sources-over-a-limit).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

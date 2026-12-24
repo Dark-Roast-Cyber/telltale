@@ -398,7 +398,7 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     let news = |state: &mut ScanState, sessions: &[Option<&str>], units: usize, others: bool| {
         let unevaluated = Unevaluated {
             sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
-            sessions_left_out: 0,
+            sessions_left_out: Default::default(),
             units,
             others,
         };
@@ -435,10 +435,11 @@ fn unevaluated_units_are_news_by_session_and_power_of_two() {
     assert!(!news(&mut fresh, &[Some("a")], 1, true));
 }
 
-/// Sessions left out whole are one, whichever they are: others in their place are
-/// no news until their units have doubled.
+/// Sessions left out whole are news when some came after the last scan, or when
+/// the source is another one. A scan that saw the same is none.
 #[test]
-fn sessions_left_out_whole_are_reported_as_one() {
+fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
+    use telltale_core::canonical_runtime::SessionsLeftOut;
     let event = telltale_core::canonical_runtime::quarantine_event(&Source {
         client: telltale_schema::clients::ClientId::Claude,
         kind: telltale_schema::clients::SourceKind::Jsonl,
@@ -446,33 +447,49 @@ fn sessions_left_out_whole_are_reported_as_one() {
         path: "synthetic.jsonl".into(),
     });
     let mut state = ScanState::default();
-    let mut news = |scored_in_part: &[&str], sessions_left_out: usize, units: usize| {
+    // Each source has as many units, so that no power of two is news.
+    let mut news = |scored_in_part: &[&str], latest: i64, read: &[(i64, u64)]| {
         let unevaluated = Unevaluated {
             sessions: scored_in_part
                 .iter()
                 .map(|id| Some(id.to_string()))
                 .collect(),
-            sessions_left_out,
-            units,
+            sessions_left_out: SessionsLeftOut {
+                ids: ["x".to_owned(), "y".to_owned()].into(),
+                without_id: 3,
+                latest,
+                read: read.to_vec(),
+            },
+            units: 9,
             others: false,
         };
         let mut event = event.clone();
         assert!(unevaluated.describe(&mut event));
-        let count = (sessions_left_out + scored_in_part.len()).to_string();
-        let shown = event
-            .evidence
-            .iter()
-            .find(|item| item.field == "unevaluated_sessions");
+        let count = (5 + scored_in_part.len()).to_string();
+        let mut evidence = event.evidence.iter();
+        let shown = evidence.find(|item| item.field == "unevaluated_sessions");
         assert_eq!(shown.unwrap().redacted_value, count);
         let news = state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated);
-        (news, state.seen_detection_fingerprints.len())
+        // One key for the units and one for how far the source was read.
+        let keys = state.seen_detection_fingerprints.len() - 2;
+        (news, keys)
     };
-    assert_eq!(news(&["a"], 0, 9), (true, 2));
-    assert_eq!(news(&["a"], 3, 12), (true, 3));
-    for sessions in [3, 4, 5, 1] {
-        assert_eq!(news(&["a"], sessions, 15), (false, 3));
-    }
-    assert_eq!(news(&[], 300_000, 300_000), (true, 3));
-    assert_eq!(news(&[], 300_001, 300_001), (false, 3));
-    assert_eq!(news(&["b"], 300_001, 300_001), (true, 4));
+    let mut read = vec![(10, 1), (20, 2), (20, 3)];
+    assert_eq!(news(&[], 10, &read), (true, 0));
+    assert_eq!(news(&[], 10, &read), (false, 0));
+    // What came is evaluated, and only what earlier scans read is left out.
+    read.push((30, 4));
+    assert_eq!(news(&[], 20, &read), (false, 0));
+    read.push((40, 5));
+    assert_eq!(news(&[], 40, &read), (true, 0));
+    assert_eq!(news(&[], 40, &read), (false, 0));
+    // A row that does not tell its time is news as long as rows are added.
+    read.push((i64::MAX, 6));
+    assert_eq!(news(&[], i64::MAX, &read), (true, 0));
+    assert_eq!(news(&[], i64::MAX, &read), (false, 0));
+    assert_eq!(news(&[], 20, &read), (false, 0));
+    // Shorter, and replaced by one that is as long.
+    assert_eq!(news(&[], 10, &read[..3]), (true, 0));
+    assert_eq!(news(&[], 10, &[(10, 1), (20, 7)]), (true, 0));
+    assert_eq!(news(&["a"], 10, &[(10, 1), (20, 7)]), (true, 1));
 }
