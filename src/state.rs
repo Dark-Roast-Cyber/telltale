@@ -34,6 +34,10 @@ pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
 
+/// The evidence of a `canonical_units_quarantined` event that counts its damaged
+/// records. It does not identify the event: more of them are not news.
+pub(crate) const DAMAGED_UNITS_FIELD: &str = "damaged_units";
+
 /// What a source's `canonical_units_quarantined` event says about the units it
 /// had no evaluation work left for, and what decides whether that is news.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1389,7 +1393,10 @@ fn scanner_error_threshold_fingerprint() -> String {
 pub(crate) fn detection_fingerprint(event: &Event, source_fingerprint: &str) -> String {
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
-    for evidence in &event.evidence {
+    let counts = |evidence: &&Evidence| {
+        event.event_type == "scanner_error" && evidence.field == DAMAGED_UNITS_FIELD
+    };
+    for evidence in event.evidence.iter().filter(|item| !counts(item)) {
         hash_evidence_item(&mut hasher, evidence);
     }
     hex::encode(hasher.finalize())

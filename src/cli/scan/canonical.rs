@@ -410,6 +410,28 @@ impl CanonicalProcessingResult {
     }
 }
 
+/// Tells what kinds of damage a source's quarantine event stands for, by code,
+/// and in how many records. Only the kinds decide whether the event is news.
+fn describe_damage(event: &mut Event, quarantined: &[QuarantinedUnit]) {
+    let damaged = quarantined.iter().filter(|unit| unit.is_damage());
+    let codes = damaged.clone().map(|unit| unit.code);
+    let count = damaged.count();
+    if count == 0 {
+        return;
+    }
+    let codes = codes.collect::<std::collections::BTreeSet<_>>();
+    let codes = codes.into_iter().map(|code| ("damage", code.to_owned()));
+    let count = (crate::state::DAMAGED_UNITS_FIELD, count.to_string());
+    for (field, redacted_value) in codes.chain([count]) {
+        event.evidence.push(telltale_schema::event::Evidence {
+            field: field.to_owned(),
+            redacted_value,
+            hash: None,
+            rule_id: None,
+        });
+    }
+}
+
 fn adapt_result(
     source: &Source,
     result: Result<SourceResult, telltale_core::canonical_runtime::SourceFailure>,
@@ -423,7 +445,9 @@ fn adapt_result(
                 // without an event, those over missing activity, and that over
                 // replaced values.
                 if !result.quarantined.is_empty() {
-                    events.push(telltale_core::canonical_runtime::quarantine_event(source));
+                    let mut event = telltale_core::canonical_runtime::quarantine_event(source);
+                    describe_damage(&mut event, &result.quarantined);
+                    events.push(event);
                 } else if result.omissions.process_events > 0 {
                     events.push(
                         telltale_core::canonical_runtime::omitted_process_events_event(source),

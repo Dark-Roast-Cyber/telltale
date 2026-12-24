@@ -1701,6 +1701,9 @@ struct SourceProcessingAccounting {
     evaluation_capacity_exceeded: bool,
     /// Whether some of them are damage, see [`QuarantinedUnit::is_damage`].
     damage_observed: bool,
+    /// Whether they left more than half of a source's records unread, wholly or
+    /// in part, see [`QuarantinedUnit::is_unread`].
+    mostly_unread: bool,
     /// Whether a source is reported without its activity and MCP usage events.
     activity_omitted: bool,
     /// Tool requests whose name no source tool table lists and that are not
@@ -1924,9 +1927,15 @@ fn source_processing_accounting(
                 }
             }
         }
-        if accounting.parsed_record_count == prior_record_count {
+        let records = accounting.parsed_record_count - prior_record_count;
+        if records == 0 {
             accounting.empty_source_count += 1;
         }
+        let unread = result
+            .quarantined
+            .iter()
+            .filter(|(_, unit)| unit.is_unread());
+        accounting.mostly_unread |= unread.count() as u64 > records / 2;
     }
 
     Ok(accounting)
@@ -2568,6 +2577,13 @@ fn diagnostic_warnings(
     if source_processing.damage_observed {
         warnings.push(diagnostic_warning(
             "damaged_records_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.mostly_unread {
+        warnings.push(diagnostic_warning(
+            "source_mostly_unread",
             "observed_failure",
             "source_processing",
         ));

@@ -21,6 +21,14 @@ fn claude(session: Value, fields: Value) -> Value {
         "message": {"role": "assistant", "content": [call]}})
 }
 
+/// A record of the session `bad` with `part` before its call.
+fn with_part(part: Value) -> Value {
+    let mut record = claude("bad".into(), serde_json::json!({}));
+    let content = record["message"]["content"].as_array_mut().unwrap();
+    content.insert(0, part);
+    record
+}
+
 fn pi(id: &str, call: Value) -> Value {
     serde_json::json!({"type": "message", "id": id, "timestamp": "2026-09-17T00:00:00.000Z",
         "message": {"role": "assistant", "content": [{"type": "toolCall", "id": call,
@@ -34,15 +42,22 @@ struct Scan {
     codes: Vec<String>,
     /// The sessions with a detection.
     sessions: Vec<String>,
+    /// What the events of the source say of its damage: codes and a count.
+    told: Vec<String>,
 }
 
 fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
     let temp = tempdir().unwrap();
-    let root = temp.path().join("home");
+    let text = rows.iter().map(|row| format!("{row}\n"));
+    scan_text(temp.path(), client, path, &text.collect::<String>(), strict)
+}
+
+/// Scans a store of `text` with the state an earlier scan left in `temp`.
+fn scan_text(temp: &Path, client: &str, path: &str, text: &str, strict: bool) -> Scan {
+    let root = temp.join("home");
     let file = root.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let text = rows.iter().map(|row| format!("{row}\n"));
-    fs::write(&file, text.collect::<String>()).unwrap();
+    fs::write(&file, text).unwrap();
     let log = root.join("events.jsonl");
     let mut command = Command::new(env!("CARGO_BIN_EXE_telltale"));
     command
@@ -62,10 +77,18 @@ fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
     let code = |value: &Value| value["code"].as_str().unwrap().to_owned();
     let warnings = summary["diagnostic_warnings"].as_array().unwrap();
     let units = &summary["source_processing"]["quarantined_units"];
-    let mut sessions = fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    let events = fs::read_to_string(&log).unwrap();
+    let events = || {
+        let lines = events.lines();
+        lines.map(|line| serde_json::from_str::<Value>(line).unwrap())
+    };
+    let told = events()
+        .filter(|event| event["event_type"] == "scanner_error")
+        .flat_map(|event| event["evidence"].as_array().unwrap().clone())
+        .filter(|item| matches!(item["field"].as_str(), Some("damage" | "damaged_units")))
+        .map(|item| item["redacted_value"].as_str().unwrap().to_owned())
+        .collect();
+    let mut sessions = events()
         .filter(|event| event["event_type"] == "detection")
         .map(|event| event["session_id"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
@@ -80,6 +103,7 @@ fn scan(client: &str, path: &str, rows: &[Value], strict: bool) -> Scan {
             .collect(),
         codes: units.as_array().unwrap().iter().map(code).collect(),
         sessions,
+        told,
     }
 }
 
@@ -105,6 +129,8 @@ fn a_damaged_record_fails_a_strict_scan_and_hides_no_detection() {
             "unusable_session_id",
             claude("a\u{1}b".into(), serde_json::json!({})),
         ),
+        ("unreadable_record", serde_json::json!([])),
+        ("unusable_content", with_part(serde_json::json!(5))),
     ] {
         let rows = [good("before"), damaged, good("later")];
         for strict in [false, true] {
@@ -113,12 +139,16 @@ fn a_damaged_record_fails_a_strict_scan_and_hides_no_detection() {
             assert_eq!(scan.status, if strict { 3 } else { 0 }, "{code}");
             assert_eq!(scan.failures, ["damaged_records_observed"], "{code}");
             assert_eq!(scan.codes, [code]);
+            assert_eq!(scan.told, [code, "1"]);
             let sessions = scan.sessions;
             for session in ["before", "later"] {
                 assert!(sessions.iter().any(|id| id == session), "{code} {session}");
             }
             // The call is still read, and reported where it has a session.
-            let reported = matches!(code, "unusable_call_id" | "unusable_tool_name");
+            let reported = matches!(
+                code,
+                "unusable_call_id" | "unusable_tool_name" | "unusable_content"
+            );
             assert_eq!(sessions.iter().any(|id| id == "bad"), reported, "{code}");
             // An event names the substitute of an ID by its own hash.
             let marked = sessions.iter().any(|id| id.starts_with("[session:"));
@@ -135,11 +165,161 @@ fn a_strict_scan_passes_when_every_record_is_whole() {
     let whole = [header.clone(), pi("e1", "call-1".into())];
     let clean = scan("pi", path, &whole, true);
     assert_eq!((clean.status, clean.sessions.len()), (0, 1));
-    assert!(clean.failures.is_empty() && clean.codes.is_empty());
+    assert!(clean.failures.is_empty() && clean.codes.is_empty() && clean.told.is_empty());
 
     let damaged = [header, pi("e1", 5.into()), pi("e2", "call-2".into())];
     let scan = scan("pi", path, &damaged, true);
     assert_eq!((scan.status, scan.sessions.len()), (3, 1));
     assert_eq!(scan.failures, ["damaged_records_observed"]);
     assert_eq!(scan.codes, ["unusable_call_id"]);
+}
+
+/// A source is mostly unread when more than half of its records are, wholly or
+/// in part. Records of a type Telltale does not know are none of them.
+#[test]
+fn a_source_of_which_most_is_unread_is_reported_as_such() {
+    let path = ".claude/projects/synthetic/session.jsonl";
+    let good = claude("good".into(), serde_json::json!({}));
+    let part = with_part(serde_json::json!(5));
+    let line = serde_json::json!([]);
+    let mut newer = good.clone();
+    newer["type"] = "synthetic_type".into();
+    let no_id = claude("good".into(), serde_json::json!({"id": 5}));
+    let damaged = "damaged_records_observed";
+    for (rows, failures, status) in [
+        (vec![&good, &line], vec![damaged], 3),
+        (vec![&good, &good, &part], vec![damaged], 3),
+        (vec![&good, &no_id, &no_id], vec![damaged], 3),
+        (
+            vec![&good, &line, &part],
+            vec![damaged, "source_mostly_unread"],
+            3,
+        ),
+        (vec![&good, &newer, &newer, &newer], vec![], 0),
+    ] {
+        let rows = rows.into_iter().cloned().collect::<Vec<_>>();
+        for strict in [false, true] {
+            let scan = scan("claude", path, &rows, strict);
+            assert_eq!(scan.failures, failures, "{:?}", scan.codes);
+            assert_eq!(scan.status, if strict { status } else { 0 });
+            assert!(scan.sessions.iter().any(|id| id == "good"));
+        }
+    }
+}
+
+/// A last line that is still being written is no failure. The scan after it
+/// is whole reads it.
+#[test]
+fn a_line_that_is_being_written_is_read_by_a_later_scan() {
+    let path = ".claude/projects/synthetic/session.jsonl";
+    let temp = tempdir().unwrap();
+    let first = format!("{}\n", claude("first".into(), serde_json::json!({})));
+    let last = claude("last".into(), serde_json::json!({})).to_string();
+    let read = |text: String| scan_text(temp.path(), "claude", path, &text, true);
+    for end in [1, last.len() / 2, last.len() - 1] {
+        let scan = read(format!("{first}{}", &last[..end]));
+        assert_eq!(scan.status, 0, "{end}");
+        assert!(scan.failures.is_empty() && scan.codes.is_empty(), "{end}");
+        assert_eq!(scan.sessions, ["first"], "{end}");
+    }
+    let scan = read(format!("{first}{last}\n"));
+    assert_eq!((scan.status, scan.sessions.len()), (0, 2));
+}
+
+/// The share is of all records, the ones left out included, in every client.
+#[test]
+fn a_source_counts_as_mostly_unread_past_half_in_every_client() {
+    let time = "2026-09-17T00:00:00.000Z";
+    let flat = serde_json::json!({"type": "user", "sessionId": "s", "timestamp": time, "content": "words"});
+    let clients = [
+        (
+            "codex",
+            ".codex/sessions/2026/09/17/rollout-synthetic.jsonl",
+            serde_json::json!({"type": "session_meta", "payload": {"id": "s"}}),
+            serde_json::json!({"type": "response_item", "timestamp": time, "payload": {"type": "message",
+                "role": "user", "content": [{"type": "input_text", "text": "words"}]}}),
+        ),
+        (
+            "pi",
+            ".pi/agent/sessions/synthetic/session.jsonl",
+            serde_json::json!({"type": "session", "id": "s", "version": 3, "timestamp": time, "cwd": "/synthetic"}),
+            serde_json::json!({"type": "message", "id": "m", "timestamp": time,
+                "message": {"role": "user", "content": "words"}}),
+        ),
+        (
+            "qwen",
+            ".qwen/projects/synthetic/chats/session.jsonl",
+            flat.clone(),
+            flat.clone(),
+        ),
+        (
+            "openclaw",
+            ".openclaw/agents/synthetic/sessions/session.jsonl",
+            flat.clone(),
+            flat,
+        ),
+    ];
+    for (client, path, first, record) in clients {
+        for (good, bad) in [(3, 1), (1, 2), (1, 3)] {
+            let mut rows = vec![first.clone()];
+            rows.extend((0..good).map(|index| {
+                let mut record = record.clone();
+                record["id"] = format!("record-{index}").into();
+                record
+            }));
+            rows.extend(std::iter::repeat_n(serde_json::json!([]), bad));
+            let scan = scan(client, path, &rows, true);
+            let mostly = 2 * bad > rows.len();
+            let found = scan
+                .failures
+                .iter()
+                .any(|code| code == "source_mostly_unread");
+            assert_eq!(found, mostly, "{client} {good} {bad} {:?}", scan.failures);
+            assert_eq!(
+                scan.codes,
+                vec!["unreadable_record"; bad],
+                "{client} {} {:?}",
+                scan.status,
+                scan.failures
+            );
+            assert_eq!(scan.status, 3, "{client}");
+        }
+    }
+}
+
+/// The event that a source is damaged says how. A further kind of damage is
+/// news once, more of a known kind is not.
+#[test]
+fn events_tell_each_kind_of_damage_once() {
+    let path = ".claude/projects/synthetic/session.jsonl";
+    let temp = tempdir().unwrap();
+    let mut text = format!("{}\n", claude("first".into(), serde_json::json!({})));
+    let mut told = |line: String| {
+        text.push_str(&format!("{line}\n"));
+        scan_text(temp.path(), "claude", path, &text, false).told
+    };
+    assert_eq!(told("[]".into()), ["unreadable_record", "1"]);
+    assert_eq!(told("[]".into()), ["unreadable_record", "1"]);
+    let record = claude("first".into(), serde_json::json!({"id": 5}));
+    assert_eq!(
+        told(record.to_string())[2..],
+        ["unreadable_record", "unusable_call_id", "3"]
+    );
+    assert_eq!(told("{bad".into()).len(), 5);
+}
+
+/// A call without a time takes no part in chains, here as in a whole source.
+/// Beside damage the source is never reported as whole.
+#[test]
+fn a_call_without_a_time_beside_damage_leaves_the_source_partial() {
+    let mut untimed = claude("first".into(), serde_json::json!({}));
+    untimed.as_object_mut().unwrap().remove("timestamp");
+    let rows = [serde_json::json!([]), untimed];
+    let scan = scan(
+        "claude",
+        ".claude/projects/synthetic/session.jsonl",
+        &rows,
+        true,
+    );
+    assert_eq!((scan.status, scan.told.len()), (3, 2));
 }
