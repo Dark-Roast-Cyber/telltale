@@ -10,6 +10,7 @@ mod detections;
 mod event_privacy;
 mod heartbeat;
 mod invocation;
+mod large_sources;
 mod mcp;
 #[cfg(target_os = "linux")]
 mod opencode_cursor;

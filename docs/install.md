@@ -826,7 +826,7 @@ watch:
   debounce_ms: 500                   # watch --debounce-ms
   min_scan_interval_ms: 10000        # watch --min-scan-interval-ms
 # scan:                              # scan and watch; see Source admission below
-  # max_source_bytes: <bytes>        # 1 to 134217728; unset adds no limit
+  # max_source_bytes: <bytes>        # 1 to 1073741824; unset adds no limit
 diagnostics:                         # opt-in scan records; see docs/telemetry-output.md
   scan_phases: false                 # TELLTALE_DIAGNOSTICS_SCAN_PHASES, scan --diagnostics scan-phases
   process_resources: false           # TELLTALE_DIAGNOSTICS_PROCESS_RESOURCES, scan --diagnostics process-resources
@@ -1009,10 +1009,11 @@ reports `source_admission_deferred` and `partial` coverage there. It does
 not produce a deferral event or trigger `--fail-on-source-errors`. A source
 that stays over the limit stays out of detection.
 
-The range is 1 to 134217728 bytes (128 MiB); remove the key from the settings
-files to remove the limit. It covers whole-file JSONL sessions, including
-archived and headless Codex sessions. SQLite stores keep their existing
-handling. This is a file-size check, not a memory ceiling:
+The range is 1 to 1073741824 bytes (1 GiB); remove the key from the settings
+files to remove the limit. Session files over 128 MiB can take minutes to scan
+([large files](embedding.md#large-files)); 134217728 leaves them out. The limit
+covers JSONL sessions, including archived and headless Codex sessions. SQLite
+stores keep their existing handling. This is a file-size check, not a memory ceiling:
 the file may grow after the check, and [memory use](embedding.md#source-size)
 depends on its content. A file whose size cannot be observed follows normal
 acquisition and error reporting.
@@ -1069,6 +1070,11 @@ initial scan is always uncounted, even when it also handles a due heartbeat;
 `--initial-scan --iterations 1` still waits for one later triggered scan.
 Heartbeat scans use normal persistence; with `--dry-run`, neither events nor
 scanner state are persisted.
+
+A changed session file over 128 MiB waits for as long as its last scan took, at
+most 60 seconds after that scan completed, and is then scanned without another
+change. The first time, watch says so on stderr. Full scans do not wait.
+
 Once later changes will be seen, watch prints one line to stderr that starts
 with `telltale watch: ready`. It reports the number of watched roots and
 whether the initial scan ran, and it never includes paths. Each scan still
@@ -1154,7 +1160,8 @@ For a current pass or fail result, run
 usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
 It then exits with status 3 if any source failed: a parse error, degraded
-discovery such as a missing `--root`, or a failed project config.
+discovery such as a missing `--root`, a failed project config, or a
+[file over 128 MiB](embedding.md#large-files) that was scanned only in part.
 Quarantined units and replaced over-bound values are coverage limits, not
 failures, and do not change the exit status.
 Without the flag, exit 0 means only that the scan completed.
