@@ -69,6 +69,7 @@ pub(crate) fn extract_claude_native_records(
 }
 
 /// Reads one record from each value; no record depends on another.
+#[derive(Clone)]
 pub(crate) struct ClaudeReader<'a> {
     source: &'a Source,
     access: SourceAccess<'a>,

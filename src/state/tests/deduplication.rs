@@ -311,3 +311,75 @@ fn stable_event_source_hash_dedup_ignores_container_fingerprint_churn() {
         detection_fingerprint(&event, "container-fingerprint-b")
     );
 }
+
+/// An event trimmed to its size limit does not show a changed match it hides,
+/// so the change is still new once the detection is identified by every match.
+#[test]
+fn a_match_hidden_by_the_event_size_is_not_recorded_as_shown() {
+    let source = Source {
+        client: ClientId::Codex,
+        kind: SourceKind::Jsonl,
+        source_id: "codex.sessions".into(),
+        path: "synthetic.jsonl".into(),
+    };
+    let rule = "synthetic.high";
+    let item = |field: &str, value: &str| Evidence {
+        field: field.into(),
+        redacted_value: value.into(),
+        hash: None,
+        rule_id: Some(rule.into()),
+    };
+    let detection = |evidence: Vec<Evidence>| {
+        detection_event(DetectionEventInput {
+            risk_thresholds: Default::default(),
+            client: ClientId::Codex,
+            agent: None,
+            model: None,
+            provider: None,
+            session_id: "synthetic".into(),
+            source_path_hash: "synthetic".into(),
+            tool_name: None,
+            rule_ids: vec![rule.into()],
+            categories: vec!["test".into()],
+            detection_classes: vec!["security_detection".into()],
+            signal_types: vec!["atomic".into()],
+            analytic_intents: vec!["alert".into()],
+            atlas_tags: Vec::new(),
+            tags: Vec::new(),
+            evidence,
+            risk_contributions: Vec::new(),
+            event_time: None,
+        })
+        .unwrap()
+    };
+    let whole = detection(vec![item("command", "one"), item("command", "two")]);
+    let trimmed = detection(vec![item("command", "one"), item("evidence_omitted", "1")]);
+    let matches = |limited: bool, digest: &str| {
+        let mut matches = telltale_detect::v2::DetectionMatches::default();
+        matches.limited = limited;
+        matches.rule_digests.insert(rule.into(), digest.into());
+        matches
+    };
+    let emits =
+        |state: &mut ScanState, event: &crate::event::Event, limited: bool, digest: &str| {
+            let matches = matches(limited, digest);
+            state.should_emit_detection(
+                source_fingerprint(&source),
+                event,
+                &BTreeSet::new(),
+                Some(&matches),
+            )
+        };
+
+    let mut state = ScanState::default();
+    assert!(emits(&mut state, &trimmed, false, "first"));
+    // The change is hidden: the event is the same.
+    assert!(!emits(&mut state, &trimmed, false, "changed"));
+    assert!(emits(&mut state, &trimmed, true, "changed"));
+    assert!(!emits(&mut state, &trimmed, true, "changed"));
+
+    // An event that shows every match has shown them all.
+    let mut state = ScanState::default();
+    assert!(emits(&mut state, &whole, false, "first"));
+    assert!(!emits(&mut state, &trimmed, true, "first"));
+}

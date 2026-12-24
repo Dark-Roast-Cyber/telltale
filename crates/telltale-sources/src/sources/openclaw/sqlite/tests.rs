@@ -703,3 +703,60 @@ fn the_store_is_read_without_writing_it() {
     permissions.set_readonly(false);
     std::fs::set_permissions(&source.path, permissions).unwrap();
 }
+
+/// As in an OpenCode store: two stored ids that are equal once normalized are
+/// one reported session, so the rows of only one of them are evaluated,
+/// whichever is stored first.
+#[test]
+fn rows_of_a_session_id_equal_to_another_once_normalized_are_quarantined() {
+    for (colliding, owner) in [("cafe\u{301}", "caf\u{e9}"), ("\u{212a}", "K")] {
+        for owner_first in [false, true] {
+            let mut sessions = vec![
+                (colliding, "colliding"),
+                (owner, "owner"),
+                (SESSION, "other"),
+            ];
+            if owner_first {
+                sessions.swap(0, 1);
+            }
+            let mut stored = Vec::new();
+            for (session, id) in sessions {
+                stored.push((session, 0, header(session)));
+                stored.push((
+                    session,
+                    1,
+                    entry(id, json!({"role":"user","content":"x","timestamp":1})),
+                ));
+            }
+            let (_directory, source) = fixture(&stored);
+            let batch = acquire_source(&source, options()).unwrap();
+            let units = batch
+                .quarantined
+                .iter()
+                .map(|unit| {
+                    (
+                        unit.session_id.as_deref().unwrap(),
+                        unit.native_id.as_str(),
+                        unit.code,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                units,
+                [
+                    (colliding, colliding, "ambiguous_session_identity"),
+                    (colliding, "colliding", "ambiguous_session_identity"),
+                ]
+            );
+            let ids = batch
+                .observations
+                .iter()
+                .map(|observation| observation.source().native_id().unwrap())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(ids, ["other", "owner"].into());
+            assert_eq!(batch.accounting.coverage, AccountingCoverage::PartialSource);
+            assert_eq!(batch.accounting.sessions.len(), 2);
+            assert_eq!(batch.accounting.unscoped.native_units, 2);
+        }
+    }
+}

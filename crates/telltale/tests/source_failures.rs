@@ -6,8 +6,7 @@ use telltale_core::{
     ClientId, DetailedEvaluationOptions, Pipeline, Source, SourceFailureStage, SourceKind,
 };
 
-/// One rule matching user text, so the number of matching messages sets what
-/// its detector and detection event retain.
+/// One rule matching user text.
 const NEEDLE_RULE: &str = "title: Synthetic needle\nid: 00000000-0000-4000-8000-000000000001\nname: synthetic.needle\ntaxonomy: telltale\nlogsource:\n    product: ai_agent\n    category: message\ndetection:\n    selection:\n        - message.user_text|contains: needle\n    condition: selection\nlevel: low\ntelltale:\n    category: synthetic\n    score: 1\n    explanation: synthetic\n";
 
 fn row(kind: &str, index: usize, message: Value) -> Value {
@@ -15,8 +14,10 @@ fn row(kind: &str, index: usize, message: Value) -> Value {
         "timestamp": "2026-09-17T00:00:00Z", "message": message})
 }
 
+/// A matching message whose long word is costly to redact for its size.
 fn user(index: usize) -> Value {
-    row("user", index, json!({"role": "user", "content": "needle"}))
+    let text = format!("needle {}", "word-".repeat(800));
+    row("user", index, json!({"role": "user", "content": text}))
 }
 
 /// A call to a tool with its own 4,000-byte name.
@@ -31,40 +32,73 @@ fn call(index: usize) -> Value {
     )
 }
 
-#[test]
-fn each_failed_processing_stage_names_its_closed_reason() {
-    use SourceFailureStage::{Activity, Evaluation, Projection, SourceScope};
-    let pipeline = Pipeline::builder()
+fn needle_pipeline() -> Pipeline {
+    Pipeline::builder()
         .without_bundled_defaults()
         .rules_document(NEEDLE_RULE)
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+fn source(path: std::path::PathBuf, rows: &[Value]) -> Source {
+    let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    Source {
+        client: ClientId::Claude,
+        kind: SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path,
+    }
+}
+
+/// A few long hyphenated words cost redaction no more than other text.
+#[test]
+fn matching_messages_with_long_words_are_scored() {
+    let root = tempfile::tempdir().unwrap();
+    for count in [2, 12, 60] {
+        let rows = (0..count).map(user).collect::<Vec<_>>();
+        let source = [source(root.path().join(format!("{count}.jsonl")), &rows)];
+        for pipeline in [
+            needle_pipeline(),
+            Pipeline::builder()
+                .rules_document(NEEDLE_RULE)
+                .build()
+                .unwrap(),
+        ] {
+            let mut options = DetailedEvaluationOptions::default();
+            options.process_chain = true;
+            let detailed = pipeline.scan_sources_detailed(&source, &options).unwrap();
+            let sessions = pipeline.scan_sessions(&source).unwrap();
+            for scan in [&detailed[0], &sessions[0]] {
+                assert_eq!(scan.failure(), None, "{count}");
+                assert!(scan.omissions().is_empty(), "{count}");
+                let detection = scan
+                    .events
+                    .iter()
+                    .find(|event| event.event_type == "detection")
+                    .expect("a detection");
+                assert_eq!(detection.rule_ids, ["synthetic.needle"]);
+                assert_eq!(detection.timeline_anchors.len(), count);
+            }
+            assert_eq!(detailed[0].action_findings.len(), count);
+        }
+    }
+}
+
+#[test]
+fn each_failed_processing_stage_names_its_closed_reason() {
+    use SourceFailureStage::{Activity, Evaluation, SourceScope};
+    let pipeline = needle_pipeline();
     let bounds = "canonical_processing_bounds";
     // (case, rows, stage, its Event 3 code, processing reason)
     let cases = [
         // No regular file: out of scope before any read.
         (
             "missing",
-            None,
+            None::<Vec<Value>>,
             SourceScope,
             "canonical_source_scope_failed",
             "canonical_invalid_source",
-        ),
-        // More matches than one detector retains.
-        (
-            "detector",
-            Some((0..2_000).map(user).collect::<Vec<_>>()),
-            Evaluation,
-            "canonical_evaluation_failed",
-            bounds,
-        ),
-        // Few enough for the detector, too many for its detection event.
-        (
-            "detection",
-            Some((0..500).map(user).collect()),
-            Projection,
-            "canonical_projection_failed",
-            bounds,
         ),
         // More tool-name bytes than session activity retains.
         (
@@ -103,14 +137,9 @@ fn each_failed_processing_stage_names_its_closed_reason() {
         assert_eq!(failure.acquisition_error(), None, "{case}");
         // Event 3 keeps the stage's code, without the reason.
         assert_eq!(failure.code(), code, "{case}");
-        assert_eq!(
-            failure.capacity_exceeded(),
-            matches!(stage, Evaluation | Projection),
-            "{case}"
-        );
+        assert_eq!(failure.capacity_exceeded(), stage == Evaluation, "{case}");
         // These limits hold for the session projection too: the session-only
-        // scan fails as well, possibly at a later stage, rather than returning
-        // a partial session.
+        // scan fails as well, rather than returning a partial session.
         let sessions = pipeline.scan_sessions(&[source]).unwrap().remove(0);
         assert!(sessions.failure().is_some(), "{case}");
         assert!(
@@ -143,14 +172,16 @@ fn each_failed_processing_stage_names_its_closed_reason() {
     }
 }
 
-/// Codex `shell` calls, each matching the bundled `execution.shell` rule.
+/// Codex `shell` calls with a long hyphenated word, each matching the bundled
+/// `execution.shell` rule.
 fn shell_calls(count: usize) -> String {
+    let command = format!("echo '{}'", "word-".repeat(800));
     let mut text = format!(
         "{}\n",
         json!({"type": "session_meta", "payload": {"id": "synthetic-shell"}})
     );
     for index in 0..count {
-        let arguments = json!({"command": ["bash", "-lc", "echo ordinary"]}).to_string();
+        let arguments = json!({"command": ["bash", "-lc", command]}).to_string();
         let call = json!({"type": "response_item", "payload": {"type": "function_call",
             "name": "shell", "call_id": format!("call-{index}"), "arguments": arguments}});
         text.push_str(&format!("{call}\n"));
@@ -159,21 +190,21 @@ fn shell_calls(count: usize) -> String {
 }
 
 #[test]
-fn action_capacity_falls_back_to_the_session_scan_without_actions() {
+fn a_session_scan_reports_calls_with_long_words_without_actions() {
     let pipeline = Pipeline::builder()
         .without_community_rules()
         .build()
         .unwrap();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("private-marker-shell.jsonl");
-    std::fs::write(&path, shell_calls(4_001)).unwrap();
+    std::fs::write(&path, shell_calls(12)).unwrap();
     let source = Source {
         client: ClientId::Codex,
         kind: SourceKind::Jsonl,
         source_id: "codex.sessions".into(),
         path,
     };
-    // Every call is an action, which the action projection cannot retain.
+    // Every call is an action whose excerpt is redacted; the session shows one.
     let detailed = pipeline
         .scan_sources_detailed(
             std::slice::from_ref(&source),
@@ -181,11 +212,8 @@ fn action_capacity_falls_back_to_the_session_scan_without_actions() {
         )
         .unwrap()
         .remove(0);
-    let failure = detailed
-        .failure()
-        .expect("action capacity fails the source");
-    assert!(failure.capacity_exceeded(), "{failure:?}");
-    assert!(detailed.action_findings.is_empty());
+    assert_eq!(detailed.failure(), None);
+    assert_eq!(detailed.action_findings.len(), 12);
 
     let session = pipeline
         .scan_sessions(std::slice::from_ref(&source))

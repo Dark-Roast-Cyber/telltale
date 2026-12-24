@@ -232,7 +232,8 @@ otherwise ambiguous zero-detection result without exposing session content:
   was still cut when the scan stopped draining; the next scan continues the
   backlog. A `--history all` scan adds `"history": "all"`.
   `quarantined_unit_count` counts native units excluded for an oversized or
-  invalid value or for exceeding evaluation capacity, once each even when an
+  invalid value, for an ambiguous session ID or for exceeding evaluation
+  capacity, once each even when an
   overlapping window re-reads them, and `quarantined_units` lists up to 1,000
   of them as `{source,
   session_id, native_id, source_sequence, code, bound_category,
@@ -245,8 +246,11 @@ otherwise ambiguous zero-detection result without exposing session content:
   `invalid_compressed_cell` (an OpenClaw agent-store zstd frame that is
   corrupt, truncated or fails its checksum), `compressed_native_cell` (an
   OpenClaw agent-store frame in a compression Telltale does not decode, such
-  as one that needs a zstd dictionary) or
-  `evaluation_capacity_exceeded`. These are coordinates only, never content. Quarantine makes
+  as one that needs a zstd dictionary), `ambiguous_session_identity` (the
+  unit's session ID equals another one of the source once Unicode-normalized,
+  and is not the one stored in that form) or
+  `evaluation_capacity_exceeded`, which any source also reports for calls and
+  messages it had no evaluation work left for. These are coordinates only, never content. Quarantine makes
   `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
@@ -275,6 +279,29 @@ otherwise ambiguous zero-detection result without exposing session content:
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.
+  `process_event_omitted_count` counts process-chain detections without an event,
+  because a source had more than it can retain. All were evaluated, and each
+  session shows the most severe. Such a window emits one `scanner_error` with
+  `error` evidence `canonical_process_events_omitted`, unless units of it were
+  quarantined.
+  `evidence_match_omitted_count` counts rule matches whose evidence no session
+  detection shows, because a source matched more often than it can retain or an
+  event exceeded its size (see [busy sources](embedding.md#busy-sources)).
+  Every match was evaluated and scored, so it changes neither coverage nor
+  baselines nor `--fail-on-source-errors`. The detection marks each rule that
+  lost evidence with an `evidence_omitted` item, which counts evidence items
+  instead. A detection that shows less because the source matched more often
+  than it can retain, or because its anchors alone do not fit one event, is
+  reported again when any match of a rule that would report it again is new or
+  changed, shown or not, and not because it shows others, fewer or all of them.
+  When such a detection is not repeated and no earlier one was marked, one
+  `scanner_error` per session with `error` evidence
+  `canonical_evidence_omitted` and the `session_id` says so instead; it is not
+  in `scanner_error_count`. An event that only leaves out evidence to fit 1 MiB
+  keeps every anchor and is identified by what it shows and how much it leaves
+  out: a changed match it does not show is not reported, and it has no such
+  notice. Should the same detection later pass one of the bounds above, it may
+  be reported once more.
   `unclassified_tool_calls` counts tool requests whose name no source tool
   table lists and that are not MCP-shaped, and `tool_operand_drift` counts
   declared requests whose table row names an operand (a command, file or URL

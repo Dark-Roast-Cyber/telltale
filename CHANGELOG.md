@@ -18,6 +18,57 @@
   in a long skipped part. Reading records without evaluating them, as session
   record pages do, took up to 80% more CPU and about 40% more memory for such
   files, and between 5% less and 6% more CPU for ordinary ones.
+- Fixed, sources: two session IDs in one store or file that differ only in
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Fixed, detection: one long word no longer hides a source or a call. Redacting
+  a word of about 4 KB, such as an encoded payload, was charged for hundreds of
+  times the work it takes. Three uploads that carried one lost a file all of its
+  detections, one lost it in `Pipeline::scan_sources_detailed`, and Telltale
+  Hooks did not evaluate such a call, so a command it denies was not denied.
+- Fixed, detection: a source that runs out of evaluation work no longer loses its
+  detections. `Pipeline::scan_sources_detailed` lost a session with a few
+  thousand matching uploads or downloads. Such a source now keeps its rules,
+  scores and chains and shows fewer action records. One that needs more than
+  twice its allowance is reported as partial: findings so far are kept, and each
+  call or message not evaluated is listed as quarantined with
+  `evaluation_capacity_exceeded`. Scanning a source that runs out can take about
+  twice as long. Telltale Hooks still refuses a call it cannot evaluate within
+  the allowance.
+- Fixed, detection: a source with many process-chain matches no longer loses its
+  detections. More than about 2,000 calls of `whoami`, or 90 short sessions with
+  three results each, could fail a file of up to 1 MiB. All matches still decide
+  scores, repeats and correlations; the most severe chains of every session keep
+  their events, and the others are counted in
+  `source_processing.process_event_omitted_count`, in
+  `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
+  reported with a `canonical_process_events_omitted` scanner error.
+- Fixed, detection: the search for linked chains no longer fails a source after a
+  fixed number of steps, as in a session of thousands of matching calls beside a
+  chain rule. It costs what it reads, and gives the same links. A session that
+  shows less than it matched now ranks a linked chain above single rules of the
+  same severity, shows it with all its steps, and shows a download that is run
+  with the command that runs it.
+- Known limit, detection: a source can still be lost as a whole. A source of any
+  size is lost when its distinct tool names exceed 4 MiB. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

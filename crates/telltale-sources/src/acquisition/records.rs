@@ -15,7 +15,7 @@
 //! read when the record is mapped again: after the source is closed, in source
 //! order, and between projections rather than all before the first one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use telltale_schema::observation::{
@@ -25,9 +25,9 @@ use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
 use super::{
-    AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError, Excluded, NativeUnit,
-    QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess, account_unit,
-    map_canonical_error, map_source_read, unit_tool_calls,
+    AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
+    Excluded, NativeUnit, QuarantinedUnit, RecordProjection, SessionMetadata, SourceAccess,
+    account_unit, ambiguous_sessions, map_canonical_error, map_source_read, unit_tool_calls,
 };
 use crate::source_read::{HeldValues, SourceReadError, each_jsonl_value};
 use crate::sources::claude::native::ClaudeNativeRecord;
@@ -38,7 +38,7 @@ use crate::sources::pi::native::PiNativeRecord;
 /// One adapter's reading of a JSONL source, a value at a time, in two passes
 /// over the same values. Both give the same records, except for what the first
 /// one finds out for the second.
-pub(crate) trait RecordReader {
+pub(crate) trait RecordReader: Clone {
     type Record: NativeRecord;
 
     /// Sees each value while the source is read, before the first pass, and may
@@ -213,13 +213,31 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     .map_err(read_error)?;
     let mut accounting = AccountingBuilder::default();
     let mut counted = Ok(());
+    let mut sessions = Sessions::default();
+    let unread = reader.clone();
     for value in values.iter() {
         let record = reader.read(&value).map_err(read_error)?;
+        sessions.add(record.facts().session_id);
         // A failure to map wins, so the rest is still mapped.
         if counted.is_ok() {
-            counted = count(&mut accounting, &record);
+            counted = count(&mut accounting, &record, &BTreeSet::new());
             if counted.is_err() {
                 accounting = AccountingBuilder::default();
+            }
+        }
+    }
+    let ambiguous = sessions.ambiguous();
+    if !ambiguous.is_empty() {
+        // Rare, and known only now: what was counted took each of these
+        // sessions for the one its ID is reported as.
+        accounting = AccountingBuilder::default();
+        counted = Ok(());
+        let mut reader = unread;
+        for value in values.iter() {
+            let record = reader.read(&value).map_err(read_error)?;
+            counted = count(&mut accounting, &record, &ambiguous);
+            if counted.is_err() {
+                break;
             }
         }
     }
@@ -227,7 +245,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     counted?;
     let scale = SourceScale::for_source_bytes(bytes);
     let limit = scale.apply(MAX_CANONICAL_RETAINED_BYTES);
-    let mut run = RecordRun::new(accounting, limit, project);
+    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
     for value in values.into_values() {
         let record = reader.read(&value).map_err(read_error)?;
         // Its record holds what is projected of it.
@@ -246,23 +264,55 @@ pub(super) fn acquire_native_records<R: NativeRecord>(
     project: impl FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
 ) -> Result<AcquiredRecords, AcquisitionError> {
     let mut accounting = AccountingBuilder::default();
+    let mut sessions = Sessions::default();
     for record in &records {
-        count(&mut accounting, record)?;
+        sessions.add(record.facts().session_id);
     }
-    let mut run = RecordRun::new(accounting, limit, project);
+    let ambiguous = sessions.ambiguous();
+    for record in &records {
+        count(&mut accounting, record, &ambiguous)?;
+    }
+    let mut run = RecordRun::new(accounting, ambiguous, limit, project);
     for record in records {
         run.record(record)?;
     }
     run.finish()
 }
 
+/// The distinct session IDs of a source's records.
+#[derive(Default)]
+struct Sessions(BTreeSet<String>, Option<String>);
+
+impl Sessions {
+    fn add(&mut self, id: Option<&str>) {
+        // Records of one session mostly follow each other.
+        if let Some(id) = id
+            && self.1.as_deref() != Some(id)
+        {
+            if !self.0.contains(id) {
+                self.0.insert(id.to_owned());
+            }
+            self.1 = Some(id.to_owned());
+        }
+    }
+
+    fn ambiguous(self) -> BTreeSet<String> {
+        ambiguous_sessions(self.0.iter().map(|id| Some(&**id)))
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Counts a record, outside session scope if its session is `ambiguous`.
 fn count(
     accounting: &mut AccountingBuilder,
     record: &impl NativeRecord,
+    ambiguous: &BTreeSet<String>,
 ) -> Result<(), AcquisitionError> {
     let facts = record.facts();
     accounting.record(
-        facts.session_id,
+        facts.session_id.filter(|id| !ambiguous.contains(*id)),
         facts.attestation,
         &[facts.kind],
         unit_tool_calls(facts.kind, &facts.tool_names),
@@ -273,6 +323,7 @@ fn count(
 struct RecordRun<R, P> {
     project: P,
     accounting: AccountingBuilder,
+    ambiguous: BTreeSet<String>,
     /// The retained bytes that observations may still take.
     remaining: usize,
     observations: Vec<CanonicalObservationV2>,
@@ -290,10 +341,16 @@ where
     R: NativeRecord,
     P: FnMut(&[R], usize) -> Result<RecordProjection, CanonicalError>,
 {
-    fn new(accounting: AccountingBuilder, limit: usize, project: P) -> Self {
+    fn new(
+        accounting: AccountingBuilder,
+        ambiguous: BTreeSet<String>,
+        limit: usize,
+        project: P,
+    ) -> Self {
         Self {
             project,
             accounting,
+            ambiguous,
             remaining: limit,
             observations: Vec::new(),
             quarantined: Vec::new(),
@@ -348,11 +405,23 @@ where
         records: &[R],
         projection: RecordProjection,
     ) -> Result<(), AcquisitionError> {
-        let mut excluded = projection
-            .quarantined
-            .iter()
-            .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-            .collect::<Excluded>();
+        let mut excluded = Excluded::new();
+        if !self.ambiguous.is_empty() {
+            for facts in records.iter().map(NativeRecord::facts) {
+                if facts
+                    .session_id
+                    .is_some_and(|id| self.ambiguous.contains(id))
+                {
+                    excluded.insert(facts.source_sequence, (AMBIGUOUS_SESSION_IDENTITY, None));
+                }
+            }
+        }
+        excluded.extend(
+            projection
+                .quarantined
+                .iter()
+                .map(|unit| (unit.source_sequence, (unit.code, unit.bound))),
+        );
         let mut replaced = BTreeMap::<_, Vec<_>>::new();
         for unit in projection.bounded {
             replaced.entry(unit.source_sequence).or_default().push(unit);

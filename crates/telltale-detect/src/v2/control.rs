@@ -80,6 +80,7 @@ impl std::fmt::Display for ScanStop {
 pub struct ScanControl {
     deadline: Option<Instant>,
     cancel: Option<Arc<AtomicBool>>,
+    fails_out_of_work: bool,
 }
 
 impl ScanControl {
@@ -99,6 +100,19 @@ impl ScanControl {
     pub fn with_cancellation(mut self, flag: Arc<AtomicBool>) -> Self {
         self.cancel = Some(flag);
         self
+    }
+
+    /// Fail a source that needs more than its work allowance, instead of
+    /// spending more to report what could be scored. For a caller that has a
+    /// smaller scan to make instead, such as the hooks.
+    #[doc(hidden)]
+    pub fn failing_out_of_work(mut self) -> Self {
+        self.fails_out_of_work = true;
+        self
+    }
+
+    pub(crate) fn fails_out_of_work(&self) -> bool {
+        self.fails_out_of_work
     }
 
     /// Whether either control is set; an unset control never stops.

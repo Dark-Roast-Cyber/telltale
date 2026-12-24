@@ -12,11 +12,11 @@ fn candidate(
 ) -> ProcessChainSessionCandidate {
     ProcessChainSessionCandidate {
         occurrence_id: ProcessChainOccurrenceId::new(occurrence_id),
-        rule_id: rule_id.to_owned(),
-        category: category.to_owned(),
-        child: child.to_owned(),
-        dedupe_key: dedupe_key.to_owned(),
-        entity: entity.map(str::to_owned),
+        rule_id: rule_id.into(),
+        category: category.into(),
+        child: child.into(),
+        dedupe_key: dedupe_key.into(),
+        entity: entity.map(Into::into),
         occurred_at: occurred_at.map(|value| {
             OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).unwrap()
         }),
@@ -387,4 +387,90 @@ correlations:
             .iter()
             .all(|decision| !decision.risk_capped && decision.effective_score == 55)
     );
+}
+
+/// The search as a plain walk from every start.
+fn walk(
+    rule: &telltale_rules::process_chain::CompiledCorrelationRule,
+    indexes: &[usize],
+    candidates: &[ProcessChainSessionCandidate],
+    limit: usize,
+) -> Vec<Vec<usize>> {
+    let window = Duration::seconds(rule.window_seconds as i64);
+    let mut sequences = Vec::new();
+    for start in 0..indexes.len() {
+        if sequences.len() >= limit {
+            break;
+        }
+        let anchor = candidates[indexes[start]].occurred_at.unwrap();
+        let mut matched = Vec::new();
+        for &index in &indexes[start..] {
+            let candidate = &candidates[index];
+            if matched.len() == rule.steps.len() || candidate.occurred_at.unwrap() - anchor > window
+            {
+                break;
+            }
+            if rule.steps[matched.len()].matches(
+                &candidate.category,
+                &candidate.rule_id,
+                &candidate.child,
+            ) {
+                matched.push(index);
+            }
+        }
+        if matched.len() == rule.steps.len() {
+            sequences.push(matched);
+        }
+    }
+    sequences
+}
+
+#[test]
+fn sequences_are_those_of_a_walk_from_every_start() {
+    let rules = telltale_rules::process_chain::load_default_process_chain_rules().unwrap();
+    let names = [
+        ("procchain.discovery.cmd_hostname", "discovery", "hostname"),
+        ("procchain.discovery.cmd_whoami", "discovery", "whoami"),
+        (
+            "procchain.lateral.psexec_remote_exec",
+            "lateral_movement",
+            "psexec",
+        ),
+        ("procchain.collection.cmd_7za", "collection", "7za"),
+        ("procchain.exfil.cmd_rclone", "exfiltration", "rclone"),
+        ("procchain.other", "other", "other"),
+    ];
+    // A fixed linear congruential generator keeps the cases reproducible.
+    let mut state = 7u64;
+    let mut next = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    let mut found = 0;
+    for _ in 0..2_000 {
+        let mut time = OffsetDateTime::UNIX_EPOCH;
+        let candidates = (0..next(40) as usize)
+            .map(|index| {
+                time += Duration::seconds(next(4) as i64 * next(900) as i64);
+                let (rule, category, child) = names[next(names.len() as u64) as usize];
+                let mut value =
+                    candidate(index, rule, category, child, "key", Some("session"), None);
+                value.occurred_at = Some(time);
+                value
+            })
+            .collect::<Vec<_>>();
+        let indexes = (0..candidates.len()).collect::<Vec<_>>();
+        let charge = &mut |_| Ok::<_, std::convert::Infallible>(());
+        let sequence = Sequence::new(&indexes, &candidates, charge).unwrap();
+        for rule in rules.correlations() {
+            for limit in [1, 3] {
+                let sequences = find_sequences(rule, &sequence, limit, charge).unwrap();
+                assert_eq!(sequences, walk(rule, &indexes, &candidates, limit));
+                found += sequences.len();
+            }
+        }
+    }
+    assert!(found > 1_000, "{found}");
 }

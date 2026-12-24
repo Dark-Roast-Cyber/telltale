@@ -99,6 +99,7 @@ pub(crate) struct PiNativeRecord {
 
 /// Reads the entries of one session file. The `session` headers name the
 /// session of every entry, before them too, so they are found first.
+#[derive(Clone)]
 pub(crate) struct PiReader<'a> {
     source: &'a Source,
     source_sequence: u64,

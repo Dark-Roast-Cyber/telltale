@@ -267,7 +267,7 @@ fn session_risk_summary_default_is_off_and_growth_dedups_until_a_rule_id_is_adde
             activities,
             detections,
             summaries,
-            &BTreeSet::new(),
+            &EvidenceIdentity::default(),
         )
         .events
         .into_iter()

@@ -47,12 +47,37 @@ pub struct SourceResult {
     /// Set when scan control stopped evaluation: only finished sessions are
     /// reported, coverage is partial, and progress is not a safe resume point.
     pub interruption: Option<telltale_detect::v2::ScanStop>,
+    /// What the source matched but its events and action findings do not show.
+    pub omissions: telltale_detect::v2::OutputOmissions,
+    /// Every match behind each detection event.
+    pub detection_matches: Vec<telltale_detect::v2::DetectionMatches>,
+}
+
+/// Content-free `scanner_error` marking a session whose detection now shows
+/// only some of its evidence, when the detection itself was reported before
+/// and is not repeated. The session was evaluated completely.
+pub fn omitted_evidence_event(source: &Source, session_id: &str) -> Event {
+    let mut event = canonical_scanner_error(source, "canonical_evidence_omitted");
+    event.evidence.push(telltale_schema::event::Evidence {
+        field: "session_id".to_owned(),
+        redacted_value: telltale_schema::event::terminal_session_id(session_id),
+        hash: None,
+        rule_id: None,
+    });
+    event
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated without
 /// its quarantined units. Coordinates stay in the caller's local report.
 pub fn quarantine_event(source: &Source) -> Event {
     canonical_scanner_error(source, "canonical_units_quarantined")
+}
+
+/// Content-free `scanner_error` marking a source with more process-chain
+/// detections than it reports events of. All were evaluated; the count stays in
+/// the caller's local report.
+pub fn omitted_process_events_event(source: &Source) -> Event {
+    canonical_scanner_error(source, "canonical_process_events_omitted")
 }
 
 /// Content-free `scanner_error` marking a source that was evaluated with some
@@ -274,6 +299,10 @@ fn process_verified(
     let mut first_progress = None;
     // One allowance for every window this scan tries.
     let transcript_order = TranscriptOrderBudget::default();
+    // A window that is too dense is first read in smaller parts, which show
+    // everything. Only the smallest one, like a source read whole, shows less
+    // instead of failing.
+    let mut smallest = false;
     loop {
         let mut options = AcquisitionOptions::new(observed_at.clone());
         if detailed.is_some() {
@@ -297,13 +326,21 @@ fn process_verified(
                 .fold(0usize, usize::saturating_add)
         });
         // The rows of this window, should even its smallest size not fit.
-        let units = window.map(|_| window_units(&batch.observations));
-        let work = match control {
-            Some(control) => {
-                EvaluationWorkBudget::for_source(batch.source_scale).with_control(control.clone())
-            }
-            None => EvaluationWorkBudget::for_source(batch.source_scale),
-        };
+        let units = window.map(|_| {
+            window_units(
+                batch
+                    .observations
+                    .iter()
+                    .filter(|observation| observation.source().native_id().is_some()),
+            )
+        });
+        let mut work = EvaluationWorkBudget::for_source(batch.source_scale);
+        if let Some(control) = control {
+            work = work.with_control(control.clone());
+        }
+        if smallest || read.is_none() || window.is_none() {
+            work = work.limiting_output();
+        }
         let progress = batch.progress;
         let first_progress = *first_progress.get_or_insert(progress);
         let result = finish_batch_with_work(source, instance, batch, context, detailed, &work);
@@ -338,6 +375,8 @@ fn process_verified(
         }) {
             previous_window = Some(bytes);
             read = Some(bounds.with_window_bytes(Some(bytes / 2)));
+        } else if over_capacity && !smallest && read.is_some() && window.is_some() {
+            smallest = true;
         }
         // The smallest window still exceeds evaluation work or projection
         // capacity: quarantine its rows by coordinates, like rows over a
@@ -435,6 +474,8 @@ fn stopped_without_findings(
         window_bytes: None,
         message_overlap_from: None,
         interruption: Some(stop),
+        omissions: Default::default(),
+        detection_matches: Vec::new(),
     }
 }
 
@@ -453,17 +494,18 @@ fn semantic_provenance(
     }
 }
 
-/// Coordinates of each native unit with observations in a window.
-fn window_units(
-    observations: &[telltale_schema::observation::CanonicalObservationV2],
+/// Coordinates of each native unit among `observations`. One without a native
+/// ID is known by its place in the source.
+fn window_units<'a>(
+    observations: impl Iterator<Item = &'a telltale_schema::observation::CanonicalObservationV2>,
 ) -> Vec<QuarantinedUnit> {
     let mut seen = std::collections::BTreeSet::new();
     observations
-        .iter()
         .filter_map(|observation| {
             let source = observation.source();
-            let native_id = source.native_id()?;
-            seen.insert(native_id).then(|| QuarantinedUnit {
+            let native_id = source.native_id().unwrap_or_default();
+            let place = source.source_sequence().filter(|_| native_id.is_empty());
+            seen.insert((native_id, place)).then(|| QuarantinedUnit {
                 session_id: observation.session_id().map(|id| id.value().to_owned()),
                 native_id: native_id.to_owned(),
                 source_sequence: source.source_sequence().unwrap_or_default(),
@@ -475,7 +517,8 @@ fn window_units(
 }
 
 /// Quarantine code for rows whose smallest window still exceeds evaluation
-/// work or retained projection capacity.
+/// work or retained projection capacity, and for units a source ran out of
+/// work for. Findings can still show such a unit when some rules read it.
 pub const EVALUATION_CAPACITY_EXCEEDED: &str = "evaluation_capacity_exceeded";
 
 /// Source-atomic composition after acquisition by this module.
@@ -573,6 +616,23 @@ fn finish_batch_with_work(
                 .any(|session| session.session_id() == Some(&attestation.session_id))
         });
     }
+    if !evaluation.unevaluated().is_empty() {
+        // The rest of the source was evaluated. These units are reported like
+        // rows no window holds, and what is left establishes no baseline.
+        batch.accounting.coverage =
+            telltale_sources::acquisition::AccountingCoverage::PartialSource;
+        let unevaluated = evaluation
+            .unevaluated()
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        batch.quarantined.extend(window_units(
+            batch
+                .observations
+                .iter()
+                .filter(|observation| unevaluated.contains(observation.observation_id())),
+        ));
+    }
     let sessions = batch
         .accounting
         .sessions
@@ -610,8 +670,8 @@ fn finish_batch_with_work(
     )
     .map_err(|error| fail(error, FailureStage::Activity))?;
     // Diagnostic-only comparison over the same acquisition. No second source read,
-    // no legacy record conversion. Work exhaustion still discards the source;
-    // other comparison failures remain diagnostic-only.
+    // no legacy record conversion. Its failures remain diagnostic-only, except
+    // that work exhaustion leads to a smaller window where one can be read.
     // The diagnostic comparison shares the work allowance but not scan
     // control: a stop there must not mark a finished evaluation, and after a
     // stop there is no complete evaluation to compare.
@@ -620,6 +680,10 @@ fn finish_batch_with_work(
         .pre_policy_rules
         .filter(|_| interruption.is_none())
         .map(|rules| {
+            // Nothing is left to compare with, or only a part of the source.
+            if work.is_exhausted() || !evaluation.unevaluated().is_empty() {
+                return Err(ProcessingError::Bounds);
+            }
             let input = CanonicalSourceInput {
                 client: source.client,
                 source_id: &source.source_id,
@@ -646,7 +710,7 @@ fn finish_batch_with_work(
                 _ => evaluate_source_with_work_budget(input, rules, None, &diagnostic_work),
             }
         });
-    if work.is_exhausted() {
+    if work.is_exhausted() && !work.shows_what_it_scored() {
         return Err(fail(ProcessingError::Bounds, FailureStage::Evaluation));
     }
     let policy_accounting = before.as_ref().map(|before| {
@@ -702,13 +766,17 @@ fn finish_batch_with_work(
         crate::session_records::link_actions(&batch, &mut projected.action_findings)
             .map_err(|_| fail(ProcessingError::Projection, FailureStage::Projection))?;
     }
+    let mut visibility_limits = evaluation.visibility_limits().clone();
+    if projected.omissions.process_events > 0 {
+        visibility_limits.insert(telltale_detect::v2::VisibilityLimit::ProcessEventsOmitted);
+    }
     Ok(SourceResult {
         action_findings: projected.action_findings,
         semantic_provenance: semantic_provenance(context, detailed),
         events: projected.events,
         occurrences: projected.occurrences,
         completion: projected.completion,
-        visibility_limits: evaluation.visibility_limits().iter().copied().collect(),
+        visibility_limits: visibility_limits.into_iter().collect(),
         progress: batch.progress,
         accounting: batch.accounting,
         baseline_replacement: activity.replacement,
@@ -718,6 +786,8 @@ fn finish_batch_with_work(
         window_bytes: None,
         message_overlap_from: batch.message_overlap_from,
         interruption,
+        omissions: projected.omissions,
+        detection_matches: projected.detection_matches,
     })
 }
 

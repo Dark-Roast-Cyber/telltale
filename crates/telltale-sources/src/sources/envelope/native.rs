@@ -75,6 +75,7 @@ pub(crate) fn extract_envelope_records(
 }
 
 /// Reads one record from each value; no record depends on another.
+#[derive(Clone)]
 pub(crate) struct EnvelopeReader<'a> {
     adapter: &'static EnvelopeAdapter,
     source: &'a Source,

@@ -46,6 +46,7 @@ mod records;
 pub(crate) mod transcript;
 pub(crate) use accounting::AccountingBuilder;
 pub(crate) use accounting::session_identity;
+use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
@@ -92,7 +93,7 @@ pub struct AcquisitionBatch {
 pub struct QuarantinedUnit {
     /// The unit's session ID, when known.
     pub session_id: Option<String>,
-    /// The unit's native ID.
+    /// The unit's native ID, empty when it has none.
     pub native_id: String,
     /// The unit's position in the source.
     pub source_sequence: u64,
@@ -105,7 +106,10 @@ pub struct QuarantinedUnit {
     /// (a stored payload in a compression this build does not decode, never
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
-    /// exceeded evaluation work or projection capacity).
+    /// exceeded evaluation work or projection capacity, and units that not
+    /// every rule read because the source ran out of evaluation work) or
+    /// `ambiguous_session_identity` (the unit's session ID equals another one
+    /// of the source once normalized, and is not the one stored in that form).
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
@@ -1313,9 +1317,21 @@ pub fn acquire_opencode_sqlite(
                 (left.session_id.as_deref(), left.seq)
                     .cmp(&(right.session_id.as_deref(), right.seq))
             });
+            // Of the store's sessions whose ids are equal once normalized,
+            // only the one stored in that form keeps its session scope.
+            let ambiguous = ambiguous_sessions(
+                window
+                    .iter()
+                    .map(|(record, ..)| record.session_id.as_deref())
+                    .chain(extraction.equal_sessions.iter().map(|id| Some(&**id))),
+            );
             let mut collector = CanonicalCollector::default();
-            for (record, tools, outcome) in window {
-                let session = record.session_id.as_deref();
+            for (record, tools, mut outcome) in window {
+                let mut session = record.session_id.as_deref();
+                if session.is_some_and(|id| ambiguous.contains(id)) {
+                    session = None;
+                    outcome = outcome.and(Err((AMBIGUOUS_SESSION_IDENTITY, None)));
+                }
                 let kinds = record.accounting_kinds();
                 accounting.record(
                     session,
