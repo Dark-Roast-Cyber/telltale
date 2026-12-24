@@ -10,6 +10,7 @@ fn batch(
         bounded: Vec::new(),
         message_overlap_from: None,
         row_times: None,
+        more_sessions: Vec::new(),
         transcript_positions: TranscriptPositions::Index,
         source_scale: telltale_schema::observation::SourceScale::FLOOR,
         observations,

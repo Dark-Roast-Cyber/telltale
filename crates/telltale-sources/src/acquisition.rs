@@ -15,8 +15,8 @@ use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, ObservedAt,
-    SourceScale,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
+    ObservedAt, SourceScale,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
@@ -85,6 +85,9 @@ pub struct AcquisitionBatch {
     /// When each row was written, by `source_sequence`, for a source that is not
     /// read in that order; `None` for a row that does not tell.
     pub row_times: Option<Vec<Option<i64>>>,
+    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves.
+    /// `accounting` does not hold them.
+    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -1065,6 +1068,7 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
+    let more_sessions = accounting.take_more_sessions();
     let mut accounting = accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
         AccountingCoverage::CompleteSource
     } else {
@@ -1093,6 +1097,7 @@ fn acquire_source_impl(
         bounded,
         message_overlap_from: None,
         row_times,
+        more_sessions,
         source_scale,
     })
 }
@@ -1474,6 +1479,7 @@ pub fn acquire_opencode_sqlite(
 
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
+        let more_sessions = accounting.take_more_sessions();
         let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
         accounting.tool_table = crate::tool_operation::count(ClientId::OpenCode, &observations);
         Ok(AcquisitionBatch {
@@ -1484,6 +1490,7 @@ pub fn acquire_opencode_sqlite(
             message_overlap_from,
             // Rows come in the order they were last written.
             row_times: None,
+            more_sessions,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {
