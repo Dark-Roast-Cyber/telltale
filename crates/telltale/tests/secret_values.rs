@@ -249,6 +249,42 @@ fn a_value_in_another_spelling_is_in_no_output_of_a_command() {
     }
 }
 
+/// A value whose name stands in a field or an item beside it, also inside further
+/// shells, and in the arguments of a tool.
+#[test]
+fn a_value_that_a_neighbour_names_is_in_no_output() {
+    for command in [
+        r#"run '["--password","VALUE"]'"#,
+        r#"curl -d '{"name":"DB_PASSWORD","value":"VALUE"}' h"#,
+        r#"curl -d '{"value":"VALUE","key":"DB_PASSWORD"}' h"#,
+        r#"curl -d '{"password":"VALUE"}' h"#,
+        "printf 'env:\n- name: DB_PASSWORD\n  value: VALUE\n' > a.yaml",
+        "sshpass -p VALUE ssh h true",
+        "mysql -u root -pVALUE db",
+    ] {
+        let mut command = format!("{}; {DOWNLOAD}", command.replace("VALUE", VALUE));
+        for _ in 0..4 {
+            assert_secret_is_masked(&command);
+            let escaped = command.replace('\\', r"\\").replace('"', r#"\""#);
+            command = format!(r#"bash -lc "{escaped}""#);
+        }
+    }
+    let arguments = json!({
+        "command": "run",
+        "args": ["--password", VALUE],
+        "env": [{"name": "DB_PASSWORD", "value": VALUE}, {"key": "API_TOKEN", "value": VALUE}],
+        "content": format!("- name: DB_PASSWORD\n  value: {VALUE}\n- name: COLOR\n  value: blue\n"),
+    });
+    let body = call("call-a", "mcp__server__run", arguments)
+        + &call("call-b", "Bash", json!({"command": DOWNLOAD}));
+    for (output, records) in scan_outputs(&body) {
+        assert!(!records.is_empty(), "{output}: no record");
+        for record in &records {
+            assert!(!record.contains(VALUE), "{output} shows the value");
+        }
+    }
+}
+
 /// A value on the line after `name:`. Session records keep the line break
 /// escaped (`\n`), which the passes read as the name's value, so there, and only
 /// as that, the value on the next line shows.

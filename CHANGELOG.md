@@ -6,6 +6,16 @@
 
 ## Unreleased
 
+- Fixed, privacy: secrets that only a neighbouring field or argument names are
+  now masked in events, evidence, action records, hook output and session
+  transcripts: the item after a flag in a list (`["--password", "…"]`), the
+  `value` of an object whose `name` or `key` names a secret (`{"name":
+  "DB_PASSWORD", "value": "…"}`, in either order, also as YAML), a password in
+  JSON text nested in several strings, and the password after `-p` of `sshpass`,
+  container registry logins and the MySQL clients where it cannot be anything
+  else. Detections do not change. Records stored earlier can still show such
+  values. See the
+  [privacy model](docs/privacy-model.md) for what is not recognized.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

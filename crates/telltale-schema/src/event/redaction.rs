@@ -13,12 +13,11 @@ use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 
 mod cover;
 mod declared_values;
+mod neighbour_values;
 mod record_text;
 mod shown_words;
-use cover::{End, beside_script, carried, cover, cover_values, joined, opened_values};
-use declared_values::{
-    Source, declared_starts, literal_quote, quoted_value_end, type_end, uncovered_values,
-};
+use cover::{End, Told, beside_script, carried, cover, cover_values, joined, opened_values};
+use declared_values::{Source, declared_starts, literal_quote, quoted_value_end, type_end};
 pub use shown_words::ShownWords;
 
 const MAX_INPUT_BYTES: usize = 4096;
@@ -473,15 +472,19 @@ impl PrivacySanitizer {
         cut: impl Fn(&str) -> String,
     ) -> Result<String, E> {
         let (lines, normalized, kept) = Self::redact_cut(context, text, charge, &cut)?;
-        let source = Source::new(&text[..floor_char_boundary(text, MAX_INPUT_BYTES)]);
-        let mut spans = uncovered_values(&lines, &source, false);
-        if context != SanitizationContext::CommandResult {
-            spans = joined(&lines, spans);
-        }
-        let spans = carried(&normalized, &kept, spans);
+        let source = Source::within(
+            &text[..floor_char_boundary(text, MAX_INPUT_BYTES)],
+            &text[..floor_char_boundary(text, MAX_INPUT_BYTES + MAX_NAME_DISTANCE_BYTES)],
+        );
+        let told = Told::of(&lines, &source).map(|mut spans| {
+            if context != SanitizationContext::CommandResult {
+                spans = joined(&lines, spans);
+            }
+            carried(&normalized, &kept, spans)
+        });
         let read = |text: &str, _| (redact_again(context, text, &cut), false);
         let end = End::ReadAgain(EvidenceExcerpt::whole(kept));
-        Ok(cover(end, spans, None, &source, read, |_| ()).text)
+        Ok(cover(end, told, None, &source, read, |_| ()).text)
     }
 
     /// What the passes leave of `text`: before its lines are joined, then joined,
@@ -1078,7 +1081,7 @@ impl FullSessionText {
             redact_multiline_full_uncovered(&self.input, self.over, self.chunk_limit);
         let read = |text: &str, truncated| self.read(text, truncated);
         let end = session_end(body, truncated);
-        cover_values(end, Vec::new(), None, source, read, |_| ())
+        cover_values(end, Told::default(), None, source, read, |_| ())
     }
 
     /// What the passes make of `text`, a covered text that `truncated` says was
@@ -1247,7 +1250,14 @@ fn redact_multiline_with_limits(
         redact_then_fit(without_cut(text, truncated).to_owned(), truncated, maximum)
     };
     let end = session_end(text, truncated);
-    let covered = cover(end, Vec::new(), None, &Source::new(&input), read, |_| ());
+    let covered = cover(
+        end,
+        Told::default(),
+        None,
+        &Source::new(&input),
+        read,
+        |_| (),
+    );
     (covered.text, covered.elided_after)
 }
 
@@ -2017,6 +2027,9 @@ const EXCERPT_AFTER_BYTES: usize = 240;
 /// rest of the bound follows the hit, so both raw cuts stay far outside the
 /// displayed excerpt.
 const EXCERPT_REGION_BEFORE_BYTES: usize = 1536;
+/// How far from a text cut out of another the name of an object's value is sought
+/// ([`neighbour_values`]).
+const MAX_NAME_DISTANCE_BYTES: usize = 4096;
 /// Text after a leading cut that is redacted but never shown: at least this
 /// many bytes, in whole fragments, and at least `LEADING_GUARD_FRAGMENTS`.
 /// A label the sanitizer reads across whitespace (`--password value`,
@@ -2187,33 +2200,38 @@ impl PrivacySanitizer {
         // region, since the excerpt may not hold what tells them.
         let free = |region: &str| redact_region_lines(region, &mut uncharged).unwrap_or_default();
         let breaks = breaks.iter().filter(|at| (start..end).contains(*at));
-        let source = Source::new(region);
-        let mut spans = uncovered_values(&lines, &source, false);
-        spans.extend(opened_values(
+        // A cut can take the name of an object's value from it.
+        let from = floor_char_boundary(text, start.saturating_sub(MAX_NAME_DISTANCE_BYTES));
+        let to = floor_char_boundary(text, end + MAX_NAME_DISTANCE_BYTES);
+        let source = Source::within(region, &text[from..to]);
+        let mut told = Told::of(&lines, &source);
+        told.declared.extend(opened_values(
             region,
             breaks.map(|at| at - start),
             &lines,
             free,
         ));
-        let mut spans = joined(&lines, spans);
+        let mut told = told.map(|spans| joined(&lines, spans));
         if open_to > start {
             let Ok(shown) = shown_from(region, open_to.min(end) - start, &redacted, &mut uncharged);
-            spans.push(0..shown);
+            told.declared.push(0..shown);
         }
         let (from, to) = (floor + window.start, floor + window.end);
-        let spans = spans
-            .into_iter()
-            .map(|span| span.start.clamp(from, to) - from..span.end.clamp(from, to) - from)
-            .filter(|span| !span.is_empty())
-            .collect();
-        let spans = carried(&whole[window], &found.text, spans);
+        let told = told.map(|spans| {
+            let spans = spans
+                .into_iter()
+                .map(|span| span.start.clamp(from, to) - from..span.end.clamp(from, to) - from)
+                .filter(|span| !span.is_empty())
+                .collect();
+            carried(&whole[window.clone()], &found.text, spans)
+        });
         let read = |text: &str, _| {
             let again = redact_again(SanitizationContext::Evidence, text, fit);
             (again, false)
         };
         let covered = cover(
             End::Final(found),
-            spans,
+            told,
             shown,
             &source,
             read,
