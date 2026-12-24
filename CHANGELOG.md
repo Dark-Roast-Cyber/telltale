@@ -6,24 +6,30 @@
 
 ## Unreleased
 
-- Fixed, privacy: secrets that only a neighbouring field or argument names are
-  now masked in events, evidence, action records, hook output and session
-  transcripts: the item after a flag in a list (`["--password", "…"]`, also as
-  YAML), the `value` of an object, call or tag whose `name` or `key` names a
-  secret (`{"name": "DB_PASSWORD", "value": "…"}`, in either order, also as
-  YAML), the strings after the first in a list that a secret's name holds, and a
-  password in JSON text nested in several strings. A few values in
-  events and previews stay readable, as before, where a marker has no room or
-  would hide the text beside it. Nothing masked before becomes readable, no
-  other word goes missing, and detections do not change. A finding
-  whose evidence text changes can be reported once more after the upgrade.
-  Records stored earlier can still show such values. A session record whose text
-  changes gets a new `record_key`: a cursor saved on one fails with
-  `session_record_cursor_changed`, and the session has to be read again from its
-  start. The password in `mysql -pVALUE`, `sshpass -p VALUE` and
-  `docker login -p VALUE` stays readable, as before, in the text of a command and
-  in a list: use an environment variable or a password file instead. See the
-  [privacy model](docs/privacy-model.md) for what else is not recognized.
+- Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
+  same OpenCode stores in `~/.local/share/opencode` as the default root. On
+  macOS it skipped that directory without a warning; on every platform it
+  skipped channel databases such as `opencode-stable.db`. This applies to
+  `telltale watch` too. The first scan after the upgrade reads the newest 5,000
+  messages of each newly found store, so it can report detections from past
+  sessions once, with their original event times. To inspect older messages, run
+  a [history scan](docs/opencode-live-ingestion.md#native-schemas). For
+  embedding hosts, bounded discovery below an explicit root now counts every
+  entry of that directory, so it can report that its limit was exceeded, and on
+  macOS it fails when that directory is reached through a link.
+- Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
+  discovered source cannot be read and another holds the session. It prints the
+  session and warns on stderr about what it could not read.
+- Fixed, privacy: secrets that only a neighbouring field, list item or line
+  names are now masked in events, evidence, action records, hook output and
+  session transcripts. Nothing masked before becomes readable, and detections do
+  not change. Some forms of secrets still stay readable: the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
+  recognized and what is not. A finding whose evidence text changes can be
+  reported once more after the upgrade. Records stored earlier can still show
+  such values. A session record whose text changes gets a new `record_key`: a
+  cursor saved on one fails with `session_record_cursor_changed`, and the
+  session has to be read again from its start.
 - Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
   built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
   unchanged. See the

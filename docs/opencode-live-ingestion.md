@@ -122,7 +122,9 @@ Shell commands, including user `!` commands, keep the 64 KB direct-text budget;
 the `command.text` copy of a command counts once toward an observation's 64 KB
 total.
 
-**History scans.** A first scan samples only the newest 5,000 messages. For a
+**History scans.** A first scan of a store samples only the newest 5,000
+messages and can report detections from past sessions, once, with their
+original event times. Older messages are not read by later scans. For a
 forensic pass over everything a v2 store still holds, run:
 
 ```sh
