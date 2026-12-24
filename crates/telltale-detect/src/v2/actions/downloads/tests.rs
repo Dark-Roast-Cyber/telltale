@@ -57,12 +57,18 @@ fn a_lookup_by_name_links_what_checking_every_download_links() {
             seconds += [0, 1, 200, 500][next(4) as usize];
             let time = at(seconds);
             let mut commands = Vec::<Vec<String>>::new();
+            let mut last = None;
             for stage in 0..next(4) as usize {
                 let file = format!("dir/f{}", next(4));
                 commands.push(match next(4) {
                     0 | 1 => {
-                        downloads.add(file.clone(), time, observation, stage);
-                        pending.push((file.clone(), time, observation, stage));
+                        let (keys, at) = (vec![file.clone()], (observation, stage));
+                        downloads.add(Some(file.clone()), keys, at, time);
+                        // Two readings of one stage are one download.
+                        if last.as_ref() != Some(&file) {
+                            pending.push((file.clone(), time, observation, stage));
+                        }
+                        last = Some(file.clone());
                         vec!["curl".into(), "-o".into(), file]
                     }
                     2 => vec!["bash".into(), file],
@@ -70,8 +76,11 @@ fn a_lookup_by_name_links_what_checking_every_download_links() {
                 });
             }
             let expected = reference(&mut pending, &commands, observation, time);
+            let runs = Names::read(&commands, "", &[], observation, &mut budget)
+                .and_then(|mut names| names.runs(&[], &mut budget))
+                .unwrap();
             let found = downloads
-                .executed(&commands, observation, time, &mut budget)
+                .executed(&runs, (observation, time), &mut budget)
                 .unwrap();
             if let Some(found) = &found {
                 downloads.take(found);
