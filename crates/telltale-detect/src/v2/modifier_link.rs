@@ -66,7 +66,7 @@ impl Default for SearchWork {
 impl SearchWork {
     pub(super) fn step(&mut self, budget: &mut RetentionBudget) -> Result<(), ProcessingError> {
         #[cfg(test)]
-        tests::STEPS.with(|steps| steps.set(steps.get() + 1));
+        tests::search_steps::STEPS.with(|steps| steps.set(steps.get() + 1));
         match self.0.checked_sub(1) {
             Some(free) => self.0 = free,
             None => budget.charge(1)?,
