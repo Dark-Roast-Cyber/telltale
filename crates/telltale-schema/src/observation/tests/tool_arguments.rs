@@ -405,27 +405,84 @@ fn the_operand_a_source_names_is_kept_before_every_decoy() {
     }
 }
 
-/// Past the cap the arguments are replaced whole, so a conversion records no
-/// more: with an entry for each of 100,000 values it took minutes.
+/// Past the cap a conversion records no more of a member and replaces it alone:
+/// with an entry for each of 100,000 values it took minutes.
 #[test]
-fn a_conversion_past_the_cap_of_replacements_stops() {
+fn a_member_past_the_cap_of_replacements_stops_and_is_replaced_alone() {
     let mut value = serde_json::json!([1]);
     for items in [64, 64, 13, 2] {
         value = serde_json::json!(vec![value; items]);
     }
     let source = serde_json::json!({"command":"run", "x":value});
+    let list = serde_json::Value::Array(vec![serde_json::json!("run"), value.clone()]);
     let declared = ArgumentText::new().with_key("command");
     let started = std::time::Instant::now();
-    let (converted, entries) =
-        JsonValue::try_from_source_tool_arguments_bounded(&declared, &source).unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    assert_eq!(converted, JsonValue::Null);
-    let [entry] = entries.as_slice() else {
-        panic!("one entry for the whole arguments");
-    };
+    let arguments =
+        |source| JsonValue::try_from_source_tool_arguments_bounded(&declared, source).unwrap();
+    let result = |source| JsonValue::try_from_source_tool_result_bounded(source).unwrap();
+    for ((converted, entries), kept, pointer) in [
+        (
+            arguments(&source),
+            serde_json::json!({"command":"run", "x":null}),
+            "/x",
+        ),
+        (
+            result(&source),
+            serde_json::json!({"command":"run", "x":null}),
+            "/x",
+        ),
+        (result(&list), serde_json::json!(["run", null]), "/1"),
+    ] {
+        assert_eq!(converted, JsonValue::try_from_source_value(&kept).unwrap());
+        let [entry] = entries.as_slice() else {
+            panic!("one entry for the member");
+        };
+        assert_eq!(
+            (entry.pointer(), entry.dimension()),
+            (pointer, BoundDimension::Depth)
+        );
+        assert_eq!(entry.bytes(), value.to_string().len() as u64);
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+}
+
+/// An argument no table declares is kept beside one with too many replacements,
+/// whether the bound of the arguments together comes first or not.
+#[test]
+fn an_undeclared_member_is_kept_beside_one_past_the_cap() {
+    for long in [0, 5] {
+        let mut items = vec!["w".repeat(4_097); 17];
+        items.extend(vec!["w".repeat(4_000); long]);
+        let source = serde_json::json!({"query":"select 1", "x":items});
+        for (converted, entries) in [
+            JsonValue::try_from_source_tool_arguments_bounded(&ArgumentText::new(), &source)
+                .unwrap(),
+            JsonValue::try_from_source_tool_result_bounded(&source).unwrap(),
+        ] {
+            let JsonValue::Object(members) = &converted else {
+                panic!("the members are kept");
+            };
+            assert_eq!(members["query"], JsonValue::string("select 1"), "{long}");
+            assert_eq!(members["x"], JsonValue::Null);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].pointer(), "/x");
+        }
+    }
+}
+
+/// A name that equals another after normalization takes over its replacements
+/// before the object is refused.
+#[test]
+fn equal_names_with_replacements_are_refused_as_before() {
+    let source = serde_json::json!({
+        "e\u{301}": vec!["w".repeat(4_097); 5],
+        "\u{e9}": "w".repeat(4_097),
+        "\u{e9}z": vec!["w".repeat(4_097); 2],
+    });
+    let error = JsonValue::try_from_source_tool_arguments_bounded(&ArgumentText::new(), &source)
+        .unwrap_err();
     assert_eq!(
-        (entry.pointer(), entry.dimension()),
-        ("", BoundDimension::Depth)
+        error,
+        ObservationError::new(ValidationCode::DuplicateObjectKey)
     );
-    assert_eq!(entry.bytes(), source.to_string().len() as u64);
 }
