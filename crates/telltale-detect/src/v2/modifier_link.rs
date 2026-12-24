@@ -26,8 +26,8 @@ impl Steps {
         &mut self,
         key: Key,
         time: Option<OffsetDateTime>,
-        ids: &BTreeSet<String>,
-        categories: &BTreeSet<String>,
+        ids: &[&str],
+        categories: &[&str],
     ) {
         self.times.insert(key, time);
         for (named, names) in [(&mut self.ids, ids), (&mut self.categories, categories)] {

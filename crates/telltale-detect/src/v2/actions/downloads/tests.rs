@@ -70,9 +70,8 @@ fn a_lookup_by_name_links_what_checking_every_download_links() {
                 });
             }
             let expected = reference(&mut pending, &commands, observation, time);
-            let found = downloads
-                .executed(&commands, observation, time, &mut budget)
-                .unwrap();
+            let files = executed_files(&commands, &mut budget).unwrap();
+            let found = downloads.executed(&files, observation, time);
             if let Some(found) = &found {
                 downloads.take(found);
                 linked += 1;

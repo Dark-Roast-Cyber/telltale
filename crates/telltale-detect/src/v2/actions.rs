@@ -1,7 +1,7 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
+use self::links::{Execution, Linked, Links, Place};
 use super::Severity;
-use super::modifier_link::{SearchWork, Sequence};
 use super::retention::Weight;
 use super::session::{Account, ProcessingError, RetentionBudget};
 use super::tool_arguments::{self, ArgumentReading};
@@ -778,6 +778,7 @@ pub(crate) struct ActionRules {
 }
 
 mod downloads;
+mod links;
 mod selection;
 
 const ENCODED_QUERY: &str = r"[?=&][A-Za-z0-9+/]{20,}[+=][A-Za-z0-9+/=]*";
@@ -2726,7 +2727,8 @@ pub(super) fn download_runs(
                 downloads.add(artifact, time, index, stage);
             }
         }
-        if let Some(executed) = downloads.executed(&view.commands, index, time, budget)? {
+        let files = downloads::executed_files(&view.commands, budget)?;
+        if let Some(executed) = downloads.executed(&files, index, time) {
             downloads.take(&executed);
             if !piped {
                 runs.push(vec![executed.observation, index]);
@@ -2782,6 +2784,13 @@ struct Hit<'a> {
     range: Option<Range<usize>>,
 }
 
+/// What one observation matched.
+struct Matched<'a> {
+    ids: BTreeSet<String>,
+    categories: BTreeSet<String>,
+    hits: Vec<Hit<'a>>,
+}
+
 /// One modifier an action completes, with the observations that support it;
 /// none when the action alone does.
 struct Completed<'a> {
@@ -2796,39 +2805,222 @@ struct Candidate<'a> {
     hits: Vec<Hit<'a>>,
     completed: Vec<Completed<'a>>,
     /// The artifact-linked modifier's evidence: where the command runs what was
-    /// downloaded, when that has an exact place.
-    link: Option<(&'a RuleV1CompatibilityModifier, Option<Range<usize>>)>,
+    /// downloaded.
+    link: Option<(&'a RuleV1CompatibilityModifier, Range<usize>)>,
 }
-impl Candidate<'_> {
-    /// Its rules, then its modifiers, with what each contributes. `all` holds the
-    /// session's candidates, and with them the steps of a modifier.
-    fn weights<'b>(&'b self, all: &'b [Candidate<'_>]) -> impl Iterator<Item = (&'b str, Weight)> {
-        let contribution = |hit: &Hit<'b>| super::rule_v1::rule_contribution(hit.rule);
-        let rules = self.hits.iter().map(move |hit| {
-            let (severity, score) = contribution(hit);
-            (hit.rule.id.as_str(), Weight::new(severity, score))
+impl<'a> Action<'a> for Candidate<'a> {
+    fn index(&self) -> usize {
+        self.index
+    }
+    fn rules(&self) -> impl Iterator<Item = &'a RuleV1CompatibilityRule> {
+        self.hits.iter().map(|hit| hit.rule)
+    }
+    fn completed(&self) -> &[Completed<'a>] {
+        &self.completed
+    }
+    fn executes_download(&self) -> bool {
+        self.link.is_some()
+    }
+}
+
+/// An action as selection and its record read it.
+trait Action<'a> {
+    /// The place of its observation in the session.
+    fn index(&self) -> usize;
+    /// The rules it matched, in export order.
+    fn rules(&self) -> impl Iterator<Item = &'a RuleV1CompatibilityRule>;
+    /// The modifiers it completes.
+    fn completed(&self) -> &[Completed<'a>];
+    /// Whether it completes the artifact-linked modifier.
+    fn executes_download(&self) -> bool;
+}
+
+/// The rules of an action, then its modifiers, with what each contributes. `all`
+/// holds the session's actions, and with them the steps of a modifier.
+fn weights<'a: 'b, 'b, A: Action<'a>>(
+    action: &'b A,
+    all: &'b [A],
+) -> impl Iterator<Item = (&'a str, Weight)> + 'b {
+    let rules = action.rules().map(|rule| {
+        let (severity, score) = super::rule_v1::rule_contribution(rule);
+        (rule.id.as_str(), Weight::new(severity, score))
+    });
+    rules.chain(action.completed().iter().map(move |done| {
+        let steps = done.support.iter().filter_map(|index| {
+            let at = all.binary_search_by_key(index, A::index);
+            at.ok().map(|at| &all[at])
         });
-        rules.chain(self.completed.iter().map(move |done| {
-            let steps = done.support.iter().filter_map(|index| {
-                let at = all.binary_search_by_key(index, |candidate| candidate.index);
-                at.ok().map(|at| &all[at])
-            });
-            let steps = std::iter::once(self)
-                .chain(steps)
-                .flat_map(|step| &step.hits)
-                .map(|hit| (hit.rule.id.as_str(), contribution(hit)))
-                .collect::<BTreeMap<_, _>>();
-            (
-                done.modifier.id.as_str(),
-                Weight::of_chain(done.score, steps.into_values()),
-            )
-        }))
+        let steps = std::iter::once(action)
+            .chain(steps)
+            .flat_map(A::rules)
+            .map(|rule| (rule.id.as_str(), super::rule_v1::rule_contribution(rule)))
+            .collect::<BTreeMap<_, _>>();
+        (
+            done.modifier.id.as_str(),
+            Weight::of_chain(done.score, steps.into_values()),
+        )
+    }))
+}
+
+/// What reports show of one observation beside the text a match is about.
+struct Subject<'s> {
+    observation_id: &'s str,
+    kind: ObservationFamily,
+    stage: ObservationStage,
+    tool_name: Option<&'s str>,
+    session_id: Option<&'s str>,
+    occurred_at: Option<&'s str>,
+}
+
+impl<'s> Subject<'s> {
+    fn of(observation: &'s CanonicalObservationV2) -> Self {
+        Self {
+            observation_id: observation.observation_id(),
+            kind: observation.kind(),
+            stage: observation.stage(),
+            tool_name: match observation.body() {
+                ObservationBody::Tool(tool) => tool.name(),
+                _ => None,
+            },
+            session_id: observation.session_id().map(CorrelationId::value),
+            occurred_at: observation.occurred_at().map(|time| time.as_str()),
+        }
     }
-    fn support(&self) -> impl Iterator<Item = usize> {
-        self.completed
-            .iter()
-            .flat_map(|done| done.support.iter().copied())
+}
+
+/// A session as reports about its actions read it.
+trait ReportedSession {
+    /// The observation at this place, which is one something is reported of.
+    fn subject(&self, index: usize) -> Result<Subject<'_>, ProcessingError>;
+
+    /// The ID of the observation at this place.
+    fn observation_id(&self, index: usize) -> Result<ObservationId, ProcessingError>;
+
+    /// The neighbors the caller asked for of the observation at this place.
+    fn context(
+        &mut self,
+        index: usize,
+        options: &ContextOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<ActionContextEntry>, ProcessingError>;
+}
+
+/// A session whose observations are all held.
+struct HeldSession<'s> {
+    observations: &'s [&'s CanonicalObservationV2],
+    texts: &'s mut NeighborTexts,
+}
+
+impl ReportedSession for HeldSession<'_> {
+    fn subject(&self, index: usize) -> Result<Subject<'_>, ProcessingError> {
+        Ok(Subject::of(self.observations[index]))
     }
+
+    fn observation_id(&self, index: usize) -> Result<ObservationId, ProcessingError> {
+        ObservationId::new(self.observations[index].observation_id())
+            .map_err(|_| ProcessingError::Evaluation)
+    }
+
+    fn context(
+        &mut self,
+        index: usize,
+        options: &ContextOptions,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<ActionContextEntry>, ProcessingError> {
+        context(self.observations, index, options, self.texts, budget)
+    }
+}
+
+/// What a record shows of the text its action was found in.
+trait ActionText {
+    /// An excerpt for each rule, then one for the artifact-linked modifier.
+    fn evidence(
+        &mut self,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<ActionEvidence>, ProcessingError>;
+
+    /// Where the action uploads to.
+    fn destinations(
+        &mut self,
+        budget: &mut RetentionBudget,
+    ) -> Result<DestinationFacts, ProcessingError>;
+}
+
+/// An action whose view is at hand.
+struct ViewedAction<'s, 'a> {
+    candidate: &'s Candidate<'a>,
+    view: &'s ActionView,
+    credential: &'s Regex,
+}
+
+impl ActionText for ViewedAction<'_, '_> {
+    fn evidence(
+        &mut self,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<ActionEvidence>, ProcessingError> {
+        let mut evidence = evidence(&self.candidate.hits, self.view, budget)?;
+        if let Some((modifier, range)) = &self.candidate.link {
+            evidence.push(ActionEvidence::new(
+                "command",
+                &modifier.id,
+                self.view,
+                None,
+                Some(range.clone()),
+                budget,
+            )?);
+        }
+        Ok(evidence)
+    }
+
+    fn destinations(
+        &mut self,
+        budget: &mut RetentionBudget,
+    ) -> Result<DestinationFacts, ProcessingError> {
+        destinations(self.view, self.credential, budget)
+    }
+}
+
+/// An excerpt of the text each rule matched.
+fn evidence(
+    hits: &[Hit<'_>],
+    view: &ActionView,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<ActionEvidence>, ProcessingError> {
+    let mut shown_words = None;
+    hits.iter()
+        .map(|Hit { rule, field, range }| {
+            // The command is redacted once, and only when a rule matched a path.
+            let shown = if *field == "file_path" && !view.text("command").is_empty() {
+                shown_words
+                    .get_or_insert_with(|| view.shown_words())
+                    .as_ref()
+            } else {
+                None
+            };
+            ActionEvidence::new(field, &rule.id, view, shown, range.clone(), budget)
+        })
+        .collect()
+}
+
+/// Where the commands of a view upload to.
+fn destinations(
+    view: &ActionView,
+    credential: &Regex,
+    budget: &mut RetentionBudget,
+) -> Result<DestinationFacts, ProcessingError> {
+    let recorded = if view.recorded_command.is_empty() {
+        view.text("command")
+    } else {
+        &view.recorded_command
+    };
+    super::destinations::upload_destinations(
+        view.text("command"),
+        recorded,
+        &view.commands,
+        &view.stage_spans,
+        credential,
+        budget,
+    )
 }
 
 /// One session's actions. `findings` are the records of the first candidates:
@@ -2951,7 +3143,12 @@ impl<'a> ActionEvaluator<'a> {
             let record = budget.reporting(1, left - done, |budget| {
                 let view = view(observation, budget)?;
                 let identity = replay(observation, &view, budget)?;
-                self.record(candidate, observations, &view, identity, &mut texts, budget)
+                let mut session = HeldSession {
+                    observations,
+                    texts: &mut texts,
+                };
+                let mut text = self.viewed(candidate, &view);
+                self.record(candidate, &mut session, &mut text, identity, budget)
             })?;
             match record {
                 Some(record) => {
@@ -3003,11 +3200,6 @@ impl<'a> ActionEvaluator<'a> {
         tokens: Option<&super::tokenization::SourceTokens<'_>>,
         actions: &mut SessionActions<'a>,
     ) -> Result<(), ProcessingError> {
-        let export = self.export;
-        let action_rules = self.rules;
-        let compiled = &action_rules.rules;
-        let bundled = &action_rules.bundled;
-        let options = self.options;
         // Calls past the bound on held views are read again when needed.
         let mut views = Vec::with_capacity(observations.len());
         let mut texts = NeighborTexts::default();
@@ -3043,24 +3235,12 @@ impl<'a> ActionEvaluator<'a> {
             identities.push(identity);
             views.push(held.then_some(extracted));
         }
-        let modifiers = ModifierGroups::new(export);
-        let positions = if !modifiers.declared.is_empty() {
+        let mut links = Links::new(self.export, &self.rules.bundled, self.options);
+        let positions = if links.reads_calls() {
             super::modifier_link::call_positions(observations, budget)?
         } else {
             Vec::new()
         };
-        let mut link_steps = super::modifier_link::Steps::default();
-        let mut downloads = Downloads::default();
-        let mut sequences = modifiers
-            .sequences
-            .iter()
-            .map(|&modifier| {
-                let window = time::Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64);
-                (modifier, Sequence::new(modifier, window))
-            })
-            .collect::<Vec<_>>();
-        let mut search = SearchWork::default();
-        let mut consumed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (index, observation) in observations.iter().enumerate() {
             if skips(&index) {
                 continue;
@@ -3074,271 +3254,30 @@ impl<'a> ActionEvaluator<'a> {
                     &read
                 }
             };
-            let mut ids = BTreeSet::new();
-            let mut categories = BTreeSet::new();
-            let mut hits = Vec::new();
-            let mut completed = Vec::new();
-            let mut link = None;
-            // What a rule with `recorded_exclusion` scope also selects from, read once
-            // for the observation. Native rules can use the same scope when their
-            // field is the whole recorded command.
-            let quote_free = if compiled
-                .iter()
-                .any(|rule| rule.matcher.reads_quote_free_text())
-            {
-                view.quote_free_readings(budget)?
-            } else {
-                Vec::new()
-            };
-            let readings: Vec<telltale_rules::QuoteReading<'_>> = quote_free
-                .iter()
-                .map(|(text, origin)| telltale_rules::QuoteReading {
-                    raw: view.command_code(),
-                    text,
-                    origin,
-                })
-                .collect();
-            for (rule, compiled) in export.rules().iter().zip(compiled) {
-                // A bound rule reads tokenized text with its typed matcher, only
-                // where the report counts one of its slots.
-                let matcher = tokens
-                    .and_then(|tokens| tokens.action_matcher(&rule.id, observation))
-                    .unwrap_or(&compiled.matcher);
-                let mut fields = if compiled.native {
-                    native_fields(&rule.id, view, &action_rules.native, budget)?
-                } else {
-                    view.fields()
-                        .into_iter()
-                        .map(|(field, text)| (field, text, 0, None))
-                        .collect()
-                };
-                let reads_whole_command = fields.iter().any(|(_, text, _, counted)| {
-                    counted.is_none() && std::ptr::eq(*text, view.text("command"))
-                });
-                if reads_whole_command {
-                    // Comments are blank here at their own offsets, so a hit keeps its
-                    // place, and their text can neither veto the rule nor merge segments.
-                    if !view.uncommented_command.is_empty() {
-                        fields.push(("command", &view.uncommented_command, 0, None));
-                    }
-                    // Quote removal would split on the separators a segment rule's
-                    // quotes keep in one word, and drop the quotes an exclusion
-                    // segment's grammar reads. A recorded-exclusion rule reads it
-                    // through the matcher instead, which judges the exclusion on the
-                    // recorded text, never on the reading.
-                    let segmented = rule.matchers.iter().any(|matcher| {
-                        matches!(
-                            matcher.scope,
-                            telltale_rules::MatchScope::Segment
-                                | telltale_rules::MatchScope::ExclusionSegment
-                                | telltale_rules::MatchScope::RecordedExclusion
-                        )
-                    });
-                    if !segmented && !view.unquoted_command.is_empty() {
-                        fields.push(("command", &view.unquoted_command, 0, None));
-                    }
-                }
-                // Native profiles are canonical interpretation of bundled predicates;
-                // custom predicates always retain the effective Rule v1 matcher.
-                let mapped = fields
-                    .iter()
-                    .map(|(k, v, _, _)| {
-                        (
-                            if compiled.native
-                                && matches!(*k, "authored_content" | "user_context")
-                                && rule.id == "credential.api_key.pattern"
-                            {
-                                "tool_result"
-                            } else {
-                                *k
-                            },
-                            *v,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let matched =
-                    matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
-                        budget.charge(bytes)
-                    })?;
-                let mut candidate = None;
-                for (name, value, hit) in matched {
-                    let mut found = None;
-                    for (field, text, offset, counted) in &fields {
-                        budget.charge(field.len() + name.len())?;
-                        if *field == name
-                            || (name == "tool_result"
-                                && matches!(*field, "authored_content" | "user_context"))
-                        {
-                            budget.charge(text.len() + value.len())?;
-                            if *text == value {
-                                found = Some((*field, *text, *offset, counted.clone()));
-                                break;
-                            }
-                        }
-                    }
-                    let Some((field, text, offset, counted)) = found else {
-                        continue;
-                    };
-                    let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
-                        let typed =
-                            tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
-                        let Some(token) = credential_token(
-                            text,
-                            typed,
-                            &action_rules.native.credential_token,
-                            budget,
-                        )?
-                        else {
-                            continue;
-                        };
-                        Some(token)
-                    } else {
-                        counted
-                    };
-                    // The hit is the matcher's first match in the occurrence a
-                    // native predicate counted, never one the predicate rejected.
-                    let hit = match counted {
-                        None => Some(hit),
-                        Some(counted) => {
-                            let occurrence = [(name, &text[counted.clone()])];
-                            matcher
-                                .try_matching_spans(&occurrence, &mut |bytes| budget.charge(bytes))?
-                                .first()
-                                .map(|(_, _, hit)| {
-                                    counted.start + hit.start..counted.start + hit.end
-                                })
-                        }
-                    };
-                    // A hit in the unquoted reading has no position in the recorded text.
-                    let hit = hit.filter(|_| !std::ptr::eq(text, view.unquoted_command.as_str()));
-                    candidate = Some((field, hit.map(|hit| offset + hit.start..offset + hit.end)));
-                    break;
-                }
-                let Some((field, hit)) = candidate else {
-                    continue;
-                };
-                ids.insert(rule.id.clone());
-                categories.insert(rule.category.clone());
-                hits.push(Hit {
-                    rule,
-                    field,
-                    range: hit,
-                });
-            }
+            let matched = self.matched(observation, view, budget, tokens)?;
             if let Some(time) = observation.occurred_at() {
                 budget.charge(time.as_str().len())?;
             }
-            let time = observation
-                .occurred_at()
-                .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok());
-            let sequence_candidate = modifiers.sequences.iter().any(|m| {
-                m.when_all_categories
-                    .iter()
-                    .any(|category| categories.contains(category))
-                    || m.when_all_rule_ids.iter().any(|id| ids.contains(id))
+            let place = Place {
+                index,
+                call: positions.get(index).copied().unwrap_or_default(),
+                time: observation
+                    .occurred_at()
+                    .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok()),
+                scoped: observation.session_id().is_some(),
+            };
+            let Linked {
+                completed,
+                execution,
+            } = links.follow(place, &matched.ids, &matched.categories, &view, budget)?;
+            let hits = matched.hits;
+            let link = execution.map(|(modifier, execution)| {
+                let span = match execution {
+                    Execution::Stage(stage) => view.stage_spans[stage].clone(),
+                    Execution::Pipe(span) => span,
+                };
+                (modifier, trimmed(view.text("command"), span))
             });
-            if let Some(time) =
-                time.filter(|_| observation.session_id().is_some() && sequence_candidate)
-            {
-                for (modifier, sequence) in &mut sequences {
-                    let linked =
-                        sequence.complete(index, time, &ids, &categories, &mut search, budget)?;
-                    if let Some(support) = linked {
-                        completed.push(Completed {
-                            modifier,
-                            score: modifier.score,
-                            support,
-                        });
-                    }
-                }
-            }
-            // Declared links: steps within the link's calls, by call position. An
-            // unscoped observation cannot link.
-            if !modifiers.declared.is_empty()
-                && observation.session_id().is_some()
-                && !ids.is_empty()
-            {
-                let key = (positions[index], index);
-                link_steps.insert(key, time, &ids, &categories);
-                for &(modifier, link) in &modifiers.declared {
-                    let used = consumed.entry(modifier.id.clone()).or_default();
-                    let Some(mut support) = super::modifier_link::support(
-                        modifier,
-                        link,
-                        &link_steps,
-                        key,
-                        |index| !used.contains(&index),
-                        &mut search,
-                        budget,
-                    )?
-                    else {
-                        continue;
-                    };
-                    used.insert(support[0]);
-                    support.sort_unstable();
-                    support.dedup();
-                    completed.push(Completed {
-                        modifier,
-                        score: modifier.score,
-                        support,
-                    });
-                }
-            }
-            // This specialized owner is the only artifact-link reader. Unknown syntax,
-            // absent source time, and unscoped observations cannot arm a timed link.
-            if let Some(time) =
-                time.filter(|_| observation.session_id().is_some() && !view.commands.is_empty())
-            {
-                if ids.contains("network.download") {
-                    for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-                        // Two readings of one stage are one download.
-                        if artifact != "-" && !downloads.just_added(&artifact, index) {
-                            downloads.add(artifact, time, index, stage);
-                        }
-                    }
-                }
-                if let Some(modifier) = modifiers.artifact {
-                    let linked = downloads.executed(&view.commands, index, time, budget)?;
-                    let pipe = if ids.contains("network.download") {
-                        piped_execution(view, budget)?
-                    } else {
-                        None
-                    };
-                    if linked.is_some() || pipe.is_some() {
-                        let span = linked
-                            .as_ref()
-                            .map(|executed| view.stage_spans[executed.stage].clone())
-                            .or(pipe)
-                            .map(|span| trimmed(view.text("command"), span));
-                        link = Some((modifier, span));
-                        let mut support = vec![index];
-                        if let Some(executed) = linked {
-                            downloads.take(&executed);
-                            support.push(executed.observation);
-                        }
-                        support.sort_unstable();
-                        support.dedup();
-                        completed.push(Completed {
-                            modifier,
-                            score: linked_score(modifier, bundled, options),
-                            support,
-                        });
-                    }
-                }
-            }
-            // Rule-ID-only modifiers retain their effective same-action predicates.
-            let atomic = ids.iter().map(String::as_str).collect::<BTreeSet<_>>();
-            completed.extend(
-                export
-                    .triggered_modifiers(&atomic)
-                    .into_iter()
-                    .filter(|m| matches!(ModifierKind::of(m), ModifierKind::SameAction))
-                    .map(|modifier| Completed {
-                        modifier,
-                        score: modifier.score,
-                        support: Vec::new(),
-                    }),
-            );
             if hits.is_empty() && completed.is_empty() {
                 continue;
             }
@@ -3357,18 +3296,192 @@ impl<'a> ActionEvaluator<'a> {
                 && let Some(candidate) = actions.candidates.last()
             {
                 let identity = identities[index].take();
-                actions.findings.push(self.record(
-                    candidate,
+                let mut session = HeldSession {
                     observations,
-                    view,
-                    identity,
-                    &mut texts,
-                    budget,
-                )?);
+                    texts: &mut texts,
+                };
+                let mut text = self.viewed(candidate, view);
+                let record = self.record(candidate, &mut session, &mut text, identity, budget)?;
+                actions.findings.push(record);
             }
         }
         actions.read = observations.len();
         Ok(())
+    }
+
+    fn viewed<'s>(
+        &'s self,
+        candidate: &'s Candidate<'a>,
+        view: &'s ActionView,
+    ) -> ViewedAction<'s, 'a> {
+        ViewedAction {
+            candidate,
+            view,
+            credential: &self.rules.native.cloud_credential,
+        }
+    }
+
+    /// The rules one observation matches, each with the hit its evidence shows.
+    fn matched(
+        &self,
+        observation: &CanonicalObservationV2,
+        view: &ActionView,
+        budget: &mut RetentionBudget,
+        tokens: Option<&super::tokenization::SourceTokens<'_>>,
+    ) -> Result<Matched<'a>, ProcessingError> {
+        let export = self.export;
+        let action_rules = self.rules;
+        let compiled = &action_rules.rules;
+        let mut ids = BTreeSet::new();
+        let mut categories = BTreeSet::new();
+        let mut hits = Vec::new();
+        // What a rule with `recorded_exclusion` scope also selects from, read once
+        // for the observation. Native rules can use the same scope when their
+        // field is the whole recorded command.
+        let quote_free = if compiled
+            .iter()
+            .any(|rule| rule.matcher.reads_quote_free_text())
+        {
+            view.quote_free_readings(budget)?
+        } else {
+            Vec::new()
+        };
+        let readings: Vec<telltale_rules::QuoteReading<'_>> = quote_free
+            .iter()
+            .map(|(text, origin)| telltale_rules::QuoteReading {
+                raw: view.command_code(),
+                text,
+                origin,
+            })
+            .collect();
+        for (rule, compiled) in export.rules().iter().zip(compiled) {
+            // A bound rule reads tokenized text with its typed matcher, only
+            // where the report counts one of its slots.
+            let matcher = tokens
+                .and_then(|tokens| tokens.action_matcher(&rule.id, observation))
+                .unwrap_or(&compiled.matcher);
+            let mut fields = if compiled.native {
+                native_fields(&rule.id, view, &action_rules.native, budget)?
+            } else {
+                view.fields()
+                    .into_iter()
+                    .map(|(field, text)| (field, text, 0, None))
+                    .collect()
+            };
+            let reads_whole_command = fields.iter().any(|(_, text, _, counted)| {
+                counted.is_none() && std::ptr::eq(*text, view.text("command"))
+            });
+            if reads_whole_command {
+                // Comments are blank here at their own offsets, so a hit keeps its
+                // place, and their text can neither veto the rule nor merge segments.
+                if !view.uncommented_command.is_empty() {
+                    fields.push(("command", &view.uncommented_command, 0, None));
+                }
+                // Quote removal would split on the separators a segment rule's
+                // quotes keep in one word, and drop the quotes an exclusion
+                // segment's grammar reads. A recorded-exclusion rule reads it
+                // through the matcher instead, which judges the exclusion on the
+                // recorded text, never on the reading.
+                let segmented = rule.matchers.iter().any(|matcher| {
+                    matches!(
+                        matcher.scope,
+                        telltale_rules::MatchScope::Segment
+                            | telltale_rules::MatchScope::ExclusionSegment
+                            | telltale_rules::MatchScope::RecordedExclusion
+                    )
+                });
+                if !segmented && !view.unquoted_command.is_empty() {
+                    fields.push(("command", &view.unquoted_command, 0, None));
+                }
+            }
+            // Native profiles are canonical interpretation of bundled predicates;
+            // custom predicates always retain the effective Rule v1 matcher.
+            let mapped = fields
+                .iter()
+                .map(|(k, v, _, _)| {
+                    (
+                        if compiled.native
+                            && matches!(*k, "authored_content" | "user_context")
+                            && rule.id == "credential.api_key.pattern"
+                        {
+                            "tool_result"
+                        } else {
+                            *k
+                        },
+                        *v,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let matched = matcher.try_matching_spans_reading(&mapped, &readings, &mut |bytes| {
+                budget.charge(bytes)
+            })?;
+            let mut candidate = None;
+            for (name, value, hit) in matched {
+                let mut found = None;
+                for (field, text, offset, counted) in &fields {
+                    budget.charge(field.len() + name.len())?;
+                    if *field == name
+                        || (name == "tool_result"
+                            && matches!(*field, "authored_content" | "user_context"))
+                    {
+                        budget.charge(text.len() + value.len())?;
+                        if *text == value {
+                            found = Some((*field, *text, *offset, counted.clone()));
+                            break;
+                        }
+                    }
+                }
+                let Some((field, text, offset, counted)) = found else {
+                    continue;
+                };
+                let counted = if compiled.native && rule.id == "credential.api_key.pattern" {
+                    let typed = tokens.is_some_and(|tokens| tokens.api_key_counted(observation));
+                    let Some(token) = credential_token(
+                        text,
+                        typed,
+                        &action_rules.native.credential_token,
+                        budget,
+                    )?
+                    else {
+                        continue;
+                    };
+                    Some(token)
+                } else {
+                    counted
+                };
+                // The hit is the matcher's first match in the occurrence a
+                // native predicate counted, never one the predicate rejected.
+                let hit = match counted {
+                    None => Some(hit),
+                    Some(counted) => {
+                        let occurrence = [(name, &text[counted.clone()])];
+                        matcher
+                            .try_matching_spans(&occurrence, &mut |bytes| budget.charge(bytes))?
+                            .first()
+                            .map(|(_, _, hit)| counted.start + hit.start..counted.start + hit.end)
+                    }
+                };
+                // A hit in the unquoted reading has no position in the recorded text.
+                let hit = hit.filter(|_| !std::ptr::eq(text, view.unquoted_command.as_str()));
+                candidate = Some((field, hit.map(|hit| offset + hit.start..offset + hit.end)));
+                break;
+            }
+            let Some((field, hit)) = candidate else {
+                continue;
+            };
+            ids.insert(rule.id.clone());
+            categories.insert(rule.category.clone());
+            hits.push(Hit {
+                rule,
+                field,
+                range: hit,
+            });
+        }
+        Ok(Matched {
+            ids,
+            categories,
+            hits,
+        })
     }
 
     /// Builds one action's record. Its replay identity is kept only while no
@@ -3376,43 +3489,26 @@ impl<'a> ActionEvaluator<'a> {
     /// keeps the record without its excerpts and context.
     fn record(
         &self,
-        candidate: &Candidate<'_>,
-        observations: &[&CanonicalObservationV2],
-        view: &ActionView,
+        action: &impl Action<'a>,
+        session: &mut impl ReportedSession,
+        text: &mut impl ActionText,
         identity: Option<String>,
-        texts: &mut NeighborTexts,
         budget: &mut RetentionBudget,
     ) -> Result<ActionFinding, ProcessingError> {
         let export = self.export;
-        let index = candidate.index;
-        let observation = observations[index];
+        let index = action.index();
         let detailed = budget.keeps_detail();
         let mut ids = BTreeSet::new();
         let mut categories = BTreeSet::new();
-        let mut evidence = Vec::new();
         let mut contributions = Vec::new();
-        let mut shown_words = None;
-        for Hit { rule, field, range } in &candidate.hits {
+        let evidence = if detailed {
+            text.evidence(budget)?
+        } else {
+            Vec::new()
+        };
+        for rule in action.rules() {
             ids.insert(rule.id.clone());
             categories.insert(rule.category.clone());
-            if detailed {
-                // The command is redacted once, and only when a rule matched a path.
-                let shown = if *field == "file_path" && !view.text("command").is_empty() {
-                    shown_words
-                        .get_or_insert_with(|| view.shown_words())
-                        .as_ref()
-                } else {
-                    None
-                };
-                evidence.push(ActionEvidence::new(
-                    field,
-                    &rule.id,
-                    view,
-                    shown,
-                    range.clone(),
-                    budget,
-                )?);
-            }
             if rule.score > 0 {
                 contributions.push(
                     RiskContribution::new(
@@ -3425,7 +3521,7 @@ impl<'a> ActionEvaluator<'a> {
                 );
             }
         }
-        for done in &candidate.completed {
+        for done in action.completed() {
             record_modifier(
                 done.modifier,
                 done.score,
@@ -3435,34 +3531,22 @@ impl<'a> ActionEvaluator<'a> {
                 budget,
             )?;
         }
-        if let Some((modifier, range)) = &candidate.link {
+        if action.executes_download() {
             categories.insert("execution".to_owned());
-            if detailed {
-                evidence.push(ActionEvidence::new(
-                    "command",
-                    &modifier.id,
-                    view,
-                    None,
-                    range.clone(),
-                    budget,
-                )?);
-            }
         }
         let context = if detailed {
-            context(observations, index, &self.options.context, texts, budget)?
+            session.context(index, &self.options.context, budget)?
         } else {
             Vec::new()
         };
-        let tool_name = match observation.body() {
-            ObservationBody::Tool(tool) => tool
-                .name()
-                .map(|name| safe_tool_label(name, budget))
-                .transpose()?,
-            _ => None,
-        };
-        let session_id = observation
-            .session_id()
-            .map(|s| safe_session_id(s.value(), budget))
+        let subject = session.subject(index)?;
+        let tool_name = subject
+            .tool_name
+            .map(|name| safe_tool_label(name, budget))
+            .transpose()?;
+        let session_id = subject
+            .session_id
+            .map(|id| safe_session_id(id, budget))
             .transpose()?;
         let bytes = evidence
             .iter()
@@ -3479,12 +3563,12 @@ impl<'a> ActionEvaluator<'a> {
                 .sum::<usize>()
             + ids.iter().map(String::len).sum::<usize>()
             + categories.iter().map(String::len).sum::<usize>()
-            + observation.observation_id().len()
-            + observation.kind().as_str().len()
-            + observation.stage().as_str().len()
+            + subject.observation_id.len()
+            + subject.kind.as_str().len()
+            + subject.stage.as_str().len()
             + tool_name.as_ref().map_or(0, String::len)
             + session_id.as_ref().map_or(0, String::len)
-            + observation.occurred_at().map_or(0, |t| t.as_str().len())
+            + subject.occurred_at.map_or(0, str::len)
             + identity.as_ref().map_or(0, String::len)
             + contributions
                 .iter()
@@ -3523,23 +3607,20 @@ impl<'a> ActionEvaluator<'a> {
                 .map_err(|_| ProcessingError::Evaluation)?
                 .with_semantic_identity(&self.semantic_identity)
                 .map_err(|_| ProcessingError::Evaluation)?;
-            if let Some(session) = observation.session_id() {
-                metadata = metadata.with_reported_session(session.value());
+            if let Some(session) = subject.session_id {
+                metadata = metadata.with_reported_session(session);
             }
-            let support = candidate
-                .completed
+            let support = action
+                .completed()
                 .iter()
                 .find(|done| &done.modifier.id == id && !done.support.is_empty())
                 .map_or_else(|| vec![index], |done| done.support.clone());
-            if !candidate.hits.iter().any(|hit| &hit.rule.id == id) {
+            if !action.rules().any(|rule| &rule.id == id) {
                 metadata = metadata.with_correlation_scope(super::CorrelationScope::Session);
             }
             let observation_ids = super::types::cited_steps(support)
                 .iter()
-                .map(|i| {
-                    ObservationId::new(observations[*i].observation_id())
-                        .map_err(|_| ProcessingError::Evaluation)
-                })
+                .map(|i| session.observation_id(*i))
                 .collect::<Result<Vec<_>, _>>()?;
             let result = super::DetectorResult::evaluated_match(
                 super::DetectorIdentity::new(super::DetectorKind::ObservationMatch, id)
@@ -3578,7 +3659,7 @@ impl<'a> ActionEvaluator<'a> {
             .map(|f| f.severity())
             .max()
             .ok_or(ProcessingError::Evaluation)?;
-        let coordinate = ActionCoordinate(observation.observation_id().to_owned());
+        let coordinate = ActionCoordinate(subject.observation_id.to_owned());
         let canonical_findings = native
             .iter()
             .map(|finding| CanonicalActionFinding::from_finding(finding, budget))
@@ -3624,19 +3705,7 @@ impl<'a> ActionEvaluator<'a> {
                 + severity.as_str().len(),
         )?;
         let destination_facts = if ids.contains("exfil.outbound_upload") {
-            let recorded = if view.recorded_command.is_empty() {
-                view.text("command")
-            } else {
-                &view.recorded_command
-            };
-            let facts = super::destinations::upload_destinations(
-                view.text("command"),
-                recorded,
-                &view.commands,
-                &view.stage_spans,
-                &self.rules.native.cloud_credential,
-                budget,
-            )?;
+            let facts = text.destinations(budget)?;
             budget.consume(0, encoded_len(&facts)?)?;
             Some(facts)
         } else {
@@ -3649,13 +3718,13 @@ impl<'a> ActionEvaluator<'a> {
             severity,
             supporting_observation_ids,
             detector_kind: "rule_v1_action".into(),
-            observation_id: observation.observation_id().to_owned(),
-            kind: observation.kind(),
-            stage: observation.stage(),
+            observation_id: subject.observation_id.to_owned(),
+            kind: subject.kind,
+            stage: subject.stage,
             tool_name,
             session_id,
             timeline_index: index,
-            occurred_at: observation.occurred_at().map(|t| t.as_str().to_owned()),
+            occurred_at: subject.occurred_at.map(str::to_owned),
             replay_identity: identity.map(ReplayIdentity),
             rule_ids: native
                 .iter()
@@ -3694,32 +3763,46 @@ pub(crate) fn process_findings(
     options: &DetailedEvaluationOptions,
     budget: &mut RetentionBudget,
 ) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
-    let mut output = Vec::new();
-    let mut shortened = 0;
-    let mut texts = NeighborTexts::default();
     if results.is_empty() {
-        return Ok((output, shortened));
+        return Ok((Vec::new(), 0));
     }
     let places = observations
         .iter()
         .enumerate()
         .map(|(index, observation)| (observation.observation_id(), index))
         .collect::<BTreeMap<_, _>>();
+    let mut session = HeldSession {
+        observations,
+        texts: &mut NeighborTexts::default(),
+    };
+    let place = |id: &str| places.get(id).copied();
+    report_processes(results, &place, &mut session, options, budget)
+}
+
+/// [`process_findings`] of a session in which `place` finds observations.
+fn report_processes(
+    results: &[super::DetectorResult],
+    place: &dyn Fn(&str) -> Option<usize>,
+    session: &mut impl ReportedSession,
+    options: &DetailedEvaluationOptions,
+    budget: &mut RetentionBudget,
+) -> Result<(Vec<ActionFinding>, usize), ProcessingError> {
+    let mut output = Vec::new();
+    let mut shortened = 0;
     for result in results {
         let Some(finding) = result.finding().map_err(|_| ProcessingError::Evaluation)? else {
             continue;
         };
         let steps = result.observation_ids().iter();
-        let Some(&index) = steps.filter_map(|id| places.get(id.as_str())).max() else {
+        let Some(index) = steps.filter_map(|id| place(id.as_str())).max() else {
             return Err(ProcessingError::Evaluation);
         };
-        let observation = observations[index];
         let score = u64::from(result.risk_points().unwrap_or(0));
         let rule_id = safe_identifier("rule", result.detector().id(), budget)?;
         let context = if budget.keeps_detail() {
             budget.on(Account::Detail, |budget| {
                 budget.within(usize::MAX, |budget| {
-                    context(observations, index, &options.context, &mut texts, budget)
+                    session.context(index, &options.context, budget)
                 })
             })?
         } else {
@@ -3729,13 +3812,11 @@ pub(crate) fn process_findings(
             shortened += usize::from(options.context.before + options.context.after > 0);
         }
         let context = context.unwrap_or_default();
-        let tool_name = match observation.body() {
-            ObservationBody::Tool(tool) => tool
-                .name()
-                .map(|name| safe_tool_label(name, budget))
-                .transpose()?,
-            _ => None,
-        };
+        let subject = session.subject(index)?;
+        let tool_name = subject
+            .tool_name
+            .map(|name| safe_tool_label(name, budget))
+            .transpose()?;
         let contributions = if score == 0 {
             Vec::new()
         } else {
@@ -3752,7 +3833,7 @@ pub(crate) fn process_findings(
         };
         let action = ActionFinding {
             canonical_findings: vec![CanonicalActionFinding::from_finding(&finding, budget)?],
-            coordinate: ActionCoordinate(observation.observation_id().to_owned()),
+            coordinate: ActionCoordinate(subject.observation_id.to_owned()),
             finding_kind: match result.finding_kind() {
                 super::FindingKind::Correlation => ActionFindingKind::Correlation,
                 _ => ActionFindingKind::Atomic,
@@ -3760,16 +3841,16 @@ pub(crate) fn process_findings(
             severity: result.severity(),
             supporting_observation_ids: result.observation_ids().to_vec(),
             detector_kind: "process_chain".into(),
-            observation_id: observation.observation_id().into(),
-            kind: observation.kind(),
-            stage: observation.stage(),
+            observation_id: subject.observation_id.into(),
+            kind: subject.kind,
+            stage: subject.stage,
             tool_name,
-            session_id: observation
-                .session_id()
-                .map(|s| safe_session_id(s.value(), budget))
+            session_id: subject
+                .session_id
+                .map(|id| safe_session_id(id, budget))
                 .transpose()?,
             timeline_index: index,
-            occurred_at: observation.occurred_at().map(|t| t.as_str().into()),
+            occurred_at: subject.occurred_at.map(str::to_owned),
             replay_identity: None,
             rule_ids: vec![rule_id],
             categories: vec![safe_identifier("category", result.category(), budget)?],

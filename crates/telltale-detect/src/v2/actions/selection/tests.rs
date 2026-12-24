@@ -1,4 +1,4 @@
-use super::super::{Completed, Hit};
+use super::super::{Candidate, Completed, Hit};
 use super::*;
 use telltale_rules::{RuleV1CompatibilityModifier, RuleV1CompatibilityRule};
 
