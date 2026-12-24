@@ -576,6 +576,16 @@ What differs from a smaller file:
   the process for want of memory, only the large files not yet read are lost. A
   host decides the order itself: scan the large files in calls of their own,
   after the others, or in a process of their own.
+- Memory and time follow the content more than the size. Measured with the
+  release CLI on Linux on synthetic files of 1.06 GB (CPU time, peak memory):
+
+  | File | First 512 MiB (default) | Limit set to 1 GiB |
+  | --- | --- | --- |
+  | Claude, short records | 272 s, 0.8 GiB | 401 s, 1.4 GiB |
+  | OpenClaw, every call matches | 463 s, 1.0 GiB | 526 s, 1.4 GiB |
+  | OpenClaw, calls that form chains | 928 s, 1.75 GiB | not measured |
+
+  Allow 2 GiB for the default limit. Nothing checks how much memory is free.
 - Evidence and context are kept while the file is read only where they may be
   shown. Once more than 65,536 calls or messages match, a match in the middle of
   the file can turn out to be a step of a chain only after its text was let go.

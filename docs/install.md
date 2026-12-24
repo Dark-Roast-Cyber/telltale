@@ -1044,7 +1044,8 @@ that stays over the limit stays out of detection.
 The range is 1 to 1073741824 bytes (1 GiB); remove the key from the settings
 files to remove the limit. A file within a limit you set is read whole, so
 1073741824 reads sessions of up to 1 GiB, which takes more memory. Session files
-over 128 MiB can take minutes to scan, and are scanned after all others
+over 128 MiB are scanned after all others and take minutes: about 5 to 15 minutes
+of CPU and up to 1.75 GiB of memory for 512 MiB of synthetic sessions
 ([large files](embedding.md#large-files)); 134217728 leaves them out. The limit
 covers JSONL sessions, including archived and headless Codex sessions. SQLite
 stores keep their existing handling. This is a file-size check, not a memory ceiling:

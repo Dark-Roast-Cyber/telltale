@@ -286,12 +286,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   `canonical_units_quarantined` also has `unevaluated_sessions` and
   `unevaluated_units` evidence, which count their sessions and them. The event
   tells that these sessions are partly or wholly unscored, not each unit that
-  is. Of a file over 128 MiB at most 65,536 units of left-out sessions are
-  listed and counted, and all of its sessions. The event is reported again only when a further session has such units, when
-  their number in the source reaches the next power of two, or when sessions that
-  are left out because the source has more than 4,096 were written to since the
-  last such scan, so that no scan evaluated them. Growth from 17 to 18 units in a
-  session already reported writes no event; the next one comes at 32. Every scan
+  is. In a file over 128 MiB every left-out session is counted, but only the
+  first 65,536 of their units. The event is reported again only when a further
+  session has such units, when their number in the source reaches the next power
+  of two, or when sessions that are left out because the source has more than
+  4,096 were written to since the last such scan, so that no scan evaluated
+  them. Growth from 17 to 18 units in a session already reported writes no event;
+  the next one comes at 32. Every scan
   that reads such units shows them in its summary (`quarantined_unit_count`,
   `quarantined_units` and the `evaluation_capacity_exceeded` warning), and `scan
   --once --fail-on-source-errors` exits with status 3 each time. Session files
