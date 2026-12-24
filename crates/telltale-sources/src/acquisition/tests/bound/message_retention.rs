@@ -128,11 +128,8 @@ fn long_message_source_batch_retention_failure_is_atomic() {
         // not a quarantined unit, so no batch/accounting/progress escapes.
         let error = match client {
             ClientId::Claude => {
-                let (records, _) = extract_claude_native_records_with_limits(
-                    &source,
-                    crate::acquisition::SourceAccess::ByName,
-                )
-                .unwrap();
+                let records =
+                    crate::sources::claude::native::extract_claude_native_records(&source).unwrap();
                 map_canonical_error(
                     project_claude_native_records(
                         &records,
@@ -142,11 +139,8 @@ fn long_message_source_batch_retention_failure_is_atomic() {
                 )
             }
             _ => {
-                let (records, _) = extract_codex_native_records_with_limits(
-                    &source,
-                    crate::acquisition::SourceAccess::ByName,
-                )
-                .unwrap();
+                let records =
+                    crate::sources::codex::native::extract_codex_native_records(&source).unwrap();
                 map_canonical_error(
                     project_codex_native_records(
                         &records,

@@ -138,4 +138,5 @@ mod dispatch;
 mod evidence_preservation;
 mod hook_journal;
 mod jsonl_acquisition;
+mod record_passes;
 mod sqlite_acquisition;
