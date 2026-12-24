@@ -52,7 +52,7 @@
   already listed such rows is reported once more after the upgrade.
   `omissions().unread_observations` counts what was not read for actions, which
   makes the coverage of a detailed scan partial. Scanning a source that runs out
-  can take about twice as long. With tokenization on, a source whose tokenizing
+  can take up to about two and a half times as long. With tokenization on, a source whose tokenizing
   alone uses up its work still fails. Telltale Hooks still refuses a call it
   cannot evaluate within the allowance.
 - Fixed, detection: a source with many process-chain matches no longer loses its

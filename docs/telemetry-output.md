@@ -287,7 +287,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   --once --fail-on-source-errors` exits with status 3 each time. Session files
   are read whole, so that is every scan. An OpenCode store is resumed ten minutes
   before the last row read, so older rows are shown only by the scan that first
-  read them. The health event's `scanner_error_count`
+  read them. The number is that of one scan: a store that gains one such unit
+  per scan in a session already reported stays at 1 and writes only the first
+  event, while the summary and status 3 show each of those scans. The health event's `scanner_error_count`
   leaves out `canonical_values_bounded`, so replaced values alone do not set
   `telltale status` attention or reach the `max_scanner_errors` alert;
   `canonical_units_quarantined` and every other scanner error still count.

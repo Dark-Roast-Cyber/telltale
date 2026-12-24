@@ -599,8 +599,8 @@ from every observation. A source within them is unchanged.
 - An OpenCode window that is too dense is first read in smaller windows, which
   show everything. Only the smallest one is limited this way.
 
-A source that runs out can take a little over twice the processor time of its
-allowance. Telltale Hooks does not use the second allowance, and takes no
+A source that runs out can take up to about two and a half times the processor
+time of its allowance. Telltale Hooks does not use the second allowance, and takes no
 verdict from a window that leaves out process chains or action records: such a
 call is retried with less history and then in pieces, as before.
 
