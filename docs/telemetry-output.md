@@ -278,7 +278,9 @@ otherwise ambiguous zero-detection result without exposing session content:
   `damaged_records_observed`. Two more kinds of record are evaluated in the same
   way but are no damage: one with a tool name, or a call ID in a content block,
   that is only too long is listed as `unbounded_value`, and a Copilot request
-  without a usable ID or name as `invalid_copilot_tool_request`.
+  without a usable ID or name as `invalid_copilot_tool_request`. In a message of
+  a Qwen or OpenClaw JSONL file, and for a tool name there, a value lost to a size
+  bound counts as damage, under the codes above.
   A source of which no record can be read fails
   instead. A last line that has no line end and is not complete is still being
   written: it is not listed, and a later scan reads it.

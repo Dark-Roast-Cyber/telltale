@@ -64,7 +64,7 @@ fn qwen_acquisition_preserves_assembled_message_bound_context() {
             let [unit] = &batch.quarantined[..] else {
                 panic!("one quarantined unit")
             };
-            assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 0));
+            assert_eq!((unit.code, unit.source_sequence), ("unusable_content", 0));
             // 262_144 passes direct-text conversion and fails assembled encoded size.
             // 262_145 fails at pre-assembly conversion; category must not change dimension.
             let dimension = match bytes {
@@ -221,7 +221,7 @@ fn qwen_conversion_sites_report_field_category_and_dimension() {
         let [unit] = &batch.quarantined[..] else {
             panic!("{label}: one quarantined unit")
         };
-        assert_eq!(unit.code, "unbounded_value", "{label}");
+        assert_eq!(unit.code, "unusable_content", "{label}");
         assert_eq!(
             unit.bound,
             Some(CanonicalBoundContext {

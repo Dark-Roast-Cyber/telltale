@@ -49,7 +49,12 @@ fn long_message_text_is_narrowly_acquired_by_each_json_adapter() {
                 let batch = result.unwrap();
                 assert!(batch.observations.is_empty());
                 assert_eq!(batch.quarantined.len(), 1);
-                assert_eq!(batch.quarantined[0].code, "unbounded_value");
+                // It failed a Qwen and an OpenClaw file, so there it is damage.
+                let code = match source.client {
+                    ClientId::Qwen | ClientId::OpenClaw => "unusable_content",
+                    _ => "unbounded_value",
+                };
+                assert_eq!(batch.quarantined[0].code, code);
             }
         }
     }

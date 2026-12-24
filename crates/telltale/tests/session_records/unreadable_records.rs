@@ -150,7 +150,13 @@ fn a_message_over_a_bound_keeps_its_calls() {
                 let scan = store.scan(&pipeline);
                 assert_eq!(downloads(&scan), 3, "{label}");
                 assert_eq!(detected_sessions(&label, &scan), [SESSION], "{label}");
-                assert_contained(&label, &scan, &["unbounded_value"]);
+                let fails_a_file = matches!(store.label, "openclaw.agents" | "qwen.projects");
+                let code = if fails_a_file {
+                    "unusable_content"
+                } else {
+                    "unbounded_value"
+                };
+                assert_contained(&label, &scan, &[code]);
             }
             assert_eq!(stores, 5);
         }

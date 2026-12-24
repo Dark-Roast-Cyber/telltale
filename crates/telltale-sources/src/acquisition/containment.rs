@@ -125,13 +125,26 @@ pub(crate) fn reported_code(code: &'static str, contained: &'static str) -> &'st
 #[derive(Debug, Default)]
 pub(crate) struct Containment {
     strict: bool,
+    sizes_are_damage: bool,
     code: Option<&'static str>,
 }
 
 impl Containment {
     /// `strict` contains nothing, as a hook journal is read.
     pub(crate) fn new(strict: bool) -> Self {
-        Self { strict, code: None }
+        Self {
+            strict,
+            ..Self::default()
+        }
+    }
+
+    /// For a reader whose sources failed for a value over a bound before it
+    /// contained any: a scan still counts what is lost to one as a failure.
+    pub(crate) fn with_sizes_as_damage() -> Self {
+        Self {
+            sizes_are_damage: true,
+            ..Self::default()
+        }
     }
 
     /// The code the record is reported under, if anything was left out.
@@ -282,8 +295,8 @@ impl Containment {
         match value.as_deref().map_or(Usable::No, usable) {
             Usable::Yes => return,
             // A bound of Telltale's, as for any other text.
-            Usable::TooLong => self.note(UNBOUNDED_VALUE),
-            Usable::No => self.note(code),
+            Usable::TooLong if !self.sizes_are_damage => self.note(UNBOUNDED_VALUE),
+            Usable::TooLong | Usable::No => self.note(code),
         }
         *value = None;
     }

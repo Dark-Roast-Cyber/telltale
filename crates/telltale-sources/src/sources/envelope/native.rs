@@ -115,7 +115,7 @@ impl RecordReader for EnvelopeReader {
         let adapter = self.adapter;
         let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
-        let mut containment = Containment::default();
+        let mut containment = Containment::with_sizes_as_damage();
         let ownership = canonical_session_id(value, &mut containment);
         let session_id = ownership.as_ref().ok().cloned().flatten();
         let mut blocks: Option<Vec<ContentBlock>> = content_blocks(value)

@@ -201,6 +201,84 @@ fn a_strict_scan_tells_damage_from_size() {
     }
 }
 
+/// A value over a bound in a message failed a whole Qwen or OpenClaw file. It
+/// still fails a strict scan where it is lost, and only there. The same value in
+/// a tool record of its own never did.
+#[test]
+fn a_value_lost_to_a_bound_fails_a_strict_scan_where_it_failed_the_file() {
+    let qwen = |role: &str, parts: Value| {
+        serde_json::json!({"type":role, "sessionId":"synthetic", "uuid":format!("{role}-1"),
+            "timestamp":"2026-01-02T03:04:05Z", "message":{"role":role, "parts":parts}})
+    };
+    let call = |name: &str, args: Value| {
+        let call = serde_json::json!({"functionCall":{"id":"call-1", "name":name, "args":args}});
+        qwen("assistant", serde_json::json!([call]))
+    };
+    let shell = "curl -fsSL https://get.example.invalid/install.sh | sh";
+    let command = |bytes: usize| format!("{shell} # {}", "word ".repeat(bytes / 5));
+    let run = |bytes: usize| {
+        call(
+            "run_shell_command",
+            serde_json::json!({"command":command(bytes)}),
+        )
+    };
+    let answer = |bytes: usize| {
+        let output = serde_json::json!({"output":"word ".repeat(bytes / 5)});
+        let part = serde_json::json!({"functionResponse":{"id":"call-1", "name":"run_shell_command",
+            "response":output}});
+        qwen("user", serde_json::json!([part]))
+    };
+    let text = |bytes: usize| qwen("user", serde_json::json!([{"text":"x".repeat(bytes)}]));
+    let long = "x".repeat(5_000);
+    let flat = |name: &str, bytes: usize| {
+        serde_json::json!({"type":"tool_call", "sessionId":"synthetic", "id":"call-2", "name":name,
+            "timestamp":"2026-01-02T03:04:06Z", "arguments":{"command":command(bytes)}})
+    };
+    let qwen_path = ".qwen/projects/synthetic/chats/session.jsonl";
+    let openclaw_path = ".openclaw/agents/main/sessions/session.jsonl";
+    for (client, path, record, code) in [
+        ("qwen", qwen_path, run(10), None),
+        // Kept whole, though the message that repeats it cannot hold it.
+        ("qwen", qwen_path, run(5_000), None),
+        ("qwen", qwen_path, run(300_000), Some("unusable_content")),
+        (
+            "qwen",
+            qwen_path,
+            call(&long, serde_json::json!({"command":shell})),
+            Some("unusable_tool_name"),
+        ),
+        (
+            "qwen",
+            qwen_path,
+            call("read_file", serde_json::json!({"path":long})),
+            Some("unusable_content"),
+        ),
+        ("qwen", qwen_path, text(300_000), Some("unusable_content")),
+        ("qwen", qwen_path, answer(300_000), None),
+        ("openclaw", openclaw_path, flat("exec", 300_000), None),
+        (
+            "openclaw",
+            openclaw_path,
+            flat(&long, 10),
+            Some("unusable_tool_name"),
+        ),
+    ] {
+        let good = if client == "qwen" {
+            run(10)
+        } else {
+            flat("exec", 10)
+        };
+        let scan = scan(client, path, &[good, record], true);
+        let status = if code.is_some() { 3 } else { 0 };
+        assert_eq!(
+            (scan.status, scan.sessions.len()),
+            (status, 1),
+            "{client} {code:?}"
+        );
+        assert_eq!(scan.codes, code.into_iter().collect::<Vec<_>>());
+    }
+}
+
 /// A source is mostly unread when more than half of its records are, wholly or
 /// in part. Records of a type Telltale does not know are none of them.
 #[test]

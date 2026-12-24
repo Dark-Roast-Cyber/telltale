@@ -9,6 +9,7 @@ use telltale_schema::observation::{
     SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolObservation,
 };
 
+use crate::acquisition::containment::UNUSABLE_CONTENT;
 use crate::acquisition::{
     CanonicalError, Reading, RecordProjection, RecordProjector, mapping, readable_text,
 };
@@ -66,14 +67,20 @@ pub(crate) fn project_envelope_records(
             Reading::Whole => project_record(record, options, unit),
             Reading::Parts => project_parts(record, options, unit),
         })?;
+        if repeats_calls(record) {
+            projector.replaced_is_lost(record.source_sequence, UNUSABLE_CONTENT);
+        }
     }
     projector.finish()
 }
 
+/// A value over a bound in a message failed the whole source before records were
+/// contained, so what is lost to one is reported as damage. In a tool record of
+/// its own it was always replaced.
 fn quarantine_code(error: &CanonicalError) -> Option<&'static str> {
     match error {
         CanonicalError::Observation(error) if error.code() == "unbounded_value" => {
-            Some("unbounded_value")
+            Some(UNUSABLE_CONTENT)
         }
         _ => None,
     }
@@ -134,13 +141,7 @@ fn project_record(
             .discriminator
             .as_deref()
             .is_some_and(is_message_discriminator);
-        let has_message_content = blocks.iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
-            )
-        });
-        let message_required = message_record && (blocks.is_empty() || has_message_content);
+        let message_required = message_record && (blocks.is_empty() || has_message_content(blocks));
         let mut message_emitted = false;
 
         for block in blocks {
@@ -219,6 +220,25 @@ fn project_record(
         )?;
     }
     Ok(())
+}
+
+/// Whether the content blocks make a message, not only the results of calls.
+fn has_message_content(blocks: &[ContentBlock]) -> bool {
+    blocks.iter().any(|block| {
+        matches!(
+            block,
+            ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
+        )
+    })
+}
+
+/// Whether the record is a message that holds the values of its calls itself.
+fn repeats_calls(record: &EnvelopeRecord) -> bool {
+    record
+        .discriminator
+        .as_deref()
+        .is_some_and(is_message_discriminator)
+        && record.blocks.as_deref().is_some_and(has_message_content)
 }
 
 /// The calls and results of a record that map by themselves, and its readable

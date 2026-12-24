@@ -162,7 +162,7 @@ fn always_named(store: &Stored) -> bool {
 }
 
 /// How a call with this ID or name is listed. A length is a bound of Telltale's
-/// and no damage: a call that names no content block keeps an ID of any length.
+/// and no damage, except where it failed a file before. A call that names no content block keeps an ID of any length.
 fn call_code(store: &Stored, field: &str, kind: &str) -> Option<&'static str> {
     let copilot = store.label == "copilot.session_events";
     let in_a_block = matches!(
@@ -171,6 +171,10 @@ fn call_code(store: &Stored, field: &str, kind: &str) -> Option<&'static str> {
     );
     match (field, kind) {
         ("id", "long") if !in_a_block => None,
+        // Such a name failed the whole file.
+        ("name", "long") if matches!(store.label, "openclaw.agents" | "qwen.projects") => {
+            Some("unusable_tool_name")
+        }
         (_, "long") => Some("unbounded_value"),
         _ if copilot => Some("invalid_copilot_tool_request"),
         ("name", "line break") if store.label == "opencode.sqlite" => Some("invalid_body"),

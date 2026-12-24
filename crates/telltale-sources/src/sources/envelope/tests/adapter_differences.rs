@@ -116,7 +116,7 @@ fn a_message_bound_failure_names_its_field_only_for_qwen() {
         let [unit] = &projection.quarantined[..] else {
             panic!("one quarantined record")
         };
-        assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 0));
+        assert_eq!((unit.code, unit.source_sequence), ("unusable_content", 0));
         unit.bound.map(|context| context.category)
     };
     assert_eq!(bound(QWEN), Some(CanonicalFieldCategory::MessageContent));

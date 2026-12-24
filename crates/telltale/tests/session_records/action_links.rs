@@ -455,7 +455,11 @@ fn calls_around_an_oversized_message_are_linked() {
         let [unit] = scan.quarantined() else {
             panic!("{}: one quarantined unit", case.id)
         };
-        assert_eq!((unit.code, unit.source_sequence), ("unbounded_value", 1));
+        let code = match client {
+            ClientId::Qwen | ClientId::OpenClaw => "unusable_content",
+            _ => "unbounded_value",
+        };
+        assert_eq!((unit.code, unit.source_sequence), (code, 1));
         assert_eq!(
             placed(&source, &scan),
             places(&[("s", "c1", first), ("s", "c2", last)]),

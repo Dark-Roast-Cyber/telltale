@@ -481,6 +481,22 @@ impl RecordProjector {
         Ok(())
     }
 
+    /// Lists a record that mapped as a whole under `code` if a value of it was
+    /// replaced for its size.
+    pub(crate) fn replaced_is_lost(&mut self, source_sequence: u64, code: &'static str) {
+        let listed = |last: Option<u64>| last == Some(source_sequence);
+        if listed(self.bounded.last().map(|unit| unit.source_sequence))
+            && !listed(self.quarantined.last().map(|unit| unit.source_sequence))
+        {
+            self.quarantined.push(QuarantinedRecord {
+                source_sequence,
+                code,
+                bound: None,
+                partial: true,
+            });
+        }
+    }
+
     /// The code of a failure that is its own record's only.
     fn contain(&mut self, error: &CanonicalError) -> Option<&'static str> {
         if self.strict {

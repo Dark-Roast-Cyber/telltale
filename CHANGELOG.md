@@ -164,7 +164,9 @@
   status 3 for such a source, with the new warning `damaged_records_observed`. A
   source of which no record can be read still fails. A source that failed before
   can now report its older findings once, with their original event times.
-  Events name what was damaged.
+  Events name what was damaged. A call ID or tool name of another type, such as a
+  number, that was dropped without notice before now counts as damage too, so
+  such a file fails a strict scan.
   See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
 - Fixed, sources: a message over a size bound, or with a content part Telltale does
