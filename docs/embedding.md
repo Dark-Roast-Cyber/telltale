@@ -457,9 +457,13 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
-  evaluation work or projection capacity. Only OpenCode returns progress covering
-  quarantined units; other units in its selected window were evaluated. Claude
-  quarantine does not add a progress or resume mechanism.
+  [evaluation capacity](#source-size), and any source does for observations it
+  had [no work left to evaluate](#busy-sources), or whose session is past the
+  number evaluated: those were scored in part or not at all, and are listed by
+  session and source sequence, without a native ID where the source has none.
+  Only OpenCode returns progress covering quarantined units; other units in its
+  selected window were evaluated. Claude quarantine does not add a progress or
+  resume mechanism.
 - `bounded_units()` lists native units a successful scan evaluated with an
   over-bound tool argument or result value replaced, as `BoundedUnit`
   coordinates (session, native ID, source sequence, target and bound
@@ -483,6 +487,10 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   entry and `BoundedUnit` carry the target `SearchableArguments` or
   `SearchableResult`, and a rule condition that reads an omitted searchable
   text is not evaluated for that call (insufficient visibility).
+- `omissions()` counts what a scan matched but does not show, as
+  `OutputOmissions`: `evidence_matches`, `action_records`, `process_events` and
+  `shortened_action_records`, and with `unread_observations` what it did not
+  read for actions. See [busy sources](#busy-sources).
 
 ### Source size
 
@@ -503,8 +511,12 @@ the floors.
   visits per input byte (about 100 with process-chain detections) and 5 MiB/s.
   The whole source is re-evaluated on every scan, so throttle rescans of large,
   growing sources.
-- Memory is not bounded by these limits. Peak RSS was about 15 times the source
-  size on one synthetic workload (939 MiB for a 64 MiB source); peak memory
+- Memory is not bounded by these limits, except that at most 4,096 sessions of a
+  source are [evaluated](#busy-sources). Peak RSS was about 15 times the source
+  size on one synthetic workload (939 MiB for a 64 MiB source) and about 35
+  times on one where every call matches (1.9 GB for a 51 MiB source of 150,000
+  calls). A pipeline evaluates the sources of one call one after another, so
+  these peaks add up only across calls a host runs at once. Peak memory
   varies with record count and projected text. Measure representative sources
   and budget for concurrent scans, or schedule large sources one at a time.
   Standalone `scan` and `watch` can defer JSONL
@@ -519,21 +531,114 @@ the floors.
   count>", "rule_id": "<rule>"}` (`EVIDENCE_OMITTED_FIELD`), without a hash.
   Rules, scores, risk and action records are unchanged, and an event that fits
   is unchanged. If the anchors alone exceed 1 MiB (about 6,000 matched
-  occurrences in one session, at about 170 bytes per anchor), the source fails
-  at projection (`canonical_projection_failed`).
+  occurrences in one session, at about 170 bytes per anchor), the event drops
+  anchors together with their evidence, as below.
+
+### Busy sources
+
+A source can match more often than its retained items and compatibility text
+hold, such as a session of a few hundred downloads. Passing those bounds limits
+only what it shows: rules, scores, chains and which actions matched still come
+from every observation. A source within them is unchanged.
+
+- Evidence: 1,024 matched fields per MiB read (at most 65,536) keep their
+  evidence and timeline anchor. A match counts every field it matched in, two
+  for most shell calls, so about 512 of those are kept. Every session keeps the
+  match or linked chain that contributes most to it. Then the first match of
+  each rule and the first completion of each linked chain are kept in the order
+  of what the rule or chain contributes, across all sessions: its severity, a
+  chain before a rule of the same severity, then its score, for a chain with
+  the scores of the rules it links. Then each rule keeps its last match, each
+  chain its last completion, and both more from both ends, equally deep. A
+  completion is kept with all its steps. An event that leaves out matches shows
+  a download that is run with the command that runs it, which other events do
+  not name as evidence. A detection event marks what it lost with
+  `evidence_omitted`, which counts evidence items;
+  `omissions().evidence_matches` counts matches. `completion` stays `Complete`.
+- Actions: up to 65,536 keep their record, chosen the same way, and a kept
+  action keeps the records of the actions that support it.
+  `omissions().action_records` counts the others, and
+  `VisibilityLimit::ActionRecordsOmitted` (`action_records_omitted`) marks the
+  scan. Once excerpts and context reach 64 MiB, or 4 MiB per MiB read if that is
+  more, further records have neither and count as
+  `omissions().shortened_action_records`. They keep their coordinate, rules,
+  score, destination facts and replay identity.
+- Process chains: once their results alone pass the bounds, about 350 for a
+  file of up to 1 MiB, 256 per MiB read (at most 16,384) keep their event and
+  action record. Every session keeps the most severe one, unless the source ran
+  out of work and its call costs more to read again than its share of what is
+  left for reporting. Then the first of
+  each rule and the correlations are kept by severity and score, a correlation
+  always with the detections it combines. Then each rule keeps more from both
+  ends. Repeats, scores and correlations are decided from all of them.
+  `omissions().process_events` counts the detections without an event, and
+  `VisibilityLimit::ProcessEventsOmitted` (`process_events_omitted`) marks the
+  scan. An event shows up to 64 further forms of the same match in its call,
+  and counts the rest with `evidence_omitted`. Past 65,536 matches per MiB
+  read, further calls are reported as not evaluated.
+- Evaluation work: every step of an evaluation is charged for the text it reads,
+  and a source has an allowance of 256 MiB of such charges per MiB read. Past it,
+  scoring goes on with as much again. Excerpts, context and actions are given up
+  first: actions are then read only for the calls chosen as above, the ones that
+  contribute most first, on a quarter of the allowance that is kept for
+  reporting. The others that a rule matched are counted as omitted records.
+  `omissions().unread_observations` counts every observation whose actions were
+  not read, matched or not, and makes `coverage()` `Partial`: an action that no
+  session rule matches, or a chain of actions through them, can be missing
+  without another count. No finding keeps a replay identity, because a call that
+  was not read could repeat it.
+- Observations not evaluated: when scoring needs still more, the source is
+  partial instead of lost. What was scored is reported, a score can then be lower
+  than the whole session would give, and linked chains may be missing. Each
+  observation that some rule did not read is listed in `quarantined()` with the
+  code `evaluation_capacity_exceeded`, and `coverage()` is `Partial`. A few
+  observations with costly text cannot use up what the others need: together they
+  get at most half of the second allowance.
+- Sessions: 4,096 sessions of a source are evaluated, those written last: in a
+  session file by their last record, in the OpenClaw agent store by the time of
+  their last row. A record without a session counts as one, because it is
+  evaluated alone. A session is evaluated whole or not at all. The observations of
+  the others are listed in `quarantined()` with `evaluation_capacity_exceeded`,
+  and `coverage()` is `Partial`. While a source grows, a session left out now was
+  evaluated by earlier scans, unless more than 4,096 were written since the last
+  one; the scan then
+  [reports that](telemetry-output.md#sources-over-a-limit). A source with no more
+  sessions than that is unchanged.
+- An OpenCode window that is too dense is first read in smaller windows, which
+  show everything. Only the smallest one is limited this way.
+
+A source that runs out can take up to about two and a half times the processor
+time of its allowance. Telltale Hooks does not use the second allowance, and takes no
+verdict from a window that leaves out process chains or action records: such a
+call is retried with less history and then in pieces, as before.
+
+### Sources that still fail
+
+Any scan, `scan_sessions` and `telltale scan` included, can still lose a source
+as a whole, with no findings or detections. Beside a source that the
+[limits on its size and records](#source-size) or its reader refuse, that
+happens when what is left after the limits above exceeds the source's bounds by
+256 MiB, or, with tokenization on, when tokenizing the source alone uses up its
+work.
+
+A source that is lost, or evaluated in part, is always reported. Treat it as
+unchecked rather than clean: see
+[sources over a limit](telemetry-output.md#sources-over-a-limit). In a host,
+`failure()`, `quarantined()` and `coverage()` tell it.
+
+Activity and MCP usage events, baselines and session-record links are built
+beside the detections and never cost them. `omissions().activity` tells that the
+source's activity and MCP usage events are missing, and
+`omissions().unlinked_action_records` counts actions without a link. Missing
+activity or more than 4,096 sessions make coverage partial. The activity events
+of a source cover the first 4,096 sessions in it, not the ones evaluated.
 
 ### Session-only scans
 
-Action evaluation uses the same per-source bounds as the session projection
-but spends more of them. Every action keeps its findings, evidence and context,
-which count against the retained items and compatibility text, and redacting
-each action's evidence excerpt charges the evaluation work budget with a
-conservative model that can approach the square of a long quoted or escaped
-run's length. The session projection keeps one detection event per session
-and spends far less of either. So a source can fail a detailed scan while its session
-Event 3 fits. In the tested synthetic case, one Codex session of 4,001 shell
-calls, each an action, fails the detailed scan over capacity while its session
-scan succeeds.
+A detailed scan retains more than the session projection and spends more of the
+same evaluation work budget, so a source can still fail it while its session
+Event 3 fits. Running out of work is not such a failure: the detailed scan then
+[shows less](#busy-sources).
 
 Such a failure is typed: `SourceScanFailure::capacity_exceeded()` is true
 exactly when the failed stage is `Evaluation` or `Projection` and the reason is
@@ -557,9 +662,9 @@ call `Pipeline::scan_sessions(&sources)`:
   actions this call never evaluated.
 - It is uncontrolled: it takes no `ScanControl`, so no deadline or
   cancellation bounds the second read.
-- The session projection has its own limits (see [source size](#source-size)):
-  a source over them fails here too, with no partial session. Other failures,
-  such as acquisition, are not capacity failures and are not retried this way.
+- The session scan can run out of capacity as well (see
+  [sources that still fail](#sources-that-still-fail)), with no partial
+  session. Other failures, such as acquisition, are not capacity failures and are not retried this way.
 
 ### Rule v1 URL target
 
@@ -1926,6 +2031,7 @@ Items behind optional features are classified in
 | `SourceCoverage` | Whole source or partial. |
 | `EvaluationCompletion` | Complete or visibility limited. |
 | `VisibilityLimit` | Why an evaluation is visibility limited. |
+| `OutputOmissions` | Matches without evidence, omitted or shortened action records, omitted process events, observations not read for actions, actions without a session-record link, and whether activity is missing; see [busy sources](#busy-sources) and [sources that still fail](#sources-that-still-fail). |
 | `QuarantinedUnit` | A native unit a scan excluded. |
 | `BoundedUnit` | A native unit evaluated with a replaced value. |
 | `BoundedTarget` | The tool field a value was replaced in. |

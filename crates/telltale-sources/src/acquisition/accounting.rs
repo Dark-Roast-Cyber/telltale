@@ -1,7 +1,10 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -131,6 +134,35 @@ pub(crate) fn session_identity<'a>(
         selected = Some(value);
     }
     Ok(selected.map(str::to_owned))
+}
+
+/// Quarantine code of a unit whose session [`ambiguous_sessions`] names.
+pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity";
+
+/// Of the session ids one source stores, those that cannot be reported as
+/// their own session: a reported id is normalized, so ids that differ only in
+/// normalization cannot be told apart downstream. In each such group the id
+/// stored exactly as it is reported keeps the session, and no other spelling
+/// can displace it. Without one, nothing shows which id is the real one, and
+/// every id of the group is named. An id that cannot be reported is not judged
+/// here; accounting refuses it.
+pub(super) fn ambiguous_sessions<'a>(
+    stored: impl IntoIterator<Item = Option<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut groups = BTreeMap::<String, Vec<&str>>::new();
+    for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
+        if let Ok(reported) = CorrelationId::source_reported(id) {
+            groups
+                .entry(reported.value().to_owned())
+                .or_default()
+                .push(id);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .flat_map(|(reported, ids)| ids.into_iter().filter(move |id| *id != reported))
+        .collect()
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.
@@ -266,6 +298,9 @@ pub struct ToolTableCounts {
 pub struct SourceAccounting {
     pub coverage: AccountingCoverage,
     pub sessions: Vec<SessionAccounting>,
+    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves. They
+    /// have no counts of their own.
+    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
     pub unscoped: NativeCounts,
     pub tool_table: ToolTableCounts,
 }
@@ -278,9 +313,23 @@ pub(crate) struct AccountingBuilder {
     contribution_keys: usize,
     tool_usage_keys: usize,
     tool_order: u64,
+    /// Whether sessions past [`MAX_ATTESTED_SESSIONS`] were left out. Their
+    /// records are counted outside session scope, and evaluated like any other.
+    sessions_left_out: bool,
+    /// Their metadata, where they have any.
+    more_sessions: BTreeMap<String, SessionMetadata>,
 }
 
 impl AccountingBuilder {
+    /// The outcome of a fact of a session that is not held.
+    fn session_not_held(&self) -> Result<(), AcquisitionError> {
+        if self.sessions_left_out {
+            Ok(())
+        } else {
+            Err(AcquisitionError::InvalidAttestation)
+        }
+    }
+
     /// The checks `tool_usage` makes of a call's name and time, without
     /// counting it: a unit with replaced values takes no part in accounting
     /// but keeps the outcome of its labels.
@@ -298,11 +347,10 @@ impl AccountingBuilder {
         if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
             return Err(AcquisitionError::InvalidContribution);
         }
-        let counts = &self
-            .sessions
-            .get(session)
-            .ok_or(AcquisitionError::InvalidAttestation)?
-            .counts;
+        let Some(session) = self.sessions.get(session) else {
+            return self.session_not_held();
+        };
+        let counts = &session.counts;
         let first_unset = counts
             .tool_usage
             .get(name)
@@ -338,6 +386,9 @@ impl AccountingBuilder {
         };
         if name.len() > LOCAL_MAX_STRING_BYTES || name.chars().any(char::is_control) {
             return Err(AcquisitionError::InvalidContribution);
+        }
+        if !self.sessions.contains_key(session) {
+            return self.session_not_held();
         }
         let counts = &mut self
             .sessions
@@ -386,7 +437,12 @@ impl AccountingBuilder {
         }
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
-                return Err(AcquisitionError::AttestationCapacity);
+                self.sessions_left_out = true;
+                if *metadata != SessionMetadata::default() {
+                    let more = self.more_sessions.entry(session.to_owned());
+                    more.or_default().merge(metadata);
+                }
+                return self.unscoped.add_unit(kinds, tool_calls);
             }
             let session_id = CorrelationId::source_reported(session)
                 .map_err(|_| AcquisitionError::InvalidAttestation)?;
@@ -419,6 +475,9 @@ impl AccountingBuilder {
             return Ok(());
         }
         let counts = match session {
+            Some(session) if !self.sessions.contains_key(session) => {
+                return self.session_not_held();
+            }
             Some(session) => {
                 &mut self
                     .sessions
@@ -435,8 +494,19 @@ impl AccountingBuilder {
 
     pub(super) fn finish(self, coverage: AccountingCoverage) -> SourceAccounting {
         SourceAccounting {
-            coverage,
+            coverage: if self.sessions_left_out {
+                AccountingCoverage::PartialSource
+            } else {
+                coverage
+            },
             sessions: self.sessions.into_values().collect(),
+            more_sessions: self
+                .more_sessions
+                .into_iter()
+                .filter_map(|(id, metadata)| {
+                    Some((CorrelationId::source_reported(id).ok()?, metadata))
+                })
+                .collect(),
             unscoped: self.unscoped,
             tool_table: ToolTableCounts::default(),
         }

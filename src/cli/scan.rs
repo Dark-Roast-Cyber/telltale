@@ -30,10 +30,12 @@ use crate::process_chain::ProcessChainConfig;
 use crate::rules::{CompiledRuleSet, RuleInputs};
 use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contributions};
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
-use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
+use crate::state::{
+    ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock, Unevaluated,
+};
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
-use telltale_detect::v2::PolicyMatchAccounting;
 use telltale_detect::v2::activity::BaselineReplacement;
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -612,6 +614,8 @@ fn run_scan_with_recorder(
     let mut detections = Vec::new();
     let mut rebuild = config.rebuild_baselines;
     let mut source_fingerprints = ScanSourceFingerprints::default();
+    let mut detection_matches = BTreeMap::new();
+    let mut unevaluated_units = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -643,7 +647,19 @@ fn run_scan_with_recorder(
             )?;
             rebuild = true;
         }
-        for event in result.events {
+        detection_matches.extend(
+            result
+                .detection_matches
+                .into_iter()
+                .map(|matches| (matches.event_id.clone(), matches)),
+        );
+        let unevaluated = Unevaluated::of(&result.quarantined, &result.sessions_left_out);
+        for mut event in result.events {
+            if let Some(unevaluated) = &unevaluated
+                && unevaluated.describe(&mut event)
+            {
+                unevaluated_units.insert(event.event_id.clone(), unevaluated.clone());
+            }
             if event.event_type == "activity" {
                 if config.execution.emit_activity {
                     activities.push((source.clone(), event));
@@ -749,7 +765,11 @@ fn run_scan_with_recorder(
             state.install_inventory = Some(snapshot);
         }
     }
-    let routine_evidence_rules = routine_evidence_rule_ids(&rule_set);
+    let evidence = EvidenceIdentity {
+        routine_rules: routine_evidence_rule_ids(&rule_set),
+        matches: detection_matches,
+        unevaluated: unevaluated_units,
+    };
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -757,7 +777,7 @@ fn run_scan_with_recorder(
         activities,
         detections,
         session_risk_summaries,
-        &routine_evidence_rules,
+        &evidence,
     );
     detection_flow.emitted_detection_count += selected.emitted_detection_count;
     detection_flow.state_deduplicated_detection_count += selected.deduplicated_detection_count;
@@ -1239,8 +1259,21 @@ fn routine_evidence_rule_ids(rule_set: &CompiledRuleSet) -> BTreeSet<String> {
         .collect()
 }
 
+/// Which evidence identifies a detection when it is found again.
+#[derive(Default)]
+struct EvidenceIdentity {
+    /// Rules whose new matches alone do not report a session again.
+    routine_rules: BTreeSet<String>,
+    /// Every match behind each detection, by event ID.
+    matches: BTreeMap<String, DetectionMatches>,
+    /// The units behind each quarantine event that had no evaluation work left.
+    unevaluated: BTreeMap<String, Unevaluated>,
+}
+
 /// Select in emission order, recording fingerprints only in the in-memory state.
 /// Backfill bypasses deduplication, fingerprint recording and source sampling.
+/// A limited detection shows only some of its matches and says so. When it is
+/// not repeated, one notice per session says it instead.
 fn select_source_events(
     state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
@@ -1248,7 +1281,7 @@ fn select_source_events(
     activities: Vec<(Source, Event)>,
     detections: Vec<(Source, Event)>,
     session_risk_summaries: Vec<(Source, Event)>,
-    routine_evidence_rules: &BTreeSet<String>,
+    evidence: &EvidenceIdentity,
 ) -> SelectedSourceEvents {
     let mut selected = SelectedSourceEvents {
         events: Vec::with_capacity(
@@ -1263,7 +1296,7 @@ fn select_source_events(
             || state.should_emit(
                 source_fingerprints.get(&source),
                 &activity,
-                routine_evidence_rules,
+                &evidence.routine_rules,
             )
         {
             selected.events.push(activity);
@@ -1271,12 +1304,33 @@ fn select_source_events(
     }
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
-        let should_emit = backfill
-            || state.should_emit(
-                source_fingerprints.get(&source),
-                &detection,
-                routine_evidence_rules,
+        let matches = evidence.matches.get(&detection.event_id);
+        let should_emit = backfill || {
+            let source_fingerprint = source_fingerprints.get(&source);
+            match evidence.unevaluated.get(&detection.event_id) {
+                Some(units) => state.should_emit_unevaluated(source_fingerprint, &detection, units),
+                None => state.should_emit_detection(
+                    source_fingerprint,
+                    &detection,
+                    &evidence.routine_rules,
+                    matches,
+                ),
+            }
+        };
+        if matches.is_some_and(|matches| matches.limited) && !backfill {
+            let notice = telltale_core::canonical_runtime::omitted_evidence_event(
+                &source,
+                &detection.session_id,
             );
+            let first = state.should_emit(
+                source_fingerprints.get(&source),
+                &notice,
+                &evidence.routine_rules,
+            );
+            if first && !should_emit {
+                selected.events.push(notice);
+            }
+        }
         if is_detection {
             if should_emit {
                 selected.emitted_detection_count += 1;
@@ -1643,6 +1697,10 @@ struct SourceProcessingAccounting {
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
     quarantined_unit_count: usize,
+    /// Whether some of them were not evaluated for want of capacity.
+    evaluation_capacity_exceeded: bool,
+    /// Whether a source is reported without its activity and MCP usage events.
+    activity_omitted: bool,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
     /// names. Counts only, never a name or an argument.
@@ -1662,6 +1720,10 @@ struct SourceProcessingAccounting {
     /// One entry per unit, field and bound: coordinates only, never content;
     /// every entry of up to the same number of units as quarantined units.
     bounded_value_units: Vec<serde_json::Value>,
+    /// Matches whose evidence no detection event shows; every one was
+    /// evaluated and scored.
+    evidence_match_omitted_count: usize,
+    process_event_omitted_count: usize,
     /// Selected sources deferred by `scan.max_source_bytes`; counted in
     /// `selected_source_count` but in none of the parse counts.
     admission: admission::AdmissionAccounting,
@@ -1762,11 +1824,16 @@ fn source_processing_accounting(
             }
             None => {}
         }
+        accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
+        accounting.process_event_omitted_count += result.process_events_omitted;
+        accounting.activity_omitted |= result.activity_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
         for (source_id, unit) in &result.quarantined {
             accounting.quarantined_unit_count += 1;
+            accounting.evaluation_capacity_exceeded |=
+                unit.code == telltale_core::canonical_runtime::EVALUATION_CAPACITY_EXCEEDED;
             if accounting.quarantined_units.len() < MAX_REPORTED_QUARANTINED_UNITS {
                 accounting.quarantined_units.push(serde_json::json!({
                     "source": source_id,
@@ -2420,6 +2487,8 @@ impl SourceProcessingAccounting {
             "quarantined_units": self.quarantined_units,
             "bounded_value_unit_count": self.bounded_value_unit_count,
             "bounded_value_units": self.bounded_value_units,
+            "evidence_match_omitted_count": self.evidence_match_omitted_count,
+            "process_event_omitted_count": self.process_event_omitted_count,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
             "unsupported_formats": self.unsupported_formats.json(),
@@ -2482,6 +2551,20 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.evaluation_capacity_exceeded {
+        warnings.push(diagnostic_warning(
+            "evaluation_capacity_exceeded",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.activity_omitted {
+        warnings.push(diagnostic_warning(
+            "source_activity_omitted",
             "observed_failure",
             "source_processing",
         ));

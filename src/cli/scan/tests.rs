@@ -50,7 +50,7 @@ fn test_source(path: &str) -> Source {
     }
 }
 
-fn test_discovery_accounting() -> SourceDiscoveryAccounting {
+pub(super) fn test_discovery_accounting() -> SourceDiscoveryAccounting {
     SourceDiscoveryAccounting {
         checked_status: "succeeded",
         first_error_category: None,
@@ -94,7 +94,7 @@ fn bounded_entry(
     ("synthetic-source".to_string(), unit)
 }
 
-fn warning_codes(warnings: &[serde_json::Value]) -> Vec<&str> {
+pub(super) fn warning_codes(warnings: &[serde_json::Value]) -> Vec<&str> {
     warnings
         .iter()
         .map(|warning| warning["code"].as_str().expect("warning code"))

@@ -82,7 +82,13 @@ fn unsafe_short_session_terminal_expansion_is_preflight_charged() {
         budget
             .consume(0, MAX_COMPATIBILITY_RETAINED_BYTES - capacity)
             .unwrap();
-        validate_projection_budget(evaluation, &context, &BTreeMap::new(), &mut budget)
+        validate_projection_budget(
+            evaluation,
+            &context,
+            &BTreeMap::new(),
+            [None, None],
+            &mut budget,
+        )
     };
     let (mut low, mut high) = (0, MAX_COMPATIBILITY_RETAINED_BYTES);
     while low < high {
@@ -151,7 +157,14 @@ fn process_occurrence_projection_has_its_own_preflight_charge() {
         sessions: &[],
     };
     let mut exact = RetentionBudget::new();
-    validate_projection_budget(&evaluation, &context, &BTreeMap::new(), &mut exact).unwrap();
+    validate_projection_budget(
+        &evaluation,
+        &context,
+        &BTreeMap::new(),
+        [None, None],
+        &mut exact,
+    )
+    .unwrap();
     assert!(
         !project_event3(&evaluation, &context)
             .unwrap()
@@ -170,7 +183,13 @@ fn process_occurrence_projection_has_its_own_preflight_charge() {
         .consume(MAX_PROJECTION_ITEMS - without_occurrence, 0)
         .unwrap();
     assert_eq!(
-        validate_projection_budget(&evaluation, &context, &BTreeMap::new(), &mut limited),
+        validate_projection_budget(
+            &evaluation,
+            &context,
+            &BTreeMap::new(),
+            [None, None],
+            &mut limited
+        ),
         Err(ProcessingError::Bounds)
     );
 }

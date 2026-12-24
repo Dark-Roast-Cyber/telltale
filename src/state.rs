@@ -21,12 +21,84 @@ use crate::file_lock::{
     FileInfo, SidecarLock, TempFile, atomic_replace, read_snapshot, safe_path_info, validate_target,
 };
 use crate::install_inventory::InstallInventorySnapshot;
+use telltale_core::canonical_runtime::{
+    EVALUATION_CAPACITY_EXCEEDED, SessionsLeftOut, UNITS_QUARANTINED,
+};
+use telltale_detect::v2::DetectionMatches;
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
+use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 use telltale_schema::source::Source;
+use telltale_sources::acquisition::QuarantinedUnit;
 
 pub(crate) const STATE_SCHEMA_VERSION: &str = "1.0";
 const INVALID_STATE: &str = "scanner state is invalid and was not changed";
 const OLDER_STATE: &str = "scanner state may use an older format or be invalid and was not changed; published v0.7.0 and v0.7.1 migrate supported older state only, not invalid data; migration eligibility has not been validated";
+
+/// What a source's `canonical_units_quarantined` event says about the units it
+/// had no evaluation work left for, and what decides whether that is news.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unevaluated {
+    /// The sessions of those units; `None` for units without one.
+    pub(crate) sessions: BTreeSet<Option<String>>,
+    /// Further sessions, left out whole. Which ones changes as the source grows,
+    /// so they are not told apart.
+    pub(crate) sessions_left_out: SessionsLeftOut,
+    pub(crate) units: usize,
+    /// Whether the event stands for other quarantined units as well.
+    pub(crate) others: bool,
+}
+
+impl Unevaluated {
+    /// The evidence that counts them. It does not identify the event.
+    const FIELDS: [&'static str; 2] = ["unevaluated_sessions", "unevaluated_units"];
+
+    /// `None` when every quarantined unit was left out for itself.
+    pub(crate) fn of(
+        quarantined: &[(String, QuarantinedUnit)],
+        sessions_left_out: &SessionsLeftOut,
+    ) -> Option<Self> {
+        let mut unevaluated = Self {
+            sessions_left_out: sessions_left_out.clone(),
+            ..Self::default()
+        };
+        for (_, unit) in quarantined {
+            if unit.code == EVALUATION_CAPACITY_EXCEEDED {
+                let left_out = match &unit.session_id {
+                    Some(id) => sessions_left_out.ids.contains(id),
+                    None => sessions_left_out.without_id > 0,
+                };
+                if !left_out {
+                    unevaluated.sessions.insert(unit.session_id.clone());
+                }
+                unevaluated.units += 1;
+            } else {
+                unevaluated.others = true;
+            }
+        }
+        (unevaluated.units > 0).then_some(unevaluated)
+    }
+
+    /// Adds the counts to `event` when it is the source's quarantine event.
+    pub(crate) fn describe(&self, event: &mut Event) -> bool {
+        let quarantine = event.event_type == "scanner_error"
+            && event.evidence.iter().any(|evidence| {
+                evidence.field == "error" && evidence.redacted_value == UNITS_QUARANTINED
+            });
+        if quarantine {
+            let sessions = self.sessions.len() + self.sessions_left_out.count();
+            let counts = [sessions, self.units];
+            for (field, count) in Self::FIELDS.into_iter().zip(counts) {
+                event.evidence.push(Evidence {
+                    field: field.to_owned(),
+                    redacted_value: count.to_string(),
+                    hash: None,
+                    rule_id: None,
+                });
+            }
+        }
+        quarantine
+    }
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ScanState {
@@ -150,6 +222,18 @@ impl ScanState {
         event: &Event,
         routine_evidence_rules: &BTreeSet<String>,
     ) -> bool {
+        self.should_emit_detection(source_fingerprint, event, routine_evidence_rules, None)
+    }
+
+    /// [`Self::should_emit`] for an event that may be a detection; `matches`
+    /// then identifies every match behind it, shown or not.
+    pub(crate) fn should_emit_detection(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        routine_evidence_rules: &BTreeSet<String>,
+        matches: Option<&DetectionMatches>,
+    ) -> bool {
         // Summaries must not re-emit when only evidence or event time changed.
         // Activities and other non-detection events still hash every evidence
         // item through `detection_fingerprint`, except that canonical process
@@ -160,14 +244,52 @@ impl ScanState {
             return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
         if event.event_type == "detection" {
+            // What it shows identifies a detection. One that lost evidence which
+            // is not routine is identified by all of its matches instead: a new
+            // match emits it again whether shown or not, and showing others does
+            // not. Both kinds record their matches, so that a detection which
+            // starts or stops showing all of them is not a new one. An event cut
+            // to its size records nothing about the matches it does not show.
+            let every_match = matches.and_then(|matches| {
+                detection_matches_fingerprint(
+                    event,
+                    &source_fingerprint,
+                    routine_evidence_rules,
+                    matches,
+                )
+            });
+            let hides = event.evidence.iter().any(|evidence| {
+                evidence.field == EVIDENCE_OMITTED_FIELD
+                    && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules)
+            });
+            let (hidden, shown) = ("detection_matches_limited", "detection_matches_shown");
+            if let Some(every_match) = &every_match
+                && hides
+                && matches.is_some_and(|matches| matches.limited)
+            {
+                let known = self.has_posture(&source_fingerprint, event, shown, every_match);
+                return self.should_emit_posture(source_fingerprint, event, hidden, every_match)
+                    && !known;
+            }
             let posture =
                 detection_emission_fingerprint(event, &source_fingerprint, routine_evidence_rules);
+            let known = every_match.is_some_and(|every_match| {
+                if !hides {
+                    self.should_emit_posture(
+                        source_fingerprint.clone(),
+                        event,
+                        shown,
+                        &every_match,
+                    );
+                }
+                self.has_posture(&source_fingerprint, event, hidden, &every_match)
+            });
             return self.should_emit_posture(
                 source_fingerprint,
                 event,
                 "detection_emission",
                 &posture,
-            );
+            ) && !known;
         }
         if let Some(posture) = process_correlation_emission_fingerprint(event, &source_fingerprint)
         {
@@ -200,6 +322,77 @@ impl ScanState {
         self.should_emit_posture(source_fingerprint, event, "session_risk_summary", &posture)
     }
 
+    /// Whether the units a source had no evaluation work left for are news: in a
+    /// session that had none so far, or in all as many as the next power of two.
+    /// A source that goes on growing is then reported again, but not each time.
+    /// Sessions left out whole are news when no scan before has read all of them.
+    /// Other units the event stands for are news once, as before.
+    pub(crate) fn should_emit_unevaluated(
+        &mut self,
+        source_fingerprint: String,
+        event: &Event,
+        unevaluated: &Unevaluated,
+    ) -> bool {
+        let mut uncounted = event.clone();
+        uncounted
+            .evidence
+            .retain(|evidence| !Unevaluated::FIELDS.contains(&evidence.field.as_str()));
+        let notice = detection_fingerprint(&uncounted, &source_fingerprint);
+        let seen = &mut self.seen_detection_fingerprints;
+        let mut news = false;
+        for session in &unevaluated.sessions {
+            let mut hasher = Sha256::new();
+            hasher.update(b"telltale:unevaluated_session\0");
+            hasher.update(&notice);
+            // One byte tells units without a session from an empty ID.
+            hasher.update([u8::from(session.is_some())]);
+            hasher.update(session.as_deref().unwrap_or_default());
+            news |= seen.insert(hex::encode(hasher.finalize()));
+        }
+        let key = |seen: &BTreeSet<String>, prefix: &str| {
+            let key = seen.range(prefix.to_owned()..).next();
+            key.filter(|key| key.starts_with(prefix)).cloned()
+        };
+        if unevaluated.sessions_left_out.count() > 0 {
+            // One key, for how far the source was read by the last such scan.
+            let read = format!("telltale:unevaluated_sessions_read_v1:{notice}:");
+            let known = key(seen, &read);
+            news |= known.as_ref().is_none_or(|known| {
+                let mark = &known[read.len()..];
+                unevaluated.sessions_left_out.has_unread_since(mark)
+            });
+            known.inspect(|known| _ = seen.remove(known));
+            seen.insert(format!("{read}{}", unevaluated.sessions_left_out.mark()));
+        }
+        // One key, for the highest power reached: two digits keep them in order.
+        let units = format!("telltale:unevaluated_units_v1:{notice}:");
+        let reached = format!("{units}{:02}", unevaluated.units.max(1).ilog2());
+        let known = key(seen, &units);
+        if known.as_ref().is_none_or(|known| *known < reached) {
+            if let Some(known) = known {
+                seen.remove(&known);
+            }
+            seen.insert(reached);
+            news = true;
+        }
+        if unevaluated.others {
+            news |= seen.insert(notice);
+        }
+        news
+    }
+
+    fn has_posture(
+        &self,
+        source_fingerprint: &str,
+        event: &Event,
+        kind: &str,
+        posture: &str,
+    ) -> bool {
+        let (_, classified) = posture_prefixes(source_fingerprint, event, kind);
+        self.seen_detection_fingerprints
+            .contains(&format!("{classified}{posture}"))
+    }
+
     fn should_emit_posture(
         &mut self,
         source_fingerprint: String,
@@ -210,10 +403,7 @@ impl ScanState {
         // Legacy keys omitted classification. Learn exact historical events
         // only while all learned classifications for this posture agree. Once
         // classification changes, legacy evidence can never hide that change.
-        let mut hasher = Sha256::new();
-        hash_event_posture(&mut hasher, event, &source_fingerprint);
-        let prefix = format!("telltale:{kind}:{}:", hex::encode(hasher.finalize()));
-        let classified = format!("{prefix}{}:", classification_fingerprint(event));
+        let (prefix, classified) = posture_prefixes(&source_fingerprint, event, kind);
         let fingerprint = format!("{classified}{posture}");
         if self.seen_detection_fingerprints.contains(&fingerprint) {
             return false;
@@ -1104,6 +1294,12 @@ impl ScanSourceFingerprints {
             None => hex::encode(source_path_hasher(source).finalize()),
         }
     }
+
+    /// How many sources were read for their fingerprint.
+    #[cfg(test)]
+    pub(crate) fn sampled(&self) -> usize {
+        self.content.len()
+    }
 }
 
 /// A single unshared sample, as one scan's first use would take it.
@@ -1253,11 +1449,52 @@ fn detection_emission_fingerprint(
     let mut hasher = Sha256::new();
     hash_event_posture(&mut hasher, event, source_fingerprint);
     for evidence in &event.evidence {
-        if detection_evidence_reemits(evidence, routine_evidence_rules) {
+        if rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules) {
             hash_evidence_item(&mut hasher, evidence);
         }
     }
     hex::encode(hasher.finalize())
+}
+
+/// Identifies a detection by its posture and every match that is not routine,
+/// shown or not. `None` when all of them are routine.
+fn detection_matches_fingerprint(
+    event: &Event,
+    source_fingerprint: &str,
+    routine_evidence_rules: &BTreeSet<String>,
+    matches: &DetectionMatches,
+) -> Option<String> {
+    let mut hasher = Sha256::new();
+    hash_event_posture(&mut hasher, event, source_fingerprint);
+    for evidence in &event.evidence {
+        let counted = evidence
+            .rule_id
+            .as_ref()
+            .is_some_and(|id| matches.rule_digests.contains_key(id));
+        if !counted && rule_reemits(evidence.rule_id.as_deref(), routine_evidence_rules) {
+            hash_evidence_item(&mut hasher, evidence);
+        }
+    }
+    let mut any = false;
+    for (rule_id, digest) in &matches.rule_digests {
+        if rule_reemits(Some(rule_id), routine_evidence_rules) {
+            any = true;
+            hasher.update((rule_id.len() as u64).to_le_bytes());
+            hasher.update(rule_id.as_bytes());
+            hasher.update(digest.as_bytes());
+        }
+    }
+    any.then(|| hex::encode(hasher.finalize()))
+}
+
+/// The key prefix of a posture's emissions, without and with the event's
+/// classification.
+fn posture_prefixes(source_fingerprint: &str, event: &Event, kind: &str) -> (String, String) {
+    let mut hasher = Sha256::new();
+    hash_event_posture(&mut hasher, event, source_fingerprint);
+    let prefix = format!("telltale:{kind}:{}:", hex::encode(hasher.finalize()));
+    let classified = format!("{prefix}{}:", classification_fingerprint(event));
+    (prefix, classified)
 }
 
 fn hash_event_posture(hasher: &mut Sha256, event: &Event, source_fingerprint: &str) {
@@ -1322,11 +1559,8 @@ fn hash_evidence_item(hasher: &mut Sha256, evidence: &Evidence) {
     }
 }
 
-fn detection_evidence_reemits(
-    evidence: &Evidence,
-    routine_evidence_rules: &BTreeSet<String>,
-) -> bool {
-    evidence.rule_id.as_deref().is_none_or(|rule_id| {
+fn rule_reemits(rule_id: Option<&str>, routine_evidence_rules: &BTreeSet<String>) -> bool {
+    rule_id.is_none_or(|rule_id| {
         rule_id == "network.download" || !routine_evidence_rules.contains(rule_id)
     })
 }

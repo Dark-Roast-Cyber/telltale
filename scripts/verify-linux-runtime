@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Fail unless a Linux release binary runs on the oldest supported system.
+
+A glibc binary may need no symbol version newer than GLIBC_2.28. A musl binary
+must be static: no program interpreter and no shared libraries.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+
+MAX_GLIBC = (2, 28)
+MACHINES = {"x86_64": "Advanced Micro Devices X86-64", "aarch64": "AArch64"}
+# Versions as printed for needed symbols, such as "Name: GLIBC_2.17  Flags: WEAK".
+# Weak ones count too: the loader warns about them on every run.
+GLIBC_NEED = re.compile(r"\bName: GLIBC_(\S+)")
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"Linux runtime check failed: {message}")
+
+
+def readelf(option: str, binary: str) -> str:
+    result = subprocess.run(
+        ["readelf", "-W", option, binary],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+    )
+    if result.returncode != 0 or result.stderr.strip():
+        fail(f"readelf {option}: {result.stderr.strip() or result.returncode}")
+    return result.stdout
+
+
+def check(target: str, header: str, segments: str, dynamic: str, versions: str) -> str:
+    """Return a summary of what the binary needs, or exit."""
+    match = re.fullmatch(r"(x86_64|aarch64)-unknown-linux-(gnu|musl)", target)
+    if match is None:
+        fail(f"unsupported target {target}")
+    arch, libc = match.groups()
+    if not re.search(rf"Machine:\s+{re.escape(MACHINES[arch])}$", header, re.MULTILINE):
+        fail(f"binary is not built for {arch}")
+    needed = re.findall(r"\(NEEDED\)\s+Shared library: \[(.+)\]", dynamic)
+    interpreted = re.search(r"^\s*INTERP\s", segments, re.MULTILINE) is not None
+
+    if libc == "musl":
+        if interpreted or needed:
+            fail(f"musl binary is not static (interpreter: {interpreted}, libraries: {needed})")
+        return "static"
+
+    if not interpreted or "libc.so.6" not in needed:
+        fail("glibc binary is not dynamically linked to libc.so.6")
+    found = set(GLIBC_NEED.findall(versions))
+    if not found:
+        fail("no GLIBC symbol versions found")
+    newest = (0,)
+    for version in found:
+        if not re.fullmatch(r"\d+(\.\d+)+", version):
+            fail(f"unexpected symbol version GLIBC_{version}")
+        newest = max(newest, tuple(int(part) for part in version.split(".")))
+    text = "GLIBC_" + ".".join(map(str, newest))
+    if newest > MAX_GLIBC:
+        fail(f"binary needs {text}; the limit is GLIBC_" + ".".join(map(str, MAX_GLIBC)))
+    return f"newest needed symbol version {text}, libraries {' '.join(needed)}"
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("usage: verify-linux-runtime <target> <binary>", file=sys.stderr)
+        return 2
+    target, binary = sys.argv[1:]
+    options = ("--file-header", "--program-headers", "--dynamic", "--version-info")
+    print(f"{target}: {check(target, *(readelf(option, binary) for option in options))}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

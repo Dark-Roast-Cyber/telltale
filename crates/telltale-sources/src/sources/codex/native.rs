@@ -120,6 +120,7 @@ pub(crate) fn extract_codex_native_records(
 
 /// Reads one record from each value of a rollout, with what later records
 /// need of earlier ones.
+#[derive(Clone)]
 pub(crate) struct CodexReader<'a> {
     source: &'a Source,
     position: u64,
@@ -591,6 +592,7 @@ fn web_search_action(
 
 /// Whether a rollout numbers its records itself. The first record decides:
 /// every record of such a rollout has an ordinal, and no record of another.
+#[derive(Clone)]
 enum Ordinals {
     Unread,
     /// No native ordinals, and why one on a later record is refused.
@@ -1248,6 +1250,7 @@ fn key(owner: &Key, ids: &[&str]) -> Key {
 }
 
 /// The session of the last record that named one, and its key.
+#[derive(Clone)]
 struct OwnerKey {
     id: String,
     key: Key,
@@ -1265,7 +1268,7 @@ impl OwnerKey {
 /// The completed messages of a rollout, which repeat raw responses. A raw
 /// response can precede or follow the completed message it mirrors, so only
 /// the whole rollout decides.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CompletedMessages {
     /// Assistant messages by owner, turn and item.
     assistant: BTreeMap<Key, MirroredTexts>,
@@ -1275,7 +1278,7 @@ struct CompletedMessages {
 
 /// Digests of the texts that the completed messages and the raw responses of
 /// one item hold.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MirroredTexts {
     completed: Option<Key>,
     raw: Option<Key>,
@@ -1407,7 +1410,7 @@ fn resolve_completed_duplicates(
 type PrecedingCalls = BTreeMap<Key, PrecedingCall>;
 
 /// A `function_call` seen earlier in the session under one call id.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PrecedingCall {
     /// Whether any call with this id was `web.run`.
     web_run: bool,
