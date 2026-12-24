@@ -27,6 +27,8 @@ pub(crate) const UNREADABLE_RECORD: &str = "unreadable_record";
 /// The record is evaluated without the text or the field that is of a shape
 /// its harness does not write.
 pub(crate) const UNUSABLE_CONTENT: &str = "unusable_content";
+/// An OpenCode call whose input is neither an object nor, while streaming, text.
+pub(crate) const INVALID_TOOL_INPUT: &str = "invalid_tool_input";
 /// A call with neither a tool name nor arguments.
 pub(crate) const INVALID_TOOL_REQUEST: &str = "invalid_tool_request";
 /// A call or result has no usable call id: it is linked to nothing.
@@ -37,6 +39,9 @@ pub(crate) const UNUSABLE_TOOL_NAME: &str = "unusable_tool_name";
 pub(crate) const UNUSABLE_RECORD_ID: &str = "unusable_record_id";
 /// An agent, model or provider value was left out.
 pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
+
+/// A value over one of Telltale's size bounds.
+pub(crate) const UNBOUNDED_VALUE: &str = "unbounded_value";
 
 /// Names in a call's arguments or result are one name once normalized: their
 /// values are listed under it.
@@ -78,8 +83,38 @@ impl SessionClaim {
     }
 }
 
-/// Collects what is left out of one record. The first code noted is the one
-/// reported, so a record counts once.
+/// Whether a record under this code holds a value that its harness does not
+/// write. Every other code is a bound of Telltale's, or a kind of record or
+/// content that it does not know.
+pub(crate) fn is_damage(code: &str) -> bool {
+    matches!(
+        code,
+        MISSING_SESSION_ID
+            | COLLIDING_NAMES
+            | INVALID_TOOL_REQUEST
+            | INVALID_TOOL_INPUT
+            | UNUSABLE_CALL_ID
+            | UNUSABLE_TOOL_NAME
+            | UNUSABLE_SESSION_METADATA
+            | UNUSABLE_RECORD_ID
+            | UNUSABLE_SESSION_ID
+            | UNREADABLE_RECORD
+            | UNUSABLE_CONTENT
+    )
+}
+
+/// The code of a record that `code` and `contained` both name: the first one,
+/// unless only the other is damage, which a scan counts as a failure.
+pub(crate) fn reported_code(code: &'static str, contained: &'static str) -> &'static str {
+    if is_damage(contained) && !is_damage(code) {
+        contained
+    } else {
+        code
+    }
+}
+
+/// Collects what is left out of one record. It is reported once, under the
+/// [`reported_code`] of what was noted.
 #[derive(Debug, Default)]
 pub(crate) struct Containment {
     strict: bool,
@@ -98,7 +133,7 @@ impl Containment {
     }
 
     fn note(&mut self, code: &'static str) {
-        self.code.get_or_insert(code);
+        self.code = Some(self.code.map_or(code, |first| reported_code(first, code)));
     }
 
     /// The session the given ownership locations name. An id that cannot be
@@ -187,22 +222,28 @@ impl Containment {
 
     /// The id of a call or result that its format always writes.
     pub(crate) fn call_id(&mut self, id: &mut Option<String>) {
-        self.required(id, is_identifier, UNUSABLE_CALL_ID);
+        self.required(id, identifier, UNUSABLE_CALL_ID);
     }
 
     /// The id of a call or result that a record may lack.
     pub(crate) fn optional_call_id(&mut self, id: &mut Option<String>) {
-        self.optional(id, is_identifier, UNUSABLE_CALL_ID);
+        self.optional(id, identifier, UNUSABLE_CALL_ID);
+    }
+
+    /// The id of a call or result in a content block, where only one of a
+    /// bounded length can be kept.
+    pub(crate) fn block_call_id(&mut self, id: &mut Option<String>) {
+        self.optional(id, bounded_identifier, UNUSABLE_CALL_ID);
     }
 
     /// The tool name of a call that its format always writes.
     pub(crate) fn tool_name(&mut self, name: &mut Option<String>) {
-        self.required(name, is_tool_name, UNUSABLE_TOOL_NAME);
+        self.required(name, tool_name, UNUSABLE_TOOL_NAME);
     }
 
     /// A tool name that a record may lack.
     pub(crate) fn optional_tool_name(&mut self, name: &mut Option<String>) {
-        self.optional(name, is_tool_name, UNUSABLE_TOOL_NAME);
+        self.optional(name, tool_name, UNUSABLE_TOOL_NAME);
     }
 
     /// A call's arguments or result, in which no two names may be one.
@@ -228,30 +269,36 @@ impl Containment {
 
     /// The id of a record, which it may lack.
     pub(crate) fn record_id(&mut self, id: &mut Option<String>) {
-        self.optional(id, is_identifier, UNUSABLE_RECORD_ID);
+        self.optional(id, identifier, UNUSABLE_RECORD_ID);
     }
 
     /// The id of a record that its format always writes.
     pub(crate) fn required_record_id(&mut self, id: &mut Option<String>) {
-        self.required(id, is_identifier, UNUSABLE_RECORD_ID);
+        self.required(id, identifier, UNUSABLE_RECORD_ID);
     }
 
     fn required(
         &mut self,
         value: &mut Option<String>,
-        usable: fn(&str) -> bool,
+        usable: fn(&str) -> Usable,
         code: &'static str,
     ) {
-        if !self.strict && !value.as_deref().is_some_and(usable) {
-            *value = None;
-            self.note(code);
+        if self.strict {
+            return;
         }
+        match value.as_deref().map_or(Usable::No, usable) {
+            Usable::Yes => return,
+            // A bound of Telltale's, as for any other text.
+            Usable::TooLong => self.note(UNBOUNDED_VALUE),
+            Usable::No => self.note(code),
+        }
+        *value = None;
     }
 
     fn optional(
         &mut self,
         value: &mut Option<String>,
-        usable: fn(&str) -> bool,
+        usable: fn(&str) -> Usable,
         code: &'static str,
     ) {
         if value.is_some() {
@@ -361,20 +408,50 @@ fn is_session_id(id: &str) -> bool {
     is_identifier(id) && !id.chars().any(char::is_control) && !is_session_marker(id)
 }
 
-fn is_identifier(id: &str) -> bool {
-    id.len() <= LOCAL_MAX_STRING_BYTES
-        && !id.trim().is_empty()
-        && CorrelationId::source_reported(id)
-            .is_ok_and(|id| id.value().len() <= LOCAL_MAX_STRING_BYTES)
+/// Whether an id or a name can be kept.
+enum Usable {
+    Yes,
+    TooLong,
+    No,
 }
 
-fn is_tool_name(name: &str) -> bool {
-    name.len() <= LOCAL_MAX_STRING_BYTES
-        && !name.trim().is_empty()
-        && ToolObservation::new().with_name(name).is_ok_and(|tool| {
-            tool.name()
-                .is_some_and(|name| name.len() <= LOCAL_MAX_STRING_BYTES)
-        })
+fn is_identifier(id: &str) -> bool {
+    matches!(bounded_identifier(id), Usable::Yes)
+}
+
+/// An observation can carry an identifier whatever its length.
+fn identifier(id: &str) -> Usable {
+    if !id.trim().is_empty() && CorrelationId::source_reported(id).is_ok() {
+        Usable::Yes
+    } else {
+        Usable::No
+    }
+}
+
+fn bounded_identifier(id: &str) -> Usable {
+    match CorrelationId::source_reported(id) {
+        Ok(kept) if !id.trim().is_empty() => bounded(id, kept.value()),
+        _ => Usable::No,
+    }
+}
+
+fn tool_name(name: &str) -> Usable {
+    if name.len() > LOCAL_MAX_STRING_BYTES {
+        return Usable::TooLong;
+    }
+    match ToolObservation::new().with_name(name) {
+        Ok(tool) if !name.trim().is_empty() => bounded(name, tool.name().unwrap_or_default()),
+        _ => Usable::No,
+    }
+}
+
+/// Of a value as stated and as it is kept, which can be longer.
+fn bounded(stated: &str, kept: &str) -> Usable {
+    if stated.len().max(kept.len()) <= LOCAL_MAX_STRING_BYTES {
+        Usable::Yes
+    } else {
+        Usable::TooLong
+    }
 }
 
 /// The code of a record that failed to map, whose failure is no other's.

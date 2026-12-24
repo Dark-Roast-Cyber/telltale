@@ -219,7 +219,7 @@ fn contain_tools(
             ..
         } = block
         {
-            containment.optional_call_id(call_id);
+            containment.block_call_id(call_id);
             containment.optional_tool_name(name);
             containment.names(value);
         }

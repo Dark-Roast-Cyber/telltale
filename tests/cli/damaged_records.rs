@@ -174,6 +174,33 @@ fn a_strict_scan_passes_when_every_record_is_whole() {
     assert_eq!(scan.codes, ["unusable_call_id"]);
 }
 
+/// A damaged record fails a strict scan, whatever else is wrong with the
+/// record. What only passes a size bound of Telltale's does not.
+#[test]
+fn a_strict_scan_tells_damage_from_size() {
+    let path = ".claude/projects/synthetic/session.jsonl";
+    let long = "x".repeat(5_000);
+    let good = claude("good".into(), serde_json::json!({}));
+    let bookkeeping = |session: Value| {
+        let mut record = claude(session, serde_json::json!({}));
+        record["type"] = "synthetic_type".into();
+        record
+    };
+    let named = |session: Value| claude(session, serde_json::json!({"name": long}));
+    for (record, code, status) in [
+        (named("good".into()), "unbounded_value", 0),
+        (named(5.into()), "unusable_session_id", 3),
+        (bookkeeping("good".into()), "unknown_discriminator", 0),
+        (bookkeeping(5.into()), "unusable_session_id", 3),
+    ] {
+        let scan = scan("claude", path, &[good.clone(), record], true);
+        assert_eq!(
+            (scan.status, &scan.codes[..]),
+            (status, &[code.to_owned()][..])
+        );
+    }
+}
+
 /// A source is mostly unread when more than half of its records are, wholly or
 /// in part. Records of a type Telltale does not know are none of them.
 #[test]

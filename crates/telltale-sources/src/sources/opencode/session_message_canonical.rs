@@ -28,17 +28,15 @@ use super::session_message::{
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
     SHELL_TOOL_NAME,
 };
-use crate::acquisition::containment::{INVALID_TOOL_REQUEST, MISSING_SESSION_ID};
+use crate::acquisition::containment::{
+    INVALID_TOOL_INPUT, INVALID_TOOL_REQUEST, MISSING_SESSION_ID,
+};
 use crate::acquisition::{CanonicalError, mapping};
 use crate::sources::tool_correlation;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
 /// (`packages/core/src/tool/plugin/{read,write,edit}.ts`).
 const V2_FILE_TOOLS: &[&str] = &["read", "write", "edit"];
-
-/// The quarantine code of a row whose tool input is neither an object nor, while
-/// streaming, text.
-const INVALID_TOOL_INPUT: &str = "invalid_tool_input";
 
 /// The mapping of one native row. A row whose own values exceed a canonical
 /// size bound, cannot be represented, or are a tool input of a wrong type is

@@ -479,10 +479,11 @@ fn codex_bound_diagnostics_cover_conversion_and_assembled_values() {
                 dimension: BoundDimension::StringBytes
             })
         );
-        // A session id that cannot be one does not hide a bound of the record.
+        // A session id that cannot be one is damage, which a strict scan has to
+        // tell. The bound that the record passes as well would not fail it.
         let batch = acquire(json!({"type":"user", "session_id":42, "content":"x".repeat(300_000)}))
             .unwrap();
         let codes: Vec<_> = batch.quarantined.iter().map(|unit| unit.code).collect();
-        assert_eq!(codes, ["unbounded_value"]);
+        assert_eq!(codes, ["unusable_session_id"]);
     }
 }

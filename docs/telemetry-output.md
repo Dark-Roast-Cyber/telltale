@@ -271,8 +271,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   `unusable_record_id` (it is no identifier, out of order, or an earlier record
   has it too), or `unusable_session_metadata` (an agent, model or
   provider). These records, and those listed as `missing_session_id`,
-  `invalid_tool_request` or `unreadable_record`, also cause the warning
-  `damaged_records_observed`. A source of which no record can be read fails
+  `invalid_tool_request`, `invalid_tool_input` (an OpenCode call whose input is
+  no object) or `unreadable_record`, also cause the warning
+  `damaged_records_observed`. Two more kinds of record are evaluated in the same
+  way but are no damage: one with a tool name, or a call ID in a content block,
+  that is only too long is listed as `unbounded_value`, and a Copilot request
+  without a usable ID or name as `invalid_copilot_tool_request`.
+  A source of which no record can be read fails
   instead. A last line that has no line end and is not complete is still being
   written: it is not listed, and a later scan reads it. These are coordinates
   only, never content. Quarantine makes `selected_source_coverage` `partial`.

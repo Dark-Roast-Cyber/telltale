@@ -862,14 +862,14 @@ fn contain_tools(
             CodexContentBlock::ToolUse {
                 id, name, input, ..
             } => {
-                containment.optional_call_id(id);
+                containment.block_call_id(id);
                 containment.optional_tool_name(name);
                 containment.names(input);
             }
             CodexContentBlock::ToolResult {
                 call_id, result, ..
             } => {
-                containment.optional_call_id(call_id);
+                containment.block_call_id(call_id);
                 containment.result_names(result);
             }
             _ => {}
@@ -1130,7 +1130,11 @@ fn completed_record(
             ("tool_result", None, false)
         }
         _ => {
-            quarantine = Some("unknown_discriminator");
+            // An item that states no kind is not one of a kind to come.
+            quarantine = Some(match item["type"] {
+                Value::String(_) => "unknown_discriminator",
+                _ => UNREADABLE_RECORD,
+            });
             ("item_completed", None, false)
         }
     };

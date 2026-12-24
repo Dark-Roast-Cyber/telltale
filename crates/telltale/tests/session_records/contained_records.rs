@@ -161,6 +161,23 @@ fn always_named(store: &Stored) -> bool {
     )
 }
 
+/// How a call with this ID or name is listed. A length is a bound of Telltale's
+/// and no damage: a call that names no content block keeps an ID of any length.
+fn call_code(store: &Stored, field: &str, kind: &str) -> Option<&'static str> {
+    let copilot = store.label == "copilot.session_events";
+    let in_a_block = matches!(
+        store.label,
+        "claude.projects" | "pi.sessions" | "openclaw.sqlite"
+    );
+    match (field, kind) {
+        ("id", "long") if !in_a_block => None,
+        (_, "long") => Some("unbounded_value"),
+        _ if copilot => Some("invalid_copilot_tool_request"),
+        ("id", _) => Some("unusable_call_id"),
+        _ => Some("unusable_tool_name"),
+    }
+}
+
 #[test]
 fn a_call_with_an_unusable_id_or_name_is_still_evaluated() {
     let pipeline = bundled();
@@ -178,19 +195,16 @@ fn a_call_with_an_unusable_id_or_name_is_still_evaluated() {
                 changed += change_call(record, field, &value);
             });
             assert_eq!(changed, 1, "{label}");
-            let code = match field {
-                "id" => "unusable_call_id",
-                _ => "unusable_tool_name",
-            };
             let absent = matches!(value, None | Some(Value::Null)) && !always_named(&store);
+            let codes = call_code(&store, field, kind).filter(|_| !absent);
+            let codes = codes.as_slice();
             let scan = store.scan(&pipeline);
-            let codes = [code];
-            assert_contained(&label, &scan, if absent { &[] } else { &codes });
+            assert_contained(&label, &scan, codes);
             assert_eq!(downloads(&scan), 3, "{label}");
             assert_eq!(detected_sessions(&label, &scan), [SESSION], "{label}");
             let page = store.records();
             assert_eq!(call_texts(&page).len(), 3, "{label}");
-            assert_eq!(page.quarantined_units(), usize::from(!absent), "{label}");
+            assert_eq!(page.quarantined_units(), codes.len(), "{label}");
         }
     }
 }

@@ -53,13 +53,12 @@ pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
-use containment::{
-    COLLIDING_NAMES, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNREADABLE_RECORD, UNUSABLE_CALL_ID,
-    UNUSABLE_CONTENT, UNUSABLE_RECORD_ID, UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA,
-    UNUSABLE_TOOL_NAME,
-};
 pub(crate) use containment::{
     Containment, SessionClaim, first_stated_text, stated_session, stated_text,
+};
+use containment::{
+    INVALID_TOOL_INPUT, INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNREADABLE_RECORD,
+    UNUSABLE_CONTENT,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub(crate) use records::RecordReader;
@@ -158,19 +157,7 @@ impl QuarantinedUnit {
     /// Such a source was not read as it is, so a scan counts it as a failure,
     /// although the rest of it is evaluated.
     pub fn is_damage(&self) -> bool {
-        matches!(
-            self.code,
-            MISSING_SESSION_ID
-                | COLLIDING_NAMES
-                | INVALID_TOOL_REQUEST
-                | UNUSABLE_CALL_ID
-                | UNUSABLE_TOOL_NAME
-                | UNUSABLE_SESSION_METADATA
-                | UNUSABLE_RECORD_ID
-                | UNUSABLE_SESSION_ID
-                | UNREADABLE_RECORD
-                | UNUSABLE_CONTENT
-        )
+        containment::is_damage(self.code)
     }
 
     /// Whether damage ([`Self::is_damage`]) left some of what the unit says
@@ -178,7 +165,11 @@ impl QuarantinedUnit {
     pub fn is_unread(&self) -> bool {
         matches!(
             self.code,
-            MISSING_SESSION_ID | INVALID_TOOL_REQUEST | UNREADABLE_RECORD | UNUSABLE_CONTENT
+            MISSING_SESSION_ID
+                | INVALID_TOOL_REQUEST
+                | INVALID_TOOL_INPUT
+                | UNREADABLE_RECORD
+                | UNUSABLE_CONTENT
         )
     }
 }

@@ -214,7 +214,7 @@ fn pi_native_record(
             ..
         } = block
         {
-            containment.optional_call_id(id);
+            containment.block_call_id(id);
             containment.optional_tool_name(name);
             containment.names(arguments);
         }

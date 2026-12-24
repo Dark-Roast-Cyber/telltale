@@ -15,7 +15,7 @@ use telltale_schema::observation::{
 };
 use telltale_schema::record::RecordKind;
 
-use crate::acquisition::containment::UNREADABLE_RECORD;
+use crate::acquisition::containment::{UNBOUNDED_VALUE, UNREADABLE_RECORD};
 use crate::acquisition::transcript::InjectedText;
 use crate::acquisition::{
     AccountingBuilder, AcquisitionError, CanonicalCollector, Containment, QuarantinedUnit,
@@ -177,7 +177,7 @@ pub(crate) fn project(
                     unit.quarantine("invalid_copilot_tool_request", None);
                 }
                 for (index, request) in requests.into_iter().flatten().enumerate() {
-                    let mut containment = Containment::default();
+                    let (mut containment, mut names) = <(Containment, Containment)>::default();
                     let mut usable = text(request, "toolCallId").map(ToOwned::to_owned);
                     containment.call_id(&mut usable);
                     // A request without a usable ID is evaluated, and no result
@@ -192,15 +192,19 @@ pub(crate) fn project(
                         unit.quarantine("invalid_copilot_tool_request", None);
                         continue;
                     };
-                    if call.reported_name.is_none() {
-                        containment.tool_name(&mut None);
-                    }
+                    containment.tool_name(&mut text(request, "name").map(ToOwned::to_owned));
                     let mut arguments = request
                         .get("arguments")
                         .filter(|value| !value.is_null())
                         .cloned();
-                    containment.names(&mut arguments);
-                    if let Some(code) = containment.code() {
+                    names.names(&mut arguments);
+                    // A Copilot request without a usable ID or name was always
+                    // listed as an invalid one.
+                    let request_code = containment.code().map(|code| match code {
+                        UNBOUNDED_VALUE => code,
+                        _ => "invalid_copilot_tool_request",
+                    });
+                    if let Some(code) = names.code().or(request_code) {
                         unit.quarantine(code, None);
                     }
                     let projection =

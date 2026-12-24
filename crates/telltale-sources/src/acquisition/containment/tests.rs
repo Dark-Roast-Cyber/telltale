@@ -74,6 +74,27 @@ fn a_record_is_reported_by_the_first_thing_left_out() {
     assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
 }
 
+/// A value over a bound of Telltale's is no damage, so it does not hide any.
+#[test]
+fn a_long_name_or_block_id_is_a_size_and_never_hides_damage() {
+    let long = || Some("x".repeat(LOCAL_MAX_STRING_BYTES + 1));
+    let mut containment = Containment::new(false);
+    let (mut id, mut name) = (long(), long());
+    containment.block_call_id(&mut id);
+    assert_eq!((id, containment.code()), (None, Some(UNBOUNDED_VALUE)));
+    containment.tool_name(&mut name);
+    assert_eq!((name, containment.code()), (None, Some(UNBOUNDED_VALUE)));
+    // Where an id of any length can be kept, it is.
+    let mut id = long();
+    containment.call_id(&mut id);
+    containment.record_id(&mut id);
+    assert_eq!((id, containment.code()), (long(), Some(UNBOUNDED_VALUE)));
+    containment.block_call_id(&mut Some("a/b".to_owned()));
+    assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
+    containment.tool_name(&mut long());
+    assert_eq!(containment.code(), Some(UNUSABLE_CALL_ID));
+}
+
 #[test]
 fn only_a_field_its_format_always_writes_is_counted_when_absent() {
     let mut containment = Containment::new(false);

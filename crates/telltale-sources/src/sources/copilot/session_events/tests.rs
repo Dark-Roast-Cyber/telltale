@@ -385,7 +385,10 @@ fn requests_without_a_usable_id_are_evaluated_and_joined_to_no_result() {
         .collect();
     assert_eq!(
         codes,
-        [(1, "unusable_call_id"), (2, "unlinked_copilot_tool_result")]
+        [
+            (1, "invalid_copilot_tool_request"),
+            (2, "unlinked_copilot_tool_result")
+        ]
     );
 }
 

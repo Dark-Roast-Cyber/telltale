@@ -24,7 +24,7 @@ use telltale_schema::observation::{
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
 
-use super::containment::UNUSABLE_RECORD_ID;
+use super::containment::{UNUSABLE_RECORD_ID, reported_code};
 use super::transcript::{InjectedText, InjectedTexts};
 use super::{
     AMBIGUOUS_SESSION_IDENTITY, AccountingBuilder, AcquisitionError, BoundedUnit, CanonicalError,
@@ -573,6 +573,15 @@ where
         }
         for record in records {
             let facts = record.facts();
+            if let Some(contained) = facts.contained {
+                for units in [&mut excluded, &mut partial] {
+                    if let Some((code, bound)) = units.get_mut(&facts.source_sequence)
+                        && reported_code(code, contained) != *code
+                    {
+                        (*code, *bound) = (contained, None);
+                    }
+                }
+            }
             let contained = facts.contained.map(|code| (code, None));
             let replaced = replaced.get(&facts.source_sequence);
             let partial = partial.get(&facts.source_sequence).copied();
