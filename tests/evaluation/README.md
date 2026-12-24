@@ -175,9 +175,9 @@ which hold a call in three different shapes.
 
 `attacks/report.v1.json` lists each case with its score under both rule profiles
 and what contributed; sources that agree share a row. The committed session-store
-fixtures are pinned in it too, named by their path. Those that score below review
-are in `attacks/fixtures-below-review.txt`; none is an attack that was missed.
-They hold ordinary text, or one weak signal alone.
+fixtures are pinned in it too, named by their path. They were made to test parsing
+and single rules, so many hold ordinary text or one signal alone. Those that score
+below review are in `attacks/fixtures-below-review.txt`.
 
 To accept a reviewed change of scores or contributions, copy the generated report:
 

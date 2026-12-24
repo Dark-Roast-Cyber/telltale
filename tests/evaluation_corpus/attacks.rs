@@ -3,9 +3,9 @@
 //!
 //! `tests/evaluation/attacks/behaviours.jsonl` holds the behaviours. They were
 //! chosen with the rules in view and all reach review, so this is a regression pin
-//! and no efficacy set: it has no labels and no rates. A behaviour with a gap is run once per
-//! listed distance, with that many ordinary calls in its place. The committed
-//! session-store fixtures are pinned beside them.
+//! and no efficacy set: it has no labels and no rates. A behaviour with a gap is run
+//! once per listed distance, with that many ordinary calls in its place. The
+//! committed session-store fixtures are pinned beside them.
 
 use std::collections::BTreeSet;
 use std::fs;
