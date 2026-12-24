@@ -97,6 +97,7 @@ pub(super) fn process(
                 });
             let mut unevaluated = units.collect::<Vec<_>>();
             unevaluated.dedup();
+            let incomplete = read.read_in_part || read.activity_incomplete;
             let evaluated = Evaluated {
                 evaluation: streamed.evaluation,
                 accounting: std::mem::take(&mut batch.accounting),
@@ -111,7 +112,9 @@ pub(super) fn process(
                 (compared && evaluation.interruption().is_none())
                     .then_some(Err(PolicyMatchAccountingError))
             };
-            report(source, &batch, context, detailed, &work, evaluated, compare)
+            let mut result = report(source, &batch, context, detailed, &work, evaluated, compare)?;
+            result.large_source_incomplete = incomplete;
+            Ok(result)
         });
     let progress = AcquisitionProgress::None;
     match stopped_on_capacity(&result, &work, progress, context, detailed) {

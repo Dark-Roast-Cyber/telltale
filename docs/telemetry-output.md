@@ -248,10 +248,13 @@ otherwise ambiguous zero-detection result without exposing session content:
   OpenClaw agent-store frame in a compression Telltale does not decode, such
   as one that needs a zstd dictionary), `ambiguous_session_identity` (the
   unit's session ID equals another one of the source once Unicode-normalized,
-  and is not the one stored in that form) or
+  and is not the one stored in that form), `unreadable_record`,
+  `source_ceiling_exceeded` or `source_read_interrupted` (parts of a
+  [file over 128 MiB](embedding.md#large-files) that could not be read, which
+  can also list a record with an acquisition code) or
   `evaluation_capacity_exceeded`, which any source also reports for calls and
-  messages it had no evaluation work left for. These are coordinates only, never content. Quarantine makes
-  `selected_source_coverage` `partial`.
+  messages it had no evaluation work left for. These are coordinates only,
+  never content. Quarantine makes `selected_source_coverage` `partial`.
   `bounded_value_unit_count` counts native units evaluated with an
   over-bound tool value replaced (the unit's other values are evaluated and
   nothing is derived from the replaced one): a value over its own bound, or
@@ -404,7 +407,10 @@ otherwise ambiguous zero-detection result without exposing session content:
   document contributes no projects.
 - `diagnostic_warnings` contains constant-only `{code, classification, basis}`
   observations. Failure codes are `project_config_load_failed`,
-  `source_discovery_degraded`, and `source_parse_error_observed`.
+  `source_discovery_degraded`, `source_parse_error_observed`, and
+  `large_source_incomplete` (a [file over 128 MiB](embedding.md#large-files) was
+  scanned without a part that could not be read, or with incomplete activity
+  counts).
   `source_admission_deferred` (`classification=coverage_limitation`,
   `basis=source_processing`) reports that the admission limit deferred a
   source; it does not change the exit status, even with

@@ -97,8 +97,9 @@ fn a_sink_takes_the_observations_of_a_batch() {
         let LargeSource {
             batch,
             activity_incomplete,
+            read_in_part,
         } = acquire_large_source(&source, options(), &mut told).unwrap();
-        assert!(!activity_incomplete);
+        assert!(!activity_incomplete && !read_in_part);
         assert!(batch.observations.is_empty());
         let shown = |observations: &[CanonicalObservationV2]| format!("{observations:?}");
         assert_eq!(
@@ -198,6 +199,7 @@ fn an_unreadable_line_keeps_its_ordinal() {
             .collect::<Vec<_>>(),
         [(2, "unreadable_record"), (4, "unreadable_record")]
     );
+    assert!(large.read_in_part);
     let sequences = told
         .observations
         .iter()
@@ -225,6 +227,7 @@ fn a_record_that_fails_leaves_the_rest() {
         ["invalid_session_attestation", "unknown_discriminator"]
     );
     assert_eq!(told.observations.len(), 2);
+    assert!(large.read_in_part);
 }
 
 /// Accounting holds a number of hosts. A source with more is evaluated all the

@@ -57,7 +57,7 @@ pub use records::ObservationSink;
 pub(crate) use records::RecordReader;
 #[cfg(test)]
 pub(crate) use records::read_native_records;
-use records::{AcquiredRecords, acquire_jsonl_records, acquire_native_records};
+use records::{AcquiredRecords, Missed, acquire_jsonl_records, acquire_native_records};
 pub use transcript::{
     MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
     TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -736,6 +736,10 @@ pub fn acquire_resolved_source(
 #[doc(hidden)]
 pub const MAX_WHOLE_SOURCE_BYTES: usize = crate::source_read::PRODUCTION_SOURCE_BYTES;
 
+/// The bytes [`acquire_large_source`] reads at most of a source.
+#[doc(hidden)]
+pub const MAX_LARGE_SOURCE_BYTES: usize = crate::source_read::LARGE_SOURCE_BYTES;
+
 /// Whether [`acquire_large_source`] reads sources of this identity.
 #[doc(hidden)]
 pub fn reads_large_sources(source: &Source) -> bool {
@@ -754,6 +758,9 @@ pub struct LargeSource {
     pub batch: AcquisitionBatch,
     /// Whether accounting held no more activity, so that some is missing.
     pub activity_incomplete: bool,
+    /// Whether something was passed over that fails a smaller source. Units that
+    /// are quarantined in a source of any size are not.
+    pub read_in_part: bool,
 }
 
 /// [`acquire_resolved_source`] for a source over [`MAX_WHOLE_SOURCE_BYTES`], whose
@@ -772,16 +779,17 @@ pub fn acquire_large_source(
     if !reads_large_sources(source) {
         return Err(AcquisitionError::UnsupportedSourceIdentity);
     }
-    let mut activity_incomplete = false;
+    let mut missed = Missed::default();
     let batch = acquire_source_impl(
         source,
         options,
         SourceAccess::Large,
-        Some((sink, &mut activity_incomplete)),
+        Some((sink, &mut missed)),
     )?;
     Ok(LargeSource {
         batch,
-        activity_incomplete,
+        activity_incomplete: missed.activity,
+        read_in_part: missed.records,
     })
 }
 
@@ -922,7 +930,7 @@ fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
-    large: Option<(&mut dyn ObservationSink, &mut bool)>,
+    large: Option<(&mut dyn ObservationSink, &mut Missed)>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -973,7 +981,7 @@ fn acquire_source_impl(
     }
 
     let mut observations = Vec::new();
-    let (sink, activity_incomplete) = large.unzip();
+    let (sink, large_missed) = large.unzip();
     let mut counted = sink.map(|sink| Counted {
         client: source.client,
         tool_table: ToolTableCounts::default(),
@@ -1111,7 +1119,7 @@ fn acquire_source_impl(
                 bounded,
                 accounting,
                 quarantined,
-                activity_incomplete: false,
+                missed: Missed::default(),
             };
             (acquired, source_scale)
         }
@@ -1121,10 +1129,10 @@ fn acquire_source_impl(
         accounting,
         quarantined,
         bounded,
-        activity_incomplete: incomplete,
+        missed,
     } = acquired;
-    if let Some(activity_incomplete) = activity_incomplete {
-        *activity_incomplete = incomplete;
+    if let Some(large_missed) = large_missed {
+        *large_missed = missed;
     }
     if limits.is_some_and(|limits| observations.len() > limits.records) {
         return Err(AcquisitionError::BoundedSourceRead(
@@ -1133,7 +1141,7 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
-    let whole = quarantined.is_empty() && bounded.is_empty() && !incomplete;
+    let whole = quarantined.is_empty() && bounded.is_empty() && !missed.activity;
     let mut accounting = accounting.finish(if whole {
         AccountingCoverage::CompleteSource
     } else {

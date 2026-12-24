@@ -42,6 +42,7 @@ pub(super) struct CanonicalProcessingResult {
     >,
     /// Source ID and coordinates of units excluded for exceeding a size bound.
     pub quarantined: Vec<(String, QuarantinedUnit)>,
+    pub large_source_incomplete: bool,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
     /// Matches whose evidence no detection event shows.
@@ -386,6 +387,7 @@ impl CanonicalProcessingResult {
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            large_source_incomplete: false,
             process_events_omitted: 0,
             detection_matches: Vec::new(),
             unsupported_format: Some(format),
@@ -434,6 +436,7 @@ fn adapt_result(
                 .map(|unit| (source.source_id.clone(), unit))
                 .collect(),
             evidence_matches_omitted: result.omissions.evidence_matches,
+            large_source_incomplete: result.large_source_incomplete,
             process_events_omitted: result.omissions.process_events,
             detection_matches: result.detection_matches,
             status: SourceProcessingStatus::from_canonical(Ok(result.completion)),
@@ -458,6 +461,7 @@ fn adapt_result(
             quarantined: Vec::new(),
             bounded: Vec::new(),
             evidence_matches_omitted: 0,
+            large_source_incomplete: false,
             process_events_omitted: 0,
             detection_matches: Vec::new(),
             unsupported_format: None,

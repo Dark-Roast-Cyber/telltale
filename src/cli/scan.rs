@@ -1679,6 +1679,9 @@ struct SourceProcessingAccounting {
     accounting_complete_source_count: usize,
     accounting_partial_source_count: usize,
     failures: BTreeMap<SourceFailureCategory, usize>,
+    /// Whether a source over 128 MiB was not read, or its activity not counted,
+    /// completely.
+    large_source_incomplete: bool,
     quarantined_unit_count: usize,
     /// Tool requests whose name no source tool table lists and that are not
     /// MCP-shaped, and declared requests that lack an operand their table row
@@ -1805,6 +1808,7 @@ fn source_processing_accounting(
         }
         accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
         accounting.process_event_omitted_count += result.process_events_omitted;
+        accounting.large_source_incomplete |= result.large_source_incomplete;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
@@ -2527,6 +2531,13 @@ fn diagnostic_warnings(
     if source_processing.parse_error_source_count > 0 {
         warnings.push(diagnostic_warning(
             "source_parse_error_observed",
+            "observed_failure",
+            "source_processing",
+        ));
+    }
+    if source_processing.large_source_incomplete {
+        warnings.push(diagnostic_warning(
+            "large_source_incomplete",
             "observed_failure",
             "source_processing",
         ));

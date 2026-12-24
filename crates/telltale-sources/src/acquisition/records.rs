@@ -220,8 +220,16 @@ pub(super) struct AcquiredRecords {
     pub(super) accounting: AccountingBuilder,
     pub(super) quarantined: Vec<QuarantinedUnit>,
     pub(super) bounded: Vec<BoundedUnit>,
-    /// Whether accounting held no more activity of a large source.
-    pub(super) activity_incomplete: bool,
+    pub(super) missed: Missed,
+}
+
+/// What a large source is evaluated without, where a smaller one fails.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Missed {
+    /// Records or a part of the source could not be read, mapped or accounted.
+    pub(super) records: bool,
+    /// Accounting held no more activity.
+    pub(super) activity: bool,
 }
 
 /// Records of a large source that could not be read or counted, by their place
@@ -366,6 +374,7 @@ pub(super) fn acquire_jsonl_records<T: RecordReader>(
     sink.start(scale);
     let mut run = RecordRun::new(accounting, ambiguous, limit, sink, project);
     run.large = large;
+    run.missed.records = !passed.listed.is_empty();
     run.quarantined = std::mem::take(&mut passed.listed);
     for (place, value) in values.into_values().enumerate() {
         let record = reader.read(&value).map_err(read_error);
@@ -459,7 +468,7 @@ struct RecordRun<'s, R, P> {
     /// Whether nobody holds the observations, and a record that fails is passed
     /// over instead of failing the source.
     large: bool,
-    activity_incomplete: bool,
+    missed: Missed,
     /// The first failure to account a projected record. The records after it
     /// are still projected, because a failure to project wins over it.
     unaccounted: Option<AcquisitionError>,
@@ -487,7 +496,7 @@ where
             bounded: Vec::new(),
             run: Vec::new(),
             large: false,
-            activity_incomplete: false,
+            missed: Missed::default(),
             unaccounted: None,
         }
     }
@@ -544,6 +553,7 @@ where
 
     /// Lists the records of a projection that failed.
     fn pass_over(&mut self, records: &[R], error: AcquisitionError) {
+        self.missed.records = true;
         let room = MAX_LISTED_RECORDS.saturating_sub(self.quarantined.len());
         let units = records.iter().take(room).map(|record| {
             let facts = record.facts();
@@ -607,7 +617,7 @@ where
                 Err(AcquisitionError::ContributionCapacity) if self.large => {
                     // The record is valid, only what it adds to activity is not
                     // held. It is evaluated all the same.
-                    self.activity_incomplete = true;
+                    self.missed.activity = true;
                     true
                 }
                 accounted => accounted?,
@@ -649,7 +659,7 @@ where
             accounting: self.accounting,
             quarantined: self.quarantined,
             bounded: self.bounded,
-            activity_incomplete: self.activity_incomplete,
+            missed: self.missed,
         })
     }
 }
