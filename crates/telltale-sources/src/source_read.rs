@@ -199,6 +199,8 @@ pub(crate) const PRODUCTION_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const PRODUCTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 /// What is read at most of a source over [`PRODUCTION_SOURCE_BYTES`].
 pub(crate) const LARGE_SOURCE_BYTES: usize = 1024 * 1024 * 1024;
+/// The native units read at most of such a source.
+const LARGE_NATIVE_UNITS: usize = 8 * 1024 * 1024;
 /// The line buffer kept from one line to the next.
 const KEPT_LINE_BYTES: usize = 1024 * 1024;
 /// The native unit floor; JSONL session sources scale it by bytes read.
@@ -304,10 +306,12 @@ pub(crate) fn each_large_jsonl_value(
     visit: impl FnMut(Option<Value>),
 ) -> Result<LargeRead, SourceReadError> {
     let file = open_resolved(&source.path).map_err(SourceReadError::Bounded)?;
-    let length = file.metadata()?.len();
-    let scale = SourceScale::for_source_bytes(usize::try_from(length).unwrap_or(usize::MAX));
-    let units = scale.apply(PRODUCTION_NATIVE_UNITS);
-    Ok(read_large_jsonl(file, LARGE_SOURCE_BYTES, units, visit))
+    Ok(read_large_jsonl(
+        file,
+        LARGE_SOURCE_BYTES,
+        LARGE_NATIVE_UNITS,
+        visit,
+    ))
 }
 
 /// Whether a line that no line feed ends is the start of a value.

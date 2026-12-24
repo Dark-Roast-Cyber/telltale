@@ -554,7 +554,7 @@ fn a_source_past_its_limits_reports_what_is_within_them() {
     };
     for _ in 0..4 {
         let observations = source(&mut numbers, shape);
-        let mut setup = Setup::new(true);
+        let setup = Setup::new(true);
         let same = |within: &Report, streamed: &Report, beyond: usize| {
             assert_eq!(within.digests, streamed.digests);
             assert_eq!(within.actions.len(), streamed.actions.len());
@@ -564,15 +564,17 @@ fn a_source_past_its_limits_reports_what_is_within_them() {
         };
         for held in [1, 60, 89] {
             let within = setup.whole(&observations[..held]);
-            setup.bounds.observations = held;
-            let streamed = setup.streamed(&observations, HeldLimits::default());
+            let limits = HeldLimits {
+                observations: held,
+                ..HeldLimits::default()
+            };
+            let streamed = setup.streamed(&observations, limits);
             same(&within, &streamed, observations.len() - held);
-            setup = Setup::new(true);
         }
-        setup.bounds.observations = observations.len();
         let whole = setup.whole(&observations);
         let limits = HeldLimits {
             sessions: 4,
+            observations: observations.len(),
             ..HeldLimits::default()
         };
         whole.assert_same(&setup.streamed(&observations, limits), "at the limits");

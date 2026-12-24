@@ -15,6 +15,9 @@ pub(super) struct HeldLimits {
     /// Text of the last observations, for the context of findings among them.
     pub(super) text: usize,
     pub(super) sessions: usize,
+    /// Observations a fact is held of. A source of a gibibyte has fewer, unless
+    /// its records are shorter than any known client writes.
+    pub(super) observations: usize,
 }
 
 impl Default for HeldLimits {
@@ -26,6 +29,7 @@ impl Default for HeldLimits {
             bytes: 384 * 1024 * 1024,
             text: 128 * 1024 * 1024,
             sessions: 16_384,
+            observations: 8 * 1024 * 1024,
         }
     }
 }

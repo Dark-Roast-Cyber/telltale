@@ -544,7 +544,7 @@ it instead.
 
 What differs from a smaller file:
 
-- At most the first GiB is read, and at most 6,400,000 records and 4,194,304
+- At most the first GiB is read, and at most 8,388,608 records and as many
   observations of it.
 - It is not read whole or not at all. A record that cannot be read, mapped or
   counted is listed in `quarantined()` and the others are evaluated. The codes

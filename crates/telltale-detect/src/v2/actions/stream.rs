@@ -247,7 +247,7 @@ impl<'a> SourceStream<'a> {
         if let Some(session_id) = o.session_id() {
             RetentionBudget::validate_text(session_id.value())?;
         }
-        let room = self.store.facts.len() < self.budget.bounds.observations;
+        let room = self.store.facts.len() < self.limits.observations;
         let Some(number) = self.session_of(o).filter(|_| room) else {
             self.store.pass_over(o);
             return Ok(());
