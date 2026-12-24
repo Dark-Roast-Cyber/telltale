@@ -47,8 +47,20 @@ fn completed_items_of_a_wrong_shape_or_owner_cost_no_other_record() {
         // Well-owned items this adapter cannot map are quarantined, without
         // being damage.
         let mut quarantined = Vec::new();
+        let mut damaged_ids = Vec::new();
         for kind in ["agent_message", "Future"] {
             quarantined.push((completed(kind, "bad"), "unknown_discriminator"));
+        }
+        for kind in [Value::Null, json!(5)] {
+            let mut item = completed("AgentMessage", "bad");
+            item["payload"]["item"]["type"] = kind;
+            quarantined.push((item.clone(), "unknown_discriminator"));
+            // Without an ID it is damaged, whatever its kind is.
+            item["payload"]["item"]
+                .as_object_mut()
+                .unwrap()
+                .remove("id");
+            damaged_ids.push(item);
         }
         let mut extension = completed("Extension", "bad");
         extension["payload"]["item"]["arguments"] = json!({"query":"PRIVATE"});
@@ -140,6 +152,11 @@ fn completed_items_of_a_wrong_shape_or_owner_cost_no_other_record() {
         let mut inherited = meta();
         inherited["payload"]["subagent_history_start_ordinal"] = json!(10);
         assert!(acquire(source, &[meta(), good.clone(), inherited]).is_err());
+        for bad in damaged_ids {
+            let batch = acquire(source, &[meta(), good.clone(), bad]).unwrap();
+            assert_eq!(damage(&batch), [(2, UNUSABLE_RECORD_ID)]);
+            assert_eq!(batch.observations.len(), 1);
+        }
         for (bad, code) in quarantined {
             let batch = acquire(source, &[meta(), good.clone(), bad]).unwrap();
             assert_eq!(batch.observations.len(), 1, "{code}");

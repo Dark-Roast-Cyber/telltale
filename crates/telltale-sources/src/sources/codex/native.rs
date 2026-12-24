@@ -1130,11 +1130,7 @@ fn completed_record(
             ("tool_result", None, false)
         }
         _ => {
-            // An item that states no kind is not one of a kind to come.
-            quarantine = Some(match item["type"] {
-                Value::String(_) => "unknown_discriminator",
-                _ => UNREADABLE_RECORD,
-            });
+            quarantine = Some("unknown_discriminator");
             ("item_completed", None, false)
         }
     };
