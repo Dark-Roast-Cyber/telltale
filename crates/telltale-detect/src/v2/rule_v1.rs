@@ -214,16 +214,36 @@ const MAX_MATCH_IDS: usize = 1_024;
 
 /// Identifies one match behind a detection: its rule, what its fields hold, its
 /// observation and its time. The same text in another observation is another
-/// match, and so is another text in the same one. Some sources know an
-/// observation by its position alone, which another one has after the file was
+/// match, and so is another text in the same one. A source may give an
+/// observation the ID or the position of an earlier one after its file was
 /// rewritten: the time tells them apart. The text counts as it was evaluated,
 /// before redaction, so a change of redaction alone changes no identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MatchId {
     /// The place of its observation in the session.
     pub(crate) occurrence: usize,
-    /// `None` when nothing but a position tells the observation from others.
+    /// `None` without a time.
     pub(crate) hash: Option<[u8; 16]>,
+}
+
+/// Every link of the modifiers a session triggers. A link can join matches that
+/// are each known, and rest on a command that no rule but [`SHELL_RULE`] matched.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LinkIds {
+    /// The places of a link's observations, and a hash of its modifier and of
+    /// their IDs, times and commands.
+    pub(crate) links: Vec<(Vec<usize>, [u8; 16])>,
+    /// Whether these are all, and no modifier applies without a link.
+    pub(crate) all: bool,
+}
+
+impl Default for LinkIds {
+    fn default() -> Self {
+        Self {
+            links: Vec::new(),
+            all: true,
+        }
+    }
 }
 
 /// A match without its evidence: its observation, and the compatibility
@@ -350,14 +370,9 @@ impl RuleV1DetectorSessionEvaluation {
         self.evidence_count - self.projection.len()
     }
 
-    /// The last matches behind this rule's evidence that can be identified,
-    /// retained or not, and whether these are all.
-    pub(crate) fn match_ids(&self) -> (Vec<(usize, [u8; 16])>, bool) {
-        let ids = self.match_ids.iter();
-        let ids = ids.filter_map(|id| Some((id.occurrence, id.hash?)));
-        let ids = ids.collect::<Vec<_>>();
-        let all = ids.len() == self.group.matches;
-        (ids, all)
+    /// The last matches behind this rule's evidence, retained or not.
+    pub(crate) fn match_ids(&self) -> impl ExactSizeIterator<Item = MatchId> + '_ {
+        self.match_ids.iter().copied()
     }
 
     /// Identifies every match behind this rule's evidence, retained or not.
@@ -547,6 +562,7 @@ pub(crate) struct RuleV1SessionEvaluation {
     /// because the source ran out of work.
     unevaluated: Vec<usize>,
     chains: LinkedChains,
+    link_ids: LinkIds,
 }
 
 impl RuleV1SessionEvaluation {
@@ -596,6 +612,10 @@ impl RuleV1SessionEvaluation {
             &mut self.chains.places,
         );
         Ok(())
+    }
+
+    pub(crate) fn link_ids(&self) -> &LinkIds {
+        &self.link_ids
     }
 
     pub(crate) fn unevaluated(&self) -> &[usize] {
@@ -788,6 +808,14 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             linked.push((modifier, first));
         }
     }
+    let link_ids = link_ids(
+        plan,
+        &selected,
+        &withheld,
+        &occurrences,
+        observations,
+        budget,
+    );
     let mut chains = LinkedChains::default();
     let mut chain = chain_places(plan, &occurrences, &linked);
     mark_chain(&mut detectors, plan, &occurrences, &mut chain);
@@ -881,7 +909,77 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         compatibility_metadata,
         unevaluated,
         chains,
+        link_ids,
     })
+}
+
+/// Identifies the links of every triggered modifier, not the first alone. This
+/// has a budget of its own: it adds nothing to a source's detections and must
+/// not cost it any. When that runs out, not all links are known.
+fn link_ids(
+    plan: &RuleV1CompatibilityPlan,
+    selected: &BTreeSet<&str>,
+    withheld: &BTreeSet<&str>,
+    occurrences: &BTreeMap<String, Vec<usize>>,
+    observations: &[&CanonicalObservationV2],
+    budget: &RetentionBudget,
+) -> LinkIds {
+    let mut budget = budget.detached();
+    let mut ids = LinkIds::default();
+    for modifier in plan.export.triggered_modifiers_without(selected, withheld) {
+        let most = MAX_MATCH_IDS + 1;
+        let found = linked_steps(plan, modifier, occurrences, observations, most, &mut budget);
+        let found = found.unwrap_or_default();
+        ids.all &= !found.is_empty() && found.len() < most;
+        for steps in found {
+            match link_id(&modifier.id, &steps, observations, &mut budget) {
+                Ok(Some(id)) => ids.links.push((steps, id)),
+                _ => ids.all = false,
+            }
+        }
+    }
+    ids
+}
+
+/// `None` when a step has no time.
+fn link_id(
+    modifier: &str,
+    steps: &[usize],
+    observations: &[&CanonicalObservationV2],
+    budget: &mut RetentionBudget,
+) -> Result<Option<[u8; 16]>, super::session::ProcessingError> {
+    let mut id = Sha256::new();
+    let mut add = |part: &str| {
+        id.update((part.len() as u64).to_le_bytes());
+        id.update(part);
+    };
+    add(modifier);
+    for step in steps {
+        let step = observations[*step];
+        let Some(time) = step.occurred_at() else {
+            return Ok(None);
+        };
+        add(step.observation_id());
+        add(time.as_str());
+        // A source may give a command as the call's arguments alone.
+        for selector in [
+            super::SelectorId::CompatCommand,
+            super::SelectorId::CompatArguments,
+        ] {
+            let text = read_evidence(selector, step, budget, |text, budget| {
+                budget.charge(text.len())?;
+                Ok(evidence_hash(text))
+            })?;
+            add(&text.unwrap_or_default());
+        }
+    }
+    Ok(Some(short(id)))
+}
+
+fn short(hasher: Sha256) -> [u8; 16] {
+    let mut hash = [0; 16];
+    hash.copy_from_slice(&hasher.finalize()[..16]);
+    hash
 }
 
 /// Whether a session has to show the modifier's steps linked.
@@ -1036,8 +1134,11 @@ impl LinkedChains {
     }
 }
 
-/// The rule that credits a session for its first shell command.
-const SHELL_RULE: &str = "execution.shell";
+/// The rule that credits a session for its first shell command. It matches every
+/// command, and evidence shows the first one alone. So when that one is no longer
+/// read, the next takes its place: its match is no news by itself. No property of
+/// a rule says this; a test fails when another bundled rule matches everything.
+pub(super) const SHELL_RULE: &str = "execution.shell";
 
 /// One rule's reading of a session, observation by observation.
 struct DetectorReading<'a> {
@@ -1197,13 +1298,9 @@ impl<'a> DetectorReading<'a> {
             }
         }
         self.digest = digest;
-        let time = observation.occurred_at().map(|time| time.as_str());
-        id.update(time.unwrap_or_default());
-        let identified = time.is_some() || observation.source().native_id().is_some();
-        let hash = identified.then(|| {
-            let mut hash = [0; 16];
-            hash.copy_from_slice(&id.finalize()[..16]);
-            hash
+        let hash = observation.occurred_at().map(|time| {
+            id.update(time.as_str());
+            short(id)
         });
         if self.aggregate.match_ids.len() == MAX_MATCH_IDS {
             self.aggregate.match_ids.pop_front();

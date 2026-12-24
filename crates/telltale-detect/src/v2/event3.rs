@@ -3,7 +3,7 @@
 //! serialization.
 
 use super::retention::{self, Level};
-use super::rule_v1::{RuleV1MatchEvidence, RuleV1SessionEvaluation};
+use super::rule_v1::{RuleV1MatchEvidence, RuleV1SessionEvaluation, SHELL_RULE};
 use super::session::{
     CanonicalSessionEvaluation, CanonicalSourceEvaluation, EvaluationCompletion, OutputOmissions,
     ProcessingError,
@@ -71,22 +71,15 @@ pub struct DetectionMatches {
     pub limited: bool,
     /// A digest over every match of each rule, by rule ID.
     pub rule_digests: BTreeMap<String, String>,
-    /// The last matches of each rule one by one, by rule ID.
-    pub rule_matches: BTreeMap<String, RuleMatches>,
-}
-
-/// Matches of one rule behind one detection event.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct RuleMatches {
-    /// The last 1,024 of them that can be identified: the place of the
-    /// observation in what was evaluated of the session, and a hash of the rule,
-    /// the matched fields as they were before redaction, the observation and its
-    /// time. One without a time whose observation the source knows by its
-    /// position alone cannot.
-    pub ids: Vec<(usize, [u8; 16])>,
-    /// Whether these are all of them.
-    pub all: bool,
+    /// What the event shows: a hash for each match, of its rule, its observation,
+    /// the time and the matched fields before redaction, and one for each link of
+    /// a chain. The shell rule, which matches every command, is left out. Without
+    /// `shows_all` these are the ones that are known.
+    pub shown: Vec<[u8; 16]>,
+    /// Whether the detection rests on nothing else. An event that leaves out
+    /// evidence does, and so does one with matches past the first thousand of a
+    /// rule, without a time, or in a chain that needs no link.
+    pub shows_all: bool,
 }
 
 /// Projection input for the core embedding facade, not a detector or host API.
@@ -774,6 +767,7 @@ pub fn project_event3(
                 .map(|group| group.matches)
                 .sum::<usize>()
                 .saturating_sub(shown_matches(&event, &session.rules));
+            let (shown, shows_all) = shown_ids(&event, &session.rules);
             detection_matches.push(DetectionMatches {
                 event_id: event.event_id.clone(),
                 limited,
@@ -784,16 +778,8 @@ pub fn project_event3(
                     .filter(|rule| rule.group().matches > 0)
                     .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
                     .collect(),
-                rule_matches: session
-                    .rules
-                    .detectors()
-                    .iter()
-                    .filter(|rule| rule.group().matches > 0)
-                    .map(|rule| {
-                        let (ids, all) = rule.match_ids();
-                        (rule.detector_id().to_owned(), RuleMatches { ids, all })
-                    })
-                    .collect(),
+                shown,
+                shows_all,
             });
             ordinary_detection = Some(event);
         }
@@ -1293,6 +1279,57 @@ fn shown_matches(event: &Event, rules: &RuleV1SessionEvaluation) -> usize {
         .map(|item| (&item.rule_id, &item.hash))
         .collect::<BTreeSet<_>>()
         .len()
+}
+
+/// What an event shows of the matches and links behind it, in session order, and
+/// whether that is all of them. An event that leaves nothing out stands for every
+/// link, though no event shows a command that only the shell rule matched.
+fn shown_ids(event: &Event, rules: &RuleV1SessionEvaluation) -> (Vec<[u8; 16]>, bool) {
+    let hides = event
+        .evidence
+        .iter()
+        .any(|item| item.field == EVIDENCE_OMITTED_FIELD);
+    let of_event = event
+        .evidence
+        .iter()
+        .filter(|item| hides && item.field == OBSERVATION_ID_FIELD)
+        .map(|item| (item.rule_id.as_deref(), item.hash.as_deref()))
+        .collect::<BTreeSet<_>>();
+    // The rule and the place of each observation the event shows.
+    let places = rules
+        .detectors()
+        .iter()
+        .flat_map(|rule| rule.evidence())
+        .chain(rules.run_steps(None))
+        .filter(|item| {
+            let hash = hides.then(|| evidence_hash(&item.observation_id));
+            of_event.contains(&(item.evidence.rule_id.as_deref(), hash.as_deref()))
+        })
+        .map(|item| (item.evidence.rule_id.as_deref(), item.occurrence))
+        .collect::<BTreeSet<_>>();
+    let observations = places.iter().map(|(_, at)| *at).collect::<BTreeSet<_>>();
+    let links = rules.link_ids();
+    let mut all = links.all && !hides;
+    let mut shown = Vec::new();
+    // Whatever else a shell command is, another rule or a link says it.
+    let counted = rules.detectors().iter();
+    for rule in counted.filter(|rule| rule.detector_id() != SHELL_RULE) {
+        let ids = rule.match_ids();
+        all &= ids.len() == rule.group().matches;
+        for id in ids {
+            if !hides || places.contains(&(Some(rule.detector_id()), id.occurrence)) {
+                all &= id.hash.is_some();
+                shown.extend(id.hash.map(|hash| (id.occurrence, hash)));
+            }
+        }
+    }
+    for (steps, hash) in &links.links {
+        if !hides || steps.iter().all(|step| observations.contains(step)) {
+            shown.extend(steps.last().map(|step| (*step, *hash)));
+        }
+    }
+    shown.sort_unstable();
+    (shown.into_iter().map(|(_, hash)| hash).collect(), all)
 }
 
 /// Adds one anchor per shown observation and returns its occurrences.

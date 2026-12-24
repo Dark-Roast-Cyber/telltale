@@ -81,10 +81,10 @@
   --fail-on-source-errors` exit with status 3. An event reports sessions among
   them that no scan evaluated. A session that is evaluated again after it was left
   out is not reported again for what it already reported.
-- Fixed, detection: a session is no longer reported again because evidence it was
-  reported with is gone, as when an OpenCode call leaves the ten minutes that are
-  read again. New or changed matches and a higher severity are still reported.
-  See [deduplication](docs/telemetry-output.md#event-families).
+- Fixed, detection: fewer detections are repeated only because evidence is gone, as
+  when an OpenCode call leaves the ten minutes that are read again. Any new match,
+  chain or higher severity is still reported. See
+  [deduplication](docs/telemetry-output.md#event-families).
 - Known limit, detection: what is evaluated of one source stays limited, and a
   source can still be lost as a whole. A source that exceeds those limits is
   always reported, by an event, in the scan summary and by exit status 3 of `scan

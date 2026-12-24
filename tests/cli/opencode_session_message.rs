@@ -100,7 +100,14 @@ impl Harness {
         self.scan_client("opencode", extra)
     }
 
+    /// Uses the bundled rules when the test removed the synthetic ones.
     fn scan_client(&self, client: &str, extra: &[&str]) -> std::process::Output {
+        let own = [
+            "--no-default-rules".as_ref(),
+            "--rules".as_ref(),
+            self.rules.as_os_str(),
+        ];
+        let rules = if self.rules.exists() { &own[..] } else { &[] };
         Command::new(env!("CARGO_BIN_EXE_telltale"))
             .env_clear()
             .current_dir(self.temp.path())
@@ -112,12 +119,10 @@ impl Harness {
                 "--no-local-config",
                 "--emit-activity",
                 "--install-inventory-disabled",
-                "--no-default-rules",
                 "--root",
             ])
             .arg(&self.root)
-            .arg("--rules")
-            .arg(&self.rules)
+            .args(rules)
             .arg("--log-path")
             .arg(&self.log)
             .arg("--state-path")

@@ -770,6 +770,9 @@ fn run_scan_with_recorder(
         matches: detection_matches,
         unevaluated: unevaluated_units,
     };
+    // Without a local log nobody may receive what is reported here.
+    let reported_before =
+        (!config.execution.sinks.has_canonical_first_write()).then(|| state.reported_entries());
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -935,9 +938,15 @@ fn run_scan_with_recorder(
                 .execution
                 .sinks
                 .deliver_remote_best_effort(&emitted_events)?;
-            if let Some(prepared_state) = prepared_state {
+            if let Some(mut prepared_state) = prepared_state {
                 recorder.enter(ScanPhase::StateSave);
                 verify_lock()?;
+                if let Some(entries) = reported_before
+                    && !config.execution.sinks.was_received(&sink_failures)
+                {
+                    state.forget_reported_since(entries);
+                    prepared_state = state.prepare_atomic_save(config.execution.state_path)?;
+                }
                 prepared_state.install_replace(config.execution.state_path)?;
                 recorder.enter(ScanPhase::RemoteDelivery);
             }

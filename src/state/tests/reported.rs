@@ -1,6 +1,6 @@
 //! A detection that only lost evidence is no news, and nothing else is silenced.
 
-use telltale_detect::v2::{DetectionMatches, RuleMatches};
+use telltale_detect::v2::DetectionMatches;
 
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 
@@ -55,23 +55,21 @@ fn detection(session: &str, found: &[(&str, &str)]) -> Detection {
     })
     .unwrap();
     (event.severity, event.risk_score) = ("high".into(), 70);
-    let mut rule = RuleMatches::default();
-    rule.all = true;
-    rule.ids = found
-        .iter()
-        .enumerate()
-        .map(|(place, (observation, text))| {
-            let digest = telltale_schema::event::evidence_hash(&format!("{observation}\0{text}"));
-            let mut id = [0; 16];
-            id.copy_from_slice(&hex::decode(digest).unwrap()[..16]);
-            (place, id)
-        })
-        .collect();
     let mut matches = DetectionMatches::default();
+    matches.shown = found
+        .iter()
+        .map(|(observation, text)| short(&format!("{observation}\0{text}")))
+        .collect();
+    matches.shows_all = true;
     let digest = telltale_schema::event::evidence_hash(&format!("{found:?}"));
     matches.rule_digests.insert(RULE.into(), digest);
-    matches.rule_matches.insert(RULE.into(), rule);
     Detection { event, matches }
+}
+
+/// The hash of a match or link.
+fn short(value: &str) -> [u8; 16] {
+    let digest = hex::decode(telltale_schema::event::evidence_hash(value)).unwrap();
+    digest[..16].try_into().unwrap()
 }
 
 impl Detection {
@@ -198,21 +196,23 @@ fn matches_that_were_not_evaluated_or_not_shown_are_news_later() {
     assert!(detection("s", &found).is_news(&mut state));
     assert!(!detection("s", &found[..1]).is_news(&mut state));
 
-    // An event cut to its size does not show the second one.
-    let mut cut = detection("t", &found).with(|event| {
-        event.evidence.truncate(2);
-        event
-            .evidence
-            .push(item(EVIDENCE_OMITTED_FIELD, "2", Some(RULE)));
-    });
-    assert!(cut.is_news(&mut state));
-    assert!(!cut.is_news(&mut state));
-    assert!(detection("t", &found[1..]).is_news(&mut state));
-    // One that says which matches it leaves out reports them.
-    cut.matches.limited = true;
-    cut.event.session_id = "u".into();
-    assert!(cut.is_news(&mut state));
-    assert!(!detection("u", &found[1..]).is_news(&mut state));
+    // An event that leaves out the second one shows the first.
+    for limited in [false, true] {
+        let mut cut = detection("t", &found).with(|event| {
+            event.session_id = format!("limited {limited}");
+            event.evidence.truncate(2);
+            event
+                .evidence
+                .push(item(EVIDENCE_OMITTED_FIELD, "2", Some(RULE)));
+        });
+        cut.matches.shown.truncate(1);
+        cut.matches.shows_all = false;
+        cut.matches.limited = limited;
+        assert!(cut.is_news(&mut state));
+        assert!(!cut.is_news(&mut state));
+        assert!(!detection(&cut.event.session_id, &found[..1]).is_news(&mut state));
+        assert!(detection(&cut.event.session_id, &found[1..]).is_news(&mut state));
+    }
 
     // What an allowlist entry hid is news once the entry is gone.
     let hidden = |found| {
@@ -227,44 +227,103 @@ fn matches_that_were_not_evaluated_or_not_shown_are_news_later() {
     assert!(detection("v", &found[1..]).is_news(&mut state));
 }
 
-/// State of a release that recorded content alone, and an entry that no release
-/// wrote.
+/// A link joins matches that are each known: they were read apart, or in another
+/// order, or the work ran out before the link was read.
+#[test]
+fn a_link_between_known_matches_is_news() {
+    let found = [("1", "one"), ("2", "two"), ("3", "three")];
+    let mut state = ScanState::default();
+    let linked = |found: &[(&str, &str)], links: &[&str]| {
+        let mut linked = detection("s", found).with(|event| event.rule_ids.push("chain.x".into()));
+        let links = links.iter().map(|link| short(link));
+        linked.matches.shown.extend(links);
+        linked
+    };
+    assert!(linked(&found, &["1-2"]).is_news(&mut state));
+    assert!(!linked(&found[..2], &["1-2"]).is_news(&mut state));
+    assert!(linked(&found[1..], &["2-3"]).is_news(&mut state));
+    // A chain that needs no link is decided by its content.
+    let mut unlinked = linked(&found[2..], &[]);
+    unlinked.matches.shows_all = false;
+    assert!(unlinked.is_news(&mut state));
+    assert!(!unlinked.is_news(&mut state));
+}
+
+/// A match of a low-severity rule alone does not repeat a detection. It is news
+/// in one that comes back for another reason.
+#[test]
+fn a_new_routine_match_is_not_held_back_with_lost_evidence() {
+    let routine = BTreeSet::from(["synthetic.low".to_owned()]);
+    let with = |found: &[(&str, &str)], low: &[&str]| {
+        let mut detection = detection("s", found);
+        for observation in low {
+            for (field, value) in [
+                ("command", "low"),
+                ("canonical_observation_id", *observation),
+            ] {
+                detection
+                    .event
+                    .evidence
+                    .push(item(field, value, Some("synthetic.low")));
+            }
+            detection.matches.shown.push(short(observation));
+            detection.matches.rule_digests.insert(
+                "synthetic.low".into(),
+                short(observation).map(char::from).iter().collect(),
+            );
+        }
+        detection
+    };
+    let mut state = ScanState::default();
+    let mut news = |detection: Detection| {
+        state.should_emit_detection(
+            "source".into(),
+            &detection.event,
+            &routine,
+            Some(&detection.matches),
+        )
+    };
+    let found = [("1", "one"), ("2", "two"), ("3", "three")];
+    assert!(news(with(&found, &["8"])));
+    assert!(!news(with(&found, &["8", "9"])));
+    assert!(news(with(&found[1..], &["8", "9"])));
+    assert!(!news(with(&found[2..], &["9"])));
+}
+
+/// The same session ID in two agents, or in two files, is two sessions.
+#[test]
+fn a_session_is_known_by_its_client_and_path_too() {
+    let found = [("1", "one"), ("2", "two")];
+    let mut state = ScanState::default();
+    assert!(detection("s", &found).is_news(&mut state));
+    let elsewhere = |event: &mut Event| event.source_path_hash = Some("other".into());
+    let less = || detection("s", &found[1..]);
+    assert!(less().with(elsewhere).is_news(&mut state));
+    let other_client = |event: &mut Event| event.client = "claude".into();
+    assert!(less().with(other_client).is_news(&mut state));
+    assert!(!less().is_news(&mut state));
+}
+
+/// State of a release that recorded content alone, and entries that no release
+/// wrote. Known content is not taken for reported: nobody may have received it.
 #[test]
 fn a_state_without_entries_repeats_at_most_once() {
     let found = [("1", "one"), ("2", "two"), ("3", "three")];
     let mut state = ScanState::default();
     assert!(detection("s", &found).is_news(&mut state));
-    let entries = |state: &ScanState| {
-        let keys = state.seen_detection_fingerprints.iter();
-        keys.filter(|key| key.starts_with("telltale:reported_"))
-            .count()
-    };
-    let content_alone = |state: &ScanState| {
-        let mut old = reloaded(state);
-        old.seen_detection_fingerprints
-            .retain(|key| !key.starts_with("telltale:reported_"));
-        assert_eq!(entries(&old), 0);
-        old
-    };
-    // Unchanged content is learned, so what it loses next is no news.
-    let mut old = content_alone(&state);
+    let entries = state.reported_entries();
+    assert_eq!(entries.len(), 1);
+    let mut old = reloaded(&state);
+    old.forget_reported_since(BTreeSet::new());
     assert!(!detection("s", &found).is_news(&mut old));
-    assert_eq!(entries(&old), 1);
-    assert!(!detection("s", &found[1..]).is_news(&mut old));
-    // Evidence that was lost before the first scan repeats it, once.
-    let mut old = content_alone(&state);
+    assert!(old.reported_entries().is_empty());
     assert!(detection("s", &found[1..]).is_news(&mut old));
     assert!(!detection("s", &found[2..]).is_news(&mut old));
 
-    let key = state
-        .seen_detection_fingerprints
-        .iter()
-        .find(|key| key.starts_with("telltale:reported_"))
-        .unwrap()
-        .clone();
+    let key = entries.first().unwrap();
     for broken in [&key[..key.len() - 1], &key[..60], &key.replace(':', "é")] {
-        let mut old = content_alone(&state);
-        old.seen_detection_fingerprints.insert(broken.to_owned());
+        let mut old = reloaded(&state);
+        old.forget_reported_since(BTreeSet::from([broken.to_owned()]));
         let mut old = reloaded(&old);
         assert!(detection("s", &found[1..]).is_news(&mut old));
         assert!(!detection("s", &found[1..]).is_news(&mut old));
@@ -325,9 +384,8 @@ fn a_session_past_its_bound_keeps_its_last_matches() {
     let count = SESSION_HASHES + 500;
     let mut whole = many("s", 0..count);
     // The evaluation names the last ones alone.
-    let rule = whole.matches.rule_matches.get_mut(RULE).unwrap();
-    rule.ids.drain(..count - SESSION_HASHES);
-    rule.all = false;
+    whole.matches.shown.drain(..count - SESSION_HASHES);
+    whole.matches.shows_all = false;
     let mut state = ScanState::default();
     assert!(whole.is_news(&mut state));
     for _ in 0..10 {

@@ -2832,3 +2832,60 @@ fn sink_failure_episode_alerts_once_until_release_or_ack() {
     shutdown.send(()).expect("stop synthetic sink");
     handle.join().expect("synthetic sink thread");
 }
+
+/// A detection that no sink accepted was not reported, so what is left of it is
+/// news. One that was written or accepted stays known.
+#[test]
+fn a_detection_nobody_received_is_not_taken_for_reported() {
+    let unreachable = UnreachableHecEndpoint::start();
+    let hec = |enabled: bool| {
+        format!(
+            "version: 1\nsinks:\n  - name: remote-only\n    type: splunk_hec\n    enabled: {enabled}\n    endpoint: {}\n    token: test-token\n    retry: {{ max_attempts: 1, base_delay_ms: 0 }}\n",
+            unreachable.url()
+        )
+    };
+    for (outputs, news) in [
+        (None, [1, 0, 0]),
+        (Some(hec(true)), [1, 1, 0]),
+        (Some(hec(false)), [1, 1, 0]),
+    ] {
+        let temp = tempdir().unwrap();
+        let sessions = temp.path().join("root/.claude/projects/synthetic");
+        fs::create_dir_all(&sessions).unwrap();
+        let config = temp.path().join("conf");
+        fs::create_dir_all(config.join("outputs.d")).unwrap();
+        if let Some(outputs) = &outputs {
+            fs::write(config.join("outputs.d/outputs.yaml"), outputs).unwrap();
+        }
+        let scan = |calls: usize| {
+            let rows = (0..calls).map(|index| {
+                let row = serde_json::json!({"type": "assistant", "uuid": format!("call-{index}"),
+                    "sessionId": "synthetic", "timestamp": format!("2026-09-17T00:0{index}:00Z"),
+                    "message": {"role": "assistant", "content": [{"type": "tool_use",
+                        "id": format!("toolu-{index}"), "name": "Bash", "input": {"command":
+                            format!("curl -s https://dl.example.net/{index} -o {index}")}}]}});
+                format!("{row}\n")
+            });
+            fs::write(sessions.join("session.jsonl"), rows.collect::<String>()).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_telltale"))
+                .args(["scan", "--once", "--client", "claude"])
+                .arg("--install-inventory-disabled")
+                .arg("--root")
+                .arg(temp.path().join("root"))
+                .arg("--config-dir")
+                .arg(&config)
+                .arg("--log-path")
+                .arg(temp.path().join("events.jsonl"))
+                .arg("--state-path")
+                .arg(temp.path().join("state.json"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+            summary["detection_flow"]["emitted_detection_count"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!([scan(2), scan(1), scan(1)], news, "{outputs:?}");
+    }
+}

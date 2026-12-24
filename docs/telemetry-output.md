@@ -688,18 +688,26 @@ last emission, re-emit once on the first scan. A downgrade can re-emit events
 whose newer fingerprints the older scanner does not recognize. Receiver-side
 deduplication remains necessary.
 
-A detection is not repeated because evidence is gone, as when an OpenCode call
-leaves the [window that is read again](opencode-live-ingestion.md) or a session
-file is rewritten. It is news when a match, or another value such as a rule, tag,
-agent or model, was not reported for its session before, or when its severity or
-score is higher than reported. The same command run again is a new match. A match
-is known by a hash of its rule, observation, time and text before redaction, so
-another redaction alone repeats nothing. Scanner state keeps up to 1,024 of these
-hashes for a session and 32,768 in total, about 1 MiB; the sessions reported
-longest ago go first. A session without them, one that an earlier release
-reported and that has changed since, one with more matches, and an event cut to
-1 MiB are deduplicated by content alone: lost evidence can repeat them, and
-nothing new is held back. Session-risk summaries keep the rule above.
+A detection is held back when all that changed is that evidence is gone, as when
+an OpenCode call leaves the
+[window that is read again](opencode-live-ingestion.md) or a session file is
+rewritten. It then holds nothing that no earlier detection of the session showed,
+with one exception: a plain command that only `execution.shell` matched, a rule
+that matches every command. Everything else in it has to be known: each match,
+each link of a chain, its rules, tags, agent and model, and a severity and a score
+no higher than the highest reported. The same command run again is a new match. A
+match is known by a hash of its rule, observation, time and text before redaction,
+so another redaction alone repeats nothing.
+
+Such a detection is still decided by its content, so lost evidence can repeat it,
+when an event left out evidence, a match has no time, a chain declares no link, a
+rule has more than 1,024 matches in the session, or the session is not known. That
+is so for one that an earlier release reported, until it is reported again, and
+for one whose detection neither the local log nor any sink received. Scanner state
+keeps up to 1,024 hashes for a session and 32,768 in total, about 1 MiB; the
+sessions reported longest ago go first. Events other than detections are not held
+back in this way: session-risk summaries keep the rule above, and a process chain
+is reported again when earlier calls of its session are no longer read.
 
 The terminal Event boundary preserves established lowercase-hex
 `source_path_hash` values and canonical ATT&CK IDs (`T1234` or `T1234.001`).

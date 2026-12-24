@@ -246,24 +246,21 @@ impl ScanState {
             return self.should_emit_session_risk_summary(source_fingerprint, event);
         }
         if event.event_type == "detection" {
-            let said = matches.and_then(|matches| {
-                reported::Said::of(event, &source_fingerprint, routine_evidence_rules, matches)
-            });
-            let new =
-                self.is_new_detection(source_fingerprint, event, routine_evidence_rules, matches);
-            // Evidence that only dropped out changes the content and says nothing.
-            return match said {
-                Some(said) if new && self.was_reported(&said) => false,
-                Some(said) if new => {
-                    self.record_reported(&said);
-                    true
-                }
-                Some(said) => {
-                    self.learn_reported(&said);
-                    false
-                }
-                None => new,
+            let new = self.is_new_detection(
+                source_fingerprint.clone(),
+                event,
+                routine_evidence_rules,
+                matches,
+            );
+            let Some(matches) = matches.filter(|_| new) else {
+                return new;
             };
+            let said = reported::Said::of(event, &source_fingerprint, matches);
+            let known = self.was_reported(&said);
+            if !known {
+                self.record_reported(&said);
+            }
+            return !known;
         }
         if let Some(posture) = process_correlation_emission_fingerprint(event, &source_fingerprint)
         {

@@ -7,6 +7,11 @@
 //! ([`ScanState::should_emit_detection`]) and can only silence a detection, never
 //! report one: without an entry that covers the detection, the content decides.
 //!
+//! What it silences holds nothing that no earlier event showed. So an entry takes
+//! only what an event showed when it was sent: not a match the event left out, nor
+//! what known content is found to hold in a later scan. The one exception is the
+//! match of the rule that matches every shell command.
+//!
 //! An entry holds one hash per match and per other value, and the highest
 //! severity and score. Entries live among the detection fingerprints, so the
 //! state schema does not change and earlier releases keep them unread.
@@ -17,7 +22,7 @@ use sha2::{Digest, Sha256};
 use telltale_detect::v2::DetectionMatches;
 use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
 
-use super::{ScanState, rule_reemits};
+use super::ScanState;
 use crate::event::Event;
 
 /// Followed by the session's key, the entry's age, its severity, its score and
@@ -38,9 +43,9 @@ const SEVERITIES: [&str; 5] = ["informational", "low", "medium", "high", "critic
 /// What one detection says.
 pub(super) struct Said {
     key: String,
-    /// Matches in session order, then every other value.
+    /// The matches and links it shows, in session order, then every other value.
     hashes: Vec<String>,
-    /// Whether nothing was left out of `hashes`.
+    /// Whether it says nothing beside `hashes`.
     all: bool,
     severity: usize,
     score: u64,
@@ -63,23 +68,9 @@ fn hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 impl Said {
-    /// `None` for an event cut to its size, which says nothing about the matches
-    /// it does not show. The tool name is left out: it is that of the session's
-    /// first call, whether or not a rule matched it, and changes when that call
-    /// is no longer read.
-    pub(super) fn of(
-        event: &Event,
-        source_fingerprint: &str,
-        routine_evidence_rules: &BTreeSet<String>,
-        matches: &DetectionMatches,
-    ) -> Option<Self> {
-        let hides = event.evidence.iter().any(|item| {
-            item.field == EVIDENCE_OMITTED_FIELD
-                && rule_reemits(item.rule_id.as_deref(), routine_evidence_rules)
-        });
-        if hides && !matches.limited {
-            return None;
-        }
+    /// The tool name is left out: it is that of the session's first call, whether
+    /// or not a rule matched it, and changes when that call is no longer read.
+    pub(super) fn of(event: &Event, source_fingerprint: &str, matches: &DetectionMatches) -> Self {
         // A match that was only reported as suppressed was not reported.
         let suppressed = event.tags.iter().any(|tag| tag == "suppressed");
         let key = hash([
@@ -91,30 +82,14 @@ impl Said {
             &event.session_id,
             if suppressed { "suppressed" } else { "" },
         ]);
-        let counted = matches
-            .rule_matches
-            .iter()
-            .filter(|(rule, _)| rule_reemits(Some(rule), routine_evidence_rules));
-        let mut ids = Vec::new();
-        let mut all = true;
-        for (_, rule) in counted {
-            ids.extend(&rule.ids);
-            all &= rule.all;
-        }
-        ids.sort_by_key(|(place, _)| *place);
-        let mut hashes = ids
-            .into_iter()
-            .map(|(_, id)| hex::encode(id))
-            .collect::<Vec<_>>();
+        let mut hashes = matches.shown.iter().map(hex::encode).collect::<Vec<_>>();
         for item in &event.evidence {
             let rule = item.rule_id.as_deref();
-            let is_match = rule.is_some_and(|rule| matches.rule_matches.contains_key(rule));
-            if !is_match
-                && item.field != EVIDENCE_OMITTED_FIELD
-                && rule_reemits(rule, routine_evidence_rules)
-            {
+            let is_match = rule.is_some_and(|rule| matches.rule_digests.contains_key(rule));
+            if !is_match && item.field != EVIDENCE_OMITTED_FIELD {
                 let value = item.hash.as_deref().unwrap_or(&item.redacted_value);
-                hashes.push(hash(["evidence", &item.field, value]));
+                let rule = rule.unwrap_or_default();
+                hashes.push(hash(["evidence", rule, &item.field, value]));
             }
         }
         for (kind, values) in [
@@ -136,13 +111,13 @@ impl Said {
             hashes.extend(value.as_ref().map(|value| hash([kind, value])));
         }
         let severity = SEVERITIES.iter().position(|name| *name == event.severity);
-        Some(Self {
+        Self {
             key,
             hashes,
-            all: all && severity.is_some(),
+            all: matches.shows_all && severity.is_some(),
             severity: severity.unwrap_or_default(),
             score: event.risk_score,
-        })
+        }
     }
 }
 
@@ -202,16 +177,16 @@ impl ScanState {
             && said.hashes.iter().all(|hash| known.contains(hash.as_str()))
     }
 
-    /// Records what a detection of known content says, if nothing is recorded
-    /// for its session and there is room. An earlier release reported it, or its
-    /// entry was dropped: dropping another one for it would go round in circles.
-    pub(super) fn learn_reported(&mut self, said: &Said) {
-        if self.reported_of(&said.key).is_none() {
-            let held = self.reported().map(|entry| held(entry)).sum::<usize>();
-            if held + said.hashes.len().min(SESSION_HASHES) <= ALL_HASHES {
-                self.record_reported(said);
-            }
-        }
+    /// Every entry, for [`Self::forget_reported_since`].
+    pub(crate) fn reported_entries(&self) -> BTreeSet<String> {
+        self.reported().cloned().collect()
+    }
+
+    /// Goes back to earlier entries: nobody received what was reported since.
+    pub(crate) fn forget_reported_since(&mut self, entries: BTreeSet<String>) {
+        self.seen_detection_fingerprints
+            .retain(|key| !key.starts_with(PREFIX));
+        self.seen_detection_fingerprints.extend(entries);
     }
 
     /// Records what a detection says as reported.
