@@ -239,3 +239,65 @@ fn cursor_rejects_replacement_truncation_and_unsafe_advancement() {
         .expect_err("cursor in the middle of a line must fail closed");
     assert!(error.to_string().contains("line boundary"));
 }
+
+/// A detection that marks omitted evidence, at the size an event may have and
+/// one byte to either side. The log and the outbox hold it unchanged up to the
+/// limit; one byte more is refused, not cut.
+#[test]
+fn a_limited_event_at_its_size_limit_is_stored_to_the_byte() {
+    use telltale_schema::event::{EVENT3_MAX_INPUT_BYTES, EVIDENCE_OMITTED_FIELD, Event3Record};
+    let item = |field: &str, value: String| Evidence {
+        field: field.to_string(),
+        redacted_value: value,
+        hash: None,
+        rule_id: Some("synthetic.rule".to_string()),
+    };
+    let text = "plain words ".repeat(40);
+    // The first two items are padding, which takes the event to a size.
+    let mut evidence = vec![item("command", "s".to_string()); 2];
+    evidence.extend((0..2_000).map(|_| item("command", text.clone())));
+    evidence.push(item(EVIDENCE_OMITTED_FIELD, "42".to_string()));
+    let mut event = marked_event("TT_OUTBOX_LIMITED");
+    event.evidence = evidence;
+    let whole = canonical_bytes(&event).len();
+    event.evidence.remove(2);
+    let one = whole - canonical_bytes(&event).len();
+    let excess = (whole - one).saturating_sub(EVENT3_MAX_INPUT_BYTES - 2);
+    event.evidence.drain(2..2 + excess.div_ceil(one));
+    let missing = EVENT3_MAX_INPUT_BYTES + 2 - canonical_bytes(&event).len();
+    for size in [
+        EVENT3_MAX_INPUT_BYTES - 1,
+        EVENT3_MAX_INPUT_BYTES,
+        EVENT3_MAX_INPUT_BYTES + 1,
+    ] {
+        // Both padding items already hold one byte.
+        let padding = missing + size - EVENT3_MAX_INPUT_BYTES;
+        for (item, bytes) in event
+            .evidence
+            .iter_mut()
+            .zip([padding / 2, padding - padding / 2])
+        {
+            item.redacted_value = format!("{}s", &"words ".repeat(100)[..bytes - 1]);
+        }
+        let expected = canonical_bytes(&event);
+        assert_eq!(expected.len(), size);
+
+        let temp = tempdir().expect("temporary directory");
+        let log_path = temp.path().join("events.jsonl");
+        append_jsonl_events(&log_path, std::slice::from_ref(&event)).expect("canonical JSONL");
+        let log = std::fs::read(&log_path).expect("event log");
+        assert_eq!(log.strip_suffix(b"\n"), Some(expected.as_slice()));
+
+        let mut outbox = Outbox::open(private_outbox_path(&temp)).expect("open outbox");
+        let ingested = outbox.reconcile_jsonl(&log_path, &["sink-a"]);
+        let stored = outbox.get_event(&event.event_id).expect("event lookup");
+        if size > EVENT3_MAX_INPUT_BYTES {
+            assert!(ingested.is_err() && stored.is_none());
+            assert!(Event3Record::from_json(&expected).is_err());
+        } else {
+            ingested.expect("ingest transaction");
+            assert_eq!(stored.expect("stored event").payload, expected);
+            Event3Record::from_json(&expected).expect("consumers read it");
+        }
+    }
+}

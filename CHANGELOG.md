@@ -6,6 +6,41 @@
 
 ## Unreleased
 
+- Fixed, sources: two session IDs in one store or file that differ only in
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Known limit, detection: any scan can still lose a source as a whole, even a
+  small one, when matching text is costly to redact. In `telltale scan`, two
+  matching messages with one hyphenated word of 4 KB each, or three
+  uploads of one unbroken 3.9 KB word, were enough. In a file of up to 1 MiB it
+  also happens when process-chain results alone fill the retained items (more
+  than about 2,000 matching calls, or 90 short sessions with three results
+  each), and in `Pipeline::scan_sources_detailed` and the resuming and
+  controlled scans at 2,000 matching uploads or 3,000 matching downloads in a
+  session. Embedding hosts can
+  [fall back to `scan_sessions`](docs/embedding.md#session-only-scans), which
+  the last case does not reach. A source of any size is also lost when its
+  distinct tool names exceed 4 MiB. When a session holds more than it shows,
+  the first download that is run is sure to be among the evidence, but neither
+  the command that runs it nor a later such download is. See
+  [sources that still fail](docs/embedding.md#sources-that-still-fail).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

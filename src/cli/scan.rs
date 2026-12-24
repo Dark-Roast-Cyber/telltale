@@ -32,8 +32,8 @@ use crate::scoring::{RiskAccountingError, RiskContribution, canonicalize_contrib
 use crate::sink::{DeliveryErrorClass, SinkFailure, SinkSet};
 use crate::state::{ScanSourceFingerprints, ScanState, SqliteIngestionCursor, StateLock};
 use telltale_core::inventory::discover_mcp_scan_with_workspaces;
-use telltale_detect::v2::PolicyMatchAccounting;
 use telltale_detect::v2::activity::BaselineReplacement;
+use telltale_detect::v2::{DetectionMatches, PolicyMatchAccounting};
 use telltale_rules::process_chain::CompiledProcessChainRules;
 use telltale_schema::clients::ClientId;
 use telltale_schema::observation::ObservedAt;
@@ -612,6 +612,7 @@ fn run_scan_with_recorder(
     let mut detections = Vec::new();
     let mut rebuild = config.rebuild_baselines;
     let mut source_fingerprints = ScanSourceFingerprints::default();
+    let mut detection_matches = BTreeMap::new();
     for (source, result) in admitted.into_iter().zip(processed_sources) {
         match result.sqlite_progress_cursor(
             config.execution.dry_run,
@@ -643,6 +644,12 @@ fn run_scan_with_recorder(
             )?;
             rebuild = true;
         }
+        detection_matches.extend(
+            result
+                .detection_matches
+                .into_iter()
+                .map(|matches| (matches.event_id.clone(), matches)),
+        );
         for event in result.events {
             if event.event_type == "activity" {
                 if config.execution.emit_activity {
@@ -749,7 +756,10 @@ fn run_scan_with_recorder(
             state.install_inventory = Some(snapshot);
         }
     }
-    let routine_evidence_rules = routine_evidence_rule_ids(&rule_set);
+    let evidence = EvidenceIdentity {
+        routine_rules: routine_evidence_rule_ids(&rule_set),
+        matches: detection_matches,
+    };
     let selected = select_source_events(
         &mut state,
         &mut source_fingerprints,
@@ -757,7 +767,7 @@ fn run_scan_with_recorder(
         activities,
         detections,
         session_risk_summaries,
-        &routine_evidence_rules,
+        &evidence,
     );
     detection_flow.emitted_detection_count += selected.emitted_detection_count;
     detection_flow.state_deduplicated_detection_count += selected.deduplicated_detection_count;
@@ -1239,8 +1249,19 @@ fn routine_evidence_rule_ids(rule_set: &CompiledRuleSet) -> BTreeSet<String> {
         .collect()
 }
 
+/// Which evidence identifies a detection when it is found again.
+#[derive(Default)]
+struct EvidenceIdentity {
+    /// Rules whose new matches alone do not report a session again.
+    routine_rules: BTreeSet<String>,
+    /// Every match behind each detection, by event ID.
+    matches: BTreeMap<String, DetectionMatches>,
+}
+
 /// Select in emission order, recording fingerprints only in the in-memory state.
 /// Backfill bypasses deduplication, fingerprint recording and source sampling.
+/// A limited detection shows only some of its matches and says so. When it is
+/// not repeated, one notice per session says it instead.
 fn select_source_events(
     state: &mut ScanState,
     source_fingerprints: &mut ScanSourceFingerprints,
@@ -1248,7 +1269,7 @@ fn select_source_events(
     activities: Vec<(Source, Event)>,
     detections: Vec<(Source, Event)>,
     session_risk_summaries: Vec<(Source, Event)>,
-    routine_evidence_rules: &BTreeSet<String>,
+    evidence: &EvidenceIdentity,
 ) -> SelectedSourceEvents {
     let mut selected = SelectedSourceEvents {
         events: Vec::with_capacity(
@@ -1263,7 +1284,7 @@ fn select_source_events(
             || state.should_emit(
                 source_fingerprints.get(&source),
                 &activity,
-                routine_evidence_rules,
+                &evidence.routine_rules,
             )
         {
             selected.events.push(activity);
@@ -1271,12 +1292,28 @@ fn select_source_events(
     }
     for (source, detection) in detections {
         let is_detection = detection.event_type == "detection";
+        let matches = evidence.matches.get(&detection.event_id);
         let should_emit = backfill
-            || state.should_emit(
+            || state.should_emit_detection(
                 source_fingerprints.get(&source),
                 &detection,
-                routine_evidence_rules,
+                &evidence.routine_rules,
+                matches,
             );
+        if matches.is_some_and(|matches| matches.limited) && !backfill {
+            let notice = telltale_core::canonical_runtime::omitted_evidence_event(
+                &source,
+                &detection.session_id,
+            );
+            let first = state.should_emit(
+                source_fingerprints.get(&source),
+                &notice,
+                &evidence.routine_rules,
+            );
+            if first && !should_emit {
+                selected.events.push(notice);
+            }
+        }
         if is_detection {
             if should_emit {
                 selected.emitted_detection_count += 1;
@@ -1662,6 +1699,9 @@ struct SourceProcessingAccounting {
     /// One entry per unit, field and bound: coordinates only, never content;
     /// every entry of up to the same number of units as quarantined units.
     bounded_value_units: Vec<serde_json::Value>,
+    /// Matches whose evidence no detection event shows; every one was
+    /// evaluated and scored.
+    evidence_match_omitted_count: usize,
     /// Selected sources deferred by `scan.max_source_bytes`; counted in
     /// `selected_source_count` but in none of the parse counts.
     admission: admission::AdmissionAccounting,
@@ -1762,6 +1802,7 @@ fn source_processing_accounting(
             }
             None => {}
         }
+        accounting.evidence_match_omitted_count += result.evidence_matches_omitted;
         if result.progress.is_cut() {
             accounting.incomplete_window_source_count += 1;
         }
@@ -2420,6 +2461,7 @@ impl SourceProcessingAccounting {
             "quarantined_units": self.quarantined_units,
             "bounded_value_unit_count": self.bounded_value_unit_count,
             "bounded_value_units": self.bounded_value_units,
+            "evidence_match_omitted_count": self.evidence_match_omitted_count,
             "unclassified_tool_calls": self.unclassified_tool_calls,
             "tool_operand_drift": self.tool_operand_drift,
             "unsupported_formats": self.unsupported_formats.json(),
