@@ -164,6 +164,7 @@ Work that serves several harnesses.
 | Hooks record rotation and feed | done | [Incremental readback](adr/0005-telemetry-envelope.md#addendum-2026-11-26-size-rotation-and-incremental-readback); synthetic Linux coverage includes torn-tail recovery, Recent checkpoints, FIFO and hard-link refusal |
 | Hooks operator status | done | [Status commands and schema](README.md#hooks-status); read-only inventory, explicit `not_inspected` for TOML, and bounded telemetry summary |
 | Rolling risk thresholds | done | [Time and command windows](README.md#rolling-risk); synthetic hook requests and strict record readback |
+| Stopped calls and chains | done | [A stopped call and the next try](README.md#a-stopped-call-and-the-next-try); a chain's first step stays until a call is reported successful, and repeated tries count once in the session's risk. Synthetic tests for every harness's events, at the runtime; no harness run |
 | Session ledger admission | done | [Correlation keys and the mixed-version limit](adr/0004-decisions-and-enforcement-accounting.md), distinct subagents and [grant offers](adr/0010-grants.md); shared across harnesses |
 | Session ledger size | done | [16 MiB on read and save](adr/0004-decisions-and-enforcement-accounting.md#addendum-2026-12-17-session-ledger-size); shared across harnesses |
 | Operator check, switch back and removal | done | [README](README.md#check-switch-back-and-remove); user and project installs, docs only, no harness run |
@@ -183,6 +184,8 @@ check joins the harness receipt by tool-use ID and the outcome by decision
 record ID. Preserve both scenario summaries and the tested revisions.
 
 ## Reference
+
+- **Docs/Src, 2026-12-24:** [A stopped call and the next try](README.md#a-stopped-call-and-the-next-try): Claude Code, Codex CLI and Copilot CLI hooks report a finished call; the OpenCode and Pi extensions send requests only. Read from the adapters and tested with synthetic events on Linux, not through a harness.
 
 - **Docs/Src, 2026-12-17:** Synthetic Linux tests of [ledger size](README.md#rolling-risk) cover the exact limit, reset with continued evaluation, save refusal and a full ledger round trip. A ledger left just under the limit can make each tool request's save fail; that is documented, not tested through a harness.
 
@@ -717,3 +720,4 @@ harness's entry.
 - 2026-12-19: `HooksRecordFeed` is behind the `hooks-record-feed` embedding feature. Docs only; no harness stage changed.
 - 2026-12-19: the hooks runtime takes its environment, diagnostics and process exit from the CLI, and `hooks` is no longer a default feature of `telltale-core`. Synthetic tests only; no harness stage changed.
 - 2026-12-19: the CLI also owns the hooks temporary directory (an unset or relative one fails closed), the evaluator's Unix termination cleanup, the Windows working-directory change and the impersonation abort. Synthetic Linux tests and a Windows `cargo check`/clippy of the library only; no harness stage changed.
+- 2026-12-24: a call that was stopped, failed or was not reported as finished no longer uses up the first step of a chain; repeated tries add the chain to the rolling and lifetime risk once. Synthetic Linux tests only; no harness stage changed.

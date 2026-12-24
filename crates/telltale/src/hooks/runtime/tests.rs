@@ -559,6 +559,11 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
         denied_before: 0,
         action_score: 55,
         promotion_score: 55,
+        counted: policy::Counted {
+            action: 55,
+            session: 0,
+        },
+        denied_for_repeat: false,
         delivery,
         concerns: Vec::new(),
         test_signature,
@@ -586,8 +591,12 @@ fn a_call_that_counts_nowhere_still_moves_the_windows_clock() {
                 session_score: 100,
                 denied_attempts: 0,
             };
-            policy::decide_with_history(inputs, &config.thresholds, &session.state.risk, 1059)
-                .verdict
+            let counted = policy::Counted {
+                action: 20,
+                session: 100,
+            };
+            let risk = &session.state.risk;
+            policy::decide_with_history(inputs, counted, &config.thresholds, risk, 1059).verdict
         };
         assert_eq!(at_1059(&session), Verdict::Ask);
         apply_decision(&mut session, &decision, "tth:uncounted", &config);

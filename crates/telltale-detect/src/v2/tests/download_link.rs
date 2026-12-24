@@ -6,12 +6,13 @@ const CHAIN: &str = "chain.download_then_execute";
 
 /// A shell call whose command is its argument string, which Rule v1 text
 /// targets read as recorded.
-fn tool(id: &str, command: &str, time: Option<&str>) -> CanonicalObservationV2 {
+pub(in crate::v2) fn tool(id: &str, command: &str, time: Option<&str>) -> CanonicalObservationV2 {
     let mut builder = CanonicalObservationV2::builder(
         ObservationBody::Tool(
             ToolObservation::new()
                 .with_name("Bash")
                 .unwrap()
+                .with_argument_text(ArgumentText::new().with_whole())
                 .with_arguments(JsonValue::string(command)),
         ),
         ObservationStage::ToolRequested,
@@ -59,6 +60,36 @@ pub(in crate::v2) fn session(steps: &[(&str, Option<&str>)]) -> (u64, Vec<String
         evaluation.compatibility_score(),
         evaluation.effective_rule_ids().to_vec(),
     )
+}
+
+/// Calls a second apart.
+fn calls(commands: &[&str]) -> Vec<CanonicalObservationV2> {
+    let time = |index: usize| format!("2026-09-17T00:00:{index:02}Z");
+    let calls = commands.iter().enumerate();
+    calls
+        .map(|(index, command)| tool(&format!("call-{index}"), command, Some(&time(index))))
+        .collect()
+}
+
+/// The calls, a second apart, whose action finding has the chain.
+pub(in crate::v2) fn chained_calls(commands: &[&str]) -> Vec<usize> {
+    super::action::chained(&calls(commands), CHAIN)
+}
+
+/// The observations behind every link the session view finds in the same calls.
+pub(in crate::v2) fn session_links(commands: &[&str]) -> Vec<Vec<usize>> {
+    let calls = calls(commands);
+    let calls = calls.iter().collect::<Vec<_>>();
+    let budget = &mut RetentionBudget::new();
+    crate::v2::actions::download_runs(&calls, usize::MAX, budget).unwrap()
+}
+
+/// What evaluating one timed call charges.
+pub(in crate::v2) fn work(command: &str) -> usize {
+    let call = tool("call-0", command, Some("2026-09-17T00:00:00Z"));
+    let mut budget = RetentionBudget::new();
+    evaluate_rule_v1_session_with_budget(crate::v2::bundled_plan(), &[&call], &mut budget).unwrap();
+    budget.work_bytes.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn linked(steps: &[(&str, Option<&str>)]) -> bool {
