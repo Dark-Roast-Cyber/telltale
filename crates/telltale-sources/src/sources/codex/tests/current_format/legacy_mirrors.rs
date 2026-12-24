@@ -184,7 +184,7 @@ fn legacy_pairing_preserves_phase_ownership_tool_parts_and_quarantined_raw_text(
             1
         );
         // Each event fits individually, but the raw response's aggregate text does not.
-        let text = "x".repeat(40_000);
+        let text = "x".repeat(140_000);
         for reversed in [false, true] {
             let raw = assistant(&[&text, &text]);
             let events = [agent_message(&text), agent_message(&text)];

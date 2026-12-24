@@ -4,8 +4,8 @@ use super::*;
 fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
     use telltale_sources::acquisition::ToolTableCounts;
 
-    let result =
-        |unclassified_tool_calls, tool_operand_drift| canonical::CanonicalProcessingResult {
+    let result = |unclassified_tool_calls, tool_operand_drift, skipped| {
+        canonical::CanonicalProcessingResult {
             events: vec![],
             status: SourceProcessingStatus::Succeeded,
             progress: AcquisitionProgress::None,
@@ -22,19 +22,23 @@ fn source_processing_sums_tool_table_counts_across_sources_and_names_nothing() {
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: skipped,
             unsupported_format: None,
             retired_after_current_read: None,
-        };
-    let summary = source_processing_accounting(&[result(2, 1), result(3, 0)])
+        }
+    };
+    let summary = source_processing_accounting(&[result(2, 1, 4), result(3, 0, 2)])
         .unwrap()
         .json();
     assert_eq!(summary["unclassified_tool_calls"], 5);
     assert_eq!(summary["tool_operand_drift"], 1);
-    let quiet = source_processing_accounting(&[result(0, 0)])
+    assert_eq!(summary["skipped_activity_facts"], 6);
+    let quiet = source_processing_accounting(&[result(0, 0, 0)])
         .unwrap()
         .json();
     assert_eq!(quiet["unclassified_tool_calls"], 0);
     assert_eq!(quiet["tool_operand_drift"], 0);
+    assert_eq!(quiet["skipped_activity_facts"], 0);
 }
 
 #[test]
@@ -57,6 +61,7 @@ fn bounded_value_units_count_each_unit_once_however_its_entries_are_spread() {
         accounting: vec![SourceAccounting::default()],
         baseline_replacement: BaselineReplacement::NoReplacement,
         policy_accounting: None,
+        skipped_contributions: 0,
         quarantined: Vec::new(),
         bounded: entries.clone(),
         unsupported_format: None,
@@ -120,6 +125,7 @@ fn source_processing_counts_empty_successes_across_sessions_and_unscoped_records
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        skipped_contributions: 0,
         unsupported_format: None,
         retired_after_current_read: None,
     };
@@ -430,6 +436,7 @@ fn unsupported_format_details_are_capped_and_keep_every_format() {
         policy_accounting: None,
         quarantined: Vec::new(),
         bounded: Vec::new(),
+        skipped_contributions: 0,
         unsupported_format: None,
         retired_after_current_read: None,
     }])

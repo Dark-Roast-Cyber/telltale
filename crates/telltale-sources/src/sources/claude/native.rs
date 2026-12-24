@@ -8,6 +8,7 @@ use crate::acquisition::{
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
+use crate::acquisition::transcript::InjectedText;
 use crate::source_read::{
     PRODUCTION_SOURCE_BYTES, SourceReadError, anchored_file_bytes, bounded_file_bytes,
     collect_string_values, confined_file_bytes, nested_string_field, resolved_file_bytes,
@@ -59,6 +60,8 @@ pub(crate) struct ClaudeNativeRecord {
     /// Source strings scanned for tool-call activity contributions. Empty unless
     /// this unit is an accounting tool call.
     pub(crate) contribution_strings: Vec<String>,
+    /// Claude Code wrote this user record.
+    pub(crate) injected: Option<InjectedText>,
 }
 
 #[cfg(test)]
@@ -162,6 +165,7 @@ pub(crate) fn extract_claude_native_records_with_limits(
                 Vec::new()
             },
             blocks,
+            injected: super::injected::injected(&value),
         };
         records.push(native);
         extracted.keep(value, line_bytes);

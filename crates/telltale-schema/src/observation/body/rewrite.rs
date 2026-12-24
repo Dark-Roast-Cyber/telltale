@@ -352,6 +352,7 @@ fn rewrite_tool<R: ContentRewriter>(
         operation,
         argument_text,
         bounded_values,
+        operands,
     } = tool;
     let new_arguments = arguments
         .as_ref()
@@ -375,6 +376,10 @@ fn rewrite_tool<R: ContentRewriter>(
         rewriter,
         removed,
     )?;
+    let operands = operands
+        .as_ref()
+        .map(|value| rewrite_json(value, TokenFamily::ToolArguments, rewriter).map(Box::new))
+        .transpose()?;
     let operation = operation
         .as_ref()
         .map(|operation| rewrite_operation(operation, rewriter))
@@ -391,8 +396,9 @@ fn rewrite_tool<R: ContentRewriter>(
         is_error: *is_error,
         exit_code: *exit_code,
         operation,
-        argument_text,
+        argument_text: Box::new(argument_text),
         bounded_values,
+        operands,
     })
 }
 
@@ -445,26 +451,27 @@ fn rewrite_argument_text<R: ContentRewriter>(
     declared: &ArgumentText,
     rewriter: &mut R,
 ) -> ArgumentText {
-    let keys: Vec<String> = declared
-        .keys()
-        .iter()
-        .map(|key| rewriter.key_reference(key))
-        .collect();
-    if keys
-        .iter()
-        .map(String::as_str)
-        .eq(declared.keys().iter().map(String::as_str))
-    {
+    let rewrite = |keys: &[String]| -> Vec<String> {
+        keys.iter().map(|key| rewriter.key_reference(key)).collect()
+    };
+    let keys = rewrite(declared.keys());
+    let operands = rewrite(declared.operand_keys());
+    if keys == declared.keys() && operands == declared.operand_keys() {
         return declared.clone();
     }
-    let mut text = keys
-        .into_iter()
-        .fold(ArgumentText::new(), |text, key| text.with_key(key));
+    let mut text = ArgumentText::new();
+    for (key, declared_key) in keys.into_iter().zip(declared.keys()) {
+        text = if declared.strict_keys().contains(declared_key) {
+            text.with_strict_key(key)
+        } else {
+            text.with_key(key)
+        };
+    }
+    for operand in operands {
+        text = text.with_operand_key(operand);
+    }
     if declared.whole() {
         text = text.with_whole();
-    }
-    if declared.strict() {
-        text = text.with_strict();
     }
     text
 }
@@ -663,6 +670,7 @@ fn withhold_family(
                 "tool.searchable_arguments",
                 removed,
             );
+            tool.operands = None;
             if let Some(operation) = tool.operation.as_mut() {
                 operation.commands.clear();
                 operation.written_paths.clear();
@@ -671,7 +679,7 @@ fn withhold_family(
                 operation.authored_contents.clear();
                 operation.replaces_command = false;
             }
-            tool.argument_text = tool.argument_text.lenient();
+            *tool.argument_text = tool.argument_text.lenient();
             for name in ARGUMENT_FACETS {
                 if facets.remove(name).is_some() {
                     removed.push(name.to_owned());
@@ -772,6 +780,8 @@ fn settle_entries(tool: &mut ToolObservation) -> Capped {
         &mut tool.arguments,
         &mut tool.result,
         &mut tool.bounded_values,
+        &tool.argument_text,
+        &mut tool.operands,
     );
     Capped {
         arguments: before.0 && !held(&tool.arguments),

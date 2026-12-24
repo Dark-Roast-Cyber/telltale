@@ -1329,6 +1329,7 @@ fn counts_summary_omits_only_the_per_unit_lists() {
             "record_kind_counts",
             "selected_source_count",
             "selected_source_coverage",
+            "skipped_activity_facts",
             "tool_operand_drift",
             "unclassified_tool_calls",
             "unsupported_formats",

@@ -6,8 +6,12 @@ use telltale_schema::observation::ToolKind::{Delegate, FileRead, FileWrite, Othe
 use crate::tool_operation::ToolSpec;
 
 pub(crate) const TOOLS: &[ToolSpec] = &[
-    ToolSpec::new("run_shell_command", Shell).commands(&["command"]),
-    ToolSpec::new("monitor", Shell).commands(&["command"]),
+    ToolSpec::new("run_shell_command", Shell)
+        .commands(&["command"])
+        .session_text(&["command"]),
+    ToolSpec::new("monitor", Shell)
+        .commands(&["command"])
+        .session_text(&["command"]),
     ToolSpec::new("read_file", FileRead).read(&["absolute_path", "file_path", "path"]),
     // The search root is optional: a search names none to search the project.
     ToolSpec::new("glob", FileRead).read(&["path"]).optional(),
@@ -15,23 +19,32 @@ pub(crate) const TOOLS: &[ToolSpec] = &[
         .read(&["path"])
         .optional(),
     ToolSpec::new("list_directory", FileRead).read(&["path"]),
-    ToolSpec::new("write_file", FileWrite).written(&["file_path", "path"]),
-    ToolSpec::new("edit", FileWrite).written(&["file_path", "path"]),
-    ToolSpec::new("notebook_edit", FileWrite).written(&["notebook_path"]),
+    ToolSpec::new("write_file", FileWrite)
+        .written(&["file_path", "path"])
+        .session_text(&["content"]),
+    ToolSpec::new("edit", FileWrite)
+        .written(&["file_path", "path"])
+        .session_text(&["old_string", "new_string"]),
+    ToolSpec::new("notebook_edit", FileWrite)
+        .written(&["notebook_path"])
+        .session_text(&["new_source"]),
     ToolSpec::new("web_fetch", Web).urls(&["url"]),
     // A search carries a query, not a URL.
     ToolSpec::new("web_search", Web),
-    ToolSpec::new("agent", Delegate),
-    ToolSpec::new("send_message", Delegate),
-    ToolSpec::new("create_sub_session", Delegate),
-    ToolSpec::new("workflow", Delegate),
+    ToolSpec::new("agent", Delegate).session_text(&["prompt"]),
+    ToolSpec::new("send_message", Delegate).session_text(&["message"]),
+    ToolSpec::new("create_sub_session", Delegate).session_text(&["prompt"]),
+    ToolSpec::new("workflow", Delegate).session_text(&["script"]),
     // Earlier names of tools above, still written by earlier releases.
-    ToolSpec::new("replace", FileWrite).written(&["file_path", "path"]),
+    ToolSpec::new("replace", FileWrite)
+        .written(&["file_path", "path"])
+        .session_text(&["old_string", "new_string"]),
     ToolSpec::new("search_file_content", FileRead)
         .read(&["path"])
         .optional(),
-    ToolSpec::new("task", Delegate),
-    ToolSpec::new("exec", Other),
+    ToolSpec::new("task", Delegate).session_text(&["prompt"]),
+    // Runs a script that calls other tools; no operand is declared for it.
+    ToolSpec::new("exec", Other).session_text(&["source"]),
     ToolSpec::new("zoom_image", Other),
     ToolSpec::new("todo_write", Other),
     ToolSpec::new("save_memory", Other),

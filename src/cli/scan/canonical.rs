@@ -44,6 +44,8 @@ pub(super) struct CanonicalProcessingResult {
     pub quarantined: Vec<(String, QuarantinedUnit)>,
     /// Source ID and coordinates of units evaluated with replaced tool values.
     pub bounded: Vec<(String, BoundedUnit)>,
+    /// Activity facts left out of the accounting, over all windows.
+    pub skipped_contributions: u64,
     /// The retired format code when the source was skipped as one: not a
     /// failure, not evaluated, and never progress or a baseline.
     pub unsupported_format: Option<&'static str>,
@@ -259,6 +261,9 @@ pub(super) fn process_canonical_source(
         quarantined.add(&result.quarantined, earlier.0, quarantine_key);
         result.bounded.extend(next.bounded);
         bounded.add(&result.bounded, earlier.1, bounded_key);
+        result.skipped_contributions = result
+            .skipped_contributions
+            .saturating_add(next.skipped_contributions);
         result.accounting.extend(next.accounting);
         match next.failure {
             None => {
@@ -432,6 +437,7 @@ impl CanonicalProcessingResult {
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             unsupported_format: Some(format),
             retired_after_current_read: None,
         }
@@ -472,6 +478,7 @@ fn adapt_result(
             completion: Some(result.completion),
             failure: None,
             accounting: vec![result.accounting],
+            skipped_contributions: result.skipped_contributions,
             baseline_replacement: result.baseline_replacement,
             policy_accounting: result.policy_accounting,
             unsupported_format: None,
@@ -488,6 +495,7 @@ fn adapt_result(
             policy_accounting: None,
             quarantined: Vec::new(),
             bounded: Vec::new(),
+            skipped_contributions: 0,
             unsupported_format: None,
             retired_after_current_read: None,
         },

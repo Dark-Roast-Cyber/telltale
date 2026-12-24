@@ -447,6 +447,8 @@ pub(crate) struct OpenCodeAssistantTool {
     /// Settlement the `shell` tool reported in its completed metadata.
     pub(crate) shell_settlement: Option<Box<OpenCodeShellSettlement>>,
     pub(crate) malformed: bool,
+    /// The input has a type its status does not allow; the rest is as expected.
+    pub(crate) invalid_input: bool,
 }
 
 impl OpenCodeAssistantTool {
@@ -477,6 +479,11 @@ impl OpenCodeAssistantTool {
             Some((
                 "unknown_tool_status",
                 "OpenCode tool lifecycle status is not supported",
+            ))
+        } else if self.invalid_input {
+            Some((
+                INVALID_TOOL_INPUT,
+                "OpenCode tool entry input has a type its status does not allow",
             ))
         } else {
             None
@@ -535,6 +542,10 @@ pub(crate) struct OpenCodeToolAccounting<'a> {
 }
 
 pub(crate) const SHELL_TOOL_NAME: &str = "shell";
+
+/// The quarantine code of a call whose input is neither an object nor, while
+/// streaming, text.
+pub(crate) const INVALID_TOOL_INPUT: &str = "invalid_tool_input";
 
 impl OpenCodeSessionMessageRecord {
     /// Classification of this native unit: one row, plus each tool call it holds
@@ -1261,7 +1272,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
     };
     let input = state.and_then(|state| state.get("input")).cloned();
     // Streaming input is the raw string; called states carry the input object.
-    malformed |= !matches!(
+    let invalid_input = !matches!(
         (status, &input),
         (OpenCodeToolStatus::Streaming, Some(Value::String(_)))
             | (
@@ -1324,6 +1335,7 @@ fn decode_tool(entry: &Value) -> OpenCodeAssistantTool {
         completed: time_field("completed"),
         shell_settlement,
         malformed,
+        invalid_input,
     }
 }
 

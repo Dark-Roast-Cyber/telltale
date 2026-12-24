@@ -45,6 +45,61 @@
 - Fixed, scan: when a message in an OpenCode store is too large to evaluate, a
   message that takes its place in the store at that moment is no longer passed
   without being evaluated or reported.
+- Added, embedding: `SessionRecord::injected()` tells which user messages the
+  harness wrote itself, such as environment context, project instructions,
+  skill text or compaction summaries, and whether the harness marked them
+  (`Marked`) or only their text looks like it (`TextForm`). `telltale
+  investigate transcript` shows it as `injected`. No message is hidden, and
+  detection still reads them.
+- Fixed, sources: long shell commands, patches, file text and agent prompts in
+  Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
+  they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
+  did not see it and full transcripts showed nothing. New detections can appear
+  on existing sessions. The `record_key` of such a transcript record can change,
+  so a cursor saved on one with its key can report
+  `session_record_cursor_changed`.
+- Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
+  scanned and returned in transcripts for every client. Before, they were left
+  out whole. New detections can appear. In JSONL sessions the ordinals after such
+  a message move up, so a cursor saved past one with its key can report
+  `session_record_cursor_changed`; ordinals in `opencode.sqlite` and
+  `openclaw.sqlite` stay. A cursor saved without a key is not checked. No cursor
+  brings back text an earlier version dropped before it: to recover it, [read
+  the affected sessions again from the
+  start](docs/embedding.md#session-records).
+- Fixed, sources: one oversized message, or one tool argument over 4 KiB, no
+  longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
+  left out and counted, the source is reported as partial, and the rest is
+  scanned.
+- Fixed, sources: other arguments, or a long result, no longer push a long
+  command out of a tool call. A command over 48 KiB beside one oversized
+  argument was dropped, so rules did not see it. New detections can appear.
+- Fixed, sources: a tool call with more than 16 oversized arguments, or more
+  than 32 arguments, no longer hides its command, paths and URLs from rules.
+  Before, such a call lost every argument. What the tool itself runs, opens or
+  fetches is kept first, so no other argument can take its room. The call is
+  still reported as partly read, and a full transcript shows the arguments kept.
+  New detections can appear.
+- Fixed, sources: a tool call with tens of thousands of nested values no longer
+  takes minutes to scan.
+- Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
+  minified file, a control character in a URL host, or one other than a line
+  break in a tool name no longer leaves the call out, and a session with more
+  than 4,096 distinct hosts and tool names no longer fails whole. These calls
+  are evaluated. What the activity counts cannot hold is left out of them alone,
+  counted in the scan summary as `source_processing.skipped_activity_facts`, and
+  makes the source partial. Two cases still make a whole session unreadable: a
+  tool name that is empty or holds a line break, in Claude Code, Codex,
+  OpenClaw, Pi and Qwen, and argument names that differ only in Unicode form, in
+  the same clients but Codex, and in OpenCode.
+  New detections can appear.
+- Fixed, sources: one tool call with an argument of an unexpected type no longer
+  makes a whole session unreadable: `patchText` that is no text, in any client
+  but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
+  out that call alone, counted with the code `invalid_tool_input`.
+- Fixed, sources: a Codex message that holds a tool call with an argument over
+  4 KiB is no longer left out, and long commands in Codex `exec` calls are read
+  whole.
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

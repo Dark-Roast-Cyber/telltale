@@ -8,6 +8,7 @@ use crate::clients::{ClientSourceDef, PathRoot, Relocation, SourcePattern};
 use telltale_schema::clients::{NativeSource, SourceKind};
 
 pub(crate) mod canonical;
+mod injected;
 mod install;
 pub(crate) mod native;
 pub(crate) mod tools;

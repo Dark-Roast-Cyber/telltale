@@ -231,7 +231,7 @@ fn authored_text_arguments_are_exact_tool_field_pairs() {
     }
     // A bare command string keeps the direct-text maximum, and only as the
     // v2 `shell` tool's arguments.
-    let over = serde_json::json!("z".repeat(MESSAGE_MAX_TEXT_BYTES + 1));
+    let over = serde_json::json!("z".repeat(TOOL_RESULT_MAX_TEXT_BYTES + 1));
     assert!(JsonValue::try_from_source_tool_arguments(&declared("shell"), &over).is_err());
     let bare = serde_json::json!(long);
     for name in ["read", "bash"] {
@@ -328,4 +328,104 @@ fn operands_take_the_arguments_normal_form_and_never_exceed_them() {
         assert_eq!(operation.kind(), ToolKind::FileWrite);
         assert!(operation.written_paths().is_empty());
     }
+}
+
+/// Of arguments that do not all fit, the source's own operand is kept before
+/// the other keys that name what a call does, text before what is no text, and
+/// both before a key that says nothing. The order is one whether the arguments
+/// are replaced whole or fitted.
+#[test]
+fn the_operand_a_source_names_is_kept_before_every_decoy() {
+    let wide = serde_json::json!(vec!["w".repeat(4_089); 4]);
+    let long = "l".repeat(33_000);
+    let file = ArgumentText::new().with_own_operand_key("file_path");
+    let shell = ArgumentText::new()
+        .with_key("command")
+        .with_key("cmd")
+        .with_own_operand_key("command");
+    let second = ArgumentText::new()
+        .with_key("command")
+        .with_key("cmd")
+        .with_own_operand_key("cmd");
+    for (declared, own, decoy, own_value, decoy_value) in [
+        (&file, "file_path", "file", serde_json::json!("/a"), &wide),
+        (
+            &file,
+            "file_path",
+            "command",
+            serde_json::json!("/a"),
+            &wide,
+        ),
+        (&shell, "command", "cmd", serde_json::json!("run"), &wide),
+        (
+            &shell,
+            "command",
+            "cmd",
+            serde_json::json!(long),
+            &serde_json::json!(long),
+        ),
+        (
+            &second,
+            "cmd",
+            "command",
+            serde_json::json!(long),
+            &serde_json::json!(long),
+        ),
+        (
+            &ArgumentText::new(),
+            "path",
+            "file",
+            serde_json::json!("/a"),
+            &wide,
+        ),
+    ] {
+        for small in [0, 40] {
+            let mut source = serde_json::json!({own: own_value, decoy: decoy_value});
+            for index in 0..small {
+                source[format!("a{index:02}")] = serde_json::json!("s".repeat(400));
+            }
+            let (converted, entries) =
+                JsonValue::try_from_source_tool_arguments_bounded(declared, &source).unwrap();
+            assert!(!entries.is_empty(), "{own} {decoy} {small}");
+            let body = ToolObservation::new()
+                .with_argument_text(declared.clone())
+                .with_arguments(converted)
+                .with_bounded_values(entries)
+                .with_operands_of(&source);
+            let kept = |body: &ToolObservation| match body.arguments_or_operands() {
+                Some(JsonValue::Object(members)) => {
+                    members.get(own) == Some(&JsonValue::string(own_value.as_str().unwrap()))
+                }
+                _ => false,
+            };
+            assert!(kept(&body), "{own} {decoy} {small}");
+            let fitted = body.with_values_fitted_to(34_000).unwrap();
+            assert!(kept(&fitted), "fitted {own} {decoy} {small}");
+        }
+    }
+}
+
+/// Past the cap the arguments are replaced whole, so a conversion records no
+/// more: with an entry for each of 100,000 values it took minutes.
+#[test]
+fn a_conversion_past_the_cap_of_replacements_stops() {
+    let mut value = serde_json::json!([1]);
+    for items in [64, 64, 13, 2] {
+        value = serde_json::json!(vec![value; items]);
+    }
+    let source = serde_json::json!({"command":"run", "x":value});
+    let declared = ArgumentText::new().with_key("command");
+    let started = std::time::Instant::now();
+    let (converted, entries) =
+        JsonValue::try_from_source_tool_arguments_bounded(&declared, &source).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(converted, JsonValue::Null);
+    let [entry] = entries.as_slice() else {
+        panic!("one entry for the whole arguments");
+    };
+    assert_eq!(
+        (entry.pointer(), entry.dimension()),
+        ("", BoundDimension::Depth)
+    );
+    assert_eq!(entry.bytes(), source.to_string().len() as u64);
 }

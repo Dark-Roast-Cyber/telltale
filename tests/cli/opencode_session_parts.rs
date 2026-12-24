@@ -362,6 +362,46 @@ fn a_tool_step_without_any_stored_call_is_never_clean() {
     assert_eq!(scanner_errors(&h.events()), ["canonical_units_quarantined"]);
 }
 
+/// More hosts and tools than the activity counts hold: the catch-up finishes,
+/// and the newest call is evaluated.
+#[test]
+fn a_store_with_more_activity_facts_than_are_counted_is_read_to_its_end() {
+    let (h, writer) = Harness::with_parts();
+    writer.execute_batch("begin").unwrap();
+    for index in 0..2_049 {
+        let (ses, id) = (format!("ses_{index}"), format!("msg_{index}"));
+        session(&writer, &ses);
+        message(&writer, &id, &ses, 1, T0 + index, envelope());
+        let command = format!("cat /tmp/{index}; ping http://h{index}.example/");
+        part(&writer, &id, 0, T0 + index, bash(&id, &command, running()));
+    }
+    let hosts = (0..4_100)
+        .map(|index| format!("http://x{index:x}.a "))
+        .collect::<String>();
+    session(&writer, "ses");
+    message(&writer, "msg_hosts", "ses", 1, T0 + 5_000, envelope());
+    let mut write = bash("hosts", "", completed("ok"));
+    write["name"] = "write".into();
+    write["state"]["input"] = serde_json::json!({"path": "/tmp/hosts", "content": hosts});
+    part(&writer, "msg_hosts", 0, T0 + 5_000, write);
+    message(&writer, "msg_last", "ses", 2, T0 + HOUR, envelope());
+    part(
+        &writer,
+        "msg_last",
+        0,
+        T0 + HOUR,
+        bash("last", "printf synthetic-v2-command-marker", running()),
+    );
+    writer.execute_batch("commit").unwrap();
+    let summary = h.successful();
+    let processing = &summary["source_processing"];
+    assert_eq!(processing["parse_error_source_count"], 0, "{summary}");
+    assert_eq!(processing["quarantined_unit_count"], 0, "{summary}");
+    assert!(processing["skipped_activity_facts"].as_u64().unwrap() > 0);
+    assert_eq!(h.cursors()["session_part"], T0 + HOUR);
+    assert_eq!(detections(&h.events(), "synthetic.v2.command"), 1);
+}
+
 /// A backlog is read oldest first. While one is unfinished, the scan summary,
 /// stderr, `watch` and `status` say that newer activity is not evaluated yet.
 #[test]

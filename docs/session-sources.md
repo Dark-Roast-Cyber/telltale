@@ -274,7 +274,9 @@ is complete or names the continuation (`--after-ordinal N --after-key K`);
 continuation (`--after-ordinal N` alone) when the part of the store one read
 covers holds no matching record, for example before `--since`; follow it to
 reach later records. Records imported from another session are included in
-order with `"imported": true`. Tool results are left out unless
+order with `"imported": true`. A user message the harness wrote itself has
+`"injected": "marked"`, or `"text_form"` when only its text looks like it (see
+[text the harness wrote](embedding.md#session-records)). Tool results are left out unless
 `--include-tool-results` is given. Tool calls include the call's arguments,
 which for a write or patch tool hold the file body or patch text. A JSONL or
 log source is read whole for every page, so memory follows the source's size
@@ -714,6 +716,10 @@ Qwen adapter notes:
   `parts[].text` is message text, `functionCall` and `functionResponse` parts
   are a tool request and result correlated on their `id`, and `thought` and
   media parts are dropped. `type: system` records are counted, not projected.
+- In `qwen.projects` and the older OpenClaw JSONL transcripts, a record whose
+  own values exceed a canonical bound, such as a message over 256 KiB, is
+  quarantined by itself. The rest of the session is evaluated and coverage is
+  reported as partial. An unknown record shape still fails the source.
 
 Pi adapter notes:
 

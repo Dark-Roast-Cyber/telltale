@@ -33,12 +33,10 @@ use crate::sources::envelope::native::extract_envelope_records_with_limits;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::native::extract_opencode_native_source;
 #[cfg(feature = "opencode-sqlite")]
-use crate::sources::opencode::session_message::{
-    OpenCodeToolAccounting, TIMESTAMP_CAPACITY_EXCEEDED,
-};
+use crate::sources::opencode::session_message::TIMESTAMP_CAPACITY_EXCEEDED;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{
-    LeftOut, SessionMessageProjector, left_out_kinds,
+    SessionMessageProjector, left_out_kinds,
 };
 use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
 use crate::sources::pi::native::extract_pi_native_records_with_limits;
@@ -57,8 +55,8 @@ pub use accounting::{
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
 pub use transcript::{
-    MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry, TranscriptOrderBudget,
-    TranscriptPositions, TranscriptReadOptions, acquire_transcript,
+    InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
+    TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,
     message_text as transcript_message_text,
 };
 
@@ -66,6 +64,11 @@ pub struct AcquisitionBatch {
     pub observations: Vec<CanonicalObservationV2>,
     pub progress: AcquisitionProgress,
     pub accounting: SourceAccounting,
+    /// Activity facts (tool names, path classes, hosts, call times) left out
+    /// of `accounting` because they could not be read or had no room. The
+    /// records they come from are evaluated; any such fact makes the
+    /// accounting partial.
+    pub skipped_contributions: u64,
     /// Native units wholly or partly excluded by the adapter. Progress still
     /// covers these units.
     pub quarantined: Vec<QuarantinedUnit>,
@@ -98,7 +101,9 @@ pub struct QuarantinedUnit {
     /// The unit's position in the source.
     pub source_sequence: u64,
     /// `unbounded_value` (a canonical value bound),
-    /// `invalid_native_contribution` (a request-input contribution bound) or
+    /// `invalid_tool_input` (an OpenCode tool input of a type its status does
+    /// not allow), `invalid_native_contribution` (a hook journal's call with a
+    /// tool name, path or URL host the activity counts cannot hold),
     /// `oversized_native_cell` (a stored payload, or a compressed payload's
     /// declared or decoded size, over the read cell limit, never read),
     /// `invalid_compressed_cell` (a compressed payload that is corrupt,
@@ -688,9 +693,13 @@ pub enum AcquisitionError {
     InvalidAttestation,
     /// A native record names more than one session.
     ConflictingSessionOwnership,
-    /// A native contribution is not valid.
+    /// A native contribution is not valid. No acquisition fails with this error:
+    /// a session store skips such a fact and counts it in
+    /// [`AcquisitionBatch::skipped_contributions`], and a hook journal leaves
+    /// the call out as a [`QuarantinedUnit`] with this error's code.
     InvalidContribution,
-    /// Native contributions exceed capacity.
+    /// Native contributions exceed capacity. Returned for a hook journal alone:
+    /// elsewhere a fact without room is skipped and counted in the same way.
     ContributionCapacity,
     /// Session attestations exceed capacity.
     AttestationCapacity,
@@ -757,7 +766,7 @@ pub fn acquire_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::ByName)
+    acquire_source_impl(source, options, SourceAccess::ByName, None)
 }
 
 /// Acquire a source whose path is already resolved: a canonical path, as from
@@ -774,7 +783,7 @@ pub fn acquire_resolved_source(
     source: &Source,
     options: AcquisitionOptions,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
-    acquire_source_impl(source, options, SourceAccess::Resolved)
+    acquire_source_impl(source, options, SourceAccess::Resolved, None)
 }
 
 /// Finite direct JSONL read controls for on-demand investigation. These do not
@@ -880,13 +889,18 @@ pub fn acquire_source_bounded(
         source,
         options,
         SourceAccess::Direct(DirectRead { root, limits }),
+        None,
     )
 }
 
+/// `injected`, which only a transcript read passes, receives the user messages
+/// the harness wrote itself. No observation carries that, so detection and
+/// identity cannot depend on it.
 fn acquire_source_impl(
     source: &Source,
     options: AcquisitionOptions,
     access: SourceAccess<'_>,
+    injected: Option<&mut transcript::InjectedTexts>,
 ) -> Result<AcquisitionBatch, AcquisitionError> {
     let limits = access.limits();
     // The hook-journal identity of a client (`ClientId::hook_journal_source_id`)
@@ -936,18 +950,32 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
-    let mut accounting = AccountingBuilder::default();
+    let mut accounting = if hook_journal {
+        AccountingBuilder::for_hook_journal()
+    } else {
+        AccountingBuilder::default()
+    };
     let mut quarantined = Vec::new();
     let mut bounded = Vec::new();
     let source_scale;
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
+    let label = |labels: &mut dyn Iterator<Item = (u64, Option<transcript::InjectedText>)>| {
+        if let Some(injected) = injected {
+            injected.extend(labels.filter_map(|(sequence, label)| Some((sequence, label?))));
+        }
+    };
     let observations = match reader {
         ClientId::Claude => {
             let (records, bytes) = extract_claude_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical =
                 ClaudeCanonicalOptions::new(options.observed_at).with_scale(source_scale);
             let canonical = if hook_journal {
@@ -987,6 +1015,11 @@ fn acquire_source_impl(
             let (records, bytes) = extract_codex_native_records_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical =
                 CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale);
             acquire_records(
@@ -1016,41 +1049,30 @@ fn acquire_source_impl(
             let (records, bytes) = extract_envelope_records_with_limits(adapter, source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
-            for record in &records {
-                accounting.record(
-                    record.session_id.as_deref(),
-                    &record.attestation,
-                    &[record.accounting_kind()],
-                    unit_tool_calls(record.accounting_kind(), &record.accounting_tool_names()),
-                )?;
-            }
-            let observations = project_envelope_records(
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
+            let canonical = EnvelopeCanonicalOptions::new(adapter, options.observed_at)
+                .with_scale(source_scale);
+            acquire_records(
                 &records,
-                &EnvelopeCanonicalOptions::new(adapter, options.observed_at)
-                    .with_scale(source_scale),
-            )
-            .map_err(map_canonical_error)?;
-            bounded = bounded_units(&observations);
-            let mut excluded = std::collections::BTreeMap::new();
-            for record in &records {
-                let unit = NativeUnit {
+                |record| RecordFacts {
                     session_id: record.session_id.as_deref(),
-                    native_id: || record.native_id.clone().unwrap_or_default(),
+                    attestation: &record.attestation,
                     source_sequence: record.source_sequence,
                     kind: record.accounting_kind(),
                     tool_names: record.accounting_tool_names(),
                     timestamp: record.source_timestamp.as_deref(),
                     texts: record.contribution_strings(),
-                    replaced: bounded
-                        .iter()
-                        .any(|unit| unit.source_sequence == record.source_sequence),
-                };
-                account_unit(&mut accounting, &mut excluded, &mut quarantined, unit)?;
-            }
-            // A quarantined record is not evaluated, so none of its values is
-            // reported as replaced.
-            bounded.retain(|unit| !excluded.contains_key(&unit.source_sequence));
-            without_excluded(observations, &excluded)
+                },
+                |record| record.native_id.clone().unwrap_or_default(),
+                || project_envelope_records(&records, &canonical),
+                &mut accounting,
+                &mut quarantined,
+                &mut bounded,
+            )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
         ClientId::Pi | ClientId::OpenClaw => {
@@ -1062,6 +1084,11 @@ fn acquire_source_impl(
                 openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?
             };
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(
+                &mut records
+                    .iter()
+                    .map(|record| (record.source_sequence, record.injected)),
+            );
             let canonical = canonical.with_scale(source_scale);
             acquire_records(
                 &records,
@@ -1085,6 +1112,7 @@ fn acquire_source_impl(
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
             source_scale = SourceScale::for_source_bytes(bytes);
+            label(&mut (0..).zip(events.iter().map(session_events::injected)));
             let observations = session_events::project(
                 &events,
                 &options.observed_at,
@@ -1104,13 +1132,15 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
-    let mut accounting = accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
-        AccountingCoverage::CompleteSource
-    } else {
-        AccountingCoverage::PartialSource
-    });
+    let (mut accounting, skipped_contributions) =
+        accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
+            AccountingCoverage::CompleteSource
+        } else {
+            AccountingCoverage::PartialSource
+        });
     accounting.tool_table = crate::tool_operation::count(source.client, &observations);
     Ok(AcquisitionBatch {
+        skipped_contributions,
         // Hook journals are not transcripts.
         transcript_positions: if options.transcript_positions.is_none() || hook_journal {
             TranscriptPositions::Unknown
@@ -1304,14 +1334,9 @@ pub(crate) fn acquire_opencode_read(
                 }
                 sessions.extend(record.session_id.as_deref());
                 let mut tools = record.tool_accounting();
-                let (mut observations, mut left_out) =
+                let (observations, left_out) =
                     projector.row(record).map_err(map_canonical_error)?;
-                leave_out_uncountable_calls(
-                    record.seq,
-                    &mut tools,
-                    &mut observations,
-                    &mut left_out,
-                )?;
+                tools.retain(|tool| left_out.iter().all(|left| left.child != tool.child));
                 let replaced = bounded_records(record.seq, &observations);
                 let mut outcome = Ok((observations, replaced, left_out));
                 if let Ok((observations, ..)) = &outcome {
@@ -1421,7 +1446,7 @@ pub(crate) fn acquire_opencode_read(
                     .cmp(&(right.session_id.as_deref(), right.seq))
             });
             let mut collector = CanonicalCollector::default();
-            for (record, tools, outcome) in window {
+            for (record, mut tools, outcome) in window {
                 let session = record.session_id.as_deref();
                 let kinds = record.accounting_kinds();
                 // A session past the bound is not attested, only counted.
@@ -1450,17 +1475,7 @@ pub(crate) fn acquire_opencode_read(
                         // A call with replaced values takes no part in
                         // contribution accounting.
                         let children = replaced_children(record.seq, &observations);
-                        let (activity, checked): (Vec<_>, Vec<_>) = tools
-                            .iter()
-                            .partition(|tool| !children.contains(&tool.child));
-                        for tool in checked {
-                            accounting.check_tool_usage(
-                                session,
-                                RecordKind::ToolCall,
-                                tool.name,
-                                tool.timestamp,
-                            )?;
-                        }
+                        tools.retain(|tool| !children.contains(&tool.child));
                         bounded.extend(replaced.into_iter().map(|replaced| {
                             BoundedUnit::new(
                                 record.session_id.clone(),
@@ -1468,7 +1483,7 @@ pub(crate) fn acquire_opencode_read(
                                 replaced,
                             )
                         }));
-                        for tool in activity {
+                        for tool in &tools {
                             accounting.tool_usage(
                                 session,
                                 RecordKind::ToolCall,
@@ -1532,13 +1547,15 @@ pub(crate) fn acquire_opencode_read(
         );
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
-        let mut accounting = accounting.finish(AccountingCoverage::PartialSource);
+        let (mut accounting, skipped_contributions) =
+            accounting.finish(AccountingCoverage::PartialSource);
         accounting.tool_table = crate::tool_operation::count(ClientId::OpenCode, &observations);
         Ok(AcquisitionBatch {
             observations,
             progress,
             quarantined,
             bounded,
+            skipped_contributions,
             message_overlap_from,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
@@ -1568,53 +1585,11 @@ fn replaced_children(
         .collect()
 }
 
-/// Checks each call's request input before any shared accounting changes, so a
-/// rejected token leaves out its call instead of half-counting it. The tools of
-/// entries that were not mapped are left out as well.
-#[cfg(feature = "opencode-sqlite")]
-fn leave_out_uncountable_calls(
-    seq: u64,
-    tools: &mut Vec<OpenCodeToolAccounting<'_>>,
-    observations: &mut Vec<CanonicalObservationV2>,
-    left_out: &mut Vec<LeftOut>,
-) -> Result<(), AcquisitionError> {
-    let unmapped = left_out
-        .iter()
-        .map(|left| left.child)
-        .collect::<std::collections::BTreeSet<_>>();
-    tools.retain(|tool| !unmapped.contains(&tool.child));
-    let replaced = replaced_children(seq, observations);
-    let mut rejected = std::collections::BTreeSet::new();
-    for tool in tools.iter() {
-        let texts = tool
-            .contribution_strings
-            .iter()
-            .map(String::as_str)
-            .filter(|_| !replaced.contains(&tool.child));
-        match ActivityContributions::default().observe(tool.name, None, texts, &mut 0) {
-            Ok(()) => {}
-            Err(AcquisitionError::InvalidContribution) => {
-                rejected.insert(tool.child);
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    tools.retain(|tool| !rejected.contains(&tool.child));
-    observations.retain(|item| !rejected.contains(&item.identity_basis().child_ordinal()));
-    left_out.extend(rejected.into_iter().map(|child| LeftOut {
-        child,
-        code: "invalid_native_contribution",
-        bound: None,
-    }));
-    Ok(())
-}
-
 /// Tool usage and request-input contributions of one unit of a source
 /// projected as a whole, after every unit was counted and projection passed.
 /// Each of the unit's tool calls counts under its own name. The unit's
 /// request strings span all of its calls, so they count once, with its first
-/// call. A unit with replaced values is not counted, but its labels are
-/// checked exactly as when it is.
+/// call. A unit with replaced values is not counted.
 pub(crate) fn account_activity(
     accounting: &mut AccountingBuilder,
     replaced: bool,
@@ -1624,14 +1599,10 @@ pub(crate) fn account_activity(
     timestamp: Option<&str>,
     texts: &[String],
 ) -> Result<(), AcquisitionError> {
+    if replaced {
+        return Ok(());
+    }
     for (index, &tool_name) in tool_names.iter().enumerate() {
-        if replaced {
-            accounting.check_tool_usage(session, kind, tool_name, timestamp)?;
-            if kind == RecordKind::ToolCall {
-                contributions::check_name(tool_name)?;
-            }
-            continue;
-        }
         accounting.tool_usage(session, kind, tool_name, timestamp)?;
         let texts = if index == 0 { texts } else { &[] };
         accounting.contribute(
@@ -1683,11 +1654,10 @@ struct NativeUnit<'a, F> {
 }
 
 /// Accounts one native record after every record was counted and projection
-/// passed. A record already excluded, or whose names, time or request strings are
-/// rejected, is quarantined by itself and the source keeps reading. Checking
-/// the record alone first means a rejected token never half-counts it. A
-/// record with replaced values keeps its label checks but contributes no
-/// text. Returns whether the record was accounted.
+/// passed. A record already excluded is quarantined by itself and the source
+/// keeps reading. A record with replaced values contributes nothing. What
+/// accounting cannot read of a record never excludes it, except in a hook
+/// journal ([`AccountingBuilder::for_hook_journal`]). Returns whether the record was accounted.
 fn account_unit<F: FnOnce() -> String>(
     accounting: &mut AccountingBuilder,
     excluded: &mut Excluded,
@@ -1695,26 +1665,15 @@ fn account_unit<F: FnOnce() -> String>(
     unit: NativeUnit<'_, F>,
 ) -> Result<bool, AcquisitionError> {
     let sequence = unit.source_sequence;
-    // Accounting counts only tool calls, so only they are checked.
-    if unit.kind == RecordKind::ToolCall
+    let required = accounting.requires_facts() && unit.kind == RecordKind::ToolCall;
+    if required
         && !excluded.contains_key(&sequence)
-        && let Err(error) = check_unit_contribution(
-            accounting,
-            unit.session_id,
-            &unit.tool_names,
-            unit.timestamp,
-            unit.texts
-                .iter()
-                .map(String::as_str)
-                .filter(|_| !unit.replaced),
-        )
+        && !contributions::all_countable(&unit.tool_names, unit.texts)?
     {
-        match error {
-            AcquisitionError::InvalidContribution => {
-                excluded.insert(sequence, ("invalid_native_contribution", None));
-            }
-            error => return Err(error),
-        }
+        excluded.insert(
+            sequence,
+            (AcquisitionError::InvalidContribution.code(), None),
+        );
     }
     if let Some(&(code, bound)) = excluded.get(&sequence) {
         quarantined.push(QuarantinedUnit {
@@ -1735,6 +1694,9 @@ fn account_unit<F: FnOnce() -> String>(
         unit.timestamp,
         unit.texts,
     )?;
+    if required && accounting.out_of_room() {
+        return Err(AcquisitionError::ContributionCapacity);
+    }
     Ok(true)
 }
 
@@ -1821,31 +1783,6 @@ fn without_excluded(
         .collect()
 }
 
-/// The checks shared accounting makes of one tool-call unit's names, time
-/// and request strings, made alone so a rejected token quarantines the unit
-/// instead of half-counting it.
-pub(crate) fn check_unit_contribution<'a>(
-    accounting: &AccountingBuilder,
-    session: Option<&str>,
-    tool_names: &[Option<&str>],
-    timestamp: Option<&str>,
-    texts: impl IntoIterator<Item = &'a str>,
-) -> Result<(), AcquisitionError> {
-    let mut facts = ActivityContributions::default();
-    let mut keys = 0;
-    let mut texts = Some(texts);
-    for &tool_name in tool_names {
-        accounting.check_tool_usage(session, RecordKind::ToolCall, tool_name, timestamp)?;
-        facts.observe(
-            tool_name,
-            None,
-            texts.take().into_iter().flatten(),
-            &mut keys,
-        )?;
-    }
-    Ok(())
-}
-
 pub(crate) fn map_observation_error(
     error: telltale_schema::observation::ObservationError,
 ) -> AcquisitionError {
@@ -1883,7 +1820,16 @@ impl CanonicalError {
     /// Whether a value exceeded a canonical bound, so the adapter may replace
     /// it and build again.
     pub(crate) fn is_value_bound(&self) -> bool {
-        matches!(self, Self::Observation(error) if error.bound_dimension().is_some())
+        self.value_bound().is_some()
+    }
+
+    /// The value-bound failure, as [`crate::tool_operation::build_fitted`]
+    /// reads it.
+    pub(crate) fn value_bound(&self) -> Option<crate::tool_operation::ValueBound> {
+        match self {
+            Self::Observation(error) => crate::tool_operation::ValueBound::of(error),
+            Self::Mapping { .. } => None,
+        }
     }
 }
 

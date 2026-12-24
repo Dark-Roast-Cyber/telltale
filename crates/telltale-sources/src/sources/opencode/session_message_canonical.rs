@@ -25,7 +25,7 @@ use crate::tool_operation::{
 };
 
 use super::session_message::{
-    OpenCodeAssistantContent, OpenCodeAssistantEntry, OpenCodeAssistantTool,
+    INVALID_TOOL_INPUT, OpenCodeAssistantContent, OpenCodeAssistantEntry, OpenCodeAssistantTool,
     OpenCodeSessionMessageBody, OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus,
     OpenCodeToolStatus, SHELL_TOOL_NAME,
 };
@@ -158,10 +158,15 @@ impl<'a> SessionMessageProjector<'a> {
 /// Rejections of an entry's own values, as opposed to integrity or
 /// source-wide capacity failures: a value over a size bound, or a model-chosen
 /// value the canonical body cannot hold, such as a requested tool name with a
-/// line break, which OpenCode stores as requested.
+/// line break, which OpenCode stores as requested. One call's input is a value
+/// too, not the store's format.
 fn is_value_failure(error: &CanonicalError) -> bool {
-    matches!(error, CanonicalError::Observation(error)
-        if matches!(error.code(), "unbounded_value" | "invalid_body"))
+    match error {
+        CanonicalError::Observation(error) => {
+            matches!(error.code(), "unbounded_value" | "invalid_body")
+        }
+        CanonicalError::Mapping { code, .. } => *code == INVALID_TOOL_INPUT,
+    }
 }
 
 struct Context<'a> {
@@ -304,7 +309,7 @@ impl Context<'_> {
             );
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = ToolObservation::new().with_name(name)?;
                     let mut metadata = vec![("tool.name", FactProvenance::Reported)];
@@ -471,7 +476,7 @@ impl Context<'_> {
             let outcome = stage != ObservationStage::ToolExecutionStarted;
             let observation = build_fitted(
                 ValueBounds::Replace,
-                CanonicalError::is_value_bound,
+                CanonicalError::value_bound,
                 |bounds| {
                     let mut body = arguments(
                         ToolObservation::new().with_name(SHELL_TOOL_NAME)?,

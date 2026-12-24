@@ -454,7 +454,7 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `QuarantinedUnit` coordinates (session, native ID, source sequence, code and,
   when the bound reports one, bound context) without content. A unit is
   excluded for an unsupported shape or an oversized or invalid value of its own.
-  Claude Code and OpenCode v2 support native-unit quarantine; see the source-specific notes in
+  Every session source supports native-unit quarantine; see the source-specific notes in
   [session sources](session-sources.md). OpenCode v2 also reports
   `evaluation_capacity_exceeded` when even the smallest window of rows exceeds
   evaluation work or projection capacity. Only OpenCode returns progress covering
@@ -473,9 +473,14 @@ fn scan(pipeline: &Pipeline, sources: &[Source]) -> Result<(), PipelineError> {
   `try_from_source_tool_result_bounded`) return the replaced value with its
   `BoundedValue` list, which the observation emits as `tool.bounded_values`
   only when it is not empty. `ToolObservation::with_fitted_values` replaces
-  the largest values of a converted call's arguments and result until both
-  fit the room the observation leaves them, and `with_replaced_values`
-  replaces both whole; each records its replacements the same way. A
+  values of a converted call's arguments and result until both fit a fixed
+  allowance, `with_values_fitted_to` until they fit the room the observation
+  leaves them (`ObservationError::tool_value_room`), and `with_replaced_values`
+  replaces both whole; each records its replacements the same way. Arguments
+  replaced whole because they hold more than 16 replacements or more than 32
+  members are `null` in `tool.arguments`, as before, but the call keeps the
+  members that name its command, paths and URLs and its declared text
+  (`with_operands_of`, `arguments_or_operands`), and rules read those. A
   searchable text over its own bound is omitted before the values are
   fitted or replaced whole (`with_bounded_searchable_arguments`,
   `with_bounded_searchable_result`); values within their own bounds are kept
@@ -1032,7 +1037,7 @@ is written.
 A `SessionRecord` has `ordinal`, terminal `session_id`, `occurred_at` (source
 time only, never the read time), `kind` (`user_message`, `assistant_message`,
 `tool_call`, `tool_result`, `other`), terminal `tool_name`, redacted `text`,
-`truncated`, `imported`, and `record_key`.
+`truncated`, `imported`, `injected`, and `record_key`.
 
 `SessionRecordOptions`, `SessionRecordContent` and `SessionRecordText` are
 `#[non_exhaustive]`: start from `SessionRecordOptions::default()` or
@@ -1068,10 +1073,16 @@ record's index among the source's readable records; for `opencode.sqlite` and
 that key, which reports a store that was truncated, replaced, or rewritten at
 the cursor. The key covers that one record, as redacted: an upgrade that
 changes redaction can change its key, and so fail a read that resumes from it,
-while its source row is unchanged. A change before the cursor that
+while its source row is unchanged. So can an upgrade that reads more of a record,
+or reads records it left out before: in a JSONL or log source those move the
+ordinals after them. A change before the cursor that
 leaves an equal record at the cursor's ordinal, and a store row added with a
 lower `seq`, are not detected, and continuing does not return what they added.
-Without a key nothing is checked. A caller that reads a store something else
+Without a key nothing is checked. Neither kind of cursor returns text an earlier
+version dropped before it. To recover that text after an upgrade, read the
+affected sessions again from the start without a cursor, and reconcile the
+records you stored, and the action links that name them, by `ordinal` and
+`record_key`. A caller that reads a store something else
 may rewrite starts again from the beginning. One page of a store read per
 session is read in windows, each in its own read transaction, so a page is not
 one snapshot of a store that changes during the read.
@@ -1145,6 +1156,29 @@ redacted, and cut with `Bounded`, like any other, so a host that parses it must
 also accept text that is not valid JSON. This form is part of the Supported
 session-record contract. `record_key` covers the text, so a change of form
 also changes the keys of those records.
+
+**Text the harness wrote.** Harnesses put their own text in the user role:
+environment context, project instructions, skill bodies, compaction summaries,
+scheduled prompts, other agents' messages. Such a record keeps its
+`user_message` kind, place, text and `record_key`, and `injected()` says how it
+is known not to be the user's:
+
+| Value | Meaning | Where |
+| --- | --- | --- |
+| `Marked` | The store has a field beside the message that says the harness wrote it, which typed text cannot set. | Codex content kinds, Claude `isMeta` and `isCompactSummary`, Qwen `provenance` and `subtype`, `openclaw.sqlite` `provenance`, Copilot autopilot continuations |
+| `TextForm` | No such field; all of the message's text has a form the harness writes, such as `<environment_context>…</environment_context>`. A user can type the same text. | Codex messages without content kinds, Claude |
+
+Where the harness's field says the user wrote a message, its text is not
+considered, so a typed look-alike is not labelled. A value Telltale does not
+know, and fields that contradict each other or the content shown, give no label.
+`Marked` repeats what the store says and does not authenticate it: whoever can
+write the store can set the field, so do not base a trust decision on it. Treat `TextForm` as a hint:
+fold such a record or show it apart, but do not drop it. `None` means only that
+the store gives no evidence. Any message in `opencode.sqlite`, `pi.sessions` and
+`openclaw.agents` has no label. Neither has the prompt in a Claude subagent
+transcript, which the parent agent usually wrote: do not present the user
+messages of such a transcript as the human user's words. Detection does not read
+the label: rules see injected text like any other user message.
 
 **Imported history.** Records a store holds as history imported from another
 session (for example a Codex turn imported into a rollout) are returned in
@@ -1255,12 +1289,20 @@ JSONL read.
 
 `truncated()` is also true when the source read itself left part of a value
 out: a tool argument or result over a bound of that client's source read is
-replaced before redaction. A tool argument string over 4 KiB is kept whole
-only where the client's tool table declares it as authored text (the shell
-command of `claude.projects` and `pi.sessions`); in `codex.*`,
-`openclaw.agents`, `qwen.projects` and `copilot.session_events` it is replaced
-and the call is marked. A message or tool result over 64 KiB of text is not
-returned at all; it is counted in `quarantined_units()`.
+replaced before redaction. A tool argument string over 4 KiB is kept whole,
+up to 64 KiB for the call, where the client's tool table declares it as
+authored text: shell commands, patches, written and replaced file text,
+notebook and script source, and prompts and messages to other agents. Any
+other argument string over 4 KiB is replaced, also text nested inside an
+argument (OpenClaw's `edits` array). A tool result over 64 KiB of text is
+replaced. Where a call's values fit on their own but not together, other
+arguments and the result are given up first, then authored text, then the
+command, and paths and URLs last. A replaced value marks the record. A message
+over 256 KiB is not
+returned at all; it is counted in `quarantined_units()`. The bound is on the
+message as JSON text, where a line break or a quote takes two bytes. Rules read
+messages under the same bound; the session's other records are still evaluated
+and returned.
 
 Each read of a JSONL or log source parses it whole, as above; a cursor only
 decides which records are returned and redacted. Polling an unchanged or
@@ -1990,6 +2032,7 @@ Items behind optional features are classified in
 | `SessionRecordPage` | One page and its cursor. |
 | `SessionRecord` | One record. |
 | `SessionRecordKind` | What a record is. |
+| `SessionRecordInjection` | How a user message is known to be the harness's own text. |
 | `SessionRecordText` | A record's text, withheld or redacted. |
 | `SessionRecordReadError` | A closed read failure. |
 | `SESSION_RECORD_CURSOR_CHANGED` | The code of a cursor whose record is no longer the one returned. |

@@ -302,7 +302,7 @@ fn emit_tool_call(
 ) -> Result<(), CanonicalError> {
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
             let mut paths = Vec::new();
@@ -394,7 +394,7 @@ fn emit_tool_result(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let mut body = ToolObservation::new();
             let mut paths = Vec::new();
@@ -454,7 +454,7 @@ fn emit_bash_execution(
     }
     let observation = build_fitted(
         ValueBounds::Replace,
-        CanonicalError::is_value_bound,
+        CanonicalError::value_bound,
         |bounds| {
             let mut body =
                 ToolObservation::new().with_operation(ToolOperation::new(ToolKind::Shell));

@@ -165,7 +165,7 @@ fn scan_dry_run_reports_selected_source_coverage_without_private_details() {
     .unwrap();
     // A record over a canonical bound is quarantined by itself. Its report
     // names the session by design, so this source uses a non-sentinel id.
-    fs::write(directory.join("bound.jsonl"), format!("{}\n{}\n", serde_json::json!({"type":"user","session_id":"synthetic-bound-session","content":"ok"}), serde_json::json!({"type":"user","session_id":"synthetic-bound-session","content":"PRIVATE-COVERAGE-CONTENT".repeat(4000)}))).unwrap();
+    fs::write(directory.join("bound.jsonl"), format!("{}\n{}\n", serde_json::json!({"type":"user","session_id":"synthetic-bound-session","content":"ok"}), serde_json::json!({"type":"user","session_id":"synthetic-bound-session","content":"PRIVATE-COVERAGE-CONTENT".repeat(12_000)}))).unwrap();
     let mixed = scan();
     let processing = &mixed["source_processing"];
     assert_eq!(processing["selected_source_count"], 3);

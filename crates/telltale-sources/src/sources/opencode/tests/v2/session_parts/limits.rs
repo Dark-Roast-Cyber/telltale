@@ -1,27 +1,55 @@
 //! What one read has room for: sessions, part entries and the parts stored last.
 
-use super::containment::{Host, calls, read_ids};
+use super::containment::{Host, call_of, calls, read_ids};
 use super::*;
 use crate::acquisition::{MAX_ATTESTED_SESSIONS, OPENCODE_SQLITE_RESUME_PART_LIMIT};
 use crate::sources::opencode::bounds::{Bounds, PRODUCTION, with_bounds};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Sessions with one call each, which holds several activity facts: a tool, a
+/// path class and a host of its own.
 fn sessions_store(count: usize, time: impl Fn(usize) -> i64) -> Store {
     let store = store();
     store.connection.execute_batch("begin").unwrap();
     for index in 0..count {
         let session = format!("ses_{index:05}");
+        let (id, time) = (format!("msg_{index:05}"), time(index));
         store.session(&session);
-        store.call_message_in(
-            &session,
-            &format!("msg_{index:05}"),
-            1,
-            time(index),
-            time(index),
-        );
+        store.message_in(&session, &id, 1, time, assistant(json!([]), T0));
+        let command = format!("curl -o /tmp/out http://h{index}.example/");
+        let input = json!({ "command": command });
+        store.part(&id, 0, time, completed_tool(&id, "bash", input, "ok", T0));
     }
     store.connection.execute_batch("commit").unwrap();
     store
+}
+
+/// What accounting has no room for costs no call and stops no catch-up.
+#[test]
+fn more_activity_facts_than_accounting_holds_do_not_stop_the_catch_up() {
+    let store = sessions_store(2_049, |index| T0 + index as i64);
+    let hosts = (0..4_100)
+        .map(|index| format!("http://x{index:x}.a "))
+        .collect::<String>();
+    store.message("msg_hosts", 1, T0 + 5_000, assistant(json!([]), T0));
+    let input = json!({"path": "/tmp/hosts", "content": hosts});
+    store.part(
+        "msg_hosts",
+        0,
+        T0 + 5_000,
+        completed_tool("hosts", "write", input, "ok", T0),
+    );
+    store.message("msg_last", 2, T0 + HOUR, assistant(json!([]), T0));
+    store.part("msg_last", 0, T0 + HOUR, call("last"));
+    let mut host = Host::at("session_message", T0 + HOUR);
+    let windows = host.drain(&store);
+    assert!(windows.iter().all(|batch| batch.quarantined.is_empty()));
+    assert!(windows.iter().all(|batch| batch.bounded.is_empty()));
+    let read = windows.iter().flat_map(calls).collect::<Vec<_>>();
+    assert_eq!(read.len(), 2_051);
+    assert!(read.contains(&call_of("msg_last", 0, "last")));
+    assert!(windows.iter().any(|batch| batch.skipped_contributions > 0));
+    assert_eq!(host.saved[0].checkpoint, T0 + HOUR);
 }
 
 /// More sessions than one acquisition can attest.

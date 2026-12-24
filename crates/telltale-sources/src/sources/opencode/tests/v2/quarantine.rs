@@ -164,6 +164,36 @@ fn unrepresentable_tool_names_are_quarantined() {
     assert_eq!(ids, ["msg_after"].map(str::to_owned).into());
 }
 
+/// A tool input of a type OpenCode does not write is one call's own fault: its
+/// row is quarantined and the rest is read. The same row with a malformed state
+/// still fails the source.
+#[test]
+fn a_tool_input_of_a_wrong_type_is_quarantined() {
+    for input in [json!("text"), json!(5), json!([1]), Value::Null] {
+        let store = Store::v2();
+        let created = json!({"created": T0});
+        let mut state = json!({"status": "running", "input": input});
+        let entry = tool_entry("call_bad", None, state.clone(), created.clone());
+        store.message("msg_bad", 1, T0 + 1, assistant(json!([entry]), T0));
+        store.message("msg_after", 2, T0 + 2, user("after", T0));
+        let batch = store.acquire_default();
+        let [unit] = batch.quarantined.as_slice() else {
+            panic!("{:?}", batch.quarantined)
+        };
+        assert_eq!(unit.native_id, "msg_bad");
+        assert_eq!(unit.code, "invalid_tool_input");
+        assert_eq!(batch.observations.len(), 1);
+
+        state["status"] = json!(5);
+        let entry = tool_entry("call_bad", None, state, created);
+        store.message("msg_worse", 3, T0 + 3, assistant(json!([entry]), T0));
+        assert_eq!(
+            mapping_code(store.acquire_default_error()),
+            "invalid_tool_state"
+        );
+    }
+}
+
 /// A stored payload over the 8 MiB read cell limit is never loaded. Its row
 /// is quarantined by coordinates with its kind from the `type` column, and
 /// the rest of the selection is evaluated.

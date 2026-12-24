@@ -179,8 +179,10 @@ fn ownership_failure_returns_neither_accounting_nor_eligible_progress() {
     );
 }
 
+/// More hosts than one source counts are left out of the counts, reported, and
+/// replace no baseline; the source is still read.
 #[test]
-fn contribution_budget_failure_returns_no_accounting_or_eligible_progress() {
+fn a_used_up_contribution_budget_is_partial_accounting_not_a_failure() {
     let directory = tempdir().unwrap();
     let source = source(directory.path().join("synthetic.jsonl"));
     let mut lines = Vec::new();
@@ -205,15 +207,19 @@ fn contribution_budget_failure_returns_no_accounting_or_eligible_progress() {
         &plan("user_context"),
         None,
     );
-    assert_eq!(result.status, SourceProcessingStatus::Failed);
-    assert!(result.accounting.is_empty());
-    assert_eq!(result.progress, AcquisitionProgress::None);
-    assert_eq!(result.sqlite_progress_candidate(false, false), None);
-    assert!(
-        !serde_json::to_string(&result.events)
-            .unwrap()
-            .contains(".example")
+    assert!(result.failure.is_none());
+    assert_eq!(result.accounting.len(), 1);
+    assert_eq!(
+        result.accounting[0].coverage,
+        telltale_sources::acquisition::AccountingCoverage::PartialSource
     );
+    assert_eq!(result.accounting[0].sessions.len(), 2);
+    // 4,200 hosts and two tool names; 4,096 have room.
+    assert_eq!(result.skipped_contributions, 106);
+    assert!(matches!(
+        result.baseline_replacement,
+        BaselineReplacement::NoReplacement
+    ));
 }
 
 /// A source over a reader limit fails whole at acquisition with the limit
