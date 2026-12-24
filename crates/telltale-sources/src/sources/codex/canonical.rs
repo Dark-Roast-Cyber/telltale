@@ -6,10 +6,10 @@ use telltale_schema::clients::{ClientId, NativeSource};
 use telltale_schema::observation::{
     CanonicalFieldCategory, CanonicalObservationV2, CapabilityAvailability, CapabilityContext,
     CapabilityId, ContentPart, ContentPartKind, CorrelationId, CorrelationIds, FactMetadata,
-    FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, MessageObservation,
-    MessageRole, ObservationBody, ObservationBuilder, ObservationStage, ObservedAt, SemanticFacet,
-    Sensitivity, SourceProvenance, SourceTimestamp, ToolKind, ToolObservation, ToolOperation,
-    ToolStatus, shell_quoted_argv,
+    FactProvenance, Fidelity, IngestionMode, JsonValue, LOCAL_MAX_ARRAY_ITEMS, LOCAL_MAX_KEY_BYTES,
+    MessageObservation, MessageRole, ObservationBody, ObservationBuilder, ObservationStage,
+    ObservedAt, SemanticFacet, Sensitivity, SourceProvenance, SourceTimestamp, ToolKind,
+    ToolObservation, ToolOperation, ToolStatus, shell_quoted_argv,
 };
 
 use telltale_schema::observation::BoundedTarget;
@@ -17,7 +17,7 @@ use telltale_schema::observation::BoundedTarget;
 use crate::acquisition::{CanonicalError, RecordProjection, RecordProjector, Retention, mapping};
 use crate::sources::tool_correlation;
 use crate::tool_operation::{
-    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in, mcp_shaped,
+    ResultText, ToolParts, ValueBounds, build_fitted, build_message_parts, declare_in,
     with_joined_result, with_searchable_text, with_source_arguments, with_source_result,
 };
 
@@ -760,11 +760,8 @@ fn tool_observation(
     if let Some(arguments) = arguments {
         body = with_source_arguments(
             super::tools::TOOLS,
-            fields
-                .namespace
-                .as_deref()
-                .filter(|name| mcp_shaped(name))
-                .or(fields.name.as_deref()),
+            fields.namespace.as_deref(),
+            fields.name.as_deref(),
             body,
             arguments,
             bounds,
@@ -820,7 +817,9 @@ fn tool_observation(
         Some(Value::Object(members)) if fields.requested_by_item && requested || local_shell => {
             let kept = members
                 .iter()
-                .filter(|(key, _)| !body.bounded_member(BoundedTarget::Arguments, key))
+                .filter(|(key, _)| {
+                    !body.bounded_member(BoundedTarget::Arguments, key) && is_member_name(key)
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<serde_json::Map<_, _>>();
             (members.is_empty() || !kept.is_empty()).then(|| Value::Object(kept).to_string())
@@ -1277,6 +1276,12 @@ fn argument_command(
         .or_else(|| command(parsed, "cmd"))
         .or_else(|| command(arguments, "command"))
         .or_else(|| command(arguments, "cmd"))
+}
+
+/// Whether a value can have a member of this name, once normalized. A bounded
+/// conversion leaves out every other.
+fn is_member_name(name: &str) -> bool {
+    matches!(JsonValue::string(name), JsonValue::String(name) if name.len() <= LOCAL_MAX_KEY_BYTES)
 }
 
 fn argument_string(value: &Value, key: &str) -> Option<String> {

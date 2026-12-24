@@ -8,7 +8,9 @@ use telltale_schema::observation::{
     ObservationStage, SourceProvenance,
 };
 
-/// The largest records go first, and only as far as the budget asks.
+/// Text of tools that no table lists goes first, of every record if need be;
+/// then the largest records lose more. Each step goes only as far as the budget
+/// asks.
 #[test]
 fn the_largest_records_lose_values_first() {
     let message = |bytes: usize| -> Result<_, ObservationError> {
@@ -33,17 +35,22 @@ fn the_largest_records_lose_values_first() {
         }
         builder.build()
     };
-    // Each record is small or, when it keeps all its values, of its own size.
-    let retained = |sizes: &[usize]| {
+    // Each record is small or, as far as it keeps its values, of its own size:
+    // `true` for values of a tool that a table lists.
+    let retained = |sizes: &[(usize, bool)]| {
         let runs = std::cell::Cell::new(0);
         let (observations, left_out) =
             CanonicalCollector::retain_source(SourceScale::FLOOR, false, |source| {
                 runs.set(runs.get() + 1);
                 let mut left_out = 0;
-                for size in sizes {
-                    let record = largest_within(source.whole(), |unit| {
-                        let full = unit.retention() == Retention::Full;
-                        unit.push(message(if full { *size } else { 1_000.min(*size) })?)
+                for (size, listed) in sizes {
+                    let record = largest_within(source.room(), |unit| {
+                        let kept = match unit.retention() {
+                            Retention::Full => true,
+                            Retention::Listed => *listed,
+                            Retention::Small => false,
+                        };
+                        unit.push(message(if kept { *size } else { 1_000.min(*size) })?)
                     })?;
                     left_out += usize::from(source.extend(record).is_err());
                 }
@@ -59,11 +66,40 @@ fn the_largest_records_lose_values_first() {
         });
         (kept.collect::<Vec<_>>(), left_out, runs.get())
     };
-    let many = |size: usize| vec![size; 30];
-    let short = [vec![200_000; 10], vec![2_000; 10]].concat();
-    assert_eq!(retained(&short), (short.clone(), 0, 1));
-    // 48 records of 200,000 bytes do not fit 8 MiB; those of 100,000 stay.
-    let sizes = [vec![200_000; 48], many(100_000), many(2_000)].concat();
-    let less = [vec![1_000; 48], many(100_000), many(2_000)].concat();
-    assert_eq!(retained(&sizes), (less, 0, 2));
+    // (records, their size, listed) and the size they are left with.
+    let check = |groups: &[(usize, usize, bool, usize)], runs: usize| {
+        let of =
+            |(count, size, listed, _): &(usize, usize, bool, usize)| vec![(*size, *listed); *count];
+        let sizes = groups.iter().flat_map(of).collect::<Vec<_>>();
+        let left = groups.iter().flat_map(|group| vec![group.3; group.0]);
+        assert_eq!(retained(&sizes), (left.collect::<Vec<_>>(), 0, runs));
+    };
+    // What fits 8 MiB is read once.
+    check(
+        &[(10, 200_000, true, 200_000), (10, 2_000, false, 2_000)],
+        1,
+    );
+    // The largest text of an unlisted tool, and none of a listed one.
+    check(
+        &[
+            (30, 200_000, false, 1_000),
+            (30, 100_000, true, 100_000),
+            (30, 50_000, false, 50_000),
+        ],
+        2,
+    );
+    // All text of unlisted tools before any of a listed one.
+    check(
+        &[(30, 200_000, true, 200_000), (100, 40_000, false, 1_000)],
+        3,
+    );
+    // Then the largest records.
+    check(
+        &[
+            (48, 200_000, true, 1_000),
+            (30, 100_000, true, 100_000),
+            (30, 30_000, false, 1_000),
+        ],
+        4,
+    );
 }

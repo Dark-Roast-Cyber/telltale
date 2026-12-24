@@ -207,6 +207,7 @@ fn a_long_command_builds_wherever_an_adapter_reads_one() {
             for arguments in arguments {
                 let body = with_source_arguments(
                     table,
+                    None,
                     Some(spec.name()),
                     ToolObservation::new().with_name(spec.name()).unwrap(),
                     &arguments,

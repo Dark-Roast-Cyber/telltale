@@ -28,7 +28,7 @@ use super::session_message::{
     OpenCodeSessionMessageRecord, OpenCodeShell, OpenCodeShellStatus, OpenCodeToolStatus,
     SHELL_TOOL_NAME,
 };
-use crate::acquisition::{CanonicalError, Retention, largest_within, mapping};
+use crate::acquisition::{CanonicalError, Retention, Room, largest_within, mapping};
 use telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES;
 
 /// OpenCode v2 tools whose `path` input names the file read or changed
@@ -57,7 +57,7 @@ pub(crate) enum RowProjection {
 pub(crate) struct SessionMessageProjector<'a> {
     identities: BTreeSet<&'a str>,
     observed_at: &'a ObservedAt,
-    whole: usize,
+    room: Room,
 }
 
 impl<'a> SessionMessageProjector<'a> {
@@ -65,13 +65,13 @@ impl<'a> SessionMessageProjector<'a> {
         Self {
             identities: BTreeSet::new(),
             observed_at,
-            whole: MAX_CANONICAL_RETAINED_BYTES,
+            room: Room::of(MAX_CANONICAL_RETAINED_BYTES),
         }
     }
 
-    /// The retained bytes a row may have and keep all its calls' values.
-    pub(crate) fn keeping_whole(self, whole: usize) -> Self {
-        Self { whole, ..self }
+    /// What each row has room for.
+    pub(crate) fn within(self, room: Room) -> Self {
+        Self { room, ..self }
     }
 
     pub(crate) fn row(
@@ -86,7 +86,7 @@ impl<'a> SessionMessageProjector<'a> {
             ));
         }
         let mut unmapped = None;
-        let observations = largest_within(self.whole, |unit| {
+        let observations = largest_within(self.room, |unit| {
             match self.mapped_row(record, id, unit.retention())? {
                 RowProjection::Mapped(observations) => Ok(unit.extend(observations)?),
                 row => {
@@ -585,6 +585,7 @@ fn arguments(
 ) -> Result<ToolObservation, CanonicalError> {
     Ok(with_source_arguments(
         super::tools::TOOLS,
+        None,
         name,
         body,
         value,

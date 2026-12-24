@@ -91,6 +91,7 @@ mod coordinates;
 mod extension_items;
 mod file_changes;
 mod local_shell;
+mod long_arguments;
 mod mcp_names;
 mod mcp_requests;
 mod mcp_results;

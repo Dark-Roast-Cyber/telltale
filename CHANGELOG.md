@@ -13,13 +13,15 @@
   can appear on existing sessions, and full transcripts show the text, so the
   `record_key` of such a record can change and a cursor saved on one with its
   key can report `session_record_cursor_changed`. Text nested inside an argument
-  keeps the 4 KiB limit. Hook verdicts do not change: a hook already reads long
+  keeps its smaller limit. Hook verdicts do not change: a hook already reads long
   arguments in pieces.
 - Fixed, sources: rules now see the name and arguments of an MCP call that a
   Codex code-mode script makes. Before, only the call's result was read. Such
   a call now also counts as a tool call in activity and MCP usage. Its arguments
-  are then on the request and no longer on the result. An argument over 4 KiB is
-  left out of what rules read and hides no other.
+  are then on the request and no longer on the result.
+- Fixed, sources: rules now read every argument of a call whose encoded
+  arguments hold text that is not in normalized form. Before, a combining mark
+  in one argument could hide the call's paths, URLs and long command.
 - Fixed, sources: a Codex rollout that uses one call id for several calls no
   longer hides any of them. A request under the id with another tool, server
   or arguments is read as well, and results are then linked to none of them. A
@@ -30,8 +32,8 @@
   unexpected place in the rollout, or of another thread, still is.
 - Fixed, sources: a session, or one message of an OpenCode session, whose calls
   hold more than Telltale keeps of a source of that size is no longer left out.
-  The longest values of its largest records are left out and reported, and every
-  call is still read.
+  The longest values of its largest records are left out and reported, those of
+  tools Telltale has no table for first, and every call is still read.
 - Fixed, sources: a Codex command given as a list of words is read whole when
   quoting makes it longer than 4 KiB, up to 64 KiB. Before, rules that read
   only the command missed it. Where a record has no room for it, the omission

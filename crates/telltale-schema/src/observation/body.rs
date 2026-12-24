@@ -506,7 +506,8 @@ impl ToolObservation {
         mut self,
         value: impl AsRef<str>,
     ) -> Result<Self, ObservationError> {
-        self.searchable_arguments = Some(non_empty(value.as_ref(), ValidationCode::InvalidBody)?);
+        let value = super::value::normalizable_arguments(value.as_ref());
+        self.searchable_arguments = Some(non_empty(&value, ValidationCode::InvalidBody)?);
         Ok(self)
     }
     pub fn with_result(mut self, value: JsonValue) -> Self {

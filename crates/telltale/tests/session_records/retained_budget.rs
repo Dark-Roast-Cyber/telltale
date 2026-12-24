@@ -6,10 +6,10 @@ use super::every_store::{DOWNLOAD, SESSION, Stored, bundled, downloads, opencode
 use super::*;
 
 /// An OpenCode session of one message with a completed `tool` call for each
-/// command.
-fn opencode_message(tool: &str, commands: &[String]) -> Stored {
+/// (tool, command).
+fn opencode_message(calls: &[(&str, String)]) -> Stored {
     let time = json!({"created":1_775_000_000_000_i64,"ran":1,"completed":2});
-    let calls = commands.iter().enumerate().map(|(index, command)| {
+    let calls = calls.iter().enumerate().map(|(index, (tool, command))| {
         json!({"type":"tool","id":format!("call-{index}"),"name":tool,"executed":true,"time":time,
             "state":{"status":"completed","input":{"command":command},"metadata":{},
                 "content":[{"type":"text","text":"done"}]}})
@@ -50,7 +50,24 @@ fn check(store: &Stored, calls: usize) {
 
 #[test]
 fn long_commands_in_one_opencode_message_hide_no_other() {
-    let mut commands = vec!["true synthetic words\n".repeat(2_850); 40];
-    commands.push(DOWNLOAD.to_owned());
-    check(&opencode_message("shell", &commands), 41);
+    let mut calls = vec![("shell", "true synthetic words\n".repeat(2_850)); 40];
+    calls.push(("shell", DOWNLOAD.to_owned()));
+    check(&opencode_message(&calls), 41);
+}
+
+/// Nor do those of a tool no table declares.
+#[test]
+fn long_mcp_arguments_in_one_opencode_message_hide_no_command() {
+    let mut calls = vec![
+        (
+            "mcp__synthetic__shell",
+            "true synthetic words\n".repeat(2_850)
+        );
+        40
+    ];
+    calls.push((
+        "shell",
+        format!("{}{DOWNLOAD}", "true synthetic words\n".repeat(1_000)),
+    ));
+    check(&opencode_message(&calls), 41);
 }

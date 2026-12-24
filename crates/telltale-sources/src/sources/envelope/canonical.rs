@@ -534,6 +534,7 @@ fn emit_tool(
             if let Some(arguments) = &fields.arguments {
                 body = with_source_arguments(
                     options.adapter.tools,
+                    None,
                     fields.name.as_deref(),
                     body,
                     arguments,

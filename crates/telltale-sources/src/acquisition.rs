@@ -170,6 +170,9 @@ pub(crate) enum Retention {
     /// Every value within its own bounds.
     #[default]
     Full,
+    /// Every value, but no string over a structured bound of a tool that no
+    /// table lists.
+    Listed,
     /// The most valuable of them within
     /// [`SMALL_VALUES_BYTES`](crate::tool_operation::SMALL_VALUES_BYTES) for a
     /// call: a structured command, a path and more. With that no record holds as
@@ -177,20 +180,55 @@ pub(crate) enum Retention {
     Small,
 }
 
-impl Retention {
-    fn less(self) -> Option<Self> {
+/// The retained bytes up to which a record keeps more of its calls' values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    /// For [`Retention::Full`].
+    full: usize,
+    /// For [`Retention::Listed`].
+    listed: usize,
+}
+
+impl Room {
+    const ANY: Self = Self {
+        full: usize::MAX,
+        listed: usize::MAX,
+    };
+
+    /// The same for every value.
+    pub(crate) fn of(bytes: usize) -> Self {
+        Self {
+            full: bytes,
+            listed: bytes,
+        }
+    }
+
+    /// The room of the next attempt at a source for which this one was too much,
+    /// or `None` after the last. `share` is what each record could have of it.
+    fn less(self, share: usize) -> Option<Self> {
         match self {
-            Self::Full => Some(Self::Small),
-            Self::Small => None,
+            Self::ANY => Some(Self {
+                full: share,
+                ..self
+            }),
+            Self { full: 1.., .. } => Some(Self { full: 0, ..self }),
+            Self {
+                listed: usize::MAX, ..
+            } => Some(Self {
+                listed: share,
+                ..self
+            }),
+            Self { listed: 1.., .. } => Some(Self::of(0)),
+            Self { .. } => None,
         }
     }
 }
 
 /// The observations of one record or row, with as much of its calls' values as
-/// fits `whole` retained bytes, or with the least of them. What is left out is
+/// fits `room`, or with the least of them. What is left out is
 /// recorded on its call.
 pub(crate) fn largest_within<E>(
-    whole: usize,
+    room: Room,
     mut project: impl FnMut(&mut CanonicalCollector) -> Result<(), E>,
 ) -> Result<Vec<CanonicalObservationV2>, E> {
     let mut retention = Retention::Full;
@@ -200,11 +238,12 @@ pub(crate) fn largest_within<E>(
             ..CanonicalCollector::default()
         };
         let projected = project(&mut unit);
-        let over = unit.over || unit.retained_bytes > whole;
-        match retention.less().filter(|_| over) {
-            Some(less) => retention = less,
-            None => return projected.map(|()| unit.observations),
-        }
+        let over = |room| unit.over || unit.retained_bytes > room;
+        retention = match retention {
+            Retention::Full if over(room.full) => Retention::Listed,
+            Retention::Listed if over(room.listed) => Retention::Small,
+            _ => return projected.map(|()| unit.observations),
+        };
     }
 }
 
@@ -217,9 +256,8 @@ pub(crate) struct CanonicalCollector {
     retention: Retention,
     /// What was to be retained did not fit.
     over: bool,
-    /// The retained bytes a record of this source may have and keep all its
-    /// calls' values.
-    whole: usize,
+    /// What a record of this source has room for.
+    room: Room,
     /// Nothing is read again, so what does not fit is an error.
     last: bool,
     /// The retained bytes of every record, also of those that did not fit.
@@ -241,7 +279,7 @@ impl CanonicalCollector {
             limit: scale.apply(MAX_CANONICAL_RETAINED_BYTES),
             retention: Retention::Full,
             over: false,
-            whole: usize::MAX,
+            room: Room::ANY,
             last: true,
             sizes: Vec::new(),
         }
@@ -249,7 +287,9 @@ impl CanonicalCollector {
 
     /// The observations `map` retains of a source, within a budget that scales
     /// with it. Where they do not fit, `map` runs again and the largest records
-    /// lose values of their calls, so what one record holds never hides another.
+    /// lose values of their calls, so what one record holds never hides another:
+    /// first the long text of tools that no table lists, of every record if need
+    /// be, and only then more.
     /// Only a record that does not fit even with the least of every record is
     /// left out: its [`Self::extend`] fails. A `strict` source gets one attempt.
     pub(crate) fn retain_source<T, E>(
@@ -257,22 +297,22 @@ impl CanonicalCollector {
         strict: bool,
         map: impl Fn(&mut Self) -> Result<T, E>,
     ) -> Result<(Vec<CanonicalObservationV2>, T), E> {
-        let mut whole = usize::MAX;
+        let mut room = Room::ANY;
         loop {
             let mut collector = Self {
-                whole,
-                last: strict || whole == 0,
+                room,
+                last: strict || room == Room::of(0),
                 ..Self::scaled(scale)
             };
             let mapped = map(&mut collector)?;
-            if !collector.over || collector.last {
-                return Ok((collector.observations, mapped));
+            let share = fair_share(collector.sizes, collector.limit);
+            match room
+                .less(share)
+                .filter(|_| collector.over && !collector.last)
+            {
+                Some(less) => room = less,
+                None => return Ok((collector.observations, mapped)),
             }
-            whole = if whole == usize::MAX {
-                fair_share(collector.sizes, collector.limit)
-            } else {
-                0
-            };
         }
     }
 
@@ -282,8 +322,8 @@ impl CanonicalCollector {
     }
 
     /// See [`Self::retain_source`].
-    pub(crate) fn whole(&self) -> usize {
-        self.whole
+    pub(crate) fn room(&self) -> Room {
+        self.room
     }
 
     pub(crate) fn push(
@@ -407,7 +447,7 @@ impl RecordProjector<'_> {
         source_sequence: u64,
         project: impl Fn(&mut CanonicalCollector) -> Result<(), CanonicalError>,
     ) -> Result<bool, CanonicalError> {
-        let mut projected = largest_within(self.observations.whole(), project);
+        let mut projected = largest_within(self.observations.room(), project);
         if let Ok(unit) = &mut projected {
             let bounded = bounded_records(source_sequence, unit);
             match self.observations.extend(std::mem::take(unit)) {
@@ -1382,7 +1422,7 @@ pub fn acquire_opencode_sqlite(
             let mut whole = MAX_CANONICAL_RETAINED_BYTES;
             let (mut window, window_complete) = loop {
                 let mut projector =
-                    SessionMessageProjector::new(&options.observed_at).keeping_whole(whole);
+                    SessionMessageProjector::new(&options.observed_at).within(Room::of(whole));
                 let mut window = Vec::new();
                 let mut retained = 0usize;
                 let mut cut = false;

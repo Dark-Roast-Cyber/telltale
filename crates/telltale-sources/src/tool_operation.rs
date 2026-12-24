@@ -323,7 +323,8 @@ pub(crate) fn declare_in(
 /// under another harness's spelling). Another harness's row only widens a
 /// bound: what makes the arguments invalid is `table`'s own to say. For no
 /// name, one no table lists, and one MCP servers give their tools, no key is
-/// known to be a control, so every string is text.
+/// known to be a control, so every string is text, but under
+/// [`ValueBounds::Listed`].
 ///
 /// A hook journal is read under [`ValueBounds::Strict`]. It gets no
 /// [`ToolSpec::session_text`] and no text of an unlisted name, and there any
@@ -376,13 +377,18 @@ pub(crate) fn argument_text(
             }
         }
     }
-    if !listed && !journal {
+    if !listed && reads_unlisted(bounds) {
         return declared.with_every_key().with_whole();
     }
     if strict {
         declared = declared.with_strict();
     }
     declared
+}
+
+/// Whether every string of a tool that no table lists is text.
+fn reads_unlisted(bounds: ValueBounds) -> bool {
+    !matches!(bounds, ValueBounds::Strict | ValueBounds::Listed(_))
 }
 
 /// What a tool call's values over a canonical bound do.
@@ -404,6 +410,10 @@ pub(crate) enum ValueBounds {
     /// [`ValueBounds::FitTo`] with a fixed allowance, for an observation whose
     /// room is not known ([`ToolObservation::with_fitted_values`]).
     Fit,
+    /// [`ValueBounds::OmitText`], or [`ValueBounds::FitTo`] a room, with the
+    /// structured bounds for the text of a tool no table lists: for a source
+    /// with no room for that ([`Retention::Listed`]).
+    Listed(Option<usize>),
     /// [`ValueBounds::FitTo`] with [`SMALL_VALUES_BYTES`], and without a text
     /// derived from arguments that are kept: for a source with no room for all
     /// its calls hold ([`Retention::Small`]).
@@ -429,20 +439,16 @@ pub(crate) enum ValueBounds {
 /// fail on a bound as well, a last attempt replaces both values whole
 /// ([`ValueBounds::Whole`]). A call that builds takes exactly its first
 /// attempt; one that no attempt builds keeps the first attempt's error.
-/// `bound` names a value-bound failure in the adapter's error. Under
-/// [`Retention::Small`] a call that replaces values gets the small ones, or the
-/// last attempt.
+/// `bound` names a value-bound failure in the adapter's error. A call that
+/// replaces values keeps no more of them than `retention` says.
 pub(crate) fn build_fitted<T, E>(
     bounds: ValueBounds,
     retention: Retention,
     bound: impl Fn(&E) -> Option<ValueBound>,
     mut build: impl FnMut(ValueBounds) -> Result<T, E>,
 ) -> Result<T, E> {
-    if bounds == ValueBounds::Replace && retention == Retention::Small {
-        return match build(ValueBounds::Small) {
-            Err(error) if bound(&error).is_some() => build(ValueBounds::Whole).or(Err(error)),
-            outcome => outcome,
-        };
+    if bounds == ValueBounds::Replace && retention != Retention::Full {
+        return build_retained(retention, bound, build);
     }
     let error = match build(bounds) {
         Err(error) if bounds == ValueBounds::Replace && bound(&error).is_some() => error,
@@ -463,6 +469,37 @@ pub(crate) fn build_fitted<T, E>(
                 ValueBounds::FitTo(room)
             }
             _ => ValueBounds::Fit,
+        };
+    }
+}
+
+/// [`build_fitted`] for a source with no room for all its calls hold: from what
+/// `retention` leaves a call down to its last attempt.
+fn build_retained<T, E>(
+    retention: Retention,
+    bound: impl Fn(&E) -> Option<ValueBound>,
+    mut build: impl FnMut(ValueBounds) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut retry = match retention {
+        Retention::Small => ValueBounds::Small,
+        Retention::Full | Retention::Listed => ValueBounds::Listed(None),
+    };
+    let mut fits = 0;
+    loop {
+        let error = match build(retry) {
+            Err(error) => error,
+            outcome => return outcome,
+        };
+        retry = match (bound(&error), retry) {
+            (None, _) | (_, ValueBounds::Whole) => return Err(error),
+            (Some(ValueBound { room: Some(room) }), ValueBounds::Listed(_))
+                if fits < FIT_ATTEMPTS =>
+            {
+                fits += 1;
+                ValueBounds::Listed(Some(room))
+            }
+            (_, ValueBounds::Listed(_)) => ValueBounds::Small,
+            _ => ValueBounds::Whole,
         };
     }
 }
@@ -554,15 +591,22 @@ pub(crate) enum ResultText {
 }
 
 /// Convert a call's native arguments under the text `table` declares for
-/// `name`, and keep the declaration on the body for validation.
+/// `name`, and keep the declaration on the body for validation. A record may
+/// name the `namespace` of its tool, which can then be another tool than the one
+/// a table lists: every string of its arguments is text as well.
 pub(crate) fn with_source_arguments(
     table: &[ToolSpec],
+    namespace: Option<&str>,
     name: Option<&str>,
     body: ToolObservation,
     arguments: &serde_json::Value,
     bounds: ValueBounds,
 ) -> Result<ToolObservation, ObservationError> {
-    let declared = argument_text(table, name, bounds);
+    let listed = name.filter(|_| !namespace.is_some_and(mcp_shaped));
+    let mut declared = argument_text(table, listed, bounds);
+    if namespace.is_some() && reads_unlisted(bounds) {
+        declared = declared.with_every_key().with_whole();
+    }
     let (value, replaced) = bounded_or_strict(
         JsonValue::try_from_source_tool_arguments(&declared, arguments),
         bounds,
@@ -581,11 +625,16 @@ pub(crate) fn with_source_arguments(
 /// The body as converted, or with its values fitted or replaced as `bounds` says.
 fn fitted(body: ToolObservation, bounds: ValueBounds) -> Result<ToolObservation, ObservationError> {
     match bounds {
-        ValueBounds::FitTo(room) => body.with_values_fitted_to(room),
+        ValueBounds::FitTo(room) | ValueBounds::Listed(Some(room)) => {
+            body.with_values_fitted_to(room)
+        }
         ValueBounds::Small => body.with_values_fitted_to(SMALL_VALUES_BYTES),
         ValueBounds::Fit => body.with_fitted_values(),
         ValueBounds::Whole => body.with_replaced_values(),
-        ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Strict => Ok(body),
+        ValueBounds::Replace
+        | ValueBounds::OmitText
+        | ValueBounds::Listed(None)
+        | ValueBounds::Strict => Ok(body),
     }
 }
 
@@ -638,8 +687,10 @@ fn with_result_of(
     )?;
     // The text goes last: it takes only the room the values leave.
     let room = match bounds {
-        ValueBounds::Replace | ValueBounds::OmitText => SEMANTIC_MAX_TOTAL_BYTES,
-        ValueBounds::FitTo(room) => room,
+        ValueBounds::Replace | ValueBounds::OmitText | ValueBounds::Listed(None) => {
+            SEMANTIC_MAX_TOTAL_BYTES
+        }
+        ValueBounds::FitTo(room) | ValueBounds::Listed(Some(room)) => room,
         ValueBounds::Small => SMALL_VALUES_BYTES,
         ValueBounds::Fit | ValueBounds::Whole | ValueBounds::Strict => 0,
     };

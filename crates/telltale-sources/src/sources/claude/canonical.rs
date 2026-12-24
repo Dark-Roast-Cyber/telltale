@@ -501,7 +501,7 @@ fn tool_body(
             let mut paths = vec![("tool.name", FactProvenance::Reported)];
             let mut facet = None;
             if let Some(input) = input {
-                body = with_source_arguments(options.tools, Some(name), body, input, bounds)?;
+                body = with_source_arguments(options.tools, None, Some(name), body, input, bounds)?;
                 facet = body
                     .arguments_or_operands()
                     .and_then(resource_path)

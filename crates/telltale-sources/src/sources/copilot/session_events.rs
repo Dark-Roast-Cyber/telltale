@@ -270,7 +270,7 @@ fn largest(
     observations: &CanonicalCollector,
     build: impl Fn(Retention) -> Result<CanonicalObservationV2, ObservationError>,
 ) -> Result<CanonicalObservationV2, ObservationError> {
-    let mut kept = largest_within(observations.whole(), |unit| {
+    let mut kept = largest_within(observations.room(), |unit| {
         unit.push(build(unit.retention())?)
     })?;
     Ok(kept.remove(0))
@@ -433,7 +433,8 @@ impl Unit<'_> {
         build_fitted(ValueBounds::Replace, retention, ValueBound::of, |bounds| {
             let mut tool = ToolObservation::new().with_name(&call.name)?;
             if let Some(arguments) = arguments {
-                tool = with_source_arguments(TOOLS, Some(&call.name), tool, arguments, bounds)?;
+                tool =
+                    with_source_arguments(TOOLS, None, Some(&call.name), tool, arguments, bounds)?;
             }
             let tool = declare(TOOLS, tool);
             let operation = tool.operation();

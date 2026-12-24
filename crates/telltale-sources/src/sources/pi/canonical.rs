@@ -315,6 +315,7 @@ fn emit_tool_call(
             if let Some(arguments) = call.arguments {
                 body = with_source_arguments(
                     options.adapter.tools,
+                    call.namespace,
                     call.name,
                     body,
                     arguments,

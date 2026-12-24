@@ -174,6 +174,61 @@ fn no_other_text_takes_the_room_of_what_a_call_does() {
     }
 }
 
+/// The URL of a call is read whatever stands beside it.
+#[test]
+fn a_mark_after_an_escape_hides_no_url() {
+    let rule = RULES
+        .replace(
+            "tool.command|re: 'synthetic-needle'",
+            "tool.url|re: 'synthetic-needle'",
+        )
+        .replace("synthetic.command", "synthetic.url");
+    let pipeline = Pipeline::builder()
+        .without_bundled_defaults()
+        .rules_document(rule)
+        .build()
+        .unwrap();
+    for note in ["\n", "\n\u{301}"] {
+        let arguments = json!({"url": "https://synthetic-needle.invalid/x", "note": note});
+        for stored in stores_with("synthetic", &[(Some(TOOLS[0]), arguments)]) {
+            let found = found(&stored, std::slice::from_ref(&pipeline));
+            assert!(!found.is_empty(), "{} {note:?}", stored.label);
+        }
+    }
+}
+
+/// The time a call takes grows with its size: each argument costs the same
+/// however many stand beside it.
+#[test]
+fn the_time_for_many_arguments_beside_a_long_one_stays_linear() {
+    let arguments = |count: usize| {
+        let mut arguments = serde_json::Map::new();
+        arguments.insert("command".into(), json!("x".repeat(65_510)));
+        arguments.extend((0..count).map(|index| (format!("k{index:07}"), json!(""))));
+        Value::Object(arguments)
+    };
+    let (few, many) = (arguments(10_000), arguments(80_000));
+    let stores =
+        |arguments: &Value| stores_with("synthetic", &[(Some(TOOLS[0]), arguments.clone())]);
+    for (few, many) in stores(&few).iter().zip(&stores(&many)) {
+        let time = |stored: &Stored| {
+            let times = (0..3).map(|_| {
+                let start = std::time::Instant::now();
+                assert_eq!(stored.records().records().len(), 2, "{}", stored.label);
+                start.elapsed()
+            });
+            times.min().unwrap()
+        };
+        let (few_time, many_time) = (time(few), time(many));
+        // Eight times the arguments; the long one alone costs a part of both.
+        assert!(
+            many_time < few_time * 24,
+            "{}: {few_time:?} {many_time:?}",
+            few.label
+        );
+    }
+}
+
 fn check_stores(shape: &Shape, arguments: Value, text: &str, pipeline: &Pipeline, label: &str) {
     for store in stores_with(text, &[(Some(TOOLS[0]), arguments)]) {
         let label = format!("{} {label}", store.label);

@@ -508,7 +508,8 @@ items and 4 MiB of compatibility text. Limits on one value, such as a record's
 the floors.
 
 A record, an OpenCode message or a source over its canonical retention is read
-again with less of its calls' values, those of the largest records first. Each
+again with less of its calls' values, those of the largest records first: the
+long text of tools that no table lists, and then more where that is not enough. Each
 replacement is recorded and reported as a `BoundedUnit`, and only a record that
 still does not fit is quarantined (`unbounded_value`).
 

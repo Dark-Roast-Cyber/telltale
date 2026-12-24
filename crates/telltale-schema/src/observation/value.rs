@@ -176,6 +176,7 @@ impl JsonValue {
         text: &ArgumentText,
         value: &serde_json::Value,
     ) -> Result<Self, ObservationError> {
+        let value = &*normalizable(value);
         let authored = match value {
             serde_json::Value::Object(members) => authored_text_fields(
                 text,
@@ -280,6 +281,7 @@ impl JsonValue {
         text: &ArgumentText,
         value: &serde_json::Value,
     ) -> Result<(Self, Vec<BoundedValue>), ObservationError> {
+        let value = &*normalizable(value);
         let authored = match value {
             serde_json::Value::Object(members) => authored_text_fields(
                 text,
@@ -714,6 +716,52 @@ pub(crate) fn nfc(value: &str) -> String {
     value.nfc().collect()
 }
 
+/// The text of an encoded object, written so that [`nfc`] changes what it
+/// encodes and never its encoding: a combining mark after an escape sequence
+/// would join the last letter of that, so it becomes an escape sequence itself.
+/// Every other text is unchanged.
+pub(crate) fn normalizable_arguments(text: &str) -> Cow<'_, str> {
+    let encodes_object = || {
+        text.trim_start().starts_with('{')
+            && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+    };
+    if unicode_normalization::is_nfc(text) || !text.contains('\\') || !encodes_object() {
+        return Cow::Borrowed(text);
+    }
+    let mut written = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    let mut after_escape = false;
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            written.push(character);
+            let kind = characters.next();
+            let digits = if kind == Some('u') { 4 } else { 0 };
+            written.extend(kind.into_iter().chain(characters.by_ref().take(digits)));
+            after_escape = true;
+        } else if after_escape
+            && unicode_normalization::char::canonical_combining_class(character) != 0
+        {
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                written.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            written.push(character);
+            after_escape = false;
+        }
+    }
+    Cow::Owned(written)
+}
+
+/// [`normalizable_arguments`] of a call's arguments that are one string.
+fn normalizable(value: &serde_json::Value) -> Cow<'_, serde_json::Value> {
+    if let serde_json::Value::String(text) = value
+        && let Cow::Owned(text) = normalizable_arguments(text)
+    {
+        return Cow::Owned(serde_json::Value::String(text));
+    }
+    Cow::Borrowed(value)
+}
+
 pub(crate) fn non_empty(value: &str, code: ValidationCode) -> Result<String, ObservationError> {
     let value = nfc(value);
     if value.is_empty() || value.contains('\n') || value.contains('\r') {
@@ -969,20 +1017,13 @@ pub(crate) fn bounded_tool_arguments_bytes(
         let mut bytes = 2usize;
         let mut text_bytes = 0usize;
         for (index, (key, item)) in members.iter().enumerate() {
-            if key.len() > LOCAL_MAX_KEY_BYTES {
-                return Err(ObservationError::bound(BoundDimension::KeyBytes));
-            }
-            let item_bytes = match item {
-                JsonValue::String(text) if fields.contains(&key.as_str()) => {
-                    text_bytes = text_bytes
-                        .checked_add(bounded_tool_text_bytes(text)?)
-                        .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
-                    4
-                }
-                _ => bounded_json_bytes(item, 2)?,
-            };
+            let (skeleton, text) =
+                argument_member_bytes(key, item, fields.contains(&key.as_str()))?;
+            text_bytes = text_bytes
+                .checked_add(text)
+                .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
             bytes = bytes
-                .checked_add(escaped_string_bytes(key) + 1 + item_bytes + usize::from(index != 0))
+                .checked_add(skeleton + usize::from(index != 0))
                 .ok_or_else(|| ObservationError::bound(BoundDimension::EncodedBytes))?;
         }
         if bytes > LOCAL_MAX_VALUE_BYTES {
@@ -1002,6 +1043,23 @@ pub(crate) fn bounded_tool_arguments_bytes(
         return Err(ObservationError::bound(BoundDimension::EncodedBytes));
     }
     Ok(bytes)
+}
+
+/// The encoded bytes of one member of a call's arguments: without its value
+/// where that is authored text, and those of the text.
+fn argument_member_bytes(
+    key: &str,
+    value: &JsonValue,
+    is_text_key: bool,
+) -> Result<(usize, usize), ObservationError> {
+    if key.len() > LOCAL_MAX_KEY_BYTES {
+        return Err(ObservationError::bound(BoundDimension::KeyBytes));
+    }
+    let (value, text) = match value {
+        JsonValue::String(text) if is_text_key => (4, bounded_tool_text_bytes(text)?),
+        _ => (bounded_json_bytes(value, 2)?, 0),
+    };
+    Ok((escaped_string_bytes(key) + 1 + value, text))
 }
 
 /// Argument keys that hold a call's command, in the order adapters read them.
@@ -1305,25 +1363,31 @@ fn operands<'a>(
         .collect();
     named.sort_unstable();
     let declared = declared.lenient();
-    let mut kept = JsonValue::Object(BTreeMap::new());
+    let mut kept = BTreeMap::new();
+    // What the members kept so far take, so that none is measured again.
+    let (mut skeleton, mut text) = (2usize, 0usize);
     for (_, key) in named {
+        if kept.len() == LOCAL_MAX_OBJECT_MEMBERS {
+            break;
+        }
         let Some(value) = member(key).filter(|value| !matches!(value, JsonValue::Null)) else {
             continue;
         };
-        let insert = |kept: &mut JsonValue, value: Option<JsonValue>| {
-            if let JsonValue::Object(members) = kept {
-                match value {
-                    Some(value) => members.insert(key.to_owned(), value),
-                    None => members.remove(key),
-                };
-            }
+        let key = nfc(key);
+        let is_text = declared.is_text_key(&key);
+        let Ok((own_skeleton, own_text)) = argument_member_bytes(&key, &value, is_text) else {
+            continue;
         };
-        insert(&mut kept, Some(value));
-        if !bounded_tool_arguments_bytes(&declared, &kept).is_ok_and(|bytes| bytes <= room) {
-            insert(&mut kept, None);
+        let own_skeleton = own_skeleton + usize::from(!kept.is_empty());
+        let bounded = skeleton.saturating_add(own_skeleton);
+        let texts = text.saturating_add(own_text);
+        let fits = bounded <= LOCAL_MAX_VALUE_BYTES && bounded.saturating_add(texts) <= room;
+        if fits && !kept.contains_key(&key) {
+            kept.insert(key, value);
+            (skeleton, text) = (bounded, texts);
         }
     }
-    matches!(&kept, JsonValue::Object(members) if !members.is_empty()).then(|| Box::new(kept))
+    (!kept.is_empty()).then(|| Box::new(JsonValue::Object(kept)))
 }
 
 /// [`operands`] of arguments as the harness sent them: an object, or the text of
@@ -1337,7 +1401,7 @@ pub(crate) fn operands_of(
     let convert = |key: &str, value: serde_json::Value| {
         let member = serde_json::Value::Object([(key.to_owned(), value)].into_iter().collect());
         match JsonValue::try_from_source_tool_arguments(declared, &member) {
-            Ok(JsonValue::Object(mut members)) => members.remove(key),
+            Ok(JsonValue::Object(members)) => members.into_values().next(),
             _ => None,
         }
     };
