@@ -1,158 +1,300 @@
 //! Downloaded files waiting to be run, found by name.
-use super::{ACTION_CHAIN_WINDOW_SECONDS, charge_tokens};
+use super::run_forms::{Names, Runs};
+use super::{ACTION_CHAIN_WINDOW_SECONDS, ActionView, NO_FILE, fed_files, saved_files};
 use crate::v2::session::{ProcessingError, RetentionBudget};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use time::{Duration, OffsetDateTime};
+
+/// A download, by its place in [`Downloads::saved`], under each of its names.
+type ByName<F> = BTreeMap<F, BTreeSet<usize>>;
+
+/// What tells files apart: the names themselves, or a digest of each.
+pub(super) trait Name: Ord + Clone + AsRef<[u8]> {}
+
+impl<F: Ord + Clone + AsRef<[u8]>> Name for F {}
+
+/// What the commands of one observation do with files.
+#[derive(Default)]
+pub(super) struct CallFiles<F> {
+    /// The files they save a download to, in stage order.
+    pub(super) saves: Vec<Save<F>>,
+    pub(super) runs: Runs<F>,
+}
+
+/// The file a stage saves a download to.
+#[derive(Clone)]
+pub(super) struct Save<F> {
+    pub(super) stage: usize,
+    /// Its name where one plain option gives it.
+    pub(super) plain: Option<F>,
+    /// Whether that option names no file. Nothing is kept of it, but the save
+    /// before it is not repeated after it.
+    pub(super) nowhere: bool,
+    pub(super) keys: Vec<F>,
+}
+
+impl CallFiles<String> {
+    /// See [`super::links::Commands::files`].
+    pub(super) fn read(
+        view: &ActionView,
+        call: usize,
+        fetches: bool,
+        waits: bool,
+        budget: &mut RetentionBudget,
+    ) -> Result<Self, ProcessingError> {
+        let saved = match fetches {
+            true => saved_files(view, budget)?,
+            false => BTreeMap::new(),
+        };
+        if saved.is_empty() && !waits {
+            return Ok(Self::default());
+        }
+        let command = view.text("command");
+        let mut names = Names::read(&view.commands, command, &view.stage_spans, call, budget)?;
+        let mut saves = Vec::new();
+        names.apart(|names| {
+            for (stage, save) in saved {
+                let nowhere = save.plain.as_deref() == Some(NO_FILE);
+                saves.push(Save {
+                    stage,
+                    plain: save.plain.filter(|_| !nowhere),
+                    nowhere,
+                    keys: names.saved(stage, &save.names, save.below.as_deref(), budget)?,
+                });
+            }
+            Ok(())
+        })?;
+        let runs = names.runs(&fed_files(view, budget)?, budget)?;
+        Ok(Self { saves, runs })
+    }
+}
 
 /// The downloads of one session, added and looked up in session order.
 pub(super) struct Downloads<F> {
-    files: BTreeMap<F, VecDeque<Download>>,
-    added: usize,
-    last: Option<(F, usize)>,
+    saved: Vec<Download<F>>,
+    /// The last one with a plain name, unless a save to no file came after it.
+    last_plain: Option<usize>,
+    /// By the name one plain option gives.
+    plain: ByName<F>,
+    /// By what else a file is found by, see [`Names::saved`].
+    keys: ByName<F>,
+    latest: Option<OffsetDateTime>,
+    /// `plain` as it would be if every plain run took its download, where runs may
+    /// leave one, and the places of the downloads some run linked to. See
+    /// [`Self::first_time`].
+    once: Option<ByName<F>>,
+    ran: BTreeSet<usize>,
 }
 
 impl<F> Default for Downloads<F> {
     fn default() -> Self {
         Self {
-            files: BTreeMap::new(),
-            added: 0,
-            last: None,
+            saved: Vec::new(),
+            last_plain: None,
+            plain: ByName::new(),
+            keys: ByName::new(),
+            latest: None,
+            once: None,
+            ran: BTreeSet::new(),
         }
     }
 }
 
-struct Download {
-    order: usize,
+struct Download<F> {
+    plain: Option<F>,
+    keys: Vec<F>,
     time: OffsetDateTime,
     observation: usize,
     stage: usize,
 }
 
 /// A download whose file a later command stage runs.
-pub(super) struct ExecutedDownload<F> {
-    file: F,
+pub(super) struct ExecutedDownload {
+    place: usize,
+    plain: bool,
     pub(super) observation: usize,
     /// The stage that runs the file.
     pub(super) stage: usize,
 }
 
-impl<F: Ord + Clone> Downloads<F> {
-    /// Adds a file the download stage `stage` of `observation` writes.
-    pub(super) fn add(&mut self, file: F, time: OffsetDateTime, observation: usize, stage: usize) {
-        self.last = Some((file.clone(), observation));
-        self.files.entry(file).or_default().push_back(Download {
-            order: self.added,
+impl<F: Name> Downloads<F> {
+    /// Downloads that count which runs repeat one, if some runs do not take theirs.
+    pub(super) fn counting(repeats: bool) -> Self {
+        Self {
+            once: repeats.then(ByName::new),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a download is within the chain window of `time`.
+    pub(super) fn wait(&self, time: OffsetDateTime) -> bool {
+        self.latest.is_some_and(|latest| !expired(latest, time))
+    }
+
+    /// Notes what the observation `at` saves.
+    pub(super) fn save(&mut self, files: &CallFiles<F>, at: (usize, OffsetDateTime)) {
+        let (observation, time) = at;
+        for save in &files.saves {
+            if save.nowhere {
+                self.last_plain = None;
+            }
+            if save.plain.is_some() || !save.keys.is_empty() {
+                let (plain, keys) = (save.plain.clone(), save.keys.clone());
+                self.add(plain, keys, (observation, save.stage), time);
+            }
+        }
+    }
+
+    /// Adds a file the download stage `at` of an observation writes. Two readings of
+    /// one stage are one download; what a later stage adds to one of the same plain
+    /// name is found from that stage on.
+    fn add(
+        &mut self,
+        plain: Option<F>,
+        mut keys: Vec<F>,
+        at: (usize, usize),
+        time: OffsetDateTime,
+    ) {
+        let (observation, stage) = at;
+        let last = match plain {
+            Some(_) => self.last_plain.map(|last| &self.saved[last]),
+            None => self.saved.last(),
+        };
+        let last = last.filter(|last| {
+            last.observation == observation
+                && last.plain == plain
+                && (plain.is_some() || last.keys == keys)
+        });
+        let plain = plain.filter(|_| last.is_none());
+        if let Some(last) = last {
+            keys.retain(|key| !last.keys.contains(key));
+        }
+        if plain.is_none() && keys.is_empty() {
+            return;
+        }
+        let place = self.saved.len();
+        if let Some(name) = &plain {
+            for names in [Some(&mut self.plain), self.once.as_mut()] {
+                let places = names.map(|names| names.entry(name.clone()).or_default());
+                places.map(|places| places.insert(place));
+            }
+            self.last_plain = Some(place);
+        }
+        for key in &keys {
+            self.keys.entry(key.clone()).or_default().insert(place);
+        }
+        self.saved.push(Download {
+            plain,
+            keys,
             time,
             observation,
             stage,
         });
-        self.added += 1;
+        self.latest = self.latest.max(Some(time));
     }
 
-    /// Whether the last file added was this one, by the same observation.
-    pub(super) fn just_added(&self, file: &F, observation: usize) -> bool {
-        self.last
-            .as_ref()
-            .is_some_and(|(last, at)| last == file && *at == observation)
-    }
-
-    /// The earliest download in the chain window among `files`, which command
-    /// stages run, with the first stage that runs it. A file downloaded by the
-    /// same observation counts only from the stage after its download.
+    /// The earliest download in the chain window whose file the observation `at`
+    /// runs, with the first stage that runs it. Plain runs come first. A file
+    /// downloaded by the same observation counts only from the stage after its
+    /// download.
     pub(super) fn executed(
         &mut self,
-        files: &[(usize, F)],
-        observation: usize,
-        time: OffsetDateTime,
-    ) -> Option<ExecutedDownload<F>> {
-        let mut earliest: Option<(usize, ExecutedDownload<F>)> = None;
-        for &(stage, ref file) in files {
-            let Some(downloads) = self.files.get_mut(file) else {
-                continue;
-            };
-            while downloads.front().is_some_and(|download| {
-                time - download.time > Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64)
-            }) {
-                downloads.pop_front();
-            }
-            // Downloads of one file are in session and stage order, so when
-            // the first is not before this stage, none is.
-            if let Some(first) = downloads.front().filter(|download| {
-                download.time <= time
-                    && (download.observation != observation || download.stage < stage)
-            }) && earliest
-                .as_ref()
-                .is_none_or(|(order, _)| first.order < *order)
-            {
-                let executed = ExecutedDownload {
-                    file: file.clone(),
-                    observation: first.observation,
-                    stage,
-                };
-                earliest = Some((first.order, executed));
-            }
-        }
-        earliest.map(|(_, executed)| executed)
+        runs: &Runs<F>,
+        at: (usize, OffsetDateTime),
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<ExecutedDownload>, ProcessingError> {
+        let plain = first_run(&self.saved, &mut self.plain, &runs.plain, at, budget)?;
+        let found = match plain {
+            Some(_) => plain,
+            None => first_run(&self.saved, &mut self.keys, &runs.files, at, budget)?,
+        };
+        Ok(found.map(|(place, stage)| ExecutedDownload {
+            place,
+            plain: plain.is_some(),
+            observation: self.saved[place].observation,
+            stage,
+        }))
     }
 
-    /// Takes a download [`Self::executed`] just returned, so it links once.
-    pub(super) fn take(&mut self, executed: &ExecutedDownload<F>) {
-        if let Some(downloads) = self.files.get_mut(&executed.file) {
-            downloads.pop_front();
+    /// Whether the run that [`Self::executed`] just linked is the first of its
+    /// download, or would link plainly if every plain run took what it runs. Always
+    /// so unless runs that repeat one are counted.
+    pub(super) fn first_time(
+        &mut self,
+        executed: &ExecutedDownload,
+        runs: &Runs<F>,
+        at: (usize, OffsetDateTime),
+        budget: &mut RetentionBudget,
+    ) -> Result<bool, ProcessingError> {
+        let Some(once) = &mut self.once else {
+            return Ok(true);
+        };
+        let plain = first_run(&self.saved, once, &runs.plain, at, budget)?;
+        let name = plain.and_then(|(place, _)| self.saved[place].plain.as_ref());
+        if let (Some((place, _)), Some(places)) = (plain, name.and_then(|name| once.get_mut(name)))
+        {
+            places.remove(&place);
+        }
+        let place = plain.map_or(executed.place, |(place, _)| place);
+        Ok(self.ran.insert(place) || plain.is_some())
+    }
+
+    /// Takes a download [`Self::executed`] just returned, so a plain run links once.
+    /// Another run leaves it, so that it takes no link from a later plain one.
+    pub(super) fn take(&mut self, executed: &ExecutedDownload) {
+        if !executed.plain {
+            return;
+        }
+        let Download { plain, keys, .. } = &self.saved[executed.place];
+        if let Some(places) = plain.as_ref().and_then(|name| self.plain.get_mut(name)) {
+            places.remove(&executed.place);
+        }
+        for key in keys {
+            if let Some(places) = self.keys.get_mut(key) {
+                places.remove(&executed.place);
+            }
         }
     }
 }
 
-/// The files command stages run, each with its stage, by the names downloads are
-/// kept under.
-pub(super) fn executed_files(
-    commands: &[Vec<String>],
-    budget: &mut RetentionBudget,
-) -> Result<Vec<(usize, String)>, ProcessingError> {
-    let mut files = Vec::new();
-    for (stage, tokens) in commands.iter().enumerate() {
-        for file in stage_files(tokens, budget)? {
-            budget.charge(file.len())?;
-            files.push((stage, file.to_owned()));
-        }
-    }
-    Ok(files)
+fn expired(saved: OffsetDateTime, time: OffsetDateTime) -> bool {
+    time - saved > Duration::seconds(ACTION_CHAIN_WINDOW_SECONDS as i64)
 }
 
-/// The files one command stage runs, by the names downloads are kept under.
-fn stage_files<'a>(
-    tokens: &'a [String],
+/// The place in `saved` of the earliest download that one of `runs` runs by its
+/// name, with the first stage that does.
+fn first_run<F: Name>(
+    saved: &[Download<F>],
+    names: &mut ByName<F>,
+    runs: &BTreeSet<(F, usize)>,
+    at: (usize, OffsetDateTime),
     budget: &mut RetentionBudget,
-) -> Result<Vec<&'a str>, ProcessingError> {
-    let mut files = Vec::new();
-    let Some(first) = tokens.first() else {
-        return Ok(files);
-    };
-    budget.charge(first.len())?;
-    if first.contains('/') || first.contains('\\') {
-        files.push(first.trim_start_matches("./"));
+) -> Result<Option<(usize, usize)>, ProcessingError> {
+    let (observation, time) = at;
+    let mut earliest: Option<(usize, usize)> = None;
+    for (name, stage) in runs {
+        budget.charge(name.as_ref().len())?;
+        let Some(places) = names.get_mut(name) else {
+            continue;
+        };
+        while let Some(first) = places.first().copied() {
+            if !expired(saved[first].time, time) {
+                break;
+            }
+            places.pop_first();
+        }
+        // Downloads of one file are in session and stage order, so when the first
+        // is not before this stage, none is.
+        let first = places.first().copied().filter(|first| {
+            let first = &saved[*first];
+            first.time <= time && (first.observation != observation || first.stage < *stage)
+        });
+        if let Some(first) = first {
+            let found = (first, *stage);
+            earliest = Some(earliest.map_or(found, |earliest| earliest.min(found)));
+        }
     }
-    if matches!(
-        first.as_str(),
-        "bash" | "sh" | "zsh" | "python" | "python3" | "node" | "perl" | "ruby"
-    ) {
-        budget.charge(tokens.get(1).map_or(0, String::len))?;
-        files.extend(
-            tokens
-                .get(1)
-                .filter(|script| !script.starts_with('-'))
-                .map(|script| script.trim_start_matches("./")),
-        );
-    } else if matches!(first.to_ascii_lowercase().as_str(), "powershell" | "pwsh") {
-        charge_tokens(tokens, budget)?;
-        files.extend(
-            tokens
-                .windows(2)
-                .filter(|pair| pair[0].eq_ignore_ascii_case("-File"))
-                .map(|pair| pair[1].trim_start_matches("./")),
-        );
-    }
-    Ok(files)
+    Ok(earliest)
 }
 
 #[cfg(test)]

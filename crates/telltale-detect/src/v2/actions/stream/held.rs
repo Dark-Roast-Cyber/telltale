@@ -1,4 +1,5 @@
 //! What a streamed source holds while it is read, and how that is let go.
+use super::super::downloads::Save;
 use super::*;
 
 /// Matches, actions and text a streamed source holds. Its bounds are what it
@@ -273,20 +274,29 @@ impl<'a> Store<'a> {
             return Ok(None);
         }
         fact.set(Fact::COMMANDS);
-        let named = |stage: usize, name: &str| {
-            Ok(NamedFile {
-                at,
-                stage: u32::try_from(stage).map_err(|_| ProcessingError::Bounds)?,
-                name: name_digest(name),
-            })
-        };
-        for (name, stage) in view.downloads(budget)? {
-            let file = named(stage, &name)?;
-            self.downloaded.insert(file.name);
-            self.files.downloads.push(file);
+        // Which download comes first is known only at the end, so all are read.
+        let files = view.files(at as usize, true, true, budget)?;
+        for save in files.saves {
+            let save = Save {
+                stage: save.stage,
+                plain: save.plain.as_deref().map(name_digest),
+                nowhere: save.nowhere,
+                keys: save.keys.iter().map(|key| name_digest(key)).collect(),
+            };
+            self.downloaded.extend(save.plain.iter().chain(&save.keys));
+            self.files.saves.push((at, save));
         }
-        for (stage, name) in Commands::runs(view, budget)? {
-            self.files.runs.push(named(stage, &name)?);
+        for (names, runs) in [
+            (files.runs.plain, &mut self.files.plain_runs),
+            (files.runs.files, &mut self.files.runs),
+        ] {
+            for (name, stage) in names {
+                runs.push(NamedFile {
+                    at,
+                    stage: u32::try_from(stage).map_err(|_| ProcessingError::Bounds)?,
+                    name: name_digest(&name),
+                });
+            }
         }
         let pipe = view.piped(budget)?;
         if pipe.is_some() {
@@ -296,7 +306,7 @@ impl<'a> Store<'a> {
     }
 
     pub(super) fn runs_files(&self, at: u32) -> bool {
-        self.files.runs.of(at, |file| file.at).next().is_some()
+        self.files.run_by(at).next().is_some()
     }
 
     /// The command, if it may be shown to run a download. A download that comes
@@ -309,15 +319,11 @@ impl<'a> Store<'a> {
         limits: &HeldLimits,
     ) -> Option<HeldCommand> {
         let early = self.kept.len() < limits.recent;
-        let files = self.files.runs.of(at, |file| file.at);
-        let mut stages = Vec::new();
-        for file in files {
-            if (early || self.downloaded.contains(&file.name))
-                && stages.last().is_none_or(|(stage, _)| *stage != file.stage)
-            {
-                stages.push((file.stage, view.stage_spans[file.stage as usize].clone()));
-            }
-        }
+        let files = self.files.run_by(at);
+        let files = files.filter(|file| early || self.downloaded.contains(&file.name));
+        let stages = files.map(|file| file.stage).collect::<BTreeSet<_>>();
+        let span = |stage: u32| (stage, view.stage_spans[stage as usize].clone());
+        let stages = stages.into_iter().map(span).collect::<Vec<_>>();
         let command = || ActionView {
             fields: BTreeMap::from([("command", view.text("command").to_owned())]),
             added_breaks: view.added_breaks.clone(),

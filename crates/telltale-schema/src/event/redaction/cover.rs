@@ -378,7 +378,7 @@ impl EvidenceExcerpt {
 
     /// Take `text` for what this one has become. A highlight that started or ended
     /// in what went behind a marker is gone.
-    fn change(&mut self, text: String) {
+    pub(super) fn change(&mut self, text: String) {
         self.highlight = self.highlight.take().and_then(|at| {
             let kept = Kept::between(&self.text, &text);
             let now = kept.place(at.start).ok()?..kept.place(at.end).ok()?;

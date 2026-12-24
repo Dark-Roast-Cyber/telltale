@@ -121,8 +121,8 @@ fn requirements(modifier: &RuleV1CompatibilityModifier) -> Vec<(bool, &str)> {
 pub(super) struct Sequence<'a> {
     requirements: Vec<(bool, &'a str)>,
     window: Duration,
-    /// The observations in the window that meet each requirement. A link's first
-    /// one is taken out, so that one start completes a chain once.
+    /// The observations in the window that meet each requirement. The first one of a
+    /// link that uses it up is taken out, so that one start completes a chain once.
     steps: Vec<BTreeMap<usize, OffsetDateTime>>,
 }
 
@@ -138,13 +138,14 @@ impl<'a> Sequence<'a> {
 
     /// Adds an observation and gives the link it completes: each requirement
     /// takes the latest observation before the next one's. One that meets no
-    /// requirement costs nothing, and each is dropped once.
+    /// requirement costs nothing, and each is dropped once. A link that does not use
+    /// its first one up leaves it for the next, which finds it as directly.
     pub(super) fn complete(
         &mut self,
-        index: usize,
-        time: OffsetDateTime,
+        (index, time): (usize, OffsetDateTime),
         ids: &BTreeSet<String>,
         categories: &BTreeSet<String>,
+        uses_up: bool,
         work: &mut SearchWork,
         budget: &mut RetentionBudget,
     ) -> Result<Option<Vec<usize>>, ProcessingError> {
@@ -172,7 +173,9 @@ impl<'a> Sequence<'a> {
             support.push(*step);
         }
         support.reverse();
-        self.steps[0].remove(&support[0]);
+        if uses_up {
+            self.steps[0].remove(&support[0]);
+        }
         Ok(Some(support))
     }
 }

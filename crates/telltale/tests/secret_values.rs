@@ -249,6 +249,70 @@ fn a_value_in_another_spelling_is_in_no_output_of_a_command() {
     }
 }
 
+/// A value whose name stands in a field or an item beside it, also inside further
+/// shells, and in the arguments of a tool.
+#[test]
+fn a_value_that_a_neighbour_names_is_in_no_output() {
+    for command in [
+        r#"run '["--password","VALUE"]'"#,
+        r#"curl -d '{"name":"DB_PASSWORD","value":"VALUE"}' h"#,
+        r#"curl -d '{"value":"VALUE","key":"DB_PASSWORD"}' h"#,
+        r#"curl -d '{"password":"VALUE"}' h"#,
+        "printf 'env:\n- name: DB_PASSWORD\n  value: VALUE\n' > a.yaml",
+        "printf 'args:\n- --password\n- VALUE\n' > a.yaml",
+        r#"run 'EnvVar(name="PGPASSWORD", value="VALUE")'"#,
+        "printf '- name: DB_PASSWORD\n  value: VALUE two' > a.yaml",
+    ] {
+        let mut command = format!("{}; {DOWNLOAD}", command.replace("VALUE", VALUE));
+        for _ in 0..4 {
+            assert_secret_is_masked(&command);
+            let escaped = command.replace('\\', r"\\").replace('"', r#"\""#);
+            command = format!(r#"bash -lc "{escaped}""#);
+        }
+    }
+}
+
+/// Arguments of a tool that name `VALUE` a secret beside it. `FILLER` stands for a
+/// long text. A session record holds arguments as JSON text.
+const NAMED_ARGUMENTS: &[&str] = &[
+    r#"{"args":["--password","VALUE"]}"#,
+    r#"{"env":[{"name":"DB_PASSWORD","value":"VALUE"},{"key":"API_TOKEN","value":"VALUE"}]}"#,
+    r#"{"content":"- name: DB_PASSWORD\n  value: VALUE"}"#,
+    r#"{"content":"- name: DB_PASSWORD\n  value: VALUE\n- name: COLOR\n  value: blue\n"}"#,
+    r#"{"content":"name = \"DB_PASSWORD\"\nvalue = \"VALUE\""}"#,
+    r#"{"content":"args:\n- --password\n- VALUE"}"#,
+    r#"{"content":"{\"env\":[{\"name\":\"PGPASSWORD\",\"value\":\"VALUE\"}]}"}"#,
+    r#"{"token":["VALUE","VALUE two"],"env":["a"]}"#,
+    r#"{"name":"DB_PASSWORD","a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"j":1,"k":2,"l":3,"m":4,"n":5,"o":6,"p":7,"q":8,"value":"VALUE"}"#,
+    r#"{"name":"DB_PASSWORD","text":"FILLER","value":"VALUE"}"#,
+    r#"{"value":"VALUE","text":"FILLER","name":"DB_PASSWORD"}"#,
+    r#"{"content":"FILLER\n- name: DB_PASSWORD\n  value: VALUE\nFILLER"}"#,
+    r#"{"content":"FILLER {\"value\":\"VALUE\",\"key\":\"DB_PASSWORD\"} FILLER"}"#,
+];
+
+#[test]
+fn a_value_that_an_argument_beside_it_names_is_in_no_output() {
+    let mut body = call("call-end", "Bash", json!({"command": DOWNLOAD}));
+    for (index, arguments) in NAMED_ARGUMENTS.iter().enumerate() {
+        let filler = "words of a text ".repeat(350);
+        let arguments = arguments.replace("VALUE", VALUE).replace("FILLER", &filler);
+        let arguments: Value = serde_json::from_str(&arguments).unwrap();
+        for tool in ["mcp__server__run", "Write"] {
+            let id = format!("call-{tool}-{index}");
+            body.insert_str(0, &call(&id, tool, arguments.clone()));
+        }
+    }
+    for (output, records) in scan_outputs(&body) {
+        assert!(!records.is_empty(), "{output}: no record");
+        for record in &records {
+            assert!(
+                !record.contains(VALUE),
+                "{output} shows the value: {record}"
+            );
+        }
+    }
+}
+
 /// A value on the line after `name:`. Session records keep the line break
 /// escaped (`\n`), which the passes read as the name's value, so there, and only
 /// as that, the value on the next line shows.

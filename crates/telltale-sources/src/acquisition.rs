@@ -47,9 +47,11 @@ mod contributions;
 mod records;
 mod sessions;
 pub(crate) mod transcript;
+use accounting::AMBIGUOUS_SESSION_IDENTITY;
 pub(crate) use accounting::AccountingBuilder;
+#[cfg(any(test, feature = "opencode-sqlite"))]
+use accounting::ambiguous_sessions;
 pub(crate) use accounting::session_identity;
-use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,

@@ -134,10 +134,10 @@ impl RiskHistory {
         }
     }
 
-    /// Count a tool request: its `points`, the promotion score it was
-    /// decided on, at `now_second`, and a slot of its own under its decision
-    /// record ID. A request with no points still takes a slot, so benign
-    /// calls move the command windows on.
+    /// Count a tool request: its `points` ([`Counted::action`]) at
+    /// `now_second`, and a slot of its own under its decision record ID. A
+    /// request with no points still takes a slot, so benign calls move the
+    /// command windows on.
     pub(super) fn request(
         &mut self,
         now_second: i64,
@@ -216,7 +216,8 @@ impl RiskHistory {
 
     /// The strictest verdict any window reaches for a call scoring `action`
     /// at `now_second`, and the first window that reaches it: time windows,
-    /// then command windows, each in configuration order.
+    /// then command windows, each in configuration order. The call adds
+    /// `counted` to a window, which holds no less than `action` with it.
     ///
     /// A window's score is capped at `lifetime`, the session's lifetime
     /// score with the call's. The history holds a share of the same points,
@@ -225,12 +226,15 @@ impl RiskHistory {
     fn strictest(
         &self,
         now_second: i64,
-        action: u64,
+        (action, counted): (u64, u64),
         lifetime: u64,
         thresholds: &Thresholds,
     ) -> Option<(Verdict, HooksRiskWindow)> {
         let now = self.clock(now_second);
-        let score = |history: u64| action.saturating_add(history).min(lifetime);
+        let score = |history: u64| {
+            let score = counted.saturating_add(history).max(action);
+            score.min(lifetime)
+        };
         let time = thresholds
             .time_windows
             .iter()
@@ -365,7 +369,31 @@ pub struct Outcome {
 /// The decision for a call in a session with no rolling history: a fresh
 /// session's, or a call decided on its own score.
 pub fn decide(inputs: Inputs, thresholds: &Thresholds) -> Outcome {
-    decide_with_history(inputs, thresholds, &RiskHistory::default(), 0)
+    let counted = Counted {
+        action: inputs.action_score,
+        session: inputs.session_score,
+    };
+    decide_with_history(inputs, counted, thresholds, &RiskHistory::default(), 0)
+}
+
+/// What the thresholds on more than one call add up. A stopped call completes its
+/// chain again on the next try, and each try is decided on its full score. Added up,
+/// the chain counts once, so that repeating one call stops unrelated ones no sooner
+/// than its own points do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Counted {
+    /// The call's points: its score without a chain an earlier call completed.
+    pub(super) action: u64,
+    /// The session's points before the call.
+    pub(super) session: u64,
+}
+
+impl Counted {
+    /// The session's points with a call scoring `action`, and never fewer than that
+    /// score.
+    pub(super) fn lifetime(self, action: u64) -> u64 {
+        self.session.saturating_add(self.action).max(action)
+    }
 }
 
 /// Escalation ladder. Unscored calls are always allowed: session history
@@ -375,10 +403,12 @@ pub fn decide(inputs: Inputs, thresholds: &Thresholds) -> Outcome {
 /// windows of `history` at `now_second`.
 pub(super) fn decide_with_history(
     inputs: Inputs,
+    counted: Counted,
     thresholds: &Thresholds,
     history: &RiskHistory,
     now_second: i64,
 ) -> Outcome {
+    let lifetime = counted.lifetime(inputs.action_score);
     let after = inputs.session_score.saturating_add(inputs.action_score);
     let outcome = |verdict, basis| Outcome {
         verdict,
@@ -394,17 +424,18 @@ pub(super) fn decide_with_history(
     if thresholds.repeated_denials > 0 && inputs.denied_attempts >= thresholds.repeated_denials {
         return outcome(Verdict::Deny, Basis::RepeatedDenials);
     }
-    if thresholds.session_deny.is_some_and(|deny| after >= deny) {
+    if thresholds.session_deny.is_some_and(|deny| lifetime >= deny) {
         return outcome(Verdict::Deny, Basis::SessionScore);
     }
-    let window = history.strictest(now_second, inputs.action_score, after, thresholds);
+    let scores = (inputs.action_score, counted.action);
+    let window = history.strictest(now_second, scores, after, thresholds);
     if let Some((Verdict::Deny, window)) = window {
         return outcome(Verdict::Deny, Basis::Window(window));
     }
     if inputs.action_score >= thresholds.action_ask {
         return outcome(Verdict::Ask, Basis::ActionScore);
     }
-    if thresholds.session_ask.is_some_and(|ask| after >= ask) {
+    if thresholds.session_ask.is_some_and(|ask| lifetime >= ask) {
         return outcome(Verdict::Ask, Basis::SessionScore);
     }
     if let Some((verdict, window)) = window {

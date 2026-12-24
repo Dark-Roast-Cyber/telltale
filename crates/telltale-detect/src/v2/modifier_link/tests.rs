@@ -512,7 +512,7 @@ fn random_modifier(numbers: &mut Numbers) -> telltale_rules::RuleV1Compatibility
 }
 
 /// The index gives every link that looking at each step of the window gives,
-/// and the same observations for it.
+/// and the same observations for it, whether or not a link uses its start up.
 #[test]
 fn declared_links_are_those_of_a_walk_over_every_step() {
     use telltale_rules::{ModifierLink, ModifierLinkOrder};
@@ -550,8 +550,11 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
             walk.insert(key, step);
             let first = |at| !used.contains(&at);
             let linked = super::support(&modifier, &link, &index, key, &starts, work, budget);
+            let uses_up = numbers.below(3) > 0;
             let linked = linked.unwrap().map(|linked| {
-                starts.remove(&linked[0]);
+                if uses_up {
+                    starts.remove(&linked[0]);
+                }
                 linked.into_iter().map(|key| key.1).collect::<Vec<_>>()
             });
             let expected =
@@ -562,7 +565,9 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
                 "{round}: {modifier:?} {link:?} {walk:?}"
             );
             if let Some(linked) = linked {
-                used.insert(linked[0]);
+                if uses_up {
+                    used.insert(linked[0]);
+                }
                 found[any] += 1;
             }
         }
@@ -587,7 +592,8 @@ fn declared_links_are_those_of_a_walk_over_every_step() {
     assert!(found.iter().all(|found| *found > 1_000), "{found:?}");
 }
 
-/// The same for the timed steps of a modifier without a declared link.
+/// The same for the timed steps of a modifier without a declared link, whether or
+/// not a link uses its first step up.
 #[test]
 fn sequences_are_those_of_a_walk_over_every_step() {
     let numbers = &mut Numbers(2);
@@ -606,7 +612,8 @@ fn sequences_are_those_of_a_walk_over_every_step() {
             time += time::Duration::minutes([0, 0, 0, 1, 1, 2, 5][numbers.below(7)]);
             let ids = numbers.some(&["x", "y", "z"], 3);
             let categories = numbers.some(&["a", "b", "c"], 3);
-            let linked = sequence.complete(index, time, &ids, &categories, work, budget);
+            let uses_up = numbers.below(3) > 0;
+            let linked = sequence.complete((index, time), &ids, &categories, uses_up, work, budget);
             let linked = linked.unwrap();
             while history
                 .front()
@@ -629,7 +636,9 @@ fn sequences_are_those_of_a_walk_over_every_step() {
             );
             assert_eq!(linked, expected, "{round}: {modifier:?} at {index}");
             if let Some(linked) = linked {
-                used.insert(linked[0]);
+                if uses_up {
+                    used.insert(linked[0]);
+                }
                 found[linked.len() - 1] += 1;
             }
         }

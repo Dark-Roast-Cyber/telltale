@@ -107,7 +107,7 @@ fn action_identities_are_pinned_to_their_algorithm_versions() {
             startup.native_profile_version(),
             startup.replay_algorithm_version(),
         ),
-        (3, 20, 1)
+        (3, 21, 1)
     );
     // Identities exclude paths: two roots must produce the same values.
     let mut seen = Vec::new();
@@ -136,7 +136,7 @@ fn action_identities_are_pinned_to_their_algorithm_versions() {
     assert_eq!(semantic, startup.identity());
     assert_eq!(
         semantic,
-        "semantic:v1:sha256:277afcbf513f89b95c91aef8841689c13cbb81810dd03be54eca25372dff1d8e"
+        "semantic:v1:sha256:a901edaa2497c2b8b4772f191e5ac7db40211456690bb493333a5fd035146827"
     );
     assert_eq!(
         coordinate,

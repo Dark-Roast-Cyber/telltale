@@ -735,6 +735,10 @@ impl<'a> SourceStream<'a> {
             evaluator.options,
         );
         let mut calls = crate::v2::modifier_link::Calls::default();
+        let succeeded = evaluator.options.chains_need_results.then(|| {
+            let facts = (0..view.ordered.len()).map(|index| view.fact(index));
+            facts.filter_map(Fact::succeeded).collect::<HashSet<_>>()
+        });
         let nothing = Rc::new(Shape::default());
         for (index, at) in view.ordered.iter().enumerate() {
             *reached = index;
@@ -756,6 +760,10 @@ impl<'a> SourceStream<'a> {
                 call,
                 time: fact.time(),
                 scoped: view.session_id.is_some(),
+                uses_up: succeeded.as_ref().is_none_or(|calls| {
+                    let call = fact.call_id();
+                    call.is_some_and(|call| calls.contains(&call))
+                }),
             };
             let commands = FactCommands {
                 at: *at,
@@ -988,6 +996,9 @@ impl<'a> Action<'a> for Act<'a> {
         self.linked
             .as_ref()
             .is_some_and(|linked| linked.execution.is_some())
+    }
+    fn repeated(&self) -> u64 {
+        self.linked.as_ref().map_or(0, |linked| linked.repeated)
     }
 }
 

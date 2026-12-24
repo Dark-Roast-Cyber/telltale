@@ -1,10 +1,7 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::{collections::BTreeMap, fmt};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -146,9 +143,11 @@ pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity"
 /// can displace it. Without one, nothing shows which id is the real one, and
 /// every id of the group is named. An id that cannot be reported is not judged
 /// here; accounting refuses it.
+#[cfg(any(test, feature = "opencode-sqlite"))]
 pub(super) fn ambiguous_sessions<'a>(
     stored: impl IntoIterator<Item = Option<&'a str>>,
-) -> BTreeSet<&'a str> {
+) -> std::collections::BTreeSet<&'a str> {
+    use std::collections::BTreeSet;
     let mut groups = BTreeMap::<String, Vec<&str>>::new();
     for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
         if let Ok(reported) = CorrelationId::source_reported(id) {

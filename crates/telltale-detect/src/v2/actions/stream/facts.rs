@@ -1,6 +1,9 @@
 //! What stays of every observation, and the text that may be shown beside a
 //! finding, held to a number of bytes.
+use super::super::downloads::{CallFiles, Save};
 use super::super::links::Commands;
+#[cfg(doc)]
+use super::super::run_forms::Runs;
 use super::super::{ActionContextKind, ContextOptions, OffsetDateTime, Rfc3339, context_text};
 use crate::v2::modifier_link::Call;
 use crate::v2::session::{ProcessingError, RetentionBudget};
@@ -128,6 +131,8 @@ impl Fact {
     pub(super) const SHOWN: u16 = 1 << 11;
     /// The source had no work left to read its action.
     pub(super) const UNREAD: u16 = 1 << 12;
+    /// It is a result that reports no error.
+    const SUCCEEDED: u16 = 1 << 13;
 
     pub(super) fn of(
         observation: &CanonicalObservationV2,
@@ -162,10 +167,14 @@ impl Fact {
             fact.flags |= Self::CALLED;
             fact.call = name_digest(call.value());
         }
-        if matches!(observation.body(), ObservationBody::Tool(_)) {
+        let returned = observation.stage() == ObservationStage::ToolResultReturned;
+        if let ObservationBody::Tool(tool) = observation.body() {
             fact.flags |= Self::TOOL;
+            if returned && tool.is_error() == Some(false) {
+                fact.flags |= Self::SUCCEEDED;
+            }
         }
-        if observation.stage() == ObservationStage::ToolResultReturned {
+        if returned {
             fact.flags |= Self::RESULT;
         }
         if observation.source().ingestion_mode() == IngestionMode::Import {
@@ -207,6 +216,16 @@ impl Fact {
         self.has(Self::TOOL) && !self.has(Self::RESULT)
     }
 
+    /// The ID of its call.
+    pub(super) fn call_id(&self) -> Option<NameDigest> {
+        self.has(Self::CALLED).then_some(self.call)
+    }
+
+    /// The ID of the call it reports the success of.
+    pub(super) fn succeeded(&self) -> Option<NameDigest> {
+        self.call_id().filter(|_| self.has(Self::SUCCEEDED))
+    }
+
     pub(super) fn call(&self) -> Call<NameDigest> {
         match (self.has(Self::TOOL), self.has(Self::CALLED)) {
             (true, true) => Call::Known(self.call),
@@ -232,7 +251,7 @@ impl Fact {
     }
 }
 
-/// A file a command stage downloads or runs.
+/// A file a command stage runs.
 pub(super) struct NamedFile {
     pub(super) at: u32,
     pub(super) stage: u32,
@@ -242,8 +261,19 @@ pub(super) struct NamedFile {
 /// The files of a source's commands, in the order of the file.
 #[derive(Default)]
 pub(super) struct Files {
-    pub(super) downloads: Blocks<NamedFile>,
+    /// (observation, what a stage of it saves)
+    pub(super) saves: Blocks<(u32, Save<NameDigest>)>,
+    /// See [`Runs`].
+    pub(super) plain_runs: Blocks<NamedFile>,
     pub(super) runs: Blocks<NamedFile>,
+}
+
+impl Files {
+    /// The stages of an observation that run a file, with its name.
+    pub(super) fn run_by(&self, at: u32) -> impl Iterator<Item = &NamedFile> {
+        let plain = self.plain_runs.of(at, |file| file.at);
+        plain.chain(self.runs.of(at, |file| file.at))
+    }
 }
 
 /// What stays of an observation's commands.
@@ -260,17 +290,26 @@ impl Commands for FactCommands<'_> {
         !self.fact.has(Fact::COMMANDS)
     }
 
-    fn downloads(
+    fn files(
         &self,
+        _: usize,
+        fetches: bool,
+        waits: bool,
         _: &mut RetentionBudget,
-    ) -> Result<Vec<(NameDigest, usize)>, ProcessingError> {
-        let files = self.files.downloads.of(self.at, |file| file.at);
-        Ok(files.map(|file| (file.name, file.stage as usize)).collect())
-    }
-
-    fn runs(&self, _: &mut RetentionBudget) -> Result<Vec<(usize, NameDigest)>, ProcessingError> {
-        let files = self.files.runs.of(self.at, |file| file.at);
-        Ok(files.map(|file| (file.stage as usize, file.name)).collect())
+    ) -> Result<CallFiles<NameDigest>, ProcessingError> {
+        let mut files = CallFiles::default();
+        if fetches {
+            let saves = self.files.saves.of(self.at, |(at, _)| *at);
+            files.saves.extend(saves.map(|(_, save)| save.clone()));
+        }
+        if waits || !files.saves.is_empty() {
+            let named = |file: &NamedFile| (file.name, file.stage as usize);
+            let plain = self.files.plain_runs.of(self.at, |file| file.at);
+            files.runs.plain.extend(plain.map(named));
+            let runs = self.files.runs.of(self.at, |file| file.at);
+            files.runs.files.extend(runs.map(named));
+        }
+        Ok(files)
     }
 
     fn piped(&self, _: &mut RetentionBudget) -> Result<Option<Range<usize>>, ProcessingError> {
