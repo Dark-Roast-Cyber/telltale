@@ -2842,15 +2842,16 @@ pub(crate) struct SessionActions<'a> {
     pub(crate) read: usize,
 }
 impl SessionActions<'_> {
-    /// Adds the actions among later observations.
+    /// Adds the actions among the observations read after this one's.
     pub(crate) fn extend(&mut self, later: Self) {
         let read = self.read;
         self.candidates
             .extend(later.candidates.into_iter().filter(|c| c.index >= read));
+        self.read = later.read;
     }
 
-    /// How many of these ascending observations are actions.
-    pub(crate) fn count_in(&self, observations: &[usize]) -> usize {
+    /// How many of these observations are actions.
+    pub(crate) fn count_in(&self, observations: &BTreeSet<usize>) -> usize {
         observations
             .iter()
             .filter(|at| {

@@ -44,6 +44,7 @@ pub fn evaluate_activity(
     let mut budget = RetentionBudget::within_bounds(Default::default(), evaluation.bounds);
     let mut events = Vec::new();
     let mut summaries = BTreeMap::<BaselineKey, BaselineSummary>::new();
+    let evaluated_sessions = evaluation.sessions_by_id();
     for session in &accounting.sessions {
         // Event3 erases origin. Reject collisions across the entire accounting
         // population, including sessions with no emitted observations.
@@ -103,10 +104,7 @@ pub fn evaluate_activity(
                 }
             }
         }
-        let evaluated = evaluation
-            .sessions()
-            .iter()
-            .find(|s| s.session_id() == Some(&session.session_id));
+        let evaluated = evaluated_sessions.get(&session.session_id);
         events.push(
             activity_from_counts(
                 ActivityEventInput {

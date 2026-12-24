@@ -610,6 +610,7 @@ fn finish_batch_with_work(
         },
     }
     .map_err(|error| fail(error, FailureStage::Evaluation))?;
+    let evaluated_sessions = evaluation.sessions_by_id();
     let interruption = evaluation.interruption();
     if interruption.is_some() {
         // Unevaluated sessions leave evidence unevaluated, and an incomplete
@@ -617,12 +618,15 @@ fn finish_batch_with_work(
         batch.accounting.coverage =
             telltale_sources::acquisition::AccountingCoverage::PartialSource;
         // Activity and MCP usage report finished sessions only.
-        batch.accounting.sessions.retain(|attestation| {
-            evaluation
-                .sessions()
-                .iter()
-                .any(|session| session.session_id() == Some(&attestation.session_id))
-        });
+        batch
+            .accounting
+            .sessions
+            .retain(|attestation| evaluated_sessions.get(&attestation.session_id).is_some());
+    }
+    if evaluation.omissions().unread_observations > 0 {
+        // Their actions can be missing without a record that says so.
+        batch.accounting.coverage =
+            telltale_sources::acquisition::AccountingCoverage::PartialSource;
     }
     if !evaluation.unevaluated().is_empty() {
         // The rest of the source was evaluated. These units are reported like
@@ -645,12 +649,7 @@ fn finish_batch_with_work(
         .accounting
         .sessions
         .iter()
-        .filter(|attestation| {
-            evaluation
-                .sessions()
-                .iter()
-                .any(|session| session.session_id() == Some(&attestation.session_id))
-        })
+        .filter(|attestation| evaluated_sessions.get(&attestation.session_id).is_some())
         .map(|session| Event3SessionMetadata {
             session_id: &session.session_id,
             agent: session.metadata.agent.known(),

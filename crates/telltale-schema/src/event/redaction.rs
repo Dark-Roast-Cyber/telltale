@@ -3037,8 +3037,8 @@ fn redact_assignments<E>(
 ) -> Result<String, E> {
     charge(text.len())?;
     // Reserve decoding, URL partitioning and output copies linearly. Assignment
-    // scans reserve their reached key/value spans below, before executing them;
-    // one quote must not charge the square of the entire evidence preview.
+    // scans are charged below for each key and value they read, once: one quote
+    // must not charge the square of the entire evidence preview.
     charge(text.len().saturating_mul(16))?;
     let mut redacted = String::with_capacity(text.len());
     let mut offset = 0;

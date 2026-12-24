@@ -99,7 +99,11 @@ fn actions_give_way_to_scoring() {
     assert_eq!(detections(&detailed), detections(&sessions));
     assert_eq!(sessions.completion, Some(EvaluationCompletion::Complete));
     assert!(detailed.quarantined().is_empty());
-    assert_eq!(detailed.coverage(), Some(SourceCoverage::WholeSource));
+    // Not every call was read for its actions.
+    assert_eq!(detailed.coverage(), Some(SourceCoverage::Partial));
+    assert_eq!(sessions.coverage(), Some(SourceCoverage::WholeSource));
+    assert_eq!(sessions.omissions().unread_observations, 0);
+    assert!(detailed.omissions().unread_observations >= detailed.omissions().action_records);
     assert_eq!(
         detailed.visibility_limits(),
         [VisibilityLimit::ActionRecordsOmitted]
@@ -155,4 +159,25 @@ fn a_source_out_of_scoring_work_is_partial() {
                 .contains(&VisibilityLimit::DetectorNotEvaluated)
         );
     }
+}
+
+/// A call that no session rule matches is not chosen when actions are read for
+/// some calls only, though it can be an action. It is counted.
+#[test]
+fn calls_without_a_session_match_are_counted_when_their_actions_are_not_read() {
+    let unmatched = (0..3).map(|index| call("work", 14 + index, "echo done"));
+    let rows = (0..14)
+        .map(|index| long("work", index))
+        .chain(unmatched)
+        .collect::<Vec<_>>();
+    let [detailed, _] = scans(&rows, &pipeline(RULES));
+    let omissions = detailed.omissions();
+    assert_eq!(
+        omissions.action_records,
+        14 - detailed.action_findings.len()
+    );
+    // A row is a message and a call.
+    assert!(omissions.unread_observations >= omissions.action_records + 2 * 3);
+    assert!(omissions.unread_observations <= 2 * rows.len());
+    assert_eq!(detailed.coverage(), Some(SourceCoverage::Partial));
 }

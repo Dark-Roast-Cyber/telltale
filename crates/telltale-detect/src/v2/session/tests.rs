@@ -512,7 +512,7 @@ mod event3_projection;
 mod failure_bounds;
 mod limited_chains;
 mod limited_output;
-mod out_of_work;
+pub(super) mod out_of_work;
 mod replay_order;
 mod retention_limits;
 mod session_metadata;
