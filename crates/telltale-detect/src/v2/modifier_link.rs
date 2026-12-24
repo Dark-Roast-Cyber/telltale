@@ -7,7 +7,6 @@ use telltale_rules::{
     ModifierLink, ModifierLinkOrder, RuleV1CompatibilityExport, RuleV1CompatibilityModifier,
 };
 use telltale_schema::observation::{CanonicalObservationV2, ObservationBody, ObservationStage};
-use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 /// A step's place: its tool-call position, then its observation.
@@ -162,77 +161,115 @@ fn leave_window(
     Ok(())
 }
 
+/// What an observation is among a session's tool calls.
+pub(super) enum Call<K> {
+    /// A tool record of the call with this ID.
+    Known(K),
+    /// A tool record without a call ID: a result, or any other.
+    Result,
+    Tool,
+    /// A message or another record.
+    Other,
+}
+
 /// The tool-call position of each observation. A call and its result share a
 /// position through their call ID. A tool record without one starts a new call,
 /// or joins the previous call when it is a result. Messages and other records
 /// take the position of the next call, so they add no distance.
+pub(super) struct Calls<K> {
+    known: BTreeMap<K, usize>,
+    next: usize,
+}
+
+impl<K> Default for Calls<K> {
+    fn default() -> Self {
+        Self {
+            known: BTreeMap::new(),
+            next: 0,
+        }
+    }
+}
+
+impl<K: Ord> Calls<K> {
+    /// The position of the session's next observation.
+    pub(super) fn place(&mut self, call: Call<K>) -> usize {
+        let next = &mut self.next;
+        match call {
+            Call::Known(id) => *self.known.entry(id).or_insert_with(|| {
+                *next += 1;
+                *next - 1
+            }),
+            Call::Result => next.saturating_sub(1),
+            Call::Tool => {
+                *next += 1;
+                *next - 1
+            }
+            Call::Other => *next,
+        }
+    }
+}
+
+/// The positions of these observations of one session; see [`Calls`].
 pub(super) fn call_positions(
     observations: &[&CanonicalObservationV2],
     budget: &mut RetentionBudget,
 ) -> Result<Vec<usize>, ProcessingError> {
-    let mut calls = BTreeMap::new();
-    let mut next = 0usize;
-    let mut positions = Vec::with_capacity(observations.len());
-    for observation in observations {
-        let position = match (observation.body(), observation.correlation().call_id()) {
-            (ObservationBody::Tool(_), Some(id)) => {
-                budget.charge(id.value().len())?;
-                *calls.entry(id.value()).or_insert_with(|| {
-                    next += 1;
-                    next - 1
-                })
-            }
-            (ObservationBody::Tool(_), None)
-                if observation.stage() == ObservationStage::ToolResultReturned =>
-            {
-                next.saturating_sub(1)
-            }
-            (ObservationBody::Tool(_), None) => {
-                next += 1;
-                next - 1
-            }
-            _ => next,
-        };
-        positions.push(position);
-    }
-    Ok(positions)
+    let mut calls = Calls::default();
+    observations
+        .iter()
+        .map(|observation| {
+            let call = match (observation.body(), observation.correlation().call_id()) {
+                (ObservationBody::Tool(_), Some(id)) => {
+                    budget.charge(id.value().len())?;
+                    Call::Known(id.value())
+                }
+                (ObservationBody::Tool(_), None)
+                    if observation.stage() == ObservationStage::ToolResultReturned =>
+                {
+                    Call::Result
+                }
+                (ObservationBody::Tool(_), None) => Call::Tool,
+                _ => Call::Other,
+            };
+            Ok(calls.place(call))
+        })
+        .collect()
 }
 
-/// A session's matched observations as steps. `occurrences` maps each matched
-/// rule ID to the observations it matched.
+/// A session's matched observations as the steps of `modifier`. `occurrences`
+/// maps each matched rule ID to the observations it matched; those of a rule the
+/// modifier does not name are steps of no link.
 pub(super) fn session_steps(
     export: &RuleV1CompatibilityExport,
+    modifier: &RuleV1CompatibilityModifier,
     occurrences: &BTreeMap<String, Vec<usize>>,
-    observations: &[&CanonicalObservationV2],
+    session: &impl super::rule_v1::ReadSession,
     budget: &mut RetentionBudget,
 ) -> Result<Steps, ProcessingError> {
-    let positions = call_positions(observations, budget)?;
+    let positions = session.call_positions(budget)?;
     let mut steps = Steps::default();
     for (id, indexes) in occurrences {
         let category = export
             .rules()
             .iter()
             .find(|rule| &rule.id == id)
-            .map(|rule| rule.category.clone());
+            .map(|rule| &rule.category)
+            .filter(|category| modifier.when_all_categories.contains(category));
+        let named = modifier.when_all_rule_ids.contains(id);
+        if category.is_none() && !named {
+            continue;
+        }
         for &index in indexes {
             budget.charge(1)?;
-            let (Some(&position), Some(observation)) =
-                (positions.get(index), observations.get(index))
-            else {
-                return Err(ProcessingError::Bounds);
-            };
+            let position = *positions.get(index).ok_or(ProcessingError::Bounds)?;
             let key = (position, index);
             if let std::collections::btree_map::Entry::Vacant(entry) = steps.times.entry(key) {
-                entry.insert(match observation.occurred_at() {
-                    Some(time) => {
-                        budget.charge(time.as_str().len())?;
-                        OffsetDateTime::parse(time.as_str(), &Rfc3339).ok()
-                    }
-                    None => None,
-                });
+                entry.insert(session.time(index, budget)?);
             }
-            add(&mut steps.ids, id, key);
-            if let Some(category) = &category {
+            if named {
+                add(&mut steps.ids, id, key);
+            }
+            if let Some(category) = category {
                 add(&mut steps.categories, category, key);
             }
         }

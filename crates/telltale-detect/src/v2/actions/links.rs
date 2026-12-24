@@ -48,7 +48,7 @@ pub(super) trait Commands {
     fn piped(&self, budget: &mut RetentionBudget) -> Result<Option<Range<usize>>, ProcessingError>;
 }
 
-impl Commands for &ActionView {
+impl Commands for ActionView {
     type File = String;
 
     fn is_empty(&self) -> bool {

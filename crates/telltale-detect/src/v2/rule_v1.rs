@@ -23,6 +23,7 @@ use telltale_schema::observation::{
     CanonicalObservationV2, JsonValue, ObservationFamily, ObservationStage,
 };
 use telltale_schema::scoring::{RiskAccountingError, RiskContribution};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::classification::finding_kind_for_detection_class;
 use super::matcher::{MAX_PATTERN_BYTES, MatchState};
@@ -210,7 +211,7 @@ pub struct RuleV1DetectorSessionEvaluation {
 /// A match without its evidence: its observation, and the compatibility
 /// selectors it matched as their bits in [`COMPAT_PATHS`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Unheld {
+pub(crate) struct Unheld {
     occurrence: usize,
     paths: u16,
 }
@@ -254,6 +255,136 @@ impl Unheld {
             .enumerate()
             .filter(move |(bit, _)| self.paths & (1 << bit) != 0)
             .map(|(_, selector)| selector)
+    }
+}
+
+/// A session as the links and the evidence of its rules read it.
+pub(crate) trait ReadSession {
+    /// How many observations it has.
+    fn length(&self) -> usize;
+
+    /// The tool-call position of each observation.
+    fn call_positions(
+        &self,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<usize>, super::session::ProcessingError>;
+
+    /// When the observation at `occurrence` was made, if it says so.
+    fn time(
+        &self,
+        occurrence: usize,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<OffsetDateTime>, super::session::ProcessingError>;
+
+    /// See [`super::actions::download_runs`].
+    fn download_runs(
+        &self,
+        most: usize,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<Vec<usize>>, super::session::ProcessingError>;
+
+    /// The ID of the observation at `occurrence`.
+    fn observation_id(
+        &self,
+        occurrence: usize,
+    ) -> Result<std::borrow::Cow<'_, str>, super::session::ProcessingError>;
+
+    /// The hash of what a match of `selector` is about, or `None` without text.
+    fn hash(
+        &self,
+        occurrence: usize,
+        selector: super::SelectorId,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<String>, super::session::ProcessingError>;
+
+    /// The evidence of the match at this occurrence and place; see [`evidence_of`].
+    fn evidence(
+        &self,
+        rule_id: &str,
+        at: (usize, usize),
+        matched: Unheld,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<RuleV1MatchEvidence>, super::session::ProcessingError>;
+}
+
+/// A session whose observations are all held, in session order.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldObservations<'s>(pub(crate) &'s [&'s CanonicalObservationV2]);
+
+impl ReadSession for HeldObservations<'_> {
+    fn length(&self) -> usize {
+        self.0.len()
+    }
+
+    fn call_positions(
+        &self,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<usize>, super::session::ProcessingError> {
+        super::modifier_link::call_positions(self.0, budget)
+    }
+
+    fn time(
+        &self,
+        occurrence: usize,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<OffsetDateTime>, super::session::ProcessingError> {
+        let observation = self
+            .0
+            .get(occurrence)
+            .ok_or(super::session::ProcessingError::Bounds)?;
+        let Some(time) = observation.occurred_at() else {
+            return Ok(None);
+        };
+        budget.charge(time.as_str().len())?;
+        Ok(OffsetDateTime::parse(time.as_str(), &Rfc3339).ok())
+    }
+
+    fn download_runs(
+        &self,
+        most: usize,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<Vec<usize>>, super::session::ProcessingError> {
+        super::actions::download_runs(self.0, most, budget)
+    }
+
+    fn observation_id(
+        &self,
+        occurrence: usize,
+    ) -> Result<std::borrow::Cow<'_, str>, super::session::ProcessingError> {
+        self.0
+            .get(occurrence)
+            .map(|observation| observation.observation_id().into())
+            .ok_or(super::session::ProcessingError::Evaluation)
+    }
+
+    fn hash(
+        &self,
+        occurrence: usize,
+        selector: super::SelectorId,
+        budget: &mut RetentionBudget,
+    ) -> Result<Option<String>, super::session::ProcessingError> {
+        read_evidence(selector, self.0[occurrence], budget, |value, budget| {
+            budget.charge(value.len())?;
+            Ok(evidence_hash(value))
+        })
+    }
+
+    fn evidence(
+        &self,
+        rule_id: &str,
+        at: (usize, usize),
+        matched: Unheld,
+        budget: &mut RetentionBudget,
+    ) -> Result<Vec<RuleV1MatchEvidence>, super::session::ProcessingError> {
+        let observation = self.0[at.0];
+        evidence_of(
+            rule_id,
+            observation,
+            at,
+            matched,
+            budget,
+            &mut Material::new(),
+        )
     }
 }
 
@@ -352,7 +483,7 @@ impl RuleV1DetectorSessionEvaluation {
     fn retain(
         &mut self,
         level: Level,
-        observations: &[&CanonicalObservationV2],
+        session: &impl ReadSession,
         hashes: &mut BTreeMap<(usize, super::SelectorId), Option<String>>,
         left: &mut usize,
         budget: &mut RetentionBudget,
@@ -374,9 +505,7 @@ impl RuleV1DetectorSessionEvaluation {
             .retain(|item| group.keeps(level, item.place));
         let first = self.group.matches - self.unheld.len();
         for (place, unheld) in (first..).zip(std::mem::take(&mut self.unheld)) {
-            let observation = observations
-                .get(unheld.occurrence)
-                .ok_or(super::session::ProcessingError::Evaluation)?;
+            let observation_id = session.observation_id(unheld.occurrence)?;
             for selector in unheld.selectors() {
                 let hash = match hashes.entry((unheld.occurrence, selector)) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -385,10 +514,7 @@ impl RuleV1DetectorSessionEvaluation {
                         // observation and the field identify the match.
                         let hash = budget.on(Account::Detail, |budget| {
                             budget.within(usize::MAX, |budget| {
-                                read_evidence(selector, observation, budget, |value, budget| {
-                                    budget.charge(value.len())?;
-                                    Ok(evidence_hash(value))
-                                })
+                                session.hash(unheld.occurrence, selector, budget)
                             })
                         })?;
                         entry.insert(hash.unwrap_or_else(|| Some(String::new())))
@@ -398,7 +524,7 @@ impl RuleV1DetectorSessionEvaluation {
                     continue;
                 };
                 let field = evidence_field(selector);
-                evidence_digest(&mut digest, field, hash, observation.observation_id());
+                evidence_digest(&mut digest, field, hash, &observation_id);
             }
             if !self.group.keeps(level, place) {
                 continue;
@@ -406,14 +532,7 @@ impl RuleV1DetectorSessionEvaluation {
             // Half of what is left, as actions need the rest.
             let shown = budget.reporting(1, 2 * (*left).max(1), |budget| {
                 let at = (unheld.occurrence, place);
-                evidence_of(
-                    &self.detector_id,
-                    observation,
-                    at,
-                    unheld,
-                    budget,
-                    &mut Material::new(),
-                )
+                session.evidence(&self.detector_id, at, unheld, budget)
             })?;
             *left = left.saturating_sub(1);
             self.projection.extend(shown.unwrap_or_default());
@@ -583,21 +702,14 @@ impl RuleV1SessionEvaluation {
     pub(crate) fn find_links(
         &mut self,
         plan: &RuleV1CompatibilityPlan,
-        observations: &[&CanonicalObservationV2],
+        session: &impl ReadSession,
         budget: &mut RetentionBudget,
     ) -> Result<(), super::session::ProcessingError> {
         let mut linked = Vec::new();
         for modifier in plan.export.modifiers() {
             if self.chains.modifiers.contains(&modifier.id) {
                 let occurrences = &self.chains.occurrences;
-                let links = linked_steps(
-                    plan,
-                    modifier,
-                    occurrences,
-                    observations,
-                    usize::MAX,
-                    budget,
-                )?;
+                let links = linked_steps(plan, modifier, occurrences, session, usize::MAX, budget)?;
                 linked.push((modifier, links));
             }
         }
@@ -636,20 +748,20 @@ impl RuleV1SessionEvaluation {
     }
 
     /// Keeps the evidence of every rule's matches at `level` and no other.
-    /// `observations` are the ones this session was evaluated from, and `left`
-    /// counts the matches the source still has to show.
+    /// `session` is the one this was evaluated from, and `left` counts the matches
+    /// the source still has to show.
     pub(crate) fn retain(
         &mut self,
         level: Level,
-        observations: &[&CanonicalObservationV2],
+        session: &impl ReadSession,
         left: &mut usize,
         budget: &mut RetentionBudget,
     ) -> Result<(), super::session::ProcessingError> {
         let mut hashes = BTreeMap::new();
-        self.detectors.iter_mut().try_for_each(|detector| {
-            detector.retain(level, observations, &mut hashes, left, budget)
-        })?;
-        self.chains.show(Some(level), observations, budget)
+        self.detectors
+            .iter_mut()
+            .try_for_each(|detector| detector.retain(level, session, &mut hashes, left, budget))?;
+        self.chains.show(Some(level), session, budget)
     }
 
     /// The observations behind the matches kept at `level`, or behind all.
@@ -753,6 +865,18 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             unevaluated.push(occurrence);
         }
     }
+    let session = HeldObservations(observations);
+    finish_session(plan, readings, unevaluated, &session, budget)
+}
+
+/// Decides one session from what its rules read of every observation.
+fn finish_session(
+    plan: &RuleV1CompatibilityPlan,
+    readings: Vec<DetectorReading<'_>>,
+    mut unevaluated: Vec<usize>,
+    session: &impl ReadSession,
+    budget: &mut RetentionBudget,
+) -> Result<RuleV1SessionEvaluation, RuleV1SessionError> {
     let mut detectors = Vec::with_capacity(readings.len());
     let mut matched_atomic_rule_ids = BTreeSet::new();
     // The observations each matched rule matched, for linked modifiers.
@@ -792,11 +916,11 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
             continue;
         }
         let first = budget
-            .linking(|budget| linked_steps(plan, modifier, &occurrences, observations, 1, budget))
+            .linking(|budget| linked_steps(plan, modifier, &occurrences, session, 1, budget))
             .map_err(|_| RuleV1SessionError::Bounds)?;
         // A link that was not read is not claimed.
         if first.is_none() && unevaluated.is_empty() {
-            unevaluated.extend(observations.len().checked_sub(1));
+            unevaluated.extend(session.length().checked_sub(1));
         }
         let first = first.unwrap_or_default();
         if first.is_empty() {
@@ -823,7 +947,7 @@ pub(crate) fn evaluate_rule_v1_session_with_tokens(
         chains.occurrences = std::mem::take(&mut occurrences);
         chains.places = chain;
         chains
-            .show(None, observations, budget)
+            .show(None, session, budget)
             .map_err(|_| RuleV1SessionError::Bounds)?;
     }
     for modifier in plan
@@ -912,17 +1036,15 @@ fn linked_steps(
     plan: &RuleV1CompatibilityPlan,
     modifier: &RuleV1CompatibilityModifier,
     occurrences: &BTreeMap<String, Vec<usize>>,
-    observations: &[&CanonicalObservationV2],
+    session: &impl ReadSession,
     most: usize,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, super::session::ProcessingError> {
     use super::modifier_link::{links_in_session, session_steps};
     match &modifier.link {
-        _ if super::actions::linked_modifier(modifier) => {
-            super::actions::download_runs(observations, most, budget)
-        }
+        _ if super::actions::linked_modifier(modifier) => session.download_runs(most, budget),
         Some(link) => {
-            let steps = session_steps(&plan.export, occurrences, observations, budget)?;
+            let steps = session_steps(&plan.export, modifier, occurrences, session, budget)?;
             links_in_session(modifier, link, &steps, most, budget)
         }
         None => Ok(Vec::new()),
@@ -1009,7 +1131,7 @@ impl LinkedChains {
     fn show(
         &mut self,
         level: Option<Level>,
-        observations: &[&CanonicalObservationV2],
+        session: &impl ReadSession,
         budget: &mut RetentionBudget,
     ) -> Result<(), super::session::ProcessingError> {
         self.steps.clear();
@@ -1027,14 +1149,8 @@ impl LinkedChains {
             if !budget.keeps_detail() {
                 break;
             }
-            let items = evidence_of(
-                SHELL_RULE,
-                observations[matched.occurrence],
-                (matched.occurrence, usize::MAX),
-                *matched,
-                &mut budget.detached(),
-                &mut Material::new(),
-            )?;
+            let at = (matched.occurrence, usize::MAX);
+            let items = session.evidence(SHELL_RULE, at, *matched, &mut budget.detached())?;
             let bytes = items
                 .iter()
                 .map(|item| item.evidence.redacted_value.len() + 256);

@@ -1,6 +1,6 @@
 //! Action interpretation beside the frozen session compatibility view. No I/O.
 use self::downloads::Downloads;
-use self::links::{Execution, Linked, Links, Place};
+use self::links::{Commands, Execution, Linked, Links, Place};
 use super::Severity;
 use super::retention::Weight;
 use super::session::{Account, ProcessingError, RetentionBudget};
@@ -2693,22 +2693,45 @@ pub(super) fn download_runs(
     most: usize,
     budget: &mut RetentionBudget,
 ) -> Result<Vec<Vec<usize>>, ProcessingError> {
-    let mut downloads = Downloads::default();
-    let mut runs = Vec::new();
-    for (index, observation) in observations.iter().enumerate() {
-        if runs.len() == most {
-            break;
-        }
+    let read = |index: usize, budget: &mut RetentionBudget| {
+        let observation = observations[index];
         if !matches!(observation.body(), ObservationBody::Tool(_))
             || observation.stage() == ObservationStage::ToolResultReturned
         {
-            continue;
+            return Ok(None);
         }
         let view = view(observation, budget)?;
-        if view.commands.is_empty() {
+        let time = observation.occurred_at();
+        let time = time.and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok());
+        Ok(Some((view, time)))
+    };
+    runs_of_downloads(observations.len(), read, most, budget)
+}
+
+/// [`download_runs`] of a session of `length` observations, of which `read`
+/// gives the commands and the time of each that is a call.
+fn runs_of_downloads<C: Commands>(
+    length: usize,
+    mut read: impl FnMut(
+        usize,
+        &mut RetentionBudget,
+    ) -> Result<Option<(C, Option<OffsetDateTime>)>, ProcessingError>,
+    most: usize,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<Vec<usize>>, ProcessingError> {
+    let mut downloads = Downloads::default();
+    let mut runs = Vec::new();
+    for index in 0..length {
+        if runs.len() == most {
+            break;
+        }
+        let Some((commands, time)) = read(index, budget)? else {
+            continue;
+        };
+        if commands.is_empty() {
             continue;
         }
-        let piped = piped_execution(&view, budget)?.is_some();
+        let piped = commands.piped(budget)?.is_some();
         if piped {
             runs.push(vec![index]);
             if runs.len() == most {
@@ -2716,18 +2739,13 @@ pub(super) fn download_runs(
             }
         }
         // A file link is timed, as for action findings; a pipe is not.
-        let Some(time) = observation
-            .occurred_at()
-            .and_then(|t| OffsetDateTime::parse(t.as_str(), &Rfc3339).ok())
-        else {
+        let Some(time) = time else {
             continue;
         };
-        for (artifact, stage) in downloaded_artifacts(&view.commands, budget)? {
-            if artifact != "-" {
-                downloads.add(artifact, time, index, stage);
-            }
+        for (file, stage) in commands.downloads(budget)? {
+            downloads.add(file, time, index, stage);
         }
-        let files = downloads::executed_files(&view.commands, budget)?;
+        let files = commands.runs(budget)?;
         if let Some(executed) = downloads.executed(&files, index, time) {
             downloads.take(&executed);
             if !piped {
@@ -3269,7 +3287,7 @@ impl<'a> ActionEvaluator<'a> {
             let Linked {
                 completed,
                 execution,
-            } = links.follow(place, &matched.ids, &matched.categories, &view, budget)?;
+            } = links.follow(place, &matched.ids, &matched.categories, view, budget)?;
             let hits = matched.hits;
             let link = execution.map(|(modifier, execution)| {
                 let span = match execution {

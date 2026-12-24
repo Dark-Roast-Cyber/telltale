@@ -73,7 +73,7 @@ struct WorkingMatch {
 
 /// What is reported of one match.
 #[derive(Clone)]
-struct ShownMatch {
+pub(crate) struct ShownMatch {
     result: DetectorResult,
     projection: ProcessProjection,
 }
@@ -162,6 +162,30 @@ fn evaluate_tool_process_chain_matches(
         }
     }
     Ok(matches)
+}
+
+/// What is reported of the `wanted` matches of one observation, by their place.
+pub(crate) fn shown_matches(
+    rules: &CompiledProcessChainRules,
+    observation: &CanonicalObservationV2,
+    context: &ProcessChainContext,
+    observation_index: usize,
+    wanted: &BTreeSet<usize>,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<(usize, ShownMatch)>, ProcessingError> {
+    let matches = evaluate_tool_process_chain_matches(
+        rules,
+        observation,
+        context,
+        observation_index,
+        Some(wanted),
+        budget,
+    )
+    .map_err(processing_error)?;
+    Ok(matches
+        .into_iter()
+        .filter_map(|(working, shown)| Some((working.place, shown?)))
+        .collect())
 }
 
 /// Shares equal names, and counts the equal matches of an observation past the
@@ -383,7 +407,7 @@ impl SessionChains {
         rules: &CompiledProcessChainRules,
         shown: &[Option<ShownMatch>],
         level: Option<Level>,
-        observations: &[&CanonicalObservationV2],
+        session_id: Option<&str>,
         budget: &mut RetentionBudget,
     ) -> Result<ShownChains, DetectionError> {
         let mut output = ShownChains::default();
@@ -450,7 +474,7 @@ impl SessionChains {
             let correlation = correlation_result(
                 rule,
                 &matched,
-                observations,
+                session_id,
                 decision.effective_score,
                 decision.risk_capped,
             )?;
@@ -550,6 +574,15 @@ struct ShownChains {
     projection: BTreeMap<ProcessResultKey, ProcessProjection>,
 }
 
+/// Gives what is reported of the wanted matches of an observation; see
+/// [`shown_matches`].
+pub(crate) type ReadShown<'r> = dyn FnMut(
+        usize,
+        &BTreeSet<usize>,
+        &mut RetentionBudget,
+    ) -> Result<Vec<(usize, ShownMatch)>, ProcessingError>
+    + 'r;
+
 /// Private session result retained by the caller-defined evaluator. Repeat
 /// counts belong to the Event3 projection rather than the common
 /// DetectorResult/Signal/Finding types.
@@ -609,13 +642,13 @@ impl ProcessChainSessionEvaluation {
     }
 
     /// Builds what the session shows at the level of its source, and of its
-    /// actions, from its observations. `left` counts the observations that the
-    /// source still has to read again for this.
+    /// actions. `read` gives what is reported of an observation's matches, and
+    /// `left` counts the observations that the source still has to read for this.
     pub(crate) fn select(
         &mut self,
         rules: &CompiledProcessChainRules,
-        observations: &[&CanonicalObservationV2],
-        context: &ProcessChainContext,
+        session_id: Option<&str>,
+        read: &mut ReadShown<'_>,
         [level, detailed]: [Level; 2],
         left: &mut usize,
         budget: &mut RetentionBudget,
@@ -625,36 +658,19 @@ impl ProcessChainSessionEvaluation {
         let mut build = |chains: &SessionChains, level: Level| {
             let mut shown = BTreeMap::new();
             for (index, wanted) in chains.wanted(level) {
-                let read = budget
-                    .reporting(1, *left, |budget| {
-                        evaluate_tool_process_chain_matches(
-                            rules,
-                            observations[index],
-                            context,
-                            index,
-                            Some(&wanted),
-                            budget,
-                        )
-                        .map_err(processing_error)
-                    })
+                let found = budget
+                    .reporting(1, *left, |budget| read(index, &wanted, budget))
                     .map_err(detection_error)?;
                 *left = left.saturating_sub(1);
-                shown.extend(
-                    read.into_iter()
-                        .flatten()
-                        .map(|(working, shown)| ((index, working.place), shown)),
-                );
+                let found = found.into_iter().flatten();
+                shown.extend(found.map(|(place, shown)| ((index, place), shown)));
             }
             let shown = chains
                 .matches
                 .iter()
-                .map(|matched| {
-                    shown
-                        .remove(&(matched.observation, matched.place))
-                        .flatten()
-                })
+                .map(|matched| shown.remove(&(matched.observation, matched.place)))
                 .collect::<Vec<_>>();
-            chains.assemble(rules, &shown, Some(level), observations, budget)
+            chains.assemble(rules, &shown, Some(level), session_id, budget)
         };
         self.shown = build(&self.chains, level)?;
         self.detailed = self
@@ -741,65 +757,91 @@ pub(crate) fn evaluate_tool_process_chain_views(
             None => output.unevaluated.push(observation_index),
         }
     }
-    // Timed session semantics are chronological. `sort_by` is stable, so equal
-    // occurred_at values retain caller order. Untimed matches remain atomic but
-    // are placed after timed candidates and can never join timed semantics.
-    matches.sort_by(
-        |(left, _), (right, _)| match (left.occurred_at, right.occurred_at) {
-            (Some(left), Some(right)) => left.cmp(&right),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        },
-    );
-
-    let mut finish = |matches: Vec<(WorkingMatch, Option<ShownMatch>)>| {
-        let read = matches
-            .iter()
-            .map(|(matched, _)| matched.observation)
-            .collect::<Vec<_>>();
-        let (matches, shown): (Vec<_>, Vec<_>) = matches.into_iter().unzip();
-        let finished = budget
-            .linking(|budget| {
-                let chains = SessionChains::new(rules, matches, config, budget)?;
-                let shown = if budget.chains_limited() {
-                    ShownChains::default()
-                } else {
-                    match chains.assemble(rules, &shown, None, observations, budget) {
-                        Ok(shown) => shown,
-                        Err(_) if budget.chains_limited() => ShownChains::default(),
-                        Err(error) => return Err(processing_error(error)),
-                    }
-                };
-                Ok((chains, shown))
-            })
-            .map_err(detection_error)?;
-        // Chains that were not read are not claimed.
-        if finished.is_none() {
-            output.unevaluated.extend(read);
-        }
-        Ok::<_, DetectionError>(finished.unwrap_or_default())
-    };
     let imported = |matched: &WorkingMatch| {
         observations[matched.observation].source().ingestion_mode()
             == telltale_schema::observation::IngestionMode::Import
     };
-    let filtered = (detailed
+    let imports = detailed
         && observations.iter().any(|o| {
             o.source().ingestion_mode() == telltale_schema::observation::IngestionMode::Import
-        }))
-    .then(|| {
-        matches
-            .iter()
-            .filter(|(matched, _)| !imported(matched))
-            .cloned()
-            .collect::<Vec<_>>()
-    });
-    let (chains, shown) = finish(matches)?;
-    let filtered = filtered.map(finish).transpose()?;
-    (output.chains, output.shown) = (chains, shown);
-    (output.detailed_chains, output.detailed) = filtered.unzip();
+        });
+    let session_id = observations.first().and_then(|o| o.session_id());
+    output.decide(
+        rules,
+        matches,
+        imports.then_some(&imported),
+        session_id.map(|id| id.value()),
+        config,
+        budget,
+    )?;
     Ok(output)
+}
+
+impl ProcessChainSessionEvaluation {
+    /// Decides the chains of a session from its matches, which come in session
+    /// order. Without the matches `imported` names, actions are reported.
+    fn decide(
+        &mut self,
+        rules: &CompiledProcessChainRules,
+        mut matches: Vec<(WorkingMatch, Option<ShownMatch>)>,
+        imported: Option<&dyn Fn(&WorkingMatch) -> bool>,
+        session_id: Option<&str>,
+        config: &ProcessChainSessionConfig,
+        budget: &mut RetentionBudget,
+    ) -> Result<(), DetectionError> {
+        // Timed session semantics are chronological. `sort_by` is stable, so equal
+        // occurred_at values retain caller order. Untimed matches remain atomic but
+        // are placed after timed candidates and can never join timed semantics.
+        matches.sort_by(
+            |(left, _), (right, _)| match (left.occurred_at, right.occurred_at) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            },
+        );
+
+        let unevaluated = &mut self.unevaluated;
+        let mut finish = |matches: Vec<(WorkingMatch, Option<ShownMatch>)>| {
+            let read = matches
+                .iter()
+                .map(|(matched, _)| matched.observation)
+                .collect::<Vec<_>>();
+            let (matches, shown): (Vec<_>, Vec<_>) = matches.into_iter().unzip();
+            let finished = budget
+                .linking(|budget| {
+                    let chains = SessionChains::new(rules, matches, config, budget)?;
+                    let shown = if budget.chains_limited() {
+                        ShownChains::default()
+                    } else {
+                        match chains.assemble(rules, &shown, None, session_id, budget) {
+                            Ok(shown) => shown,
+                            Err(_) if budget.chains_limited() => ShownChains::default(),
+                            Err(error) => return Err(processing_error(error)),
+                        }
+                    };
+                    Ok((chains, shown))
+                })
+                .map_err(detection_error)?;
+            // Chains that were not read are not claimed.
+            if finished.is_none() {
+                unevaluated.extend(read);
+            }
+            Ok::<_, DetectionError>(finished.unwrap_or_default())
+        };
+        let filtered = imported.map(|imported| {
+            matches
+                .iter()
+                .filter(|(matched, _)| !imported(matched))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        let (chains, shown) = finish(matches)?;
+        let filtered = filtered.map(finish).transpose()?;
+        (self.chains, self.shown) = (chains, shown);
+        (self.detailed_chains, self.detailed) = filtered.unzip();
+        Ok(())
+    }
 }
 
 fn processing_error(error: DetectionError) -> ProcessingError {
@@ -973,7 +1015,7 @@ fn atomic_dedupe_key(reported: &str) -> String {
 fn correlation_result(
     rule: &CompiledCorrelationRule,
     matched: &[(&WorkingMatch, &ShownMatch)],
-    observations: &[&CanonicalObservationV2],
+    session_id: Option<&str>,
     score: u64,
     risk_capped: bool,
 ) -> Result<DetectorResult, DetectionError> {
@@ -1009,12 +1051,8 @@ fn correlation_result(
         .with_correlation_scope(CorrelationScope::Sequence)
         .with_dedupe_key(&dedupe_key)?;
 
-    let anchor = matched
-        .first()
-        .and_then(|(matched, _)| observations.get(matched.observation).copied())
-        .ok_or(DetectionError::RuntimeEvaluation)?;
-    if let Some(session_id) = anchor.session_id() {
-        metadata = metadata.with_reported_session(session_id.value());
+    if let Some(session_id) = session_id {
+        metadata = metadata.with_reported_session(session_id);
     }
     let observation_ids = matched
         .iter()
