@@ -360,6 +360,15 @@ fn a_value_on_a_line_of_its_own_is_masked() {
             "echo \"it's\"; printf '- name: DB_PASSWORD\n  value: {V}' > a.yaml",
             "echo \"it's\"; printf '- name: DB_PASSWORD value: {S}' > a.yaml",
         ),
+        // A `<` before it opens no tag that it is an attribute of.
+        (
+            "if a<b {}\n<a b=\"c\nd(a<b)\n- name: DB_PASSWORD\n  value: {V}\n",
+            "if a<b {} <a b=\"c d(a<b) - name: DB_PASSWORD value: {S}",
+        ),
+        (
+            "a<b c=\"d\n- name: DB_PASSWORD\n  value: {V}\n",
+            "a<b c=\"d - name: DB_PASSWORD value: {S}",
+        ),
         // The passes mask the `-` after a flag as its value. The next flag is none.
         (
             "args:\n- --password\n- --verbose\n",

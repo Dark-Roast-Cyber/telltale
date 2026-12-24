@@ -36,8 +36,8 @@ use std::ops::{Bound, Range};
 
 use super::declared_values::{is_quote, merged, shows};
 use super::{
-    EvidenceExcerpt, KeySuffixes, MAX_INPUT_BYTES, REDACTED_SECRET, REPLACEMENT_MARKERS,
-    TRUNCATED_SUFFIX, floor_char_boundary, is_key_byte,
+    EvidenceExcerpt, KeySuffixes, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX,
+    floor_char_boundary, is_key_byte,
 };
 
 /// The deepest string inside strings that is read: a quote at depth `n` has
@@ -61,11 +61,6 @@ const MAX_VALUES_READ: usize = 4096;
 const MAX_ROUNDS: usize = 4;
 /// The marker of a value where [`REDACTED_SECRET`] has no room.
 const SHORT_MARKER: &str = "[redacted]";
-/// How long a run without blanks can become with the longer marker, and at all: the
-/// passes read session text in chunks, and withhold it from a run on that is longer
-/// than one.
-const MAX_WIDE_RUN_BYTES: usize = MAX_INPUT_BYTES / 2;
-const MAX_RUN_BYTES: usize = MAX_INPUT_BYTES - 512;
 /// What a value without quotes says when it is none.
 const LITERALS: [&str; 5] = ["null", "true", "false", "none", "undefined"];
 
@@ -163,7 +158,7 @@ fn blanks(text: &str) -> String {
 /// How the values of a text are marked, from the first that is tried on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Room {
-    /// With [`REDACTED_SECRET`], but in a long run without blanks as below.
+    /// With [`REDACTED_SECRET`].
     Wide,
     /// With [`SHORT_MARKER`], and the blank of a value kept.
     Short,
@@ -271,55 +266,23 @@ fn settled(
 impl Room {
     /// What to put over `spans` of `text`, in their order.
     fn markers(self, text: &str, spans: Vec<Range<usize>>) -> Vec<(Range<usize>, &'static str)> {
+        if self == Self::Wide {
+            return spans.into_iter().map(|s| (s, REDACTED_SECRET)).collect();
+        }
         let mut markers = Vec::new();
-        let wide = runs(text, &spans, REDACTED_SECRET.len());
-        for (span, run) in spans.into_iter().zip(wide) {
-            if self == Self::Wide && run <= MAX_WIDE_RUN_BYTES {
-                markers.push((span, REDACTED_SECRET));
-                continue;
-            }
+        for span in spans {
             let value = &text[span.clone()];
-            let blank = value.find(char::is_whitespace).map(|at| {
-                let rest = value[at..].trim_start();
-                (span.start + at, span.end - rest.len())
-            });
-            if let Some((first_end, rest)) = blank.filter(|(_, rest)| *rest < span.end) {
-                markers.push((span.start..first_end, SHORT_MARKER));
+            // The words around it are then no longer one.
+            let first = value.find(char::is_whitespace).unwrap_or(value.len());
+            let rest = span.end - value[first..].trim_start().len();
+            markers.push((span.start..span.start + first, SHORT_MARKER));
+            if rest < span.end {
                 markers.push((rest..span.end, SHORT_MARKER));
-            } else {
-                markers.push((span, SHORT_MARKER));
             }
         }
-        let spans = markers.iter().map(|(span, _)| span.clone());
-        let mut runs = runs(text, &spans.collect::<Vec<_>>(), SHORT_MARKER.len()).into_iter();
-        markers.retain(|(span, marker)| {
-            let has_room =
-                self != Self::None && runs.next().is_some_and(|run| run <= MAX_RUN_BYTES);
-            has_room || marker.len() <= span.len()
-        });
+        markers.retain(|(span, marker)| self != Self::None || marker.len() <= span.len());
         markers
     }
-}
-
-/// How long the run without blanks around each of `spans` is once a marker of
-/// `marker` bytes stands over each.
-fn runs(text: &str, spans: &[Range<usize>], marker: usize) -> Vec<usize> {
-    let mut runs = Vec::with_capacity(spans.len());
-    let mut first = 0;
-    while first < spans.len() {
-        let apart = |next: &usize| {
-            text[spans[*next - 1].end..spans[*next].start].contains(char::is_whitespace)
-        };
-        let last = (first + 1..spans.len()).find(apart).unwrap_or(spans.len());
-        let before = text[..spans[first].start].rfind(char::is_whitespace);
-        let after = &text[spans[last - 1].end..];
-        let after = after.find(char::is_whitespace).unwrap_or(after.len());
-        let hidden: usize = spans[first..last].iter().map(ExactSizeIterator::len).sum();
-        let length = spans[last - 1].end + after - before.unwrap_or(0) - hidden;
-        runs.resize(last, length + marker * (last - first));
-        first = last;
-    }
-    runs
 }
 
 /// `text` with each marker over its range, and over a marker right after it: one does
@@ -350,11 +313,31 @@ fn shown(text: &str) -> impl Iterator<Item = char> {
     parts.flat_map(str::chars).filter(|c| !c.is_whitespace())
 }
 
+/// `spans` of `text` in their order, none of which starts or ends inside a marker.
+fn beside_markers(text: &str, spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut spans = merged(spans);
+    if spans.is_empty() {
+        return spans;
+    }
+    let markers: Vec<_> = markers(text).collect();
+    let around = |at: usize| {
+        let next = markers.partition_point(|marker| marker.end <= at);
+        markers.get(next).filter(|marker| marker.start < at)
+    };
+    for span in &mut spans {
+        let start = around(span.start).map_or(span.start, |marker| marker.end);
+        let end = around(span.end).map_or(span.end, |marker| marker.start);
+        *span = start..end.max(start);
+    }
+    spans.retain(|span| !span.is_empty());
+    spans
+}
+
 /// `spans` of `text` in their order, without the URLs with a scheme in them: the
 /// passes leave these readable, without their credentials.
 fn beside_urls(text: &str, spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    for span in merged(spans) {
+    for span in beside_markers(text, spans) {
         let mut push = |part: Range<usize>| {
             let shown = &text[part.clone()];
             if shows(shown, char::is_alphanumeric) {
@@ -951,19 +934,19 @@ impl<'a> Tokens<'a> {
     /// What each token that starts a member of an object knows of the others.
     fn objects(&self) -> Vec<Place> {
         let mut places = vec![Place::default(); self.all.len()];
-        // Whether a tag is open, and no bracket has closed it.
+        // Whether a tag is open. A `<` can also stand in code, whose signs end that.
         let mut tag = false;
         for index in 0..self.all.len() {
             match self.all[index].kind {
                 Kind::Mark(b'<') => tag = self.is_glued_word(index + 1),
-                Kind::Mark(b'>') => tag = false,
+                Kind::Mark(b'>' | b';' | b'(' | b')' | b'{' | b'}') => tag = false,
                 _ => {}
             }
             let Some(member) = self.first_member(index) else {
                 continue;
             };
-            places[index].in_tag |= tag;
-            let in_tag = places[index].in_tag;
+            let is_attribute = self.is_mark(member.value - 1, b"=");
+            let in_tag = is_attribute && (tag || places[index].in_tag);
             let Some(end) = self.past_value(self.past_breaks(member.value)) else {
                 continue;
             };

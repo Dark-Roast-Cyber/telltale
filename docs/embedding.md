@@ -1320,6 +1320,10 @@ kept, only `[truncated]` remains. Other redacted text is returned whole, also
 over 256 KiB, and so is text that the step leaves as the earlier rules left
 it, as the privacy model describes.
 
+The markers over values that only a neighbouring field names come after all of
+this and cut nothing. Redacting a returned text once more can cut it, as those
+markers move where its pieces end.
+
 Fitting pieces at cuts, redacting text again until it settles, and the last
 covering step, which no budget charges, each read text more than once, so
 crafted text can cost several times what ordinary text of its size costs.

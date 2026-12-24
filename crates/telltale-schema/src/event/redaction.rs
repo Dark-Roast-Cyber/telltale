@@ -1093,6 +1093,9 @@ fn without_cut(text: &str, truncated: bool) -> &str {
 /// call over their source text; where that differs from their outputs
 /// joined, the text is withheld from the first of the two on. This covers
 /// a construct within two chunks, not a wider one.
+///
+/// This reads the raw text, once. Redacting its result again can cut that: a marker
+/// moves where the chunks end.
 #[doc(hidden)]
 pub fn redact_multiline_full(text: &str) -> (String, bool) {
     redact_multiline_full_with_limits(text, MAX_INPUT_BYTES, MAX_MULTILINE_INPUT_BYTES)
@@ -1112,20 +1115,29 @@ fn redact_multiline_full_with_limits(
         let covered = beside_script(values, &source, read, |_| ());
         (covered.text, covered.elided_after)
     };
-    mask_named_lines(text, redact(text, false), input_limit, redact)
+    mask_named_lines(text, redact(text, false), input_limit, true, redact)
 }
 
 /// [`mask_neighbours`] in `end`, what `redact` made of session text, and whether it
-/// was cut. `redact` reads a text that was cut before, or not.
+/// was cut. `redact` reads a text that was cut before, or not. With `only_once`,
+/// nothing reads the text again, so it does not matter where that would cut it.
 fn mask_named_lines(
     text: &str,
     (end, truncated): (String, bool),
     input_limit: usize,
+    only_once: bool,
     redact: impl Fn(&str, bool) -> (String, bool),
 ) -> (String, bool) {
     // A name can stand after the cut.
     let source = Neighbours::around(text, 0..text.len().min(input_limit));
-    let again = |text: &str, truncated| redact(without_cut(text, truncated), truncated);
+    let again = |text: &str, truncated| {
+        let kept = without_cut(text, truncated);
+        let (again, cut) = redact(kept, truncated);
+        if only_once && cut && kept.starts_with(without_cut(&again, true)) {
+            return (text.to_owned(), truncated);
+        }
+        (again, cut)
+    };
     let end = EvidenceExcerpt {
         elided_after: truncated,
         ..EvidenceExcerpt::whole(end)
@@ -1147,7 +1159,7 @@ fn redact_multiline_full_values(text: &str) -> [String; 2] {
         (covered.text, covered.elided_after)
     };
     let end = redact(text, false);
-    let named = mask_named_lines(text, end.clone(), MAX_MULTILINE_INPUT_BYTES, redact);
+    let named = mask_named_lines(text, end.clone(), MAX_MULTILINE_INPUT_BYTES, true, redact);
     [end.0, named.0]
 }
 
@@ -1346,7 +1358,7 @@ fn redact_multiline_with_limits(
     let redact = |text: &str, truncated| {
         redact_multiline_unnamed(text, truncated, max_output_bytes, chunk_limit, input_limit)
     };
-    mask_named_lines(text, redact(text, false), input_limit, redact)
+    mask_named_lines(text, redact(text, false), input_limit, false, redact)
 }
 
 /// [`redact_multiline_with_limits`] before its last step, [`mask_neighbours`], of a
