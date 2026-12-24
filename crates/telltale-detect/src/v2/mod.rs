@@ -42,7 +42,7 @@ mod types;
 
 pub use event3::{
     DetectionMatches, Event3CompatibilityContext, Event3SessionMetadata, ProjectedSource,
-    project_event3,
+    RuleMatches, project_event3,
 };
 pub use matcher::{MAX_PATTERN_BYTES, MatchState};
 pub use session::{

@@ -663,6 +663,19 @@ last emission, re-emit once on the first scan. A downgrade can re-emit events
 whose newer fingerprints the older scanner does not recognize. Receiver-side
 deduplication remains necessary.
 
+A detection is not repeated because evidence is gone, as when an OpenCode call
+leaves the [window that is read again](opencode-live-ingestion.md) or a session
+file is rewritten. It is news when a match, or another value such as a rule, tag,
+agent or model, was not reported for its session before, or when its severity or
+score is higher than reported. The same command run again is a new match. A match
+is known by a hash of its rule, observation, time and text before redaction, so
+another redaction alone repeats nothing. Scanner state keeps up to 1,024 of these
+hashes for a session and 32,768 in total, about 1 MiB; the sessions reported
+longest ago go first. A session without them, one that an earlier release
+reported and that has changed since, one with more matches, and an event cut to
+1 MiB are deduplicated by content alone: lost evidence can repeat them, and
+nothing new is held back. Session-risk summaries keep the rule above.
+
 The terminal Event boundary preserves established lowercase-hex
 `source_path_hash` values and canonical ATT&CK IDs (`T1234` or `T1234.001`).
 Native output always carries the trusted compile-time Telltale package version;

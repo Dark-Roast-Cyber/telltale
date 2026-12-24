@@ -9,7 +9,7 @@
 //! does not parse YAML and does not carry the legacy allowlist or evaluator into
 //! Detection v2.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use serde::Serialize;
@@ -205,6 +205,25 @@ pub struct RuleV1DetectorSessionEvaluation {
     unheld: Vec<Unheld>,
     /// [`evidence_digest`] over every match, shown or not.
     digest: String,
+    /// The last [`MAX_MATCH_IDS`] of those matches.
+    match_ids: VecDeque<MatchId>,
+}
+
+/// Matches of one rule in one session that are identified one by one.
+const MAX_MATCH_IDS: usize = 1_024;
+
+/// Identifies one match behind a detection: its rule, what its fields hold, its
+/// observation and its time. The same text in another observation is another
+/// match, and so is another text in the same one. Some sources know an
+/// observation by its position alone, which another one has after the file was
+/// rewritten: the time tells them apart. The text counts as it was evaluated,
+/// before redaction, so a change of redaction alone changes no identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct MatchId {
+    /// The place of its observation in the session.
+    pub(crate) occurrence: usize,
+    /// `None` when nothing but a position tells the observation from others.
+    pub(crate) hash: Option<[u8; 16]>,
 }
 
 /// A match without its evidence: its observation, and the compatibility
@@ -329,6 +348,16 @@ impl RuleV1DetectorSessionEvaluation {
     /// Evidence items of matches whose evidence was not retained.
     pub(crate) fn omitted_evidence(&self) -> usize {
         self.evidence_count - self.projection.len()
+    }
+
+    /// The last matches behind this rule's evidence that can be identified,
+    /// retained or not, and whether these are all.
+    pub(crate) fn match_ids(&self) -> (Vec<(usize, [u8; 16])>, bool) {
+        let ids = self.match_ids.iter();
+        let ids = ids.filter_map(|id| Some((id.occurrence, id.hash?)));
+        let ids = ids.collect::<Vec<_>>();
+        let all = ids.len() == self.group.matches;
+        (ids, all)
     }
 
     /// Identifies every match behind this rule's evidence, retained or not.
@@ -1148,25 +1177,40 @@ impl<'a> DetectorReading<'a> {
             shown
         };
         let mut digest = self.digest.clone();
+        let mut id = Sha256::new();
+        id.update((self.aggregate.detector_id.len() as u64).to_le_bytes());
+        id.update(self.aggregate.detector_id.as_bytes());
+        let mut identify = |field: &str, hash: &str| {
+            evidence_digest(&mut digest, field, hash, observation.observation_id());
+            evidence_digest(&mut id, field, hash, observation.observation_id());
+        };
         if let Some(shown) = &shown {
             for item in shown {
                 let hash = item.evidence.hash.as_deref().unwrap_or_default();
-                evidence_digest(
-                    &mut digest,
-                    &item.evidence.field,
-                    hash,
-                    &item.observation_id,
-                );
+                identify(&item.evidence.field, hash);
             }
         } else {
             for selector in unheld.selectors() {
                 if let Some(hash) = material.hash(selector, observation, budget)? {
-                    let field = evidence_field(selector);
-                    evidence_digest(&mut digest, field, hash, observation.observation_id());
+                    identify(evidence_field(selector), hash);
                 }
             }
         }
         self.digest = digest;
+        let time = observation.occurred_at().map(|time| time.as_str());
+        id.update(time.unwrap_or_default());
+        let identified = time.is_some() || observation.source().native_id().is_some();
+        let hash = identified.then(|| {
+            let mut hash = [0; 16];
+            hash.copy_from_slice(&id.finalize()[..16]);
+            hash
+        });
+        if self.aggregate.match_ids.len() == MAX_MATCH_IDS {
+            self.aggregate.match_ids.pop_front();
+        }
+        self.aggregate
+            .match_ids
+            .push_back(MatchId { occurrence, hash });
         self.aggregate.group.matches += 1;
         self.aggregate.group.width = self.aggregate.group.width.max(paths.len());
         self.aggregate.evidence_count += shown.as_ref().map_or(paths.len(), Vec::len);

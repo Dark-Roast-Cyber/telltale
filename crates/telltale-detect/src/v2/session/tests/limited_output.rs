@@ -1,7 +1,7 @@
 //! A limiting budget shows less of a source that fails without one, and changes
 //! nothing about a source that does not.
 use super::super::super::actions::ActionEvaluator;
-use super::super::super::event3::{ProjectedSource, project_event3};
+use super::super::super::event3::{ProjectedSource, RuleMatches, project_event3};
 use super::super::super::retention::{ITEM_BYTES, MAX_KEPT_MATCHES, MAX_RETAINED_PAST_BOUND_BYTES};
 use super::super::super::{DetailedEvaluationOptions, RuleV1CompatibilityPlan};
 use super::*;
@@ -183,6 +183,40 @@ fn a_digest_covers_every_match_shown_or_not() {
         CapabilityAvailability::Supported,
     ));
     assert_eq!(digest(&unmatched), before);
+}
+
+/// Each match has one identity, whatever else the session holds or shows.
+#[test]
+fn a_match_is_identified_alone_whether_shown_or_not() {
+    let plan = plan(0);
+    let matches = |observations: &[CanonicalObservationV2], source_bytes| {
+        let projected = project(observations, &plan, source_bytes, true).unwrap();
+        projected.detection_matches[0].rule_matches["synthetic.atomic"].clone()
+    };
+    let hashes = |matches: &RuleMatches| {
+        let ids = matches.ids.iter().map(|(_, hash)| *hash);
+        ids.collect::<BTreeSet<_>>()
+    };
+    let observations = dense_needles(1_000, "needle");
+    let limited = matches(&observations, 0);
+    assert!(limited.all);
+    let all = hashes(&limited);
+    assert_eq!(all.len(), 1_000);
+    assert_eq!(matches(&observations, 16 << 20), limited);
+    assert!(hashes(&matches(&observations[400..], 0)).is_subset(&all));
+    let mut changed = observations.clone();
+    changed[500] = message(
+        "dense00500",
+        Some("session"),
+        "another needle",
+        CapabilityAvailability::Supported,
+    );
+    let changed = hashes(&matches(&changed, 0));
+    assert_eq!(changed.difference(&all).count(), 1);
+    // Past the bound the last ones are named, and it says so.
+    let more = matches(&dense_needles(1_100, "needle"), 0);
+    assert!(!more.all && more.ids.len() == 1_024);
+    assert_eq!(more.ids[0].0, 76);
 }
 
 #[test]

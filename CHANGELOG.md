@@ -85,6 +85,10 @@
   `evaluation_capacity_exceeded`, which makes the source partial and `scan --once
   --fail-on-source-errors` exit with status 3. A session that is evaluated again
   after it was left out is not reported again for what it already reported.
+- Fixed, detection: a session is no longer reported again because evidence it was
+  reported with is gone, as when an OpenCode call leaves the ten minutes that are
+  read again. New or changed matches and a higher severity are still reported.
+  See [deduplication](docs/telemetry-output.md#event-families).
 - Known limit, detection: a source can still be lost as a whole when its rules
   and results take 256 MiB more than its bounds, or when it names more than 4,096
   tools, hosts and kinds of path, counted for each session. See

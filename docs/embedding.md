@@ -1689,7 +1689,8 @@ telltale-core = { git = "https://github.com/Dark-Roast-Cyber/telltale", rev = "<
   clocks. `PartialSource` accounting never installs a whole-source baseline.
 - CLI scan/watch aggregates also describe bounded selected windows, not
   cumulative snapshots or exactly-once actions: bootstrap-to-incremental
-  selection can re-emit changed evidence on an unchanged store. Do not count
+  selection can re-emit changed evidence on an unchanged store, though not for
+  evidence that only [dropped out](telemetry-output.md). Do not count
   fresh aggregate event IDs as new actions.
 - OpenCode investigation is deferred with either feature setting, before
   discovery, source I/O, or process spawn; a read-only provider is

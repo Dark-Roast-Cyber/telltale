@@ -71,6 +71,22 @@ pub struct DetectionMatches {
     pub limited: bool,
     /// A digest over every match of each rule, by rule ID.
     pub rule_digests: BTreeMap<String, String>,
+    /// The last matches of each rule one by one, by rule ID.
+    pub rule_matches: BTreeMap<String, RuleMatches>,
+}
+
+/// Matches of one rule behind one detection event.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RuleMatches {
+    /// The last 1,024 of them that can be identified: the place of the
+    /// observation in what was evaluated of the session, and a hash of the rule,
+    /// the matched fields as they were before redaction, the observation and its
+    /// time. One without a time whose observation the source knows by its
+    /// position alone cannot.
+    pub ids: Vec<(usize, [u8; 16])>,
+    /// Whether these are all of them.
+    pub all: bool,
 }
 
 /// Projection input for the core embedding facade, not a detector or host API.
@@ -767,6 +783,16 @@ pub fn project_event3(
                     .iter()
                     .filter(|rule| rule.group().matches > 0)
                     .map(|rule| (rule.detector_id().to_owned(), rule.digest().to_owned()))
+                    .collect(),
+                rule_matches: session
+                    .rules
+                    .detectors()
+                    .iter()
+                    .filter(|rule| rule.group().matches > 0)
+                    .map(|rule| {
+                        let (ids, all) = rule.match_ids();
+                        (rule.detector_id().to_owned(), RuleMatches { ids, all })
+                    })
                     .collect(),
             });
             ordinary_detection = Some(event);

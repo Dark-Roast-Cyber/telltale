@@ -95,5 +95,6 @@ fn host_summary(host: &str) -> Value {
 
 mod baseline_snapshots;
 mod deduplication;
+mod reported;
 mod schema_validation;
 mod sqlite_cursors;

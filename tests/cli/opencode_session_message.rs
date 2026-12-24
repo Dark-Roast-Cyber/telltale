@@ -2073,3 +2073,6 @@ fn scanner_errors(events: &[Value]) -> Vec<String> {
         })
         .collect()
 }
+
+#[path = "repeat_alerts.rs"]
+mod repeat_alerts;

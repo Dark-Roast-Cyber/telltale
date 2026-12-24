@@ -2,7 +2,7 @@ use super::*;
 use rusqlite::Connection;
 
 #[test]
-fn opencode_window_transition_reemits_changed_aggregates_without_cursor_retreat() {
+fn opencode_window_transition_reports_a_changed_activity_and_no_lost_evidence() {
     let temp = tempdir().unwrap();
     let root = temp.path().join("stores");
     fs::create_dir_all(root.join("opencode")).unwrap();
@@ -185,7 +185,7 @@ telltale:
     let first_log = fs::read_to_string(&log).unwrap();
     let (incremental, second_state) = scan();
     assert_eq!(incremental["source_processing"]["parsed_record_count"], 3);
-    assert_eq!(incremental["emitted_count"], 2);
+    assert_eq!(incremental["emitted_count"], 1);
     let first_state = semantic_state(first_state);
     let second_state = semantic_state(second_state);
     assert_eq!(
@@ -199,9 +199,9 @@ telltale:
             .clone()
     };
     // An activity has one identity; a detection has what it shows and every
-    // match behind it.
-    assert_eq!(fingerprints(&first_state).len(), 3);
-    assert_eq!(fingerprints(&second_state).len(), 6);
+    // match behind it. Its session has one entry for all it was reported with.
+    assert_eq!(fingerprints(&first_state).len(), 4);
+    assert_eq!(fingerprints(&second_state).len(), 7);
     assert!(
         fingerprints(&first_state)
             .iter()
@@ -214,7 +214,7 @@ telltale:
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|event| matches!(event["event_type"].as_str(), Some("activity" | "detection")))
         .collect::<Vec<_>>();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 3);
     for event in &events {
         assert!(event_schema_validator().is_valid(event));
         assert_eq!(event["session_id"], "window-session");
@@ -223,13 +223,14 @@ telltale:
         .iter()
         .filter(|event| event["event_type"] == "detection")
         .collect::<Vec<_>>();
-    assert_eq!(detections.len(), 2);
-    for event in &detections {
-        assert_eq!(event["rule_ids"], serde_json::json!(["synthetic.window"]));
-    }
-    assert_ne!(
-        detections[0]["evidence"], detections[1]["evidence"],
-        "repeat is changed selected-window evidence, not a newly observed action"
+    assert_eq!(
+        detections.len(),
+        1,
+        "the second scan reads one of the two calls and finds nothing new"
+    );
+    assert_eq!(
+        detections[0]["rule_ids"],
+        serde_json::json!(["synthetic.window"])
     );
     let (settled, third_state) = scan();
     assert_eq!(settled["source_processing"]["parsed_record_count"], 3);

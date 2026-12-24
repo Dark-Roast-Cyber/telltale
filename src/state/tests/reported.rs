@@ -1,0 +1,324 @@
+//! A detection that only lost evidence is no news, and nothing else is silenced.
+
+use telltale_detect::v2::{DetectionMatches, RuleMatches};
+
+use telltale_schema::event::EVIDENCE_OMITTED_FIELD;
+
+use super::super::reported::{ALL_HASHES, SESSION_HASHES};
+use super::*;
+use crate::event::Event;
+
+const RULE: &str = "synthetic.high";
+
+/// A detection and every match behind it, each an observation and its text.
+#[derive(Clone)]
+struct Detection {
+    event: Event,
+    matches: DetectionMatches,
+}
+
+fn item(field: &str, value: &str, rule: Option<&str>) -> Evidence {
+    Evidence {
+        field: field.into(),
+        redacted_value: value.into(),
+        hash: Some(telltale_schema::event::evidence_hash(value)),
+        rule_id: rule.map(str::to_owned),
+    }
+}
+
+fn detection(session: &str, found: &[(&str, &str)]) -> Detection {
+    let evidence = found.iter().flat_map(|(observation, text)| {
+        [
+            item("command", text, Some(RULE)),
+            item("canonical_observation_id", observation, Some(RULE)),
+        ]
+    });
+    let mut event = detection_event(DetectionEventInput {
+        risk_thresholds: Default::default(),
+        client: ClientId::OpenCode,
+        agent: Some("build".into()),
+        model: Some("one".into()),
+        provider: None,
+        session_id: session.into(),
+        source_path_hash: "synthetic".into(),
+        tool_name: Some("bash".into()),
+        rule_ids: vec![RULE.into()],
+        categories: vec!["execution".into()],
+        detection_classes: vec!["security_detection".into()],
+        signal_types: vec!["atomic".into()],
+        analytic_intents: vec!["alert".into()],
+        atlas_tags: Vec::new(),
+        tags: vec!["synthetic".into()],
+        evidence: evidence.collect(),
+        risk_contributions: Vec::new(),
+        event_time: None,
+    })
+    .unwrap();
+    (event.severity, event.risk_score) = ("high".into(), 70);
+    let mut rule = RuleMatches::default();
+    rule.all = true;
+    rule.ids = found
+        .iter()
+        .enumerate()
+        .map(|(place, (observation, text))| {
+            let digest = telltale_schema::event::evidence_hash(&format!("{observation}\0{text}"));
+            let mut id = [0; 16];
+            id.copy_from_slice(&hex::decode(digest).unwrap()[..16]);
+            (place, id)
+        })
+        .collect();
+    let mut matches = DetectionMatches::default();
+    let digest = telltale_schema::event::evidence_hash(&format!("{found:?}"));
+    matches.rule_digests.insert(RULE.into(), digest);
+    matches.rule_matches.insert(RULE.into(), rule);
+    Detection { event, matches }
+}
+
+impl Detection {
+    fn with(mut self, change: impl FnOnce(&mut Event)) -> Self {
+        change(&mut self.event);
+        self
+    }
+
+    fn is_news(&self, state: &mut ScanState) -> bool {
+        state.should_emit_detection(
+            "source".into(),
+            &self.event,
+            &BTreeSet::new(),
+            Some(&self.matches),
+        )
+    }
+}
+
+fn reloaded(state: &ScanState) -> ScanState {
+    ScanState::validate_native_bytes(&state.canonical_bytes().unwrap()).unwrap()
+}
+
+#[test]
+fn lost_evidence_is_no_news_and_every_new_or_changed_match_is() {
+    let (a, b, c) = (("1", "one"), ("2", "two"), ("3", "three"));
+    let mut state = ScanState::default();
+    let mut news = |found: &[(&str, &str)]| {
+        let news = detection("s", found).is_news(&mut state);
+        state = reloaded(&state);
+        news
+    };
+    assert!(news(&[a]));
+    assert!(news(&[a, b]));
+    assert!(news(&[a, b, c]));
+    for less in [&[b, c][..], &[c], &[a, c], &[b], &[a, b, c]] {
+        assert!(!news(less), "{less:?}");
+    }
+    // The same text in another call, beside the first and long after it.
+    assert!(news(&[c, ("4", "three")]));
+    assert!(!news(&[("4", "three")]));
+    assert!(news(&[("5", "three")]));
+    // Another text in the same call, also one that another call had.
+    assert!(news(&[("5", "changed")]));
+    assert!(news(&[("5", "one")]));
+    assert!(!news(&[("5", "one"), a]));
+    // Sessions share nothing.
+    assert!(detection("t", &[a]).is_news(&mut state));
+}
+
+#[test]
+fn a_higher_severity_or_another_value_is_news_once_and_a_lower_one_is_not() {
+    let found = [("1", "one"), ("2", "two")];
+    let mut state = ScanState::default();
+    let mut news = |found: &[(&str, &str)], change: &dyn Fn(&mut Event)| {
+        let changed = detection("s", found).with(|event| change(event));
+        let first = changed.is_news(&mut state);
+        assert!(!changed.is_news(&mut state));
+        first
+    };
+    assert!(news(&found, &|_| ()));
+    let level = |severity: &str, score: u64| {
+        let severity = severity.to_owned();
+        move |event: &mut Event| {
+            (event.severity, event.risk_score) = (severity.clone(), score);
+        }
+    };
+    assert!(!news(&found[1..], &level("low", 20)));
+    assert!(news(&found[1..], &level("critical", 95)));
+    assert!(!news(&found[..1], &level("high", 90)));
+    assert!(news(&found[..1], &level("critical", 96)));
+    // What the session's metadata or the rules say anew is news, as before.
+    for (name, change) in [
+        (
+            "agent",
+            (|event| event.agent = Some("plan".into())) as fn(&mut Event),
+        ),
+        ("model", |event| event.model = Some("two".into())),
+        ("provider", |event| event.provider = Some("p".into())),
+        ("rule", |event| event.rule_ids.push("chain.x".into())),
+        ("tag", |event| event.tags.push("chain".into())),
+        ("class", |event| event.detection_classes.push("x".into())),
+        ("intent", |event| event.analytic_intents.push("x".into())),
+        ("evidence", |event| {
+            event.evidence.push(item("other", "x", None));
+        }),
+    ] {
+        assert!(news(&found[1..], &change), "{name}");
+    }
+    // Losing one is not, nor is another first tool of the session.
+    assert!(!news(&found[1..], &|event| event.model = None));
+    assert!(!news(&found[1..], &|event| event.tool_name = Some("x".into())));
+}
+
+/// A redaction that shows the same text otherwise changes the content. The match
+/// is the same, so the detection is not repeated.
+#[test]
+fn another_redaction_of_known_matches_is_no_news() {
+    let mut state = ScanState::default();
+    let found = detection("s", &[("1", "one")]);
+    assert!(found.is_news(&mut state));
+    let redacted = found.with(|event| event.evidence[0].redacted_value = "[redacted]".into());
+    assert!(!redacted.is_news(&mut state));
+}
+
+/// Only what a detection was made of counts as reported.
+#[test]
+fn matches_that_were_not_evaluated_or_not_shown_are_news_later() {
+    let found = [("1", "one"), ("2", "two")];
+    let mut state = ScanState::default();
+    // Work ran out before the second match.
+    assert!(detection("s", &found[..1]).is_news(&mut state));
+    assert!(detection("s", &found).is_news(&mut state));
+    assert!(!detection("s", &found[..1]).is_news(&mut state));
+
+    // An event cut to its size does not show the second one.
+    let mut cut = detection("t", &found).with(|event| {
+        event.evidence.truncate(2);
+        event
+            .evidence
+            .push(item(EVIDENCE_OMITTED_FIELD, "2", Some(RULE)));
+    });
+    assert!(cut.is_news(&mut state));
+    assert!(!cut.is_news(&mut state));
+    assert!(detection("t", &found[1..]).is_news(&mut state));
+    // One that says which matches it leaves out reports them.
+    cut.matches.limited = true;
+    cut.event.session_id = "u".into();
+    assert!(cut.is_news(&mut state));
+    assert!(!detection("u", &found[1..]).is_news(&mut state));
+
+    // What an allowlist entry hid is news once the entry is gone.
+    let hidden = |found| {
+        detection("v", found).with(|event| {
+            event.tags.push("suppressed".into());
+            (event.severity, event.risk_score) = ("informational".into(), 0);
+        })
+    };
+    assert!(detection("v", &found[..1]).is_news(&mut state));
+    assert!(hidden(&found).is_news(&mut state));
+    assert!(!hidden(&found[1..]).is_news(&mut state));
+    assert!(detection("v", &found[1..]).is_news(&mut state));
+}
+
+/// State of a release that recorded content alone, and an entry that no release
+/// wrote.
+#[test]
+fn a_state_without_entries_repeats_at_most_once() {
+    let found = [("1", "one"), ("2", "two"), ("3", "three")];
+    let mut state = ScanState::default();
+    assert!(detection("s", &found).is_news(&mut state));
+    let entries = |state: &ScanState| state.fingerprint_counts().1;
+    let content_alone = |state: &ScanState| {
+        let mut old = reloaded(state);
+        old.seen_detection_fingerprints
+            .retain(|key| !key.starts_with("telltale:reported_"));
+        assert_eq!(entries(&old), 0);
+        old
+    };
+    // Unchanged content is learned, so what it loses next is no news.
+    let mut old = content_alone(&state);
+    assert!(!detection("s", &found).is_news(&mut old));
+    assert_eq!(entries(&old), 1);
+    assert!(!detection("s", &found[1..]).is_news(&mut old));
+    // Evidence that was lost before the first scan repeats it, once.
+    let mut old = content_alone(&state);
+    assert!(detection("s", &found[1..]).is_news(&mut old));
+    assert!(!detection("s", &found[2..]).is_news(&mut old));
+
+    let key = state
+        .seen_detection_fingerprints
+        .iter()
+        .find(|key| key.starts_with("telltale:reported_"))
+        .unwrap()
+        .clone();
+    for broken in [&key[..key.len() - 1], &key[..60], &key.replace(':', "é")] {
+        let mut old = content_alone(&state);
+        old.seen_detection_fingerprints.insert(broken.to_owned());
+        let mut old = reloaded(&old);
+        assert!(detection("s", &found[1..]).is_news(&mut old));
+        assert!(!detection("s", &found[1..]).is_news(&mut old));
+    }
+}
+
+fn many(session: &str, count: std::ops::Range<usize>) -> Detection {
+    let found = count
+        .map(|place| (format!("{session}-{place}"), format!("command {place}")))
+        .collect::<Vec<_>>();
+    let found = found
+        .iter()
+        .map(|(observation, text)| (observation.as_str(), text.as_str()));
+    detection(session, &found.collect::<Vec<_>>())
+}
+
+/// More hashes than all sessions together may keep: 100 sessions of 500 matches.
+/// Unchanged ones are never repeated, and do not push each other out in turn.
+#[test]
+fn a_flood_of_sessions_repeats_nothing_while_nothing_changes() {
+    let sessions = (0..100).map(|session| many(&format!("s{session}"), 0..500));
+    let sessions = sessions.collect::<Vec<_>>();
+    let mut state = ScanState::default();
+    for session in &sessions {
+        assert!(session.is_news(&mut state));
+    }
+    let hashes = |state: &ScanState| {
+        let entries = state.seen_detection_fingerprints.iter();
+        let entries = entries.filter(|key| key.starts_with("telltale:reported_"));
+        entries
+            .map(|key| key.rsplit(':').next().unwrap().len() / 32)
+            .sum::<usize>()
+    };
+    assert!((ALL_HASHES - 600..=ALL_HASHES).contains(&hashes(&state)));
+    let mut state = reloaded(&state);
+    let settled = state.canonical_bytes().unwrap();
+    for scan in 0..10 {
+        for session in &sessions {
+            assert!(!session.is_news(&mut state), "{scan}");
+        }
+    }
+    assert!(state.canonical_bytes().unwrap() == settled);
+    // A session that is no longer known repeats once when it loses evidence, one
+    // that still is does not, and both report a new match.
+    assert!(many("s0", 100..500).is_news(&mut state));
+    assert!(!many("s0", 200..500).is_news(&mut state));
+    assert!(!many("s99", 100..500).is_news(&mut state));
+    for session in ["s0", "s99", "s50"] {
+        assert!(many(session, 200..501).is_news(&mut state));
+        assert!(!many(session, 200..501).is_news(&mut state));
+    }
+    assert!(hashes(&state) <= ALL_HASHES);
+}
+
+/// One session with more matches than it may keep.
+#[test]
+fn a_session_past_its_bound_keeps_its_last_matches() {
+    let count = SESSION_HASHES + 500;
+    let mut whole = many("s", 0..count);
+    // The evaluation names the last ones alone.
+    let rule = whole.matches.rule_matches.get_mut(RULE).unwrap();
+    rule.ids.drain(..count - SESSION_HASHES);
+    rule.all = false;
+    let mut state = ScanState::default();
+    assert!(whole.is_news(&mut state));
+    for _ in 0..10 {
+        assert!(!whole.is_news(&mut state));
+    }
+    assert!(!many("s", count - 900..count).is_news(&mut state));
+    assert!(many("s", count - 900..count + 1).is_news(&mut state));
+    // Older ones are not known to have been reported.
+    assert!(many("s", 0..10).is_news(&mut state));
+}
