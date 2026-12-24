@@ -11,6 +11,8 @@ thread_local! {
     /// Bytes that quoted keys' searches read on this thread, cached runs not
     /// counted again (`AssignmentScanner::scan_value`).
     pub(super) static QUOTED_KEY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes that assignment scans read on this thread.
+    pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn excerpt(text: &str, hit: Option<&str>) -> EvidenceExcerpt {
@@ -358,6 +360,8 @@ mod multiline_quote_gaps;
 mod multiline_quote_limits;
 mod multiline_quote_review;
 mod multiline_quotes;
+mod neighbour_markers;
+mod neighbour_values;
 mod record_text;
 mod secrets;
 mod spellings;

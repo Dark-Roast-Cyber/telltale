@@ -41,7 +41,23 @@ supported**) and its evidence:
 | System config root | Supported: `/etc/telltale`. Documented only | Supported: `/etc/telltale`. Documented only | Supported on `main`: [`%ProgramData%\telltale`](install.md#windows-system-config-root), read only when owned and writable only by Administrators, SYSTEM or TrustedInstaller. CI: tested against real access control lists in the Windows lanes. Host: not verified |
 | [MCP inventory](mcp-tool-inventory.md) | Supported: fixed paths under the scan root. CI: `Test`. Host: not verified | Supported, as Linux. CI: macOS lane. Host: not verified | Reads the same root-relative paths. CI: `Windows tests`. Whether harnesses keep their MCP config there on Windows: not verified |
 | Install and uninstall | Partial: [`scripts/install-telltale`](install.md#quick-install-linux) installs a checksum-verified user binary; no uninstall script. CI: `Test` and `Package verification (POSIX sh)`. Host: not verified | Partial: [manual archive or source install](install.md#macos); no installer or uninstaller; `telltale-launch-agent uninstall` removes only the schedule. CI: macOS lane (LaunchAgent). Host: not verified | Supported: [`install-telltale.ps1`](install.md#windows) and [`uninstall-telltale.ps1`](install.md#windows-uninstall-and-explicit-purge) with rollback and explicit purge. CI: `Windows release and lifecycle` regression matrix. Host: not verified |
-| Release artifacts | Supported: `x86_64` and `aarch64` `linux-gnu` archives. CI: native release verification of v0.7.3 passed on both ([record](release-verification-v0.7.3.md#github-actions-evidence)). Host: not verified | Supported: `x86_64` and `aarch64` archives. CI: native release verification of v0.7.3 passed on both. Host: published v0.7.3 `aarch64` archive, 2026-11-20, 18 of 19 checks. `x86_64` on a real host: not verified | Supported: `x86_64-pc-windows-msvc` ZIP with the MSVC CRT linked statically. CI: native release verification of v0.7.3 passed. Host: v0.7.3 ZIP on Windows 11 Pro (no date); [v0.6.0-rc.3 clean-Windows acceptance](install.md#install-from-a-release-archive). Each candidate still needs [native verification and clean-host qualification](security/operations.md#windows-release-qualification) |
+| Release artifacts | Supported: `x86_64` and `aarch64` `linux-gnu` archives, for glibc 2.28 or newer after v0.8.6 (v0.8.6 needs 2.34). After v0.8.6 also static `linux-musl` archives for Alpine; see [which Linux archive](install.md#which-linux-archive). CI: `Linux release build` builds all four and runs a fixture scan on glibc 2.28 or Alpine; native release verification of v0.7.3 passed on both `linux-gnu` archives ([record](release-verification-v0.7.3.md#github-actions-evidence)). Containers: [Linux archive tests](#linux-archive-tests). Host: not verified | Supported: `x86_64` and `aarch64` archives. CI: native release verification of v0.7.3 passed on both. Host: published v0.7.3 `aarch64` archive, 2026-11-20, 18 of 19 checks. `x86_64` on a real host: not verified | Supported: `x86_64-pc-windows-msvc` ZIP with the MSVC CRT linked statically. CI: native release verification of v0.7.3 passed. Host: v0.7.3 ZIP on Windows 11 Pro (no date); [v0.6.0-rc.3 clean-Windows acceptance](install.md#install-from-a-release-archive). Each candidate still needs [native verification and clean-host qualification](security/operations.md#windows-release-qualification) |
+
+## Linux archive tests
+
+The `linux-gnu` archives are built for glibc 2.28 or newer and the `linux-musl`
+archives for Alpine. The systems below were tested on 2026-12-23 with
+development builds from the release build script, in containers on one `x86_64`
+host. Each run listed the rules, detected findings in a synthetic Codex session
+and an OpenCode SQLite store, rotated the log, and refused to scan while
+another process held the state lock. Systems not listed are untested.
+
+| Archive | Systems tested |
+| --- | --- |
+| `x86_64-unknown-linux-gnu` | AlmaLinux 8, Ubuntu 20.04, 24.04 and 26.04, Debian 11, Amazon Linux 2023, Fedora 45 |
+| `aarch64-unknown-linux-gnu` | AlmaLinux 8, Ubuntu 20.04 and 26.04, Debian 11, Amazon Linux 2023, all under QEMU emulation |
+| `x86_64-unknown-linux-musl` | Alpine 3.25, AlmaLinux 8, Ubuntu 20.04 and 26.04, Debian 11, Amazon Linux 2023, Fedora 45 |
+| `aarch64-unknown-linux-musl` | None; only the `Linux release build` CI job builds and runs it |
 
 ## Hooks by harness
 

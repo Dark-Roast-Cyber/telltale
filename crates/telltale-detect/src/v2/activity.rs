@@ -40,18 +40,16 @@ pub fn evaluate_activity(
         return Err(ProcessingError::Projection);
     }
     let mut identities = BTreeSet::new();
-    let mut budget = RetentionBudget::new();
+    // Its bounds grow with the bytes the names come from.
+    let mut budget = RetentionBudget::within_bounds(Default::default(), evaluation.bounds);
     let mut events = Vec::new();
     let mut summaries = BTreeMap::<BaselineKey, BaselineSummary>::new();
+    let evaluated_sessions = evaluation.sessions_by_id();
     for session in &accounting.sessions {
         // Event3 erases origin. Reject collisions across the entire accounting
         // population, including sessions with no emitted observations.
         if !identities.insert(session.session_id.value())
-            || evaluation.sessions().iter().any(|evaluated| {
-                evaluated.session_id().is_some_and(|id| {
-                    id.value() == session.session_id.value() && id != &session.session_id
-                })
-            })
+            || evaluated_sessions.collides(&session.session_id)
         {
             return Err(ProcessingError::Projection);
         }
@@ -102,10 +100,7 @@ pub fn evaluate_activity(
                 }
             }
         }
-        let evaluated = evaluation
-            .sessions()
-            .iter()
-            .find(|s| s.session_id() == Some(&session.session_id));
+        let evaluated = evaluated_sessions.get(&session.session_id);
         events.push(
             activity_from_counts(
                 ActivityEventInput {

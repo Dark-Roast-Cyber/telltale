@@ -43,8 +43,8 @@ use telltale_schema::observation::{JsonValue, ToolKind, ToolObservation, ToolOpe
 
 /// URL-keyed top-level non-empty string arguments, in key order, from an object
 /// or a JSON-encoded object string, then the URLs the call's declaration adds.
-/// Nothing else in the arguments is a URL fact. Callers charge the argument
-/// bytes before resolution.
+/// Nothing else in the arguments is a URL fact. Callers charge
+/// [`argument_key_bytes`] before resolution.
 pub(crate) fn tool_argument_urls(tool: &ToolObservation, declared: bool) -> Vec<String> {
     let mut urls = argument_object(tool.arguments_or_operands()).map_or_else(Vec::new, |object| {
         string_arguments(&object, is_url_argument_key)
@@ -55,10 +55,12 @@ pub(crate) fn tool_argument_urls(tool: &ToolObservation, declared: bool) -> Vec<
     urls
 }
 
-/// Append the operands not already present, in order.
+/// Append the operands not already present, in order. No declaration repeats
+/// an operand, so each is compared only with what the keys gave.
 fn add_missing(into: &mut Vec<String>, operands: &[String]) {
+    let keyed = into.len();
     for operand in operands {
-        if !into.contains(operand) {
+        if !into[..keyed].contains(operand) {
             into.push(operand.clone());
         }
     }
@@ -211,6 +213,16 @@ fn argument_object(arguments: Option<&JsonValue>) -> Option<Cow<'_, BTreeMap<Str
             decoded_argument_object(text).map(|(object, _)| Cow::Owned(object))
         }
         _ => None,
+    }
+}
+
+/// The bytes read to select top-level arguments by key: the keys of an object,
+/// or all of a JSON-encoded one.
+pub(crate) fn argument_key_bytes(arguments: Option<&JsonValue>) -> usize {
+    match arguments {
+        Some(JsonValue::Object(object)) => object.keys().map(|key| key.len() + 1).sum(),
+        Some(JsonValue::String(text)) => text.len(),
+        _ => 0,
     }
 }
 

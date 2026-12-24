@@ -28,7 +28,9 @@ use super::native::{ClaudeContentBlock, ClaudeNativeRecord, is_known_claude_disc
 #[derive(Clone)]
 pub(crate) struct ClaudeCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    /// The retained bytes one projection may hold. Each record of a
+    /// per-record projection keeps the floor as well.
+    pub(crate) retained_limit: usize,
     /// The adapter type and source ID stamped on every observation.
     pub(crate) adapter: (&'static str, &'static str),
     /// The tool table that declares each tool call.
@@ -41,7 +43,7 @@ impl ClaudeCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
             adapter: (
                 NativeSource::CLAUDE_PROJECTS.adapter_type(),
                 NativeSource::CLAUDE_PROJECTS.source_id(),
@@ -78,11 +80,6 @@ impl ClaudeCanonicalOptions {
             ..self
         }
     }
-
-    /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
-    }
 }
 
 /// Map each record on its own. A record whose type or content block this
@@ -93,7 +90,7 @@ pub(crate) fn project_claude_native_records(
     records: &[ClaudeNativeRecord],
     options: &ClaudeCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code)
+    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code)
         .strict(options.value_bounds == ValueBounds::Strict);
     for record in records {
         projector.record(record.source_sequence, |unit| {

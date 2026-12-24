@@ -1,7 +1,10 @@
+mod attacks;
 mod evaluate;
 mod manifest;
 mod process_chain;
 mod report;
+mod scenario;
+mod scenario_sets;
 
 use std::ffi::OsStr;
 use std::fs;

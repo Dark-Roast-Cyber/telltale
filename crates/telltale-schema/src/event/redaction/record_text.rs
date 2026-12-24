@@ -41,14 +41,15 @@ use std::collections::HashMap;
 
 use super::declared_values::is_quote;
 use super::{
-    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, TRUNCATED_SUFFIX, readers_reading,
-    redact_sensitive_text, truncate_utf8_bytes,
+    EvidenceExcerpt, REDACTED_SECRET, REPLACEMENT_MARKERS, SanitizationContext, TRUNCATED_SUFFIX,
+    evidence_cut, readers_reading, sanitize_again, truncate_utf8_bytes,
 };
 
 /// The most a cut moves back.
 const MAX_CUT_BACK_BYTES: usize = 32;
 /// The places a cut is tried at.
 const MAX_CUTS: usize = 9;
+const EVIDENCE: SanitizationContext = SanitizationContext::Evidence;
 const SEPARATORS: [char; 3] = [';', '|', '&'];
 
 /// `text` as the readers of records accept it: as it is, corrected, or empty.
@@ -143,7 +144,7 @@ fn settled(text: &str) -> Settled {
 fn passes(corrected: &str, reading: &str) -> bool {
     readers_reading(corrected) == corrected
         && shows_only(corrected, reading)
-        && redact_sensitive_text(corrected) == corrected
+        && sanitize_again(EVIDENCE, corrected, evidence_cut(EVIDENCE)) == corrected
 }
 
 /// The quote before the marker before `before`, if it is still open there.

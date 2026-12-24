@@ -42,6 +42,37 @@ for Linux, macOS, and Windows. Download the canonical archive that matches your
 platform, extract the sole `telltale` binary, and use it (`telltale.exe` on
 Windows).
 
+### Which Linux archive
+
+Releases after `v0.8.6` have two archives for each of `x86_64` and `aarch64`:
+
+| Archive | Built for | Needs |
+| --- | --- | --- |
+| `telltale-v<version>-<arch>-unknown-linux-gnu.tar.gz` | Distributions with glibc 2.28 or newer | glibc and `libgcc_s.so.1` (package `libgcc` or `libgcc-s1`, normally installed) |
+| `telltale-v<version>-<arch>-unknown-linux-musl.tar.gz` | Alpine | No dynamic libc dependency |
+
+That is the compatibility target. The systems actually tested, all in
+containers, are listed under
+[Linux archive tests](platform-support.md#linux-archive-tests).
+
+Use the `gnu` archive where it runs. On the repository's synthetic session
+fixtures the two `x86_64` binaries reported the same detections. The `musl`
+binary can scan more slowly: in local comparisons on 60 MB synthetic sessions it
+used about 60% more CPU time on a Claude Code session of many small tool calls,
+and about the same on a Codex session of long outputs. `ldd --version` prints
+the system's glibc version. On Alpine the `gnu` binary fails with `not found`,
+although the file exists.
+
+`v0.8.6` and earlier have only the `gnu` archives. The `v0.8.6` ones need glibc
+2.34, and between 2.34 and 2.38 the loader prints a harmless
+``weak version `GLIBC_2.39' not found`` line on every run.
+
+`scripts/install-telltale` always installs the `gnu` archive. On Alpine,
+download, [verify](#verify-a-release-archive) and extract the `musl` archive
+yourself.
+
+### Archive contents and policy
+
 The selected policy for official `x86_64-pc-windows-msvc` release builds is to
 statically link the applicable MSVC CRT. These binaries do not require a
 separately installed Microsoft Visual C++ Redistributable. The exact
@@ -1154,9 +1185,13 @@ For a current pass or fail result, run
 usual and writes only what it would have written anyway. `--dry-run` writes
 nothing, and `--history` writes events but never reads or writes scan state.
 It then exits with status 3 if any source failed: a parse error, degraded
-discovery such as a missing `--root`, or a failed project config.
-Quarantined units and replaced over-bound values are coverage limits, not
-failures, and do not change the exit status.
+discovery such as a missing `--root`, a failed project config, activity and MCP
+usage events that could not be built (`source_activity_omitted`, the detections
+are kept), or calls and messages not evaluated because the source exceeded its
+evaluation capacity (quarantined as `evaluation_capacity_exceeded`). That holds
+for every scan that finds such calls, also when no new event is written because
+the source was already reported. Other quarantined units and replaced over-bound
+values are coverage limits, not failures, and do not change the exit status.
 Without the flag, exit 0 means only that the scan completed.
 
 ## Managed Service Setup (Advanced)

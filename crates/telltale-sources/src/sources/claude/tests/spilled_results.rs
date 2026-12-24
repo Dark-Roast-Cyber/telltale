@@ -134,3 +134,154 @@ fn spills_outside_a_plain_session_directory_are_not_read() {
     };
     assert_eq!(spilled_result(&source), notice);
 }
+
+/// Reads the transcript at `source` as a transcript of at most `limit` bytes.
+fn transcript_result(source: &Source, limit: usize) -> Option<JsonValue> {
+    use crate::acquisition::{TranscriptReadOptions, acquire_transcript};
+    let batch = acquire_transcript(
+        source,
+        options(),
+        TranscriptReadOptions {
+            root: None,
+            max_source_bytes: limit,
+            session_id: None,
+            from_position: None,
+        },
+    )
+    .unwrap();
+    let observations = batch
+        .entries
+        .into_iter()
+        .map(|entry| entry.observation)
+        .collect::<Vec<_>>();
+    observed_result(&observations)
+}
+
+/// Pads the transcript with user messages to exactly `bytes`.
+fn pad_transcript(source: &Source, bytes: usize) {
+    let mut text = std::fs::read_to_string(&source.path).unwrap();
+    text.push_str(&padding(bytes - text.len()));
+    assert_eq!(text.len(), bytes);
+    std::fs::write(&source.path, text).unwrap();
+}
+
+/// User messages of exactly `bytes` bytes together.
+fn padding(mut bytes: usize) -> String {
+    let line = |text: &str| {
+        let line = json!({"type":"user","sessionId":SPILL_SESSION,"message":{"role":"user","content":text}});
+        format!("{line}\n")
+    };
+    let mut text = String::new();
+    while bytes > 0 {
+        let take = if bytes > 4096 { 2048 } else { bytes };
+        text.push_str(&line(&"p".repeat(take - line("").len())));
+        bytes -= take;
+    }
+    text
+}
+
+/// A spill shares the byte limit with what was read of the transcript, not
+/// with the length it had when it was opened.
+#[test]
+fn the_spill_budget_counts_the_transcript_bytes_that_were_read() {
+    use crate::source_read::tests::during_read;
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let full = "f".repeat(1536);
+    write_spill(&root, "full.txt", full.as_bytes());
+    let notice = spill_notice("/p/s/tool-results/full.txt");
+    let source = spill_source(root.join(format!("{SPILL_SESSION}.jsonl")), json!(notice));
+    let (full, preview) = (
+        Some(JsonValue::string(&full)),
+        Some(JsonValue::string(&notice)),
+    );
+
+    pad_transcript(&source, 2048);
+    assert_eq!(transcript_result(&source, 4096), full);
+    let path = source.path.clone();
+    let mut grown = false;
+    let result = during_read::with(
+        move |_| {
+            if !std::mem::replace(&mut grown, true) {
+                let mut text = std::fs::read(&path).unwrap();
+                text.extend(padding(1024).into_bytes());
+                std::fs::write(&path, text).unwrap();
+            }
+        },
+        || transcript_result(&source, 4096),
+    );
+    assert_eq!(result, preview, "3 KiB read and 1.5 KiB more exceed 4 KiB");
+
+    // 11 KiB when opened, of which one chunk is read before the rest is gone.
+    let source = spill_source(source.path.clone(), json!(notice));
+    pad_transcript(&source, 8192);
+    let mut text = std::fs::read(&source.path).unwrap();
+    text.extend(padding(3072).into_bytes());
+    std::fs::write(&source.path, text).unwrap();
+    assert_eq!(transcript_result(&source, 12 * 1024), preview);
+    let path = source.path.clone();
+    let result = during_read::with(
+        move |_| {
+            let file = std::fs::OpenOptions::new().write(true).open(&path);
+            file.unwrap().set_len(8192).unwrap();
+        },
+        || transcript_result(&source, 12 * 1024),
+    );
+    assert_eq!(result, full);
+}
+
+/// A result spilled while the transcript is read is complete by its end.
+#[test]
+fn spills_are_read_as_they_are_after_the_transcript() {
+    use crate::source_read::tests::during_read;
+    let project = tempfile::tempdir().unwrap();
+    let source = spill_source(
+        project.path().join(format!("{SPILL_SESSION}.jsonl")),
+        json!(spill_notice("/p/s/tool-results/late.txt")),
+    );
+    for before in [None, Some("half of it")] {
+        let file = project
+            .path()
+            .join(SPILL_SESSION)
+            .join("tool-results/late.txt");
+        let _ = std::fs::remove_file(&file);
+        if let Some(before) = before {
+            write_spill(project.path(), "late.txt", before.as_bytes());
+        }
+        let directory = project.path().to_owned();
+        let batch = during_read::with(
+            move |_| write_spill(&directory, "late.txt", SPILL_MARKER.as_bytes()),
+            || acquire_source(&source, options()).unwrap(),
+        );
+        assert_eq!(
+            observed_result(&batch.observations),
+            Some(JsonValue::string(SPILL_MARKER))
+        );
+    }
+}
+
+/// A transcript that fails to read or map opens none of the files it names.
+#[test]
+fn a_transcript_that_fails_opens_no_spill() {
+    use super::super::native::SPILL_READS;
+    let project = tempfile::tempdir().unwrap();
+    write_spill(project.path(), "present.txt", SPILL_MARKER.as_bytes());
+    let source = spill_source(
+        project.path().join(format!("{SPILL_SESSION}.jsonl")),
+        json!(spill_notice("/p/s/tool-results/present.txt")),
+    );
+    let text = std::fs::read_to_string(&source.path).unwrap();
+    SPILL_READS.set(0);
+    for last in [
+        "{malformed",
+        "[]",
+        r#"{"type":"user","sessionId":"a","message":{"sessionId":"b","role":"user","content":"x"}}"#,
+    ] {
+        std::fs::write(&source.path, format!("{text}{last}\n")).unwrap();
+        assert!(acquire_source(&source, options()).is_err());
+        assert_eq!(SPILL_READS.get(), 0, "{last}");
+    }
+    std::fs::write(&source.path, text).unwrap();
+    acquire_source(&source, options()).unwrap();
+    assert_eq!(SPILL_READS.get(), 1);
+}

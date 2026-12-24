@@ -13,7 +13,9 @@ use telltale_schema::observation::{
 };
 use telltale_schema::scoring::{RiskContributionType, RiskThresholds, assess_risk_with_thresholds};
 use telltale_schema::source::Source;
-use telltale_sources::acquisition::{AcquisitionOptions, acquire_source};
+use telltale_sources::acquisition::{
+    AcquisitionBatch, AcquisitionError, AcquisitionOptions, acquire_source,
+};
 
 use crate::manifest::{
     Case, Client, Input, Manifest, RuleExpectationKind, VisibilityField, candidate_source_ids,
@@ -28,10 +30,10 @@ pub const CANONICAL_EVALUATION_THRESHOLDS: RiskThresholds = RiskThresholds {
 };
 use crate::process_chain::{ProcessChainCoverage, evaluate_process_chain_coverage};
 
-struct FixtureDetection {
-    score: u64,
-    matched_rules: Vec<String>,
-    contributions: Vec<Contribution>,
+pub struct FixtureDetection {
+    pub score: u64,
+    pub matched_rules: Vec<String>,
+    pub contributions: Vec<Contribution>,
     failures: Vec<String>,
 }
 
@@ -112,13 +114,13 @@ impl RuleProfile {
     }
 }
 
-struct ProfileRules {
-    canonical: RuleV1CompatibilityPlan,
+pub struct ProfileRules {
+    pub canonical: RuleV1CompatibilityPlan,
     enabled_rules: BTreeSet<String>,
     enabled_modifiers: BTreeSet<String>,
 }
 
-fn profile_rules(profile: RuleProfile) -> Result<ProfileRules, String> {
+pub fn profile_rules(profile: RuleProfile) -> Result<ProfileRules, String> {
     let mut documents = vec![bundled_default_rules().map_err(|error| error.to_string())?];
     if profile == RuleProfile::Default {
         for resolved in resolve_rule_packages(CommunityRules::Embedded, Vec::new())
@@ -295,8 +297,7 @@ fn evaluate_source_fixture(
     rules: &RuleV1CompatibilityPlan,
     source: &Source,
 ) -> Result<FixtureDetection, String> {
-    let observed_at = ObservedAt::new("2026-09-18T12:00:00Z").expect("fixed observed time");
-    let batch = match acquire_source(source, AcquisitionOptions::new(observed_at)) {
+    let batch = match acquire(source) {
         Ok(batch) => batch,
         Err(error) => {
             return Ok(FixtureDetection {
@@ -307,35 +308,53 @@ fn evaluate_source_fixture(
             });
         }
     };
-    if batch.observations.iter().any(|observation| {
+    let mut detection = detect(&case.id, source, &batch.observations, rules)?;
+    detection.failures = observation_visibility_failures(case, &batch.observations);
+    Ok(detection)
+}
+
+/// Reads one native store through canonical acquisition.
+pub fn acquire(source: &Source) -> Result<AcquisitionBatch, AcquisitionError> {
+    let observed_at = ObservedAt::new("2026-09-18T12:00:00Z").expect("fixed observed time");
+    acquire_source(source, AcquisitionOptions::new(observed_at))
+}
+
+/// Scores one source's observations; every session in it adds to the score.
+pub fn detect(
+    id: &str,
+    source: &Source,
+    observations: &[CanonicalObservationV2],
+    rules: &RuleV1CompatibilityPlan,
+) -> Result<FixtureDetection, String> {
+    if observations.iter().any(|observation| {
         observation.source().adapter_id() != source.source_id
             || observation.source().adapter_type().is_empty()
     }) {
         return Err(format!(
-            "case {} canonical provenance does not match {}",
-            case.id, source.source_id
+            "case {id} canonical provenance does not match {}",
+            source.source_id
         ));
     }
-    let instance = CorrelationId::source_reported(format!("evaluation:{}", case.id))
-        .map_err(|error| format!("case {} evaluation instance: {error}", case.id))?;
+    let instance = CorrelationId::source_reported(format!("evaluation:{id}"))
+        .map_err(|error| format!("case {id} evaluation instance: {error}"))?;
     let evaluation = evaluate_source(
         CanonicalSourceInput {
             client: source.client,
             source_id: &source.source_id,
             source_instance: Some(&instance),
-            observations: &batch.observations,
+            observations,
         },
         rules,
         None,
     )
-    .map_err(|error| format!("case {} detection failure: {error}", case.id))?;
+    .map_err(|error| format!("case {id} detection failure: {error}"))?;
     let mut score = 0_u64;
     let mut matched_rules = BTreeSet::new();
     let mut contributions = Vec::new();
     for session in evaluation.sessions() {
         score = score
             .checked_add(session.rule_score())
-            .ok_or_else(|| format!("case {} score overflow", case.id))?;
+            .ok_or_else(|| format!("case {id} score overflow"))?;
         matched_rules.extend(session.rule_ids().iter().cloned());
         for contribution in session.risk_contributions() {
             contributions.push(Contribution {
@@ -345,12 +364,11 @@ fn evaluate_source_fixture(
             });
         }
     }
-    let failures = observation_visibility_failures(case, &batch.observations);
     Ok(FixtureDetection {
         score,
         matched_rules: matched_rules.into_iter().collect(),
         contributions,
-        failures,
+        failures: Vec::new(),
     })
 }
 

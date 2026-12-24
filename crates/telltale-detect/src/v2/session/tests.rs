@@ -174,6 +174,16 @@ fn context() -> super::super::event3::Event3CompatibilityContext<'static> {
 }
 
 fn command(id: &str, text: &str, time: Option<&str>, sequence: u64) -> CanonicalObservationV2 {
+    command_in("process-session", id, text, time, sequence)
+}
+
+fn command_in(
+    session: &str,
+    id: &str,
+    text: &str,
+    time: Option<&str>,
+    sequence: u64,
+) -> CanonicalObservationV2 {
     let source = SourceProvenance::new(
         IngestionMode::SessionStore,
         "claude_code",
@@ -194,7 +204,7 @@ fn command(id: &str, text: &str, time: Option<&str>, sequence: u64) -> Canonical
         ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
         source,
     )
-    .session_id(CorrelationId::source_reported("process-session").unwrap())
+    .session_id(CorrelationId::source_reported(session).unwrap())
     .sequence(sequence)
     .fact_metadata("tool.name", metadata())
     .fact_metadata("tool.arguments", metadata())
@@ -206,6 +216,38 @@ fn command(id: &str, text: &str, time: Option<&str>, sequence: u64) -> Canonical
         builder = builder.occurred_at(SourceTimestamp::new(time).unwrap());
     }
     builder.build().unwrap()
+}
+
+/// A command whose call ID is `id`.
+fn call_with_id(session: &str, id: &str, text: &str, sequence: u64) -> CanonicalObservationV2 {
+    let source = SourceProvenance::new(
+        IngestionMode::SessionStore,
+        "claude_code",
+        "claude.projects",
+        Fidelity::FullNative,
+    );
+    CanonicalObservationV2::builder(
+        ObservationBody::Tool(
+            ToolObservation::new()
+                .with_name("shell")
+                .unwrap()
+                .with_arguments(JsonValue::string(text)),
+        ),
+        ObservationStage::ToolRequested,
+        ObservedAt::new("2026-09-18T00:00:00Z").unwrap(),
+        source.unwrap().with_native_id(id).unwrap(),
+    )
+    .session_id(CorrelationId::source_reported(session).unwrap())
+    .correlation(CorrelationIds::new().with_call_id(CorrelationId::source_reported(id).unwrap()))
+    .sequence(sequence)
+    .fact_metadata("tool.name", metadata())
+    .fact_metadata("tool.arguments", metadata())
+    .capability_context(
+        CapabilityContext::new()
+            .with_override(CapabilityId::ToolCall, CapabilityAvailability::Supported),
+    )
+    .build()
+    .unwrap()
 }
 
 #[test]
@@ -500,6 +542,9 @@ fn synthetic_never_match_rule(index: usize, field: &str) -> String {
 
 mod event3_projection;
 mod failure_bounds;
+mod limited_chains;
+mod limited_output;
+pub(super) mod out_of_work;
 mod replay_order;
 mod retention_limits;
 mod session_metadata;

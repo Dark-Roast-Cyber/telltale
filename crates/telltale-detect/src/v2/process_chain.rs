@@ -4,6 +4,7 @@
 //! module never constructs canonical Process observations.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use sha2::Digest;
 use telltale_rules::process_chain::{
@@ -17,13 +18,16 @@ use telltale_schema::observation::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::classification::finding_kind_for_detection_class;
+use super::event3::{MAX_SHOWN_VARIANTS, ProcessProjection, ProcessResultKey, process_result_key};
+use super::retention::{Group, Level, Weight};
+use super::session::{ProcessingError, RetentionBudget};
 use super::{
     Confidence, CorrelationScope, DetectionError, DetectorIdentity, DetectorKind, DetectorResult,
     EvaluationStatus, FindingKind, FindingMetadata, Severity,
 };
 use crate::process_chain_session::{
-    ProcessChainOccurrenceId, ProcessChainSessionCandidate, ProcessChainSessionConfig,
-    try_evaluate_process_chain_session,
+    CorrelationDecision, ProcessChainOccurrenceId, ProcessChainSessionCandidate,
+    ProcessChainSessionConfig, try_evaluate_process_chain_session,
 };
 
 const ELIGIBLE_TOOL_STAGES: [ObservationStage; 4] = [
@@ -40,64 +44,198 @@ pub(crate) fn evaluate_tool_process_chains(
     observation: &CanonicalObservationV2,
     context: &ProcessChainContext,
 ) -> Result<Vec<DetectorResult>, DetectionError> {
-    let mut budget = super::session::RetentionBudget::new();
-    let matches = evaluate_tool_process_chain_matches(rules, observation, context, 0, &mut budget)?;
-    Ok(normalize_atomic_results(&matches))
+    let mut budget = RetentionBudget::new();
+    let matches =
+        evaluate_tool_process_chain_matches(rules, observation, context, 0, None, &mut budget)?;
+    Ok(normalize_atomic_results(
+        matches.iter().filter_map(|(_, shown)| shown.as_ref()),
+    ))
 }
 
+/// What session semantics and selection read of one match. Every match of a
+/// source keeps this, and those that are shown a [`ShownMatch`] beside it.
 #[derive(Clone)]
-struct ProcessChainWorkingMatch {
-    result: DetectorResult,
-    child: String,
+struct WorkingMatch {
+    rule_id: Arc<str>,
+    category: Arc<str>,
+    child: Arc<str>,
+    dedupe_key: Arc<str>,
+    entity: Option<Arc<str>>,
+    severity: Severity,
+    score: u64,
     occurred_at: Option<OffsetDateTime>,
-    observation_index: usize,
-    projection: super::event3::ProcessProjection,
+    observation: usize,
+    /// Its place among the matches of its observation.
+    place: usize,
+    /// The command of the observation it matched, by its place.
+    command: usize,
+    /// Equal matches of the observation after it that are only counted.
+    more: usize,
 }
 
+/// What is reported of one match.
+#[derive(Clone)]
+struct ShownMatch {
+    result: DetectorResult,
+    projection: ProcessProjection,
+}
+
+/// Commands in a row with equal matches that session semantics can tell apart: a
+/// sequence takes at most one step from each, from as many starts as it may
+/// report.
+fn copies_read(rules: &CompiledProcessChainRules, config: &ProcessChainSessionConfig) -> usize {
+    let steps = rules.correlations().iter().map(|rule| rule.steps.len());
+    steps
+        .max()
+        .unwrap_or_default()
+        .saturating_add(config.max_correlations_per_rule_entity)
+        .max(1)
+}
+
+/// The matches of one observation in matcher order. `wanted` names the places to
+/// report; without it all are, as long as the source stays within its bounds.
 fn evaluate_tool_process_chain_matches(
     rules: &CompiledProcessChainRules,
     observation: &CanonicalObservationV2,
     context: &ProcessChainContext,
     observation_index: usize,
-    budget: &mut super::session::RetentionBudget,
-) -> Result<Vec<ProcessChainWorkingMatch>, DetectionError> {
+    wanted: Option<&BTreeSet<usize>>,
+    budget: &mut RetentionBudget,
+) -> Result<Vec<(WorkingMatch, Option<ShownMatch>)>, DetectionError> {
     let mut matches = Vec::new();
+    let commands = command_candidates(observation);
+    if commands.is_empty() {
+        // Nothing of it is read.
+        return Ok(matches);
+    }
     budget
         .charge(observation.retained_byte_len().saturating_mul(4))
         .map_err(|_| DetectionError::InvalidBounds)?;
-    for command in command_candidates(observation) {
+    for command in commands {
         budget
             .charge(command.len().saturating_mul(64))
             .map_err(|_| DetectionError::InvalidBounds)?;
     }
-    for process_input in command_derived_process_matcher_inputs(observation) {
+    let mut place = 0;
+    let inputs = command_derived_process_matcher_inputs(observation);
+    for (command, process_input) in inputs.into_iter().enumerate() {
         for detection in rules
             .try_evaluate_with_context(&process_input, context, &mut |bytes| budget.charge(bytes))
             .map_err(|_| DetectionError::InvalidBounds)?
         {
-            matches.push(ProcessChainWorkingMatch {
-                result: normalize_match(&detection, observation)?,
-                child: process_input.child.normalized_name(),
+            let at = place;
+            place += 1;
+            if wanted.is_some_and(|wanted| !wanted.contains(&at)) {
+                continue;
+            }
+            let result = normalize_match(&detection, observation)?;
+            let working = WorkingMatch {
+                rule_id: result.detector().id().into(),
+                category: result.category().into(),
+                child: process_input.child.normalized_name().into(),
+                dedupe_key: result
+                    .dedupe_key()
+                    .ok_or(DetectionError::RuntimeEvaluation)?
+                    .into(),
+                entity: result.session_id().map(Arc::from),
+                severity: result.severity(),
+                score: u64::from(result.risk_points().unwrap_or(0)),
                 occurred_at: occurred_at(observation),
-                observation_index,
-                projection: super::event3::ProcessProjection::atomic(
+                observation: observation_index,
+                place: at,
+                command,
+                more: 0,
+            };
+            let shown = if wanted.is_none() && budget.chains_limited() {
+                None
+            } else {
+                let projection = ProcessProjection::atomic(
                     &process_input,
                     &detection,
                     observation,
                     observation_index,
                     budget,
-                )?,
-            });
-            if matches.len() > budget.bounds.projection_items {
-                return Err(DetectionError::InvalidBounds);
-            }
+                );
+                match projection {
+                    Ok(projection) => Some(ShownMatch { result, projection }),
+                    // What the source shows is selected once all of it is read.
+                    Err(_) if wanted.is_none() && budget.chains_limited() => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            matches.push((working, shown));
         }
     }
     Ok(matches)
 }
 
+/// Shares equal names, and only counts the matches of an observation that repeat
+/// those of the commands before them more often than session semantics can tell.
+#[derive(Default)]
+struct Names(BTreeSet<Arc<str>>);
+
+impl Names {
+    fn share(&mut self, name: &mut Arc<str>) {
+        match self.0.get(name) {
+            Some(known) => *name = Arc::clone(known),
+            None => _ = self.0.insert(Arc::clone(name)),
+        }
+    }
+
+    fn compact(
+        &mut self,
+        matches: Vec<(WorkingMatch, Option<ShownMatch>)>,
+        copies: usize,
+    ) -> Vec<(WorkingMatch, Option<ShownMatch>)> {
+        let mut kept = Vec::<(WorkingMatch, Option<ShownMatch>)>::new();
+        let mut matches = matches.into_iter().peekable();
+        // The matches of the last command kept, and how many in a row had them.
+        let (mut last, mut row) = (0..0, 0);
+        while let Some(command) = matches.peek().map(|(matched, _)| matched.command) {
+            let first = kept.len();
+            while let Some((mut working, shown)) =
+                matches.next_if(|(matched, _)| matched.command == command)
+            {
+                for name in [
+                    &mut working.rule_id,
+                    &mut working.category,
+                    &mut working.child,
+                    &mut working.dedupe_key,
+                ]
+                .into_iter()
+                .chain(&mut working.entity)
+                {
+                    self.share(name);
+                }
+                kept.push((working, shown));
+            }
+            let key = |(matched, _): &(WorkingMatch, _)| {
+                (
+                    Arc::clone(&matched.rule_id),
+                    Arc::clone(&matched.child),
+                    Arc::clone(&matched.dedupe_key),
+                )
+            };
+            let equal = kept[last.clone()]
+                .iter()
+                .map(key)
+                .eq(kept[first..].iter().map(key));
+            row = if equal { row + 1 } else { 1 };
+            if row > copies {
+                for (matched, _) in &mut kept[last.clone()] {
+                    matched.more += 1;
+                }
+                kept.truncate(first);
+            } else {
+                last = first..kept.len();
+            }
+        }
+        kept
+    }
+}
+
 fn normalize_atomic_results<'a>(
-    matches: impl IntoIterator<Item = &'a ProcessChainWorkingMatch>,
+    matches: impl IntoIterator<Item = &'a ShownMatch>,
 ) -> Vec<DetectorResult> {
     let mut results = matches
         .into_iter()
@@ -120,31 +258,438 @@ fn normalize_atomic_results<'a>(
     results
 }
 
-/// Private session result retained by the caller-defined evaluator. Repeat
-/// counts belong to the Event3 projection rather than the common
-/// DetectorResult/Signal/Finding types.
+/// One result of a session: an outward atomic occurrence with its matcher
+/// variants, or a correlation.
 #[derive(Clone)]
-pub(crate) struct ProcessChainSessionEvaluation {
-    results: Vec<DetectorResult>,
-    detailed_results: Option<Vec<DetectorResult>>,
+struct ChainResult {
+    source: ResultSource,
+    /// The lowest level a source that shows less shows it at.
+    level: Level,
+}
+
+#[derive(Clone)]
+enum ResultSource {
+    /// The retained matches of the occurrence.
+    Atomic(Vec<usize>),
+    /// The correlation's index.
+    Correlation(usize),
+}
+
+/// The process chains of one session, decided from every match.
+#[derive(Clone, Default)]
+struct SessionChains {
+    /// Chronological, then in caller order.
+    matches: Vec<WorkingMatch>,
+    repeat_counts: BTreeMap<usize, u64>,
+    correlations: Vec<CorrelationDecision>,
+    /// Atomic results by first match, then correlations.
+    results: Vec<ChainResult>,
     /// Test observable for suppression semantics; production does not read it.
     #[cfg(test)]
     suppressed_count: usize,
-    pub(crate) projection:
-        BTreeMap<super::event3::ProcessResultKey, super::event3::ProcessProjection>,
+}
+
+impl SessionChains {
+    fn new(
+        rules: &CompiledProcessChainRules,
+        matches: Vec<WorkingMatch>,
+        config: &ProcessChainSessionConfig,
+        budget: &mut RetentionBudget,
+    ) -> Result<Self, ProcessingError> {
+        let mut occurrence_ids = BTreeMap::new();
+        let candidates = matches
+            .iter()
+            .map(|matched| {
+                budget.charge(
+                    matched
+                        .rule_id
+                        .len()
+                        .saturating_add(matched.category.len())
+                        .saturating_add(matched.child.len())
+                        .saturating_add(matched.dedupe_key.len()),
+                )?;
+                let next = occurrence_ids.len();
+                let occurrence = *occurrence_ids
+                    .entry((matched.observation, &matched.rule_id, &matched.dedupe_key))
+                    .or_insert(next);
+                Ok(ProcessChainSessionCandidate {
+                    occurrence_id: ProcessChainOccurrenceId::new(occurrence),
+                    rule_id: Arc::clone(&matched.rule_id),
+                    category: Arc::clone(&matched.category),
+                    child: Arc::clone(&matched.child),
+                    dedupe_key: Arc::clone(&matched.dedupe_key),
+                    entity: matched.entity.clone(),
+                    occurred_at: matched.occurred_at,
+                })
+            })
+            .collect::<Result<Vec<_>, ProcessingError>>()?;
+        let semantics =
+            try_evaluate_process_chain_session(&candidates, rules, config, &mut |bytes| {
+                budget.charge(bytes)
+            })?;
+        let mut occurrences = BTreeMap::<ProcessChainOccurrenceId, usize>::new();
+        let mut results = Vec::<ChainResult>::new();
+        for index in semantics.suppression.retained {
+            let at = *occurrences
+                .entry(candidates[index].occurrence_id)
+                .or_insert(results.len());
+            match results.get_mut(at) {
+                Some(ChainResult {
+                    source: ResultSource::Atomic(matches),
+                    ..
+                }) => matches.push(index),
+                _ => results.push(ChainResult {
+                    source: ResultSource::Atomic(vec![index]),
+                    level: Level::LOWEST,
+                }),
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (index, decision) in semantics.correlations.iter().enumerate() {
+            let observations = decision
+                .candidate_indexes
+                .iter()
+                .map(|index| matches[*index].observation)
+                .collect::<Vec<_>>();
+            let entity = decision
+                .candidate_indexes
+                .first()
+                .and_then(|index| matches[*index].entity.as_deref());
+            if seen.insert((decision.rule_index, entity, observations)) {
+                results.push(ChainResult {
+                    source: ResultSource::Correlation(index),
+                    level: Level::LOWEST,
+                });
+            }
+        }
+        rank(rules, &matches, &semantics.correlations, &mut results)?;
+        drop(candidates);
+        Ok(Self {
+            matches,
+            repeat_counts: semantics.suppression.repeat_counts,
+            correlations: semantics.correlations,
+            results,
+            #[cfg(test)]
+            suppressed_count: semantics.suppression.suppressed_count,
+        })
+    }
+
+    /// The matches whose [`ShownMatch`] the results up to `level` are built from,
+    /// by observation: the variants shown of each occurrence, and the matches of
+    /// the correlations.
+    fn wanted(&self, level: Level) -> BTreeMap<usize, BTreeSet<usize>> {
+        let mut wanted = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for result in self.results.iter().filter(|result| result.level <= level) {
+            let matches = match &result.source {
+                ResultSource::Atomic(matches) => {
+                    &matches[..matches.len().min(MAX_SHOWN_VARIANTS + 1)]
+                }
+                ResultSource::Correlation(index) => &self.correlations[*index].candidate_indexes,
+            };
+            for index in matches {
+                let matched = &self.matches[*index];
+                wanted
+                    .entry(matched.observation)
+                    .or_default()
+                    .insert(matched.place);
+            }
+        }
+        wanted
+    }
+
+    /// The results up to `level`, or all of them, for which `shown` holds what is
+    /// reported of their matches.
+    fn assemble(
+        &self,
+        rules: &CompiledProcessChainRules,
+        shown: &[Option<ShownMatch>],
+        level: Option<Level>,
+        observations: &[&CanonicalObservationV2],
+        budget: &mut RetentionBudget,
+    ) -> Result<ShownChains, DetectionError> {
+        let mut output = ShownChains::default();
+        let kept = |result: &&ChainResult| level.is_none_or(|level| result.level <= level);
+        let mut atomic = Vec::new();
+        let mut levels = BTreeMap::new();
+        for result in self.results.iter().filter(kept) {
+            let ResultSource::Atomic(matches) = &result.source else {
+                continue;
+            };
+            let Some(first) = shown[matches[0]].as_ref() else {
+                continue;
+            };
+            let key = process_result_key(&first.result);
+            first.projection.consume_clone_budget(budget)?;
+            let mut projection = first.projection.clone();
+            let mut left_out = self.matches[matches[0]].more;
+            for index in &matches[1..] {
+                left_out += self.matches[*index].more;
+                match shown[*index].as_ref() {
+                    Some(variant) if level.is_none() || projection.has_room_for_variants() => {
+                        projection.retain_variant(&variant.projection, budget)?;
+                    }
+                    _ => left_out += 1,
+                }
+            }
+            projection.omitted_variants = left_out;
+            projection.repeat_count = self.repeat_counts.get(&matches[0]).copied();
+            atomic.push(first);
+            levels.insert(key.clone(), result.level);
+            output.projection.insert(key, projection);
+        }
+        output.results = normalize_atomic_results(atomic);
+        output.levels = output
+            .results
+            .iter()
+            .map(|result| levels[&process_result_key(result)])
+            .collect();
+        for result in self.results.iter().filter(kept) {
+            let ResultSource::Correlation(index) = &result.source else {
+                continue;
+            };
+            let decision = &self.correlations[*index];
+            let rule = &rules.correlations()[decision.rule_index];
+            let Some(matched) = decision
+                .candidate_indexes
+                .iter()
+                .map(|index| Some((&self.matches[*index], shown[*index].as_ref()?)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let supporting = matched
+                .iter()
+                .map(|(_, shown)| (process_result_key(&shown.result), &shown.projection))
+                .collect::<Vec<_>>();
+            // Its steps are events of their own.
+            if !supporting
+                .iter()
+                .all(|(key, _)| output.projection.contains_key(key))
+            {
+                continue;
+            }
+            let correlation = correlation_result(
+                rule,
+                &matched,
+                observations,
+                decision.effective_score,
+                decision.risk_capped,
+            )?;
+            output.projection.insert(
+                process_result_key(&correlation),
+                ProcessProjection::correlation(rule, &supporting, decision.risk_capped, budget)?,
+            );
+            output.results.push(correlation);
+            output.levels.push(result.level);
+        }
+        Ok(output)
+    }
+}
+
+/// Decides at which level each result is shown. A rule keeps its matches from
+/// both ends, those with the most severe first. A correlation is as important as
+/// it and its steps are, and its steps are always shown with it. The most
+/// important result of the session is shown at every level.
+fn rank(
+    rules: &CompiledProcessChainRules,
+    matches: &[WorkingMatch],
+    correlations: &[CorrelationDecision],
+    results: &mut [ChainResult],
+) -> Result<(), ProcessingError> {
+    let mut occurrence_of = BTreeMap::new();
+    let mut weights = Vec::with_capacity(results.len());
+    let mut groups = BTreeMap::<_, Vec<usize>>::new();
+    for (at, result) in results.iter().enumerate() {
+        let (group, weight) = match &result.source {
+            ResultSource::Atomic(variants) => {
+                occurrence_of.extend(variants.iter().map(|index| (*index, at)));
+                // Its variants are of one rule, which gives severity and score.
+                let first = &matches[variants[0]];
+                let weight = Weight::new(first.severity, first.score);
+                ((false, first.rule_id.as_ref()), weight)
+            }
+            ResultSource::Correlation(index) => {
+                let decision = &correlations[*index];
+                let rule = &rules.correlations()[decision.rule_index];
+                let severity = if decision.risk_capped {
+                    Severity::Informational
+                } else {
+                    severity(&rule.severity).map_err(processing_error)?
+                };
+                // As severe as the most severe of it and its steps, with the scores
+                // of all of them.
+                let steps = decision.candidate_indexes.iter().map(|at| &matches[*at]);
+                let (severity, score) = steps.fold(
+                    (severity, decision.effective_score),
+                    |(most, total), step| {
+                        (most.max(step.severity), total.saturating_add(step.score))
+                    },
+                );
+                let weight = Weight::new(severity, score);
+                ((true, rule.id.as_str()), weight)
+            }
+        };
+        weights.push(weight);
+        groups.entry((group, weight)).or_default().push(at);
+    }
+    for ((_, weight), places) in groups {
+        let group = Group {
+            weight,
+            matches: places.len(),
+            ..Group::default()
+        };
+        for (place, at) in places.into_iter().enumerate() {
+            results[at].level = group.level_of(place);
+        }
+    }
+    // Of equal ones the first: a single match before a correlation, then by the
+    // session's order of time, source sequence and place in the record. Readers
+    // give every observation these, so arrival order does not matter.
+    let best = (0..results.len()).max_by_key(|at| (weights[*at], std::cmp::Reverse(*at)));
+    if let Some(best) = best {
+        results[best].level = Level::LOWEST;
+    }
+    for at in 0..results.len() {
+        let ResultSource::Correlation(index) = results[at].source else {
+            continue;
+        };
+        let level = results[at].level;
+        for step in &correlations[index].candidate_indexes {
+            if let Some(step) = occurrence_of.get(step) {
+                results[*step].level = results[*step].level.min(level);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Results with their projection, each at the level it is shown at.
+#[derive(Clone, Default)]
+struct ShownChains {
+    results: Vec<DetectorResult>,
+    levels: Vec<Level>,
+    projection: BTreeMap<ProcessResultKey, ProcessProjection>,
+}
+
+/// Private session result retained by the caller-defined evaluator. Repeat
+/// counts belong to the Event3 projection rather than the common
+/// DetectorResult/Signal/Finding types.
+#[derive(Clone, Default)]
+pub(crate) struct ProcessChainSessionEvaluation {
+    shown: ShownChains,
+    /// The results actions are reported from, when imported observations leave
+    /// some of them out.
+    detailed: Option<ShownChains>,
+    chains: SessionChains,
+    detailed_chains: Option<SessionChains>,
+    /// The observations not read, or whose chains were not, because the source
+    /// ran out of work.
+    unevaluated: Vec<usize>,
 }
 
 impl ProcessChainSessionEvaluation {
     pub(crate) fn results(&self) -> &[DetectorResult] {
-        &self.results
+        &self.shown.results
+    }
+    /// The results shown up to `level`, or all of them, with their projection.
+    pub(crate) fn projections(
+        &self,
+        level: Option<Level>,
+    ) -> impl Iterator<Item = (&DetectorResult, Option<&ProcessProjection>)> {
+        self.shown
+            .results
+            .iter()
+            .zip(&self.shown.levels)
+            .filter(move |(_, shown)| level.is_none_or(|level| **shown <= level))
+            .map(|(result, _)| {
+                (
+                    result,
+                    self.shown.projection.get(&process_result_key(result)),
+                )
+            })
+    }
+    /// The levels of every result, shown or not.
+    pub(crate) fn levels(&self) -> impl Iterator<Item = Level> {
+        self.chains.results.iter().map(|result| result.level)
+    }
+    /// The levels of every result actions are reported from.
+    pub(crate) fn detailed_levels(&self) -> impl Iterator<Item = Level> {
+        let chains = self.detailed_chains.as_ref().unwrap_or(&self.chains);
+        chains.results.iter().map(|result| result.level)
+    }
+    pub(crate) fn unevaluated(&self) -> &[usize] {
+        &self.unevaluated
     }
     pub(crate) fn detailed_results(&self) -> &[DetectorResult] {
-        self.detailed_results.as_deref().unwrap_or(&self.results)
+        &self.detailed.as_ref().unwrap_or(&self.shown).results
     }
 
     #[cfg(test)]
     pub(crate) fn suppressed_count(&self) -> usize {
-        self.suppressed_count
+        self.chains.suppressed_count
+    }
+
+    /// Builds what the session shows at the level of its source, and of its
+    /// actions, from its observations. `left` counts the observations that the
+    /// source still has to read again for this.
+    pub(crate) fn select(
+        &mut self,
+        rules: &CompiledProcessChainRules,
+        observations: &[&CanonicalObservationV2],
+        context: &ProcessChainContext,
+        [level, detailed]: [Level; 2],
+        left: &mut usize,
+        budget: &mut RetentionBudget,
+    ) -> Result<(), DetectionError> {
+        self.shown = ShownChains::default();
+        self.detailed = None;
+        let mut build = |chains: &SessionChains, level: Level| {
+            let mut shown = BTreeMap::new();
+            for (index, wanted) in chains.wanted(level) {
+                let read = budget
+                    .reporting(1, *left, |budget| {
+                        evaluate_tool_process_chain_matches(
+                            rules,
+                            observations[index],
+                            context,
+                            index,
+                            Some(&wanted),
+                            budget,
+                        )
+                        .map_err(processing_error)
+                    })
+                    .map_err(detection_error)?;
+                *left = left.saturating_sub(1);
+                shown.extend(
+                    read.into_iter()
+                        .flatten()
+                        .map(|(working, shown)| ((index, working.place), shown)),
+                );
+            }
+            let shown = chains
+                .matches
+                .iter()
+                .map(|matched| {
+                    shown
+                        .remove(&(matched.observation, matched.place))
+                        .flatten()
+                })
+                .collect::<Vec<_>>();
+            chains.assemble(rules, &shown, Some(level), observations, budget)
+        };
+        self.shown = build(&self.chains, level)?;
+        self.detailed = self
+            .detailed_chains
+            .as_ref()
+            .map(|chains| build(chains, detailed))
+            .transpose()?;
+        Ok(())
+    }
+
+    /// How many observations [`Self::select`] reads.
+    pub(crate) fn selected(&self, [level, detailed]: [Level; 2]) -> usize {
+        let chains = self.detailed_chains.as_ref();
+        self.chains.wanted(level).len() + chains.map_or(0, |chains| chains.wanted(detailed).len())
     }
 }
 
@@ -156,7 +701,7 @@ pub(crate) fn evaluate_tool_process_chain_session(
     context: &ProcessChainContext,
     config: &ProcessChainSessionConfig,
 ) -> Result<ProcessChainSessionEvaluation, DetectionError> {
-    let mut budget = super::session::RetentionBudget::new();
+    let mut budget = RetentionBudget::new();
     evaluate_tool_process_chain_session_with_budget(
         rules,
         observations,
@@ -171,206 +716,125 @@ pub(crate) fn evaluate_tool_process_chain_session_with_budget(
     observations: &[&CanonicalObservationV2],
     context: &ProcessChainContext,
     config: &ProcessChainSessionConfig,
-    budget: &mut super::session::RetentionBudget,
+    budget: &mut RetentionBudget,
 ) -> Result<ProcessChainSessionEvaluation, DetectionError> {
     evaluate_tool_process_chain_views(rules, observations, context, config, budget, false)
 }
 
+/// Decides the process chains of one session. What it shows of them is built as
+/// long as the source stays within its bounds;
+/// [`ProcessChainSessionEvaluation::select`] builds it otherwise.
 pub(crate) fn evaluate_tool_process_chain_views(
     rules: &CompiledProcessChainRules,
     observations: &[&CanonicalObservationV2],
     context: &ProcessChainContext,
     config: &ProcessChainSessionConfig,
-    budget: &mut super::session::RetentionBudget,
+    budget: &mut RetentionBudget,
     detailed: bool,
 ) -> Result<ProcessChainSessionEvaluation, DetectionError> {
+    let mut output = ProcessChainSessionEvaluation::default();
     let mut matches = Vec::new();
+    let mut names = Names::default();
+    let copies = copies_read(rules, config);
     for (observation_index, observation) in observations.iter().enumerate() {
-        matches.extend(evaluate_tool_process_chain_matches(
-            rules,
-            observation,
-            context,
-            observation_index,
-            budget,
-        )?);
-        if matches.len() > budget.bounds.projection_items {
-            return Err(DetectionError::InvalidBounds);
+        let found = budget
+            .observation(|budget| {
+                evaluate_tool_process_chain_matches(
+                    rules,
+                    observation,
+                    context,
+                    observation_index,
+                    None,
+                    budget,
+                )
+                .map_err(processing_error)
+            })
+            .map_err(detection_error)?;
+        let found = found.map(|found| {
+            if budget.chains_limited() {
+                names.compact(found, copies)
+            } else {
+                found
+            }
+        });
+        match found.filter(|found| budget.count_chain_matches(found.len())) {
+            Some(found) => matches.extend(found),
+            None => output.unevaluated.push(observation_index),
         }
     }
     // Timed session semantics are chronological. `sort_by` is stable, so equal
     // occurred_at values retain caller order. Untimed matches remain atomic but
     // are placed after timed candidates and can never join timed semantics.
-    matches.sort_by(|left, right| match (left.occurred_at, right.occurred_at) {
-        (Some(left), Some(right)) => left.cmp(&right),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    });
+    matches.sort_by(
+        |(left, _), (right, _)| match (left.occurred_at, right.occurred_at) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        },
+    );
 
-    let mut output = finish_process_matches(rules, &matches, observations, config, budget)?;
-    if detailed
+    let mut finish = |matches: Vec<(WorkingMatch, Option<ShownMatch>)>| {
+        let read = matches
+            .iter()
+            .map(|(matched, _)| matched.observation)
+            .collect::<Vec<_>>();
+        let (matches, shown): (Vec<_>, Vec<_>) = matches.into_iter().unzip();
+        let finished = budget
+            .linking(|budget| {
+                let chains = SessionChains::new(rules, matches, config, budget)?;
+                let shown = if budget.chains_limited() {
+                    ShownChains::default()
+                } else {
+                    match chains.assemble(rules, &shown, None, observations, budget) {
+                        Ok(shown) => shown,
+                        Err(_) if budget.chains_limited() => ShownChains::default(),
+                        Err(error) => return Err(processing_error(error)),
+                    }
+                };
+                Ok((chains, shown))
+            })
+            .map_err(detection_error)?;
+        // Chains that were not read are not claimed.
+        if finished.is_none() {
+            output.unevaluated.extend(read);
+        }
+        Ok::<_, DetectionError>(finished.unwrap_or_default())
+    };
+    let imported = |matched: &WorkingMatch| {
+        observations[matched.observation].source().ingestion_mode()
+            == telltale_schema::observation::IngestionMode::Import
+    };
+    let filtered = (detailed
         && observations.iter().any(|o| {
             o.source().ingestion_mode() == telltale_schema::observation::IngestionMode::Import
-        })
-    {
-        let filtered = matches
-            .into_iter()
-            .filter(|m| {
-                observations[m.observation_index].source().ingestion_mode()
-                    != telltale_schema::observation::IngestionMode::Import
-            })
-            .collect::<Vec<_>>();
-        output.detailed_results =
-            Some(finish_process_matches(rules, &filtered, observations, config, budget)?.results);
-    }
+        }))
+    .then(|| {
+        matches
+            .iter()
+            .filter(|(matched, _)| !imported(matched))
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    let (chains, shown) = finish(matches)?;
+    let filtered = filtered.map(finish).transpose()?;
+    (output.chains, output.shown) = (chains, shown);
+    (output.detailed_chains, output.detailed) = filtered.unzip();
     Ok(output)
 }
 
-fn finish_process_matches(
-    rules: &CompiledProcessChainRules,
-    matches: &[ProcessChainWorkingMatch],
-    observations: &[&CanonicalObservationV2],
-    config: &ProcessChainSessionConfig,
-    budget: &mut super::session::RetentionBudget,
-) -> Result<ProcessChainSessionEvaluation, DetectionError> {
-    let mut occurrence_ids = BTreeMap::new();
-    let mut next_occurrence_id = 0;
-    let candidates = matches
-        .iter()
-        .map(|matched| {
-            budget
-                .charge(
-                    matched
-                        .result
-                        .detector()
-                        .id()
-                        .len()
-                        .saturating_add(matched.result.category().len())
-                        .saturating_add(matched.child.len())
-                        .saturating_add(matched.result.dedupe_key().map_or(0, str::len)),
-                )
-                .map_err(|_| DetectionError::InvalidBounds)?;
-            let dedupe_key = matched
-                .result
-                .dedupe_key()
-                .ok_or(DetectionError::RuntimeEvaluation)?;
-            let occurrence_key = (
-                matched.result.observation_ids().to_vec(),
-                matched.result.detector().id().to_owned(),
-                dedupe_key.to_owned(),
-            );
-            let occurrence_id = *occurrence_ids.entry(occurrence_key).or_insert_with(|| {
-                let occurrence_id = ProcessChainOccurrenceId::new(next_occurrence_id);
-                next_occurrence_id += 1;
-                occurrence_id
-            });
-            Ok(ProcessChainSessionCandidate {
-                occurrence_id,
-                rule_id: matched.result.detector().id().to_owned(),
-                category: matched.result.category().to_owned(),
-                child: matched.child.clone(),
-                dedupe_key: dedupe_key.to_owned(),
-                entity: matched.result.session_id().map(str::to_owned),
-                occurred_at: matched.occurred_at,
-            })
-        })
-        .collect::<Result<Vec<_>, DetectionError>>()?;
-    let semantics = try_evaluate_process_chain_session(&candidates, rules, config, &mut |bytes| {
-        budget.charge(bytes)
-    })
-    .map_err(|_| DetectionError::InvalidBounds)?;
-
-    let retained_matches = semantics
-        .suppression
-        .retained
-        .iter()
-        .filter_map(|index| matches.get(*index));
-    let mut results = normalize_atomic_results(retained_matches);
-    let mut projection: BTreeMap<
-        super::event3::ProcessResultKey,
-        super::event3::ProcessProjection,
-    > = BTreeMap::new();
-    for index in &semantics.suppression.retained {
-        let matched = &matches[*index];
-        let entry = projection.entry(super::event3::process_result_key(&matched.result));
-        match entry {
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                entry
-                    .get_mut()
-                    .retain_variant(&matched.projection, budget)?;
-            }
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                matched.projection.consume_clone_budget(budget)?;
-                entry.insert(matched.projection.clone());
-            }
-        }
+fn processing_error(error: DetectionError) -> ProcessingError {
+    match error {
+        DetectionError::InvalidBounds => ProcessingError::Bounds,
+        _ => ProcessingError::Evaluation,
     }
-    for (index, count) in semantics.suppression.repeat_counts {
-        let Some(matched) = matches.get(index) else {
-            continue;
-        };
-        if matched.result.observation_ids().is_empty() {
-            continue;
-        }
-        if let Some(context) =
-            projection.get_mut(&super::event3::process_result_key(&matched.result))
-        {
-            context.repeat_count = Some(count);
-        }
+}
+
+fn detection_error(error: ProcessingError) -> DetectionError {
+    match error {
+        ProcessingError::Bounds => DetectionError::InvalidBounds,
+        _ => DetectionError::RuntimeEvaluation,
     }
-
-    for decision in semantics.correlations {
-        let rule = &rules.correlations()[decision.rule_index];
-        let matched = decision
-            .candidate_indexes
-            .iter()
-            .filter_map(|index| matches.get(*index))
-            .collect::<Vec<_>>();
-        if matched.len() != decision.candidate_indexes.len() {
-            continue;
-        }
-        let result = correlation_result(
-            rule,
-            &matched,
-            observations,
-            decision.effective_score,
-            decision.risk_capped,
-        )?;
-        let supporting = matched
-            .iter()
-            .map(|m| (super::event3::process_result_key(&m.result), &m.projection))
-            .collect::<Vec<_>>();
-        projection.insert(
-            super::event3::process_result_key(&result),
-            super::event3::ProcessProjection::correlation(
-                rule,
-                &supporting,
-                decision.risk_capped,
-                budget,
-            )?,
-        );
-        results.push(result);
-        if results.len() > budget.bounds.projection_items {
-            return Err(DetectionError::InvalidBounds);
-        }
-    }
-
-    let mut seen = BTreeSet::new();
-    results.retain(|result| {
-        seen.insert((
-            result.detector().id().to_owned(),
-            result.observation_ids().to_vec(),
-            result.dedupe_key().map(str::to_owned),
-        ))
-    });
-
-    Ok(ProcessChainSessionEvaluation {
-        results,
-        detailed_results: None,
-        #[cfg(test)]
-        suppressed_count: semantics.suppression.suppressed_count,
-        projection,
-    })
 }
 
 /// Adapts Tool command text to the existing matcher's input type. Returned
@@ -529,7 +993,7 @@ fn atomic_dedupe_key(reported: &str) -> String {
 
 fn correlation_result(
     rule: &CompiledCorrelationRule,
-    matched: &[&ProcessChainWorkingMatch],
+    matched: &[(&WorkingMatch, &ShownMatch)],
     observations: &[&CanonicalObservationV2],
     score: u64,
     risk_capped: bool,
@@ -549,7 +1013,7 @@ fn correlation_result(
         .collect::<Result<Vec<_>, _>>()?;
     let session_scope = matched
         .first()
-        .and_then(|candidate| candidate.result.session_id())
+        .and_then(|(_, shown)| shown.result.session_id())
         .ok_or(DetectionError::RuntimeEvaluation)?;
     let dedupe_key = correlation_dedupe_key(&rule.id, session_scope)?;
     let mut tags = vec!["process_chain", "correlation", rule.category.as_str()];
@@ -568,18 +1032,12 @@ fn correlation_result(
 
     let anchor = matched
         .first()
-        .and_then(|candidate| observations.get(candidate.observation_index).copied())
+        .and_then(|(matched, _)| observations.get(matched.observation).copied())
         .ok_or(DetectionError::RuntimeEvaluation)?;
     metadata = metadata.with_session_of(anchor)?;
     let observation_ids = matched
         .iter()
-        .flat_map(|candidate| {
-            candidate
-                .result
-                .observation_ids()
-                .iter()
-                .map(String::as_str)
-        })
+        .flat_map(|(_, shown)| shown.result.observation_ids().iter().map(String::as_str))
         .collect::<Vec<_>>();
     if observation_ids.is_empty() {
         return Err(DetectionError::MissingObservationId);
@@ -588,7 +1046,7 @@ fn correlation_result(
         detector,
         EvaluationStatus::EvaluatedMatch,
         None,
-        observation_ids,
+        super::types::cited_steps(observation_ids),
         metadata,
         None,
         Vec::new(),

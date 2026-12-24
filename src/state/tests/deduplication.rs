@@ -1,3 +1,4 @@
+use super::super::Unevaluated;
 use super::*;
 
 #[test]
@@ -310,4 +311,185 @@ fn stable_event_source_hash_dedup_ignores_container_fingerprint_churn() {
         detection_fingerprint(&event, "container-fingerprint-a"),
         detection_fingerprint(&event, "container-fingerprint-b")
     );
+}
+
+/// An event trimmed to its size limit does not show a changed match it hides,
+/// so the change is still new once the detection is identified by every match.
+#[test]
+fn a_match_hidden_by_the_event_size_is_not_recorded_as_shown() {
+    let source = Source {
+        client: ClientId::Codex,
+        kind: SourceKind::Jsonl,
+        source_id: "codex.sessions".into(),
+        path: "synthetic.jsonl".into(),
+    };
+    let rule = "synthetic.high";
+    let item = |field: &str, value: &str| Evidence {
+        field: field.into(),
+        redacted_value: value.into(),
+        hash: None,
+        rule_id: Some(rule.into()),
+    };
+    let detection = |evidence: Vec<Evidence>| {
+        detection_event(DetectionEventInput {
+            risk_thresholds: Default::default(),
+            client: ClientId::Codex,
+            agent: None,
+            model: None,
+            provider: None,
+            session_id: "synthetic".into(),
+            source_path_hash: "synthetic".into(),
+            tool_name: None,
+            rule_ids: vec![rule.into()],
+            categories: vec!["test".into()],
+            detection_classes: vec!["security_detection".into()],
+            signal_types: vec!["atomic".into()],
+            analytic_intents: vec!["alert".into()],
+            atlas_tags: Vec::new(),
+            tags: Vec::new(),
+            evidence,
+            risk_contributions: Vec::new(),
+            event_time: None,
+        })
+        .unwrap()
+    };
+    let whole = detection(vec![item("command", "one"), item("command", "two")]);
+    let trimmed = detection(vec![item("command", "one"), item("evidence_omitted", "1")]);
+    let matches = |limited: bool, digest: &str| {
+        let mut matches = telltale_detect::v2::DetectionMatches::default();
+        matches.limited = limited;
+        matches.rule_digests.insert(rule.into(), digest.into());
+        matches
+    };
+    let emits =
+        |state: &mut ScanState, event: &crate::event::Event, limited: bool, digest: &str| {
+            let matches = matches(limited, digest);
+            state.should_emit_detection(
+                source_fingerprint(&source),
+                event,
+                &BTreeSet::new(),
+                Some(&matches),
+            )
+        };
+
+    let mut state = ScanState::default();
+    assert!(emits(&mut state, &trimmed, false, "first"));
+    // The change is hidden: the event is the same.
+    assert!(!emits(&mut state, &trimmed, false, "changed"));
+    assert!(emits(&mut state, &trimmed, true, "changed"));
+    assert!(!emits(&mut state, &trimmed, true, "changed"));
+
+    // An event that shows every match has shown them all.
+    let mut state = ScanState::default();
+    assert!(emits(&mut state, &whole, false, "first"));
+    assert!(!emits(&mut state, &trimmed, true, "first"));
+}
+
+/// Units without evaluation work are news for a new session and when their number
+/// reaches a power of two, whatever an older state holds for the source.
+#[test]
+fn unevaluated_units_are_news_by_session_and_power_of_two() {
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let news = |state: &mut ScanState, sessions: &[Option<&str>], units: usize, others: bool| {
+        let unevaluated = Unevaluated {
+            sessions: sessions.iter().map(|id| id.map(str::to_owned)).collect(),
+            sessions_left_out: Default::default(),
+            units,
+            others,
+        };
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated)
+    };
+    // The state of a version that did not count: the notice alone.
+    let mut state = ScanState::default();
+    assert!(state.should_emit_detection("source".to_owned(), &event, &BTreeSet::new(), None));
+
+    let state = &mut state;
+    assert!(news(state, &[Some("a")], 5, true));
+    for units in [5, 6, 7, 4, 1] {
+        assert!(!news(state, &[Some("a")], units, true), "{units}");
+    }
+    assert!(news(state, &[Some("a")], 8, false));
+    assert!(!news(state, &[Some("a")], 15, false));
+    assert!(news(state, &[Some("a"), Some("")], 15, false));
+    assert!(news(state, &[Some("a"), None], 15, false));
+    assert!(!news(state, &[Some("a"), Some(""), None], 15, false));
+    assert!(news(state, &[Some("a")], 1_000, false));
+    assert!(!news(state, &[Some("a")], 1_000, false));
+    // Sources do not share it, and a later version of the state reads the same.
+    let text = serde_json::to_string(state).unwrap();
+    let mut state = serde_json::from_str::<ScanState>(&text).unwrap();
+    assert!(!news(&mut state, &[Some("a")], 1_000, true));
+    assert_eq!(state.seen_detection_fingerprints.len(), 5);
+
+    let mut fresh = ScanState::default();
+    assert!(news(&mut fresh, &[Some("a")], 1, false));
+    // Units left out for themselves are news of their own.
+    assert!(news(&mut fresh, &[Some("a")], 1, true));
+    assert!(!news(&mut fresh, &[Some("a")], 1, true));
+}
+
+/// Sessions left out whole are news when some came after the last scan, or when
+/// the source is another one. A scan that saw the same is none.
+#[test]
+fn sessions_left_out_whole_are_news_when_no_scan_read_them() {
+    use telltale_core::canonical_runtime::SessionsLeftOut;
+    let event = telltale_core::canonical_runtime::quarantine_event(&Source {
+        client: telltale_schema::clients::ClientId::Claude,
+        kind: telltale_schema::clients::SourceKind::Jsonl,
+        source_id: "claude.projects".into(),
+        path: "synthetic.jsonl".into(),
+    });
+    let mut state = ScanState::default();
+    // Each source has as many units, so that no power of two is news.
+    let mut news = |scored_in_part: &[&str], latest: i64, read: &[(i64, u64)]| {
+        let unevaluated = Unevaluated {
+            sessions: scored_in_part
+                .iter()
+                .map(|id| Some(id.to_string()))
+                .collect(),
+            sessions_left_out: SessionsLeftOut {
+                ids: ["x".to_owned(), "y".to_owned()].into(),
+                without_id: 3,
+                latest,
+                read: read.to_vec(),
+            },
+            units: 9,
+            others: false,
+        };
+        let mut event = event.clone();
+        assert!(unevaluated.describe(&mut event));
+        let count = (5 + scored_in_part.len()).to_string();
+        let mut evidence = event.evidence.iter();
+        let shown = evidence.find(|item| item.field == "unevaluated_sessions");
+        assert_eq!(shown.unwrap().redacted_value, count);
+        let news = state.should_emit_unevaluated("source".to_owned(), &event, &unevaluated);
+        // One key for the units and one for how far the source was read.
+        let keys = state.seen_detection_fingerprints.len() - 2;
+        (news, keys)
+    };
+    let mut read = vec![(10, 1), (20, 2), (20, 3)];
+    assert_eq!(news(&[], 10, &read), (true, 0));
+    assert_eq!(news(&[], 10, &read), (false, 0));
+    // What came is evaluated, and only what earlier scans read is left out.
+    read.push((30, 4));
+    assert_eq!(news(&[], 20, &read), (false, 0));
+    read.push((40, 5));
+    assert_eq!(news(&[], 40, &read), (true, 0));
+    assert_eq!(news(&[], 40, &read), (false, 0));
+    // A row that does not tell its time is news as long as rows are added.
+    read.push((i64::MAX, 6));
+    assert_eq!(news(&[], i64::MAX, &read), (true, 0));
+    assert_eq!(news(&[], i64::MAX, &read), (false, 0));
+    assert_eq!(news(&[], 20, &read), (false, 0));
+    // Shorter, and replaced by one that is as long.
+    assert_eq!(news(&[], 10, &read[..3]), (true, 0));
+    assert_eq!(news(&[], 10, &[(10, 1), (20, 7)]), (true, 0));
+    assert_eq!(news(&["a"], 10, &[(10, 1), (20, 7)]), (true, 1));
 }

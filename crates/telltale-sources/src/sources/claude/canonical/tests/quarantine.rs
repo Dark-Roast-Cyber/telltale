@@ -42,11 +42,15 @@ fn source_schema_errors_and_records_of_no_session_remain_distinct() {
         source_id: "claude.projects".to_owned(),
         path,
     };
-    let error = project_claude_native_records(
+    let projection = project_claude_native_records(
         &super::super::super::native::extract_claude_native_records(&source).unwrap(),
         &ClaudeCanonicalOptions::new(ObservedAt::new(OBSERVED_AT).unwrap()),
     )
-    .expect_err("a source that states no session must fail");
+    .unwrap();
+    assert!(projection.observations.is_empty());
+    let error = projection
+        .contained
+        .expect("a source that states no session must fail");
     assert_eq!(error.code(), "replay_unverifiable");
 }
 

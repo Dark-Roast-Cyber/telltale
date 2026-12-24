@@ -728,24 +728,6 @@ impl fmt::Debug for FindingMetadata {
 }
 
 impl FindingMetadata {
-    pub(crate) fn clone_bytes(&self) -> usize {
-        self.category.len()
-            + self.tags.iter().map(String::len).sum::<usize>()
-            + self.techniques.iter().map(String::len).sum::<usize>()
-            + self
-                .evidence_refs
-                .iter()
-                .map(|reference| {
-                    reference.reference.len()
-                        + reference.field.as_ref().map_or(0, String::len)
-                        + reference.observation_id.as_ref().map_or(0, String::len)
-                })
-                .sum::<usize>()
-            + self.dedupe_key.as_ref().map_or(0, String::len)
-            + self.session_id.as_ref().map_or(0, String::len)
-            + self.semantic_identity.as_ref().map_or(0, String::len)
-    }
-
     pub fn new(
         finding_kind: FindingKind,
         category: impl AsRef<str>,
@@ -830,11 +812,25 @@ impl FindingMetadata {
         self.session_id = Some(bounded_opaque(value.as_ref(), MAX_ID_BYTES)?);
         Ok(self)
     }
-    /// The session of `observation`, as it states it: it may hold spaces or be
-    /// longer than a detector key. In a hook journal it must have the form of
-    /// one: a live call of any other session is not decided on its findings.
+    /// The session an observation reports. One that is no opaque ID of this
+    /// contract, such as one over [`MAX_ID_BYTES`], is named by its digest: it
+    /// must not cost the source its findings.
+    pub(crate) fn with_reported_session(mut self, value: &str) -> Self {
+        let session = bounded_opaque(value, MAX_ID_BYTES).unwrap_or_else(|_| {
+            let mut digest = Sha256::new();
+            digest.update(b"telltale:finding-session:v1\0");
+            digest.update(value.as_bytes());
+            format!("session:sha256:{}", hex::encode(digest.finalize()))
+        });
+        self.session_id = Some(session);
+        self
+    }
+
+    /// The session of `observation`, see [`Self::with_reported_session`]. In a
+    /// hook journal it must be an opaque ID: a live call of any other session is
+    /// not decided on its findings.
     pub(crate) fn with_session_of(
-        mut self,
+        self,
         observation: &CanonicalObservationV2,
     ) -> Result<Self, DetectionError> {
         let Some(session) = observation.session_id() else {
@@ -843,8 +839,7 @@ impl FindingMetadata {
         if observation.source().adapter_type() == ClientId::HOOK_JOURNAL_ADAPTER_TYPE {
             return self.with_session_id(session.value());
         }
-        self.session_id = Some(session.value().to_owned());
-        Ok(self)
+        Ok(self.with_reported_session(session.value()))
     }
     pub fn with_semantic_identity(
         mut self,
@@ -1622,6 +1617,24 @@ pub(crate) fn bounded_opaque(value: &str, max: usize) -> Result<String, Detectio
         return Err(DetectionError::InvalidText);
     }
     Ok(value)
+}
+
+/// The steps of a chain that one finding cites: all, or the first ones and the
+/// one that completes it.
+pub(crate) fn cited_steps<T: Ord + Clone>(mut steps: Vec<T>) -> Vec<T> {
+    if steps
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > MAX_OBSERVATION_IDS
+    {
+        let last = steps.pop();
+        let mut seen = std::collections::BTreeSet::new();
+        steps.retain(|step| seen.insert(step.clone()));
+        steps.truncate(MAX_OBSERVATION_IDS - 1);
+        steps.extend(last);
+    }
+    steps
 }
 
 fn bounded_list(

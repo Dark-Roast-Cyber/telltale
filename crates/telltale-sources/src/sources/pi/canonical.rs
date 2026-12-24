@@ -44,35 +44,22 @@ pub(crate) const PI_ADAPTER: PiEntryAdapter = PiEntryAdapter {
 #[derive(Clone)]
 pub(crate) struct PiCanonicalOptions {
     pub(crate) observed_at: ObservedAt,
-    pub(crate) scale: telltale_schema::observation::SourceScale,
+    /// The retained bytes one projection may hold. Each record of a
+    /// per-record projection keeps the floor as well.
+    pub(crate) retained_limit: usize,
     pub(crate) adapter: PiEntryAdapter,
-    /// The entries are a window of their source, not all of it.
-    pub(crate) window: bool,
 }
 
 impl PiCanonicalOptions {
     pub(crate) fn new(observed_at: ObservedAt) -> Self {
         Self {
             observed_at,
-            scale: telltale_schema::observation::SourceScale::FLOOR,
+            retained_limit: telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES,
             adapter: PI_ADAPTER,
-            window: false,
         }
-    }
-
-    /// Scales the source-wide retention budget; each record keeps the floor.
-    pub(crate) fn with_scale(self, scale: telltale_schema::observation::SourceScale) -> Self {
-        Self { scale, ..self }
     }
 
     #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
-    pub(crate) fn of_window(self) -> Self {
-        Self {
-            window: true,
-            ..self
-        }
-    }
-
     #[cfg_attr(not(feature = "opencode-sqlite"), allow(dead_code))]
     pub(crate) fn with_adapter(self, adapter: PiEntryAdapter) -> Self {
         Self { adapter, ..self }
@@ -88,7 +75,7 @@ pub(crate) fn project_pi_native_records(
     records: &[PiNativeRecord],
     options: &PiCanonicalOptions,
 ) -> Result<RecordProjection, CanonicalError> {
-    let mut projector = RecordProjector::new(options.scale, quarantine_code).window(options.window);
+    let mut projector = RecordProjector::new(options.retained_limit, quarantine_code);
     for record in records {
         projector.record(record.source_sequence, |unit| {
             project_record(record, options, unit)

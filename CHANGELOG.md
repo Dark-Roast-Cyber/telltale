@@ -6,81 +6,171 @@
 
 ## Unreleased
 
+- Fixed, sources: `--root "$HOME"`, the form scheduled scans use, now finds the
+  same OpenCode stores in `~/.local/share/opencode` as the default root. On
+  macOS it skipped that directory without a warning; on every platform it
+  skipped channel databases such as `opencode-stable.db`. This applies to
+  `telltale watch` too. The first scan after the upgrade reads the newest 5,000
+  messages of each newly found store, so it can report detections from past
+  sessions once, with their original event times. To inspect older messages, run
+  a [history scan](docs/opencode-live-ingestion.md#native-schemas). For
+  embedding hosts, bounded discovery below an explicit root now counts every
+  entry of that directory, so it can report that its limit was exceeded, and on
+  macOS it fails when that directory is reached through a link.
+- Fixed, CLI: `telltale investigate transcript --root` no longer fails when one
+  discovered source cannot be read and another holds the session. It prints the
+  session and warns on stderr about what it could not read.
+- Fixed, privacy: secrets that only a neighbouring field, list item or line
+  names are now masked in events, evidence, action records, hook output and
+  session transcripts. Nothing masked before becomes readable, and detections do
+  not change. Some forms of secrets still stay readable: the
+  [privacy model](docs/privacy-model.md#2-redacted-excerpt) lists what is
+  recognized and what is not. A finding whose evidence text changes can be
+  reported once more after the upgrade. Records stored earlier can still show
+  such values. A session record whose text changes gets a new `record_key`: a
+  cursor saved on one fails with `session_record_cursor_changed`, and the
+  session has to be read again from its start.
 - Added, embedding: `SessionRecord::injected()` tells which user messages the
   harness wrote itself, such as environment context, project instructions,
   skill text or compaction summaries, and whether the harness marked them
   (`Marked`) or only their text looks like it (`TextForm`). `telltale
   investigate transcript` shows it as `injected`. No message is hidden, and
   detection still reads them.
-- Fixed, sources: long shell commands, patches, file text and agent prompts in
-  Codex, Copilot, OpenClaw and Qwen tool calls are read whole up to 64 KiB, as
-  they are for Claude Code. Before, an argument over 4 KiB was dropped, so rules
-  did not see it and full transcripts showed nothing. New detections can appear
-  on existing sessions. The `record_key` of such a transcript record can change,
-  so a cursor saved on one with its key can report
-  `session_record_cursor_changed`.
-- Fixed, sources: messages of 64 KiB to 256 KiB, such as a pasted log, are now
-  scanned and returned in transcripts for every client. Before, they were left
-  out whole. New detections can appear. In JSONL sessions the ordinals after such
-  a message move up, so a cursor saved past one with its key can report
-  `session_record_cursor_changed`; ordinals in `opencode.sqlite` and
-  `openclaw.sqlite` stay. A cursor saved without a key is not checked. No cursor
-  brings back text an earlier version dropped before it: to recover it, [read
-  the affected sessions again from the
-  start](docs/embedding.md#session-records).
-- Fixed, sources: one oversized message, or one tool argument over 4 KiB, no
-  longer makes a whole Qwen or OpenClaw JSONL session unreadable. The message is
-  left out and counted, the source is reported as partial, and the rest is
-  scanned.
-- Fixed, sources: other arguments, or a long result, no longer push a long
-  command out of a tool call. A command over 48 KiB beside one oversized
-  argument was dropped, so rules did not see it. New detections can appear.
-- Fixed, sources: a tool call with more than 16 oversized arguments, or more
-  than 32 arguments, no longer hides its command, paths and URLs from rules.
-  Before, such a call lost every argument. What the tool itself runs, opens,
-  fetches or writes is kept before other arguments. The call is still reported
-  as partly read, and a full transcript shows the arguments kept. New detections
-  can appear.
+- Fixed, sources: long shell commands, patches, file text, agent prompts and
+  messages, such as a pasted log, are now scanned and returned in transcripts for
+  every client. Before, a long argument of some clients and a long message of any
+  were dropped. A call with many or very large arguments keeps what the tool
+  runs, opens, fetches or writes before the others, and is reported as partly
+  read. New detections can appear on existing sessions.
+- Changed, embedding: with this, the `record_key` of a transcript record that
+  held a long argument can change, and in JSONL sessions the ordinals after a
+  long message move up. A cursor saved on or past one with its key can report
+  `session_record_cursor_changed`; one saved without a key is not checked.
+  Ordinals in `opencode.sqlite` and `openclaw.sqlite` stay. No cursor brings back
+  text an earlier version dropped before it: to recover it, [read the affected
+  sessions again from the start](docs/embedding.md#session-records).
+- Fixed, sources: one oversized message or argument, one argument of an
+  unexpected type, or many different tools and hosts no longer make a whole
+  session unreadable. What cannot be read is left out and counted, the source is
+  reported as partial, and the rest is scanned. What the activity counts cannot
+  hold is left out of them alone and counted in the scan summary as
+  `source_processing.skipped_activity_facts`. Some malformed records still make a
+  session unreadable, which is reported as a failure.
 - Fixed, sources: the time to scan a tool call with tens of thousands of
   oversized or too deeply nested values no longer grows with the square of
   their number.
-- Fixed, sources: a path-like word over 4 KiB in a tool call, such as a line of a
-  minified file, a control character in a URL host, or one other than a line
-  break in a tool name no longer leaves the call out, and a session with more
-  than 4,096 distinct hosts and tool names no longer fails whole. These calls
-  are evaluated. What the activity counts cannot hold is left out of them alone,
-  counted in the scan summary as `source_processing.skipped_activity_facts`, and
-  makes the source partial. New detections can appear. Cases that still make a
-  whole session unreadable include a tool name that is empty or holds a line
-  break, names in a call's arguments or result that differ only in Unicode form,
-  an error flag that is no boolean, a text block without text, and a message role
-  the client's format does not have. Which of them do depends on the client.
-- Fixed, sources: one tool call with an argument of an unexpected type no longer
-  makes a whole session unreadable: `patchText` that is no text, in any client
-  but OpenCode, and any OpenCode tool input that is no object. OpenCode leaves
-  out that message alone, with any other tool calls in it, counted with the code
-  `invalid_tool_input`.
-- Fixed, sources: a Codex message that holds a tool call with an argument over
-  4 KiB is no longer left out, and long commands in Codex `exec` calls are read
-  whole.
-- Fixed, sources: one tool call, session, entry or model value that its harness
-  would never write, such as a call id with a slash, a tool name that is a number
-  or a session id with a line break, no longer makes a whole session file
-  unreadable, for any client. The value is left out, and the rest of the record
-  and every other record are scanned. A record under such a session id is
-  reported under `unusable-session-` and a hash of the id. A record that states
-  no session, where others do, is left out and counted when no event could
-  report it. The scan summary counts
-  each such record in `source_processing.quarantined_units` with a new code, and
-  the source is partial. A source of which no record can be read still fails.
-  New detections can appear. With `scan --once --fail-on-source-errors`, one such
-  record used to exit 3; the scan now exits 0 and reports partial coverage. See
-  the [migration
+- Known limit, privacy: long arguments, results and messages that earlier
+  versions dropped for their length are now shown, with the same redaction as
+  short text. So a secret in a form that redaction does not recognize, which was
+  already readable in short text, can now also appear in long text, in events and
+  in transcripts. The [privacy model](docs/privacy-model.md#2-redacted-excerpt)
+  lists the forms that are recognized and those that are not. Give a program its
+  password in an environment variable or a password file, not in the command.
+- Fixed, sources: one value that its harness would never write no longer makes a
+  whole session file or store unreadable, for any client. This covers call IDs,
+  tool names, session and entry IDs, agents, models and providers. The value is
+  left out, and the rest of the record and every other record are scanned. Such a
+  session is reported under `unusable-session-` and a hash of its ID. Each record
+  is listed in `source_processing.quarantined_units` with a new code, and the
+  source is partial. `scan --once --fail-on-source-errors` still exits with
+  status 3 for such a source, with the new warning `damaged_records_observed`. A
+  source of which no record can be read still fails. New detections can appear.
+  See the [migration
   guide](docs/migrations/0.9.0.md#one-bad-value-no-longer-fails-a-session-source).
-- Fixed, embedding: a session id that holds a space, or is longer than 96 bytes,
-  no longer fails a detailed scan of its whole source.
-- Fixed, sources: a command over 4 KiB in an older Codex record that holds it
-  directly is scanned. Before, that record was left out.
+- Fixed, sources: a long command in an older Codex record that holds it directly
+  is scanned. Before, that record was left out.
+- Changed, sources: scanning ordinary Claude, Codex, OpenClaw JSONL, Qwen and Pi
+  session files takes less CPU, and long files take less memory. A file is now
+  read completely, held in a compact form and mapped one record at a time.
+  Results and failures are unchanged, except that Claude tool results stored in
+  their own files are now read as their records are handled, not all beforehand,
+  so a scan can pick up a change made to such a file a little later than before.
+  Some unusual files cost more than before. In our measurements, a scan took up
+  to 20% more CPU for a file of nothing but skipped entries, 45% more for one
+  8 MB call made of small numbers, and up to 5% more memory for a file that ends
+  in a long skipped part. Reading records without evaluating them, as session
+  record pages do, took up to 80% more CPU and about 40% more memory for such
+  files, and between 5% less and 6% more CPU for ordinary ones.
+- Changed, packaging: the Linux `x86_64` and `aarch64` release archives are now
+  built for glibc 2.28 or newer; v0.8.6 needed glibc 2.34. Archive names are
+  unchanged. See the
+  [systems tested](docs/platform-support.md#linux-archive-tests).
+- Added, packaging: `linux-musl` release archives for `x86_64` and `aarch64`,
+  built for Alpine, with no dynamic libc dependency. See
+  [which Linux archive](docs/install.md#which-linux-archive).
+- Fixed, sources: two session IDs in one store or file that differ only in
+  Unicode normalization no longer fail the whole source. The session stored
+  under the normalized ID is evaluated with every other session. Any other
+  spelling is quarantined as `ambiguous_session_identity` and the scan is
+  reported as partial.
+- Fixed, detection: a source with more matches than it may retain no longer
+  loses all of its detections. About 150 matches of one rule in a session, or a
+  few hundred short sessions in one file, could fail it with
+  `canonical_evaluation_failed` or `canonical_projection_failed`; a download
+  piped to a shell was then not reported at all. Passing those retention bounds
+  now limits only the evidence shown: rules, scores and chains still come from
+  every match, and what contributes most to each session is shown first.
+  Detections mark omitted evidence with
+  `evidence_omitted`, the scan summary counts it in
+  `source_processing.evidence_match_omitted_count`, and embedding hosts read
+  `SourceScan::omissions()` and `VisibilityLimit::ActionRecordsOmitted`.
+  Sources that scanned before are unchanged. A detection already reported that
+  starts to show less in the first scan after the upgrade may be reported once
+  more. See
+  [busy sources](docs/embedding.md#busy-sources).
+- Fixed, detection: one long word no longer hides a source or a call. Redacting
+  a long word was charged for far more work than it takes. A file could lose all
+  of its detections, and Telltale Hooks did not evaluate such a call, so a
+  command it denies was not denied.
+- Fixed, detection: a source that runs out of evaluation work no longer loses its
+  detections. Such a source now keeps its rules, scores and chains and shows
+  fewer action records. One that needs more than
+  twice its allowance is reported as partial: findings so far are kept, and each
+  call or message not evaluated is listed as quarantined with
+  `evaluation_capacity_exceeded`. Any unit with that code, an OpenCode row
+  included, now makes `scan --once --fail-on-source-errors` exit with status 3.
+  The scan reports such a source with `canonical_units_quarantined`, again when
+  another session is affected and when the number of units reaches the next power
+  of two, and gives both counts in the event's evidence. An OpenCode store that
+  already listed such rows is reported once more after the upgrade.
+  `omissions().unread_observations` counts what was not read for actions, which
+  makes the coverage of a detailed scan partial. Scanning a source that runs out
+  can take up to about two and a half times as long. With tokenization on, a
+  source whose tokenizing alone uses up its work still fails. Telltale Hooks
+  still refuses a call it cannot evaluate within the allowance.
+- Fixed, detection: a source with many process-chain matches no longer loses its
+  detections. All matches still decide scores, repeats and correlations; the most
+  severe chains of every session keep their events, unless the source runs out of
+  evaluation work and their call is too costly to read again, and the others are
+  counted in `source_processing.process_event_omitted_count`, in
+  `SourceScan::omissions()` and by `VisibilityLimit::ProcessEventsOmitted`, and
+  reported with a `canonical_process_events_omitted` scanner error.
+- Fixed, detection: the search for linked chains no longer fails a source after a
+  fixed number of steps. It costs what it reads, and gives the same links. A
+  session that shows less than it matched now ranks a linked chain above single
+  rules of the same severity, shows it with all its steps, and shows a download
+  that is run with the command that runs it.
+- Fixed, detection: what is built beside the detections no longer costs a
+  source its detections. Distinct tool names over 4 MiB, a session ID over 96
+  bytes in a detailed scan, or an activity or MCP usage event that cannot be
+  built failed the whole source. All tool names now count, and the ID is cited by
+  its digest. Missing activity is reported with a `canonical_activity_failed`
+  scanner error and `SourceScan::omissions()`. It, or more than 4,096 sessions,
+  makes the source's accounting partial, which replaces no baseline. Missing
+  activity makes `scan --once --fail-on-source-errors` exit with status 3
+  (`source_activity_omitted`).
+- Fixed, detection: a source with more than 4,096 sessions no longer loses its
+  detections. The 4,096 sessions written last are evaluated whole. The calls and
+  messages of the others are listed as quarantined with
+  `evaluation_capacity_exceeded`, which makes the source partial and `scan --once
+  --fail-on-source-errors` exit with status 3. An event reports sessions among
+  them that no scan evaluated. A session that is evaluated again after it was left
+  out is not reported again for what it already reported.
+- Known limit, detection: what is evaluated of one source stays limited, and a
+  source can still be lost as a whole. A source that exceeds those limits is
+  always reported, by an event, in the scan summary and by exit status 3 of `scan
+  --once --fail-on-source-errors`. Treat such a source as unchecked, not as clean.
+  See [sources over a limit](docs/telemetry-output.md#sources-over-a-limit).
 - Fixed, watch: on Windows, `telltale watch` could silently miss changes when
   many session files changed at once while the machine was busy or stalled.
   Missed sessions stayed unscanned until they changed again or a full scan ran.

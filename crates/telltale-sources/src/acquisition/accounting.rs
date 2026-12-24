@@ -1,7 +1,10 @@
 //! Native acquisition facts for the canonical runtime (Issue #51).
 //! No cursor policy, baseline state, transcript retention, or exported event schema.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde_json::Value;
 use telltale_schema::observation::{CorrelationId, LOCAL_MAX_STRING_BYTES};
@@ -110,6 +113,35 @@ pub(crate) fn session_identity<'a>(
         selected = Some(value);
     }
     Ok(selected.map(str::to_owned))
+}
+
+/// Quarantine code of a unit whose session [`ambiguous_sessions`] names.
+pub(super) const AMBIGUOUS_SESSION_IDENTITY: &str = "ambiguous_session_identity";
+
+/// Of the session ids one source stores, those that cannot be reported as
+/// their own session: a reported id is normalized, so ids that differ only in
+/// normalization cannot be told apart downstream. In each such group the id
+/// stored exactly as it is reported keeps the session, and no other spelling
+/// can displace it. Without one, nothing shows which id is the real one, and
+/// every id of the group is named. An id that cannot be reported is not judged
+/// here; accounting refuses it.
+pub(super) fn ambiguous_sessions<'a>(
+    stored: impl IntoIterator<Item = Option<&'a str>>,
+) -> BTreeSet<&'a str> {
+    let mut groups = BTreeMap::<String, Vec<&str>>::new();
+    for id in stored.into_iter().flatten().collect::<BTreeSet<_>>() {
+        if let Ok(reported) = CorrelationId::source_reported(id) {
+            groups
+                .entry(reported.value().to_owned())
+                .or_default()
+                .push(id);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, ids)| ids.len() > 1)
+        .flat_map(|(reported, ids)| ids.into_iter().filter(move |id| *id != reported))
+        .collect()
 }
 
 /// Native-unit classification for accounting. Not a canonical observation count.
@@ -259,9 +291,23 @@ pub(crate) struct AccountingBuilder {
     /// Every fact of a call must be countable ([`Self::for_hook_journal`]).
     requires_facts: bool,
     tool_order: u64,
+    /// Whether sessions past [`MAX_ATTESTED_SESSIONS`] were left out. Their
+    /// records are counted outside session scope, and evaluated like any other.
+    sessions_left_out: bool,
+    /// Their metadata, where they have any.
+    more_sessions: BTreeMap<String, SessionMetadata>,
 }
 
 impl AccountingBuilder {
+    /// The outcome of a fact of a session that is not held.
+    fn session_not_held(&self) -> Result<(), AcquisitionError> {
+        if self.sessions_left_out {
+            Ok(())
+        } else {
+            Err(AcquisitionError::InvalidAttestation)
+        }
+    }
+
     /// Counts one call under its name. A name or time accounting cannot hold,
     /// and a new name past the bound, is skipped and counted as such.
     pub(super) fn tool_usage(
@@ -287,6 +333,9 @@ impl AccountingBuilder {
         if !is_label(name) {
             self.tool_usage.skip();
             return Ok(());
+        }
+        if !self.sessions.contains_key(session) {
+            return self.session_not_held();
         }
         let counts = &mut self
             .sessions
@@ -333,7 +382,12 @@ impl AccountingBuilder {
         }
         if !self.sessions.contains_key(session) {
             if self.sessions.len() >= MAX_ATTESTED_SESSIONS {
-                return Err(AcquisitionError::AttestationCapacity);
+                self.sessions_left_out = true;
+                if *metadata != SessionMetadata::default() {
+                    let more = self.more_sessions.entry(session.to_owned());
+                    more.or_default().merge(metadata);
+                }
+                return self.unscoped.add_unit(kinds, tool_calls);
             }
             let session_id = CorrelationId::source_reported(session)
                 .map_err(|_| AcquisitionError::InvalidAttestation)?;
@@ -366,6 +420,9 @@ impl AccountingBuilder {
             return Ok(());
         }
         let counts = match session {
+            Some(session) if !self.sessions.contains_key(session) => {
+                return self.session_not_held();
+            }
             Some(session) => {
                 &mut self
                     .sessions
@@ -400,15 +457,22 @@ impl AccountingBuilder {
         self.contributions.full || self.tool_usage.full
     }
 
-    /// The counts, and how many facts were left out of them. Any such fact
-    /// makes the coverage partial.
+    /// See [`super::AcquisitionBatch::more_sessions`].
+    pub(super) fn take_more_sessions(&mut self) -> Vec<(CorrelationId, SessionMetadata)> {
+        let more = std::mem::take(&mut self.more_sessions).into_iter();
+        more.filter_map(|(id, metadata)| Some((CorrelationId::source_reported(id).ok()?, metadata)))
+            .collect()
+    }
+
+    /// The counts, and how many facts were left out of them. Any such fact, and
+    /// any session left out, makes the coverage partial.
     pub(super) fn finish(self, coverage: AccountingCoverage) -> (SourceAccounting, u64) {
         let skipped = self
             .contributions
             .skipped
             .saturating_add(self.tool_usage.skipped);
         let accounting = SourceAccounting {
-            coverage: if skipped == 0 {
+            coverage: if skipped == 0 && !self.sessions_left_out {
                 coverage
             } else {
                 AccountingCoverage::PartialSource

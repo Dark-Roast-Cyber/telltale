@@ -1,6 +1,20 @@
 use super::*;
 use rusqlite::Connection;
 
+/// Read a file of a store this process has open. POSIX locks belong to the
+/// process, so closing such a file here would drop the writer's locks and a scan
+/// could take the store for unused. On Unix another process reads it.
+fn read_open_store_file(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        let output = Command::new("cat").arg(path).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    }
+    #[cfg(not(unix))]
+    fs::read(path).unwrap()
+}
+
 #[test]
 fn opencode_window_transition_reemits_changed_aggregates_without_cursor_retreat() {
     let temp = tempdir().unwrap();
@@ -55,8 +69,8 @@ telltale:
     .unwrap();
     let log = temp.path().join("events.jsonl");
     let state = temp.path().join("state.json");
-    let database_bytes = fs::read(&database).unwrap();
-    let wal_bytes = fs::read(database.with_extension("db-wal")).unwrap();
+    let database_bytes = read_open_store_file(&database);
+    let wal_bytes = read_open_store_file(&database.with_extension("db-wal"));
     // Public embedding scans are stateless: both calls select the same full
     // bootstrap window, unlike the stateful CLI transition exercised below.
     let pipeline = telltale_core::Pipeline::builder()
@@ -198,8 +212,10 @@ telltale:
             .unwrap()
             .clone()
     };
-    assert_eq!(fingerprints(&first_state).len(), 2);
-    assert_eq!(fingerprints(&second_state).len(), 4);
+    // An activity has one identity; a detection has what it shows and every
+    // match behind it.
+    assert_eq!(fingerprints(&first_state).len(), 3);
+    assert_eq!(fingerprints(&second_state).len(), 6);
     assert!(
         fingerprints(&first_state)
             .iter()
@@ -234,9 +250,9 @@ telltale:
     assert_eq!(settled["emitted_count"], 0);
     assert_eq!(semantic_state(third_state), second_state);
     assert_eq!(fs::read_to_string(&log).unwrap(), transitioned_log);
-    assert_eq!(fs::read(&database).unwrap(), database_bytes);
+    assert_eq!(read_open_store_file(&database), database_bytes);
     assert_eq!(
-        fs::read(database.with_extension("db-wal")).unwrap(),
+        read_open_store_file(&database.with_extension("db-wal")),
         wal_bytes
     );
 }

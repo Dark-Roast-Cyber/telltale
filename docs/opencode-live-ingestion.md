@@ -74,9 +74,12 @@ so a large backlog is read a window at a time. A v2 selection is evaluated in
   scan keep the size that fit, and it doubles again after four windows fit.
   The first whole timestamp group may exceed the reduced target, but never
   the unchanged production read or retained-semantics budgets: it is the
-  smallest window the cursor can represent. If that window still exceeds
-  evaluation capacity, its mapped rows are quarantined as
-  `evaluation_capacity_exceeded`, so one dense row or tied group cannot stop a drain;
+  smallest window the cursor can represent. That window may spend as much work
+  again on scoring and [shows less](embedding.md#busy-sources). Its rows that
+  even this leaves unread, or read by only some rules, are quarantined as
+  `evaluation_capacity_exceeded`, and the others are reported, so one dense row
+  or tied group cannot stop a drain. When that window holds more sessions than
+  are evaluated, the rows of the others are quarantined the same way;
 - `source_processing.evaluated_window_count` counts the windows. A source
   still cut after 64 windows is counted in `incomplete_window_source_count`;
    its cursor carries a `draining` flag and a raw `continue_after_time_updated`
@@ -112,13 +115,19 @@ never by content, while the rest is evaluated: a row over the 64 KB text
 budgets, a request input over a contribution bound, a requested tool name the
 canonical body cannot hold (`invalid_body`), a stored payload over
 the 8 MiB read cell limit (`oversized_native_cell`), which is never loaded,
-and rows that exceed evaluation capacity even alone
-(`evaluation_capacity_exceeded`).
+and rows that exceed evaluation capacity even in the smallest window
+(`evaluation_capacity_exceeded`). When session IDs anywhere in the store are
+equal once Unicode-normalized, they would all be reported as one session. Only
+the session stored under the normalized ID is evaluated; the rows of the others
+are quarantined (`ambiguous_session_identity`). If none is stored that way, all
+of them are. OpenCode's own IDs are ASCII and need no lookup.
 Shell commands, including user `!` commands, keep the 64 KB direct-text budget;
 the `command.text` copy of a command counts once toward an observation's 64 KB
 total.
 
-**History scans.** A first scan samples only the newest 5,000 messages. For a
+**History scans.** A first scan of a store samples only the newest 5,000
+messages and can report detections from past sessions, once, with their
+original event times. Older messages are not read by later scans. For a
 forensic pass over everything a v2 store still holds, run:
 
 ```sh
@@ -206,7 +215,8 @@ observation fits. These are field policies, not limits tailored to an installati
 | Semantic body and facet aggregate | 65,536 encoded bytes per observation; 262,144 for a message |
 | Retained canonical semantics | 8 MiB per acquisition, checked before retention |
 | SQLite cell / selected envelope / rows | 8 MiB / 128 MiB / 100,000; joined and unused columns count |
-| Session attestations / contribution keys | 4,096 / 4,096 per acquisition |
+| Session attestations / contribution keys | 4,096 (partial accounting past them) / 4,096 per acquisition |
+| Evaluated sessions | 4,096; a window with more is read in smaller ones |
 | Evaluation observations / retained projection items / material | 65,536 / 4,096 / 4 MiB |
 | Shared evaluation work | 256 MiB of charged byte visits, including projection and optional comparison |
 | Evidence preview | Existing sanitizer: 4,096 input bytes, at most 512 redacted output bytes |

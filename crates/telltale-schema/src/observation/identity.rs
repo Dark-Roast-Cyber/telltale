@@ -423,27 +423,29 @@ fn encode_json(value: &JsonValue, output: &mut Vec<u8>) -> Result<(), Observatio
     Ok(())
 }
 
-fn encode_string(value: &str, output: &mut Vec<u8>) {
+pub(super) fn encode_string(value: &str, output: &mut Vec<u8>) {
     output.push(b'"');
-    for character in nfc(value).chars() {
-        match character {
-            '"' => output.extend_from_slice(b"\\\""),
-            '\\' => output.extend_from_slice(b"\\\\"),
-            '\u{08}' => output.extend_from_slice(b"\\b"),
-            '\u{0c}' => output.extend_from_slice(b"\\f"),
-            '\n' => output.extend_from_slice(b"\\n"),
-            '\r' => output.extend_from_slice(b"\\r"),
-            '\t' => output.extend_from_slice(b"\\t"),
-            character if character <= '\u{1f}' => {
-                let escape = format!("\\u{:04x}", character as u32);
-                output.extend_from_slice(escape.as_bytes());
-            }
-            character => {
-                let mut buffer = [0; 4];
-                output.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
-            }
+    let value = nfc(value);
+    let mut rest = value.as_bytes();
+    // Only single bytes are escaped, so everything between them is copied.
+    while let Some(at) = rest
+        .iter()
+        .position(|byte| *byte < 0x20 || matches!(byte, b'"' | b'\\'))
+    {
+        output.extend_from_slice(&rest[..at]);
+        match rest[at] {
+            b'"' => output.extend_from_slice(b"\\\""),
+            b'\\' => output.extend_from_slice(b"\\\\"),
+            0x08 => output.extend_from_slice(b"\\b"),
+            0x0c => output.extend_from_slice(b"\\f"),
+            b'\n' => output.extend_from_slice(b"\\n"),
+            b'\r' => output.extend_from_slice(b"\\r"),
+            b'\t' => output.extend_from_slice(b"\\t"),
+            control => output.extend_from_slice(format!("\\u{control:04x}").as_bytes()),
         }
+        rest = &rest[at + 1..];
     }
+    output.extend_from_slice(rest);
     output.push(b'"');
 }
 

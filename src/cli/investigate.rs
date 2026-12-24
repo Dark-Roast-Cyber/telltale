@@ -144,12 +144,18 @@ impl std::fmt::Display for TranscriptFailure {
 
 impl std::error::Error for TranscriptFailure {}
 
-fn read_failure(error: &PipelineError) -> TranscriptFailure {
-    let code = match error {
+fn failure_code(error: &PipelineError) -> String {
+    match error {
         PipelineError::SessionRecords(error) => error.code().to_owned(),
         other => other.to_string(),
-    };
-    TranscriptFailure(format!("investigate transcript failed: {code}"))
+    }
+}
+
+fn read_failure(error: &PipelineError) -> TranscriptFailure {
+    TranscriptFailure(format!(
+        "investigate transcript failed: {}",
+        failure_code(error)
+    ))
 }
 
 pub(super) fn run(args: InvestigateArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -284,7 +290,9 @@ fn resolve_source(
         value.max_records = 1;
         value
     };
+    // A source that cannot be read must not hide a session another one holds.
     let mut matching = Vec::new();
+    let mut unread = Vec::new();
     for candidate in discover_sources(crate::host_environment::discovery_root(root))? {
         if client.is_some_and(|client| candidate.client != client)
             || args
@@ -295,21 +303,37 @@ fn resolve_source(
         {
             continue;
         }
-        let page = read_session_records(&candidate, &probe).map_err(|error| {
-            TranscriptFailure(format!(
-                "{} ({} {}); pass --source to read another source",
-                read_failure(&error),
+        match read_session_records(&candidate, &probe) {
+            Ok(page) if page.records().is_empty() => {}
+            Ok(_) => matching.push(candidate),
+            Err(error) => unread.push(format!(
+                "{} ({} {})",
+                failure_code(&error),
                 candidate.client.as_str(),
                 candidate.source_id
-            ))
-        })?;
-        if !page.records().is_empty() {
-            matching.push(candidate);
+            )),
         }
     }
     match matching.len() {
+        0 if !unread.is_empty() => Err(TranscriptFailure(format!(
+            "investigate transcript failed: {}; pass --source to read another source",
+            unread.remove(0)
+        ))
+        .into()),
         0 => Err("no discovered source holds records of the session".into()),
-        1 => Ok(matching.remove(0)),
+        1 => {
+            // One line per cause: many files can fail for the same reason.
+            let mut causes = std::collections::BTreeMap::new();
+            for cause in &unread {
+                *causes.entry(cause).or_insert(0_usize) += 1;
+            }
+            for (cause, count) in causes {
+                eprintln!(
+                    "warning: {count} other source(s) may hold the session too and could not be read: {cause}"
+                );
+            }
+            Ok(matching.remove(0))
+        }
         _ => Err("several discovered sources hold the session; pass --client or --source".into()),
     }
 }

@@ -2,7 +2,7 @@
 //! failure is terminal; there is no fallback parser.
 
 use crate::acquisition::{
-    AcquisitionError, Containment, SessionMetadata, first_stated_text, stated_text,
+    AcquisitionError, Containment, RecordReader, SessionMetadata, first_stated_text, stated_text,
 };
 use serde_json::Value;
 
@@ -75,22 +75,35 @@ pub(crate) struct EnvelopeRecord {
 
 #[cfg(test)]
 pub(crate) fn extract_envelope_records(
-    adapter: &EnvelopeAdapter,
+    adapter: &'static EnvelopeAdapter,
     source: &Source,
 ) -> Result<Vec<EnvelopeRecord>, SourceReadError> {
-    extract_envelope_records_with_limits(adapter, source, crate::acquisition::SourceAccess::ByName)
-        .map(|(records, _)| records)
+    crate::acquisition::read_native_records(source, EnvelopeReader::new(adapter, source))
 }
 
-pub(crate) fn extract_envelope_records_with_limits(
-    adapter: &EnvelopeAdapter,
-    source: &Source,
-    access: crate::acquisition::SourceAccess<'_>,
-) -> Result<(Vec<EnvelopeRecord>, usize), SourceReadError> {
-    let (values, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)?;
-    let mut records = Vec::with_capacity(values.len());
+/// Reads one record from each value; no record depends on another.
+#[derive(Clone)]
+pub(crate) struct EnvelopeReader<'a> {
+    adapter: &'static EnvelopeAdapter,
+    source: &'a Source,
+    source_sequence: u64,
+}
 
-    for (source_sequence, value) in values.into_iter().enumerate() {
+impl<'a> EnvelopeReader<'a> {
+    pub(crate) fn new(adapter: &'static EnvelopeAdapter, source: &'a Source) -> Self {
+        Self {
+            adapter,
+            source,
+            source_sequence: 0,
+        }
+    }
+}
+
+impl RecordReader for EnvelopeReader<'_> {
+    type Record = EnvelopeRecord;
+
+    fn read(&mut self, value: &Value) -> Result<EnvelopeRecord, SourceReadError> {
+        let (adapter, source) = (self.adapter, self.source);
         if !value.is_object() {
             return Err(SourceReadError::SchemaDrift {
                 client: source.client,
@@ -99,12 +112,12 @@ pub(crate) fn extract_envelope_records_with_limits(
             });
         }
 
-        let selected_envelope = selected_envelope(&value);
+        let selected_envelope = selected_envelope(value);
         let discriminator = selected_envelope.map(|envelope| envelope.discriminator.to_owned());
         let mut containment = Containment::default();
-        let ownership = canonical_session_id(&value, &mut containment);
+        let ownership = canonical_session_id(value, &mut containment);
         let session_id = ownership.as_ref().ok().cloned().flatten();
-        let mut blocks: Option<Vec<ContentBlock>> = content_blocks(&value)
+        let mut blocks: Option<Vec<ContentBlock>> = content_blocks(value)
             .map(|blocks| {
                 blocks
                     .iter()
@@ -114,8 +127,8 @@ pub(crate) fn extract_envelope_records_with_limits(
             .or_else(|| {
                 selected_envelope.and_then(|envelope| (adapter.message_blocks)(envelope.value))
             });
-        let mut tool_calls = record_tool_calls(adapter, &value);
-        let mut tool = record_tool_fields(adapter, &value);
+        let mut tool_calls = record_tool_calls(adapter, value);
+        let mut tool = record_tool_fields(adapter, value);
         // The record's own tool is projected only for a tool record.
         let own = matches!(
             discriminator.as_deref(),
@@ -127,7 +140,7 @@ pub(crate) fn extract_envelope_records_with_limits(
             &mut tool_calls,
             own.then_some(&mut tool),
         );
-        let role = record_role(&value);
+        let role = record_role(value);
         let kind = accounting_kind(
             adapter,
             discriminator.as_deref(),
@@ -153,18 +166,18 @@ pub(crate) fn extract_envelope_records_with_limits(
         let native = EnvelopeRecord {
             attestation,
             contained: containment.code(),
-            source_sequence: source_sequence as u64,
+            source_sequence: self.source_sequence,
             native_id,
             kind,
             session_id,
             source_timestamp: selected_envelope
                 .and_then(|envelope| selected_string_field(envelope.value, "timestamp")),
             discriminator,
-            payload_discriminator: has_payload_discriminator(&value),
+            payload_discriminator: has_payload_discriminator(value),
             role,
-            message_content: message_content(adapter, &value),
+            message_content: message_content(adapter, value),
             contribution_strings: if kind == RecordKind::ToolCall {
-                collect_string_values(&value)
+                collect_string_values(value)
             } else {
                 Vec::new()
             },
@@ -173,10 +186,14 @@ pub(crate) fn extract_envelope_records_with_limits(
             tool,
             injected: selected_envelope.and_then(|envelope| (adapter.injected)(envelope.value)),
         };
-        records.push(native);
+        self.source_sequence += 1;
+        Ok(native)
     }
 
-    Ok((records, bytes))
+    fn rewind(&mut self, _bytes: usize) -> Result<(), SourceReadError> {
+        self.source_sequence = 0;
+        Ok(())
+    }
 }
 
 /// Leaves out the call ids and tool names projection would emit that no harness

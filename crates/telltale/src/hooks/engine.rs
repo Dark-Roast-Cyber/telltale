@@ -818,6 +818,20 @@ impl Engine {
                 ..Evaluation::not_evaluated(focus.len(), scan_ms)
             });
         }
+        // Findings of the call can be among those left out. With less history,
+        // or in pieces, all of them may fit.
+        if scan.visibility_limits().iter().any(|limit| {
+            use crate::VisibilityLimit::{ActionRecordsOmitted, ProcessEventsOmitted};
+            matches!(limit, ActionRecordsOmitted | ProcessEventsOmitted)
+        }) {
+            let stage = crate::canonical_runtime::FailureStage::Evaluation;
+            return Ok(Evaluation {
+                failure_code: Some(stage.code().to_owned()),
+                source_failed: true,
+                capacity_failed: true,
+                ..Evaluation::not_evaluated(focus.len(), scan_ms)
+            });
+        }
         Ok(evaluation_of(&scan, focus, scan_ms))
     }
 
@@ -848,14 +862,18 @@ impl Engine {
             path: window_path.to_owned(),
         };
         let started = Instant::now();
+        // A window past its work allowance is refused at once: less history or the
+        // pieces of the call may still fit, and a verdict needs all of them read.
+        let control = crate::ScanControl::new().failing_out_of_work();
         let scanned = self
             .pipeline
-            .scan_sources_detailed(&[source], &self.options);
+            .scan_sources_controlled(&[source], &self.options, &control);
         let scan_ms = started.elapsed().as_millis() as u64;
         // Best effort: a leftover window is overwritten by the next scan anyway.
         let _ = std::fs::remove_file(window_path);
         let scan = scanned
             .map_err(EngineError::Scan)?
+            .scans
             .into_iter()
             .next()
             .ok_or(EngineError::NoResult)?;

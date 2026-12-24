@@ -95,10 +95,14 @@ pub(crate) struct OpenClawSqliteRead {
     /// When asked for, the sessions reported as a hash that their transcript
     /// read does not reach within the bounds of its lookup.
     pub(crate) unfound_sessions: BTreeSet<String>,
+    /// When each row was created, in milliseconds since 1970, by the store-wide
+    /// sequence number its entry has here. `None` where the store does not say.
+    pub(crate) created_at: Vec<Option<i64>>,
 }
 
 struct Row {
     session_id: String,
+    created_at: Option<i64>,
     seq: Option<u64>,
     event: Option<Value>,
     code: Option<&'static str>,
@@ -131,6 +135,7 @@ pub(crate) fn extract_openclaw_sqlite_records(
         quarantined: Vec::new(),
         stored_seqs: with_seqs.then(|| Vec::with_capacity(rows.0.len())),
         unfound_sessions,
+        created_at: rows.0.iter().map(|row| row.created_at).collect(),
     };
     let mut sequence = 0u64;
     let mut index = 0;
@@ -185,7 +190,8 @@ pub(crate) fn extract_openclaw_sqlite_records(
     Ok(read)
 }
 
-fn check_columns(snapshot: &Connection) -> Result<(), SourceReadError> {
+/// Whether the store also says when a row was created.
+fn check_columns(snapshot: &Connection) -> Result<bool, SourceReadError> {
     let columns = {
         let mut statement =
             snapshot.prepare("SELECT name FROM pragma_table_info('transcript_events')")?;
@@ -197,7 +203,7 @@ fn check_columns(snapshot: &Connection) -> Result<(), SourceReadError> {
         .iter()
         .all(|column| columns.iter().any(|name| name == column))
     {
-        Ok(())
+        Ok(columns.iter().any(|name| name == "created_at"))
     } else {
         Err(SourceReadError::UnsupportedSchema)
     }
@@ -210,7 +216,11 @@ fn read_rows(
     source: &Source,
     with_seqs: bool,
 ) -> Result<(Vec<Row>, usize), SourceReadError> {
-    check_columns(snapshot)?;
+    let created_at = if check_columns(snapshot)? {
+        "created_at"
+    } else {
+        "NULL"
+    };
 
     let record_bytes = i64::try_from(PRODUCTION_RECORD_BYTES).unwrap_or(i64::MAX);
     let seq = if with_seqs { "seq" } else { "NULL" };
@@ -219,7 +229,7 @@ fn read_rows(
                 CASE WHEN length(CAST(event_json AS BLOB)) <= ?1 THEN event_json END, \
                 event_json IS NOT NULL, \
                 CASE WHEN length(CAST(event_zstd AS BLOB)) <= ?1 THEN CAST(event_zstd AS BLOB) END, \
-                event_zstd IS NOT NULL, {seq} \
+                event_zstd IS NOT NULL, {seq}, {created_at} \
          FROM transcript_events ORDER BY session_id, seq"
     ))?;
     let mut query = statement.query([record_bytes])?;
@@ -235,6 +245,10 @@ fn read_rows(
         let has_zstd: bool = row.get(4)?;
         let seq = match row.get_ref(5)? {
             ValueRef::Integer(seq) => u64::try_from(seq).ok(),
+            _ => None,
+        };
+        let created_at = match row.get_ref(6)? {
+            ValueRef::Integer(created_at) => Some(created_at),
             _ => None,
         };
         let (event, code) = match (text, has_json, frame, has_zstd) {
@@ -269,6 +283,7 @@ fn read_rows(
         }
         rows.push(Row {
             session_id,
+            created_at,
             seq,
             event,
             code,

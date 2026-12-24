@@ -270,9 +270,11 @@ fn session_meta_does_not_supply_canonical_session_identity() {
         )
         .unwrap();
         let source = harness.source(path.clone());
-        let error = harness
-            .try_project(&source)
-            .expect_err("session meta must not scope the following record");
+        let projection = harness.try_project(&source).unwrap();
+        assert!(projection.observations.is_empty());
+        let error = projection
+            .contained
+            .expect("session meta must not scope the following record");
         assert_eq!(error.code(), "replay_unverifiable");
         assert_eq!(harness.extract(&source).unwrap()[1].session_id, None);
     }

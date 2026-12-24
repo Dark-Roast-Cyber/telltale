@@ -28,6 +28,42 @@ pub(crate) const UNUSABLE_RECORD_ID: &str = "unusable_record_id";
 /// An agent, model or provider value was left out.
 pub(crate) const UNUSABLE_SESSION_METADATA: &str = "unusable_session_metadata";
 
+/// The session that ownership locations name, observed one at a time.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SessionClaim {
+    usable: Option<String>,
+    /// Stands for the first ID that cannot be one.
+    marker: Option<String>,
+}
+
+impl SessionClaim {
+    /// Two usable IDs that differ are a conflict.
+    pub(crate) fn observe(&mut self, value: &Value) -> Result<(), AcquisitionError> {
+        match stated_session(value) {
+            Some((id, true)) => match &self.usable {
+                Some(previous) if *previous != id => {
+                    return Err(AcquisitionError::ConflictingSessionOwnership);
+                }
+                _ => self.usable = Some(id),
+            },
+            Some((id, false)) => {
+                self.marker.get_or_insert(id);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Whether no usable ID was observed, but one that cannot be one.
+    pub(crate) fn is_marked(&self) -> bool {
+        self.usable.is_none() && self.marker.is_some()
+    }
+
+    pub(crate) fn into_id(self) -> Option<String> {
+        self.usable.or(self.marker)
+    }
+}
+
 /// Collects what is left out of one record. The first code noted is the one
 /// reported, so a record counts once.
 #[derive(Debug, Default)]
@@ -61,24 +97,14 @@ impl Containment {
         if self.strict {
             return session_identity(candidates);
         }
-        let mut selected = None;
-        let mut marker = None;
+        let mut claim = SessionClaim::default();
         for value in candidates {
-            match stated_session(value) {
-                Some((id, true)) => match &selected {
-                    Some(previous) if *previous != id => {
-                        return Err(AcquisitionError::ConflictingSessionOwnership);
-                    }
-                    _ => selected = Some(id),
-                },
-                Some((id, false)) => {
-                    self.note(UNUSABLE_SESSION_ID);
-                    marker.get_or_insert(id);
-                }
-                None => {}
-            }
+            claim.observe(value)?;
         }
-        Ok(selected.or(marker))
+        if claim.marker.is_some() {
+            self.note(UNUSABLE_SESSION_ID);
+        }
+        Ok(claim.into_id())
     }
 
     /// The record belongs to a session whose id was replaced by its marker.

@@ -15,27 +15,29 @@ use std::fmt;
 
 use telltale_schema::clients::{ClientId, NativeSource, SourceKind};
 use telltale_schema::observation::{
-    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, ObservedAt,
-    SourceScale,
+    BoundDimension, BoundedTarget, CanonicalBoundContext, CanonicalObservationV2, CorrelationId,
+    ObservedAt, SourceScale,
 };
 
 use crate::tool_operation::{BoundedRecord, bounded_records};
 use telltale_schema::record::RecordKind;
 use telltale_schema::source::Source;
+#[cfg(feature = "opencode-sqlite")]
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::sources::claude::canonical::{ClaudeCanonicalOptions, project_claude_native_records};
-use crate::sources::claude::native::extract_claude_native_records_with_limits;
+use crate::sources::claude::native::ClaudeReader;
 use crate::sources::codex::canonical::{CodexCanonicalOptions, project_codex_native_records};
-use crate::sources::codex::native::extract_codex_native_records_with_limits;
+use crate::sources::codex::native::CodexReader;
 use crate::sources::copilot::{SESSION_EVENTS_ID, session_events};
 use crate::sources::envelope::canonical::{EnvelopeCanonicalOptions, project_envelope_records};
-use crate::sources::envelope::native::extract_envelope_records_with_limits;
+use crate::sources::envelope::native::EnvelopeReader;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::native::extract_opencode_native_source;
 #[cfg(feature = "opencode-sqlite")]
 use crate::sources::opencode::session_message_canonical::{RowProjection, SessionMessageProjector};
 use crate::sources::pi::canonical::{PiCanonicalOptions, project_pi_native_records};
-use crate::sources::pi::native::extract_pi_native_records_with_limits;
+use crate::sources::pi::native::PiReader;
 
 #[cfg(test)]
 use crate::sources::envelope::native::extract_envelope_records;
@@ -43,16 +45,26 @@ use crate::sources::envelope::native::extract_envelope_records;
 mod accounting;
 pub(crate) mod containment;
 mod contributions;
+mod records;
 pub(crate) mod transcript;
 pub(crate) use accounting::AccountingBuilder;
+use accounting::{AMBIGUOUS_SESSION_IDENTITY, ambiguous_sessions};
 pub use accounting::{
     AccountingCoverage, AttestedValue, MAX_ATTESTED_SESSIONS, NativeCounts, RecordCounts,
     SessionAccounting, SessionMetadata, SourceAccounting, ToolTableCounts, ToolUsage,
 };
 pub(crate) use containment::{
-    Containment, first_stated_text, is_session_marker, stated_session, stated_text,
+    Containment, SessionClaim, first_stated_text, stated_session, stated_text,
+};
+use containment::{
+    INVALID_TOOL_REQUEST, MISSING_SESSION_ID, UNUSABLE_CALL_ID, UNUSABLE_RECORD_ID,
+    UNUSABLE_SESSION_ID, UNUSABLE_SESSION_METADATA, UNUSABLE_TOOL_NAME,
 };
 pub use contributions::{ActivityContributions, MAX_CONTRIBUTION_KEYS};
+pub(crate) use records::RecordReader;
+#[cfg(test)]
+pub(crate) use records::read_native_records;
+use records::{AcquiredRecords, acquire_jsonl_records, acquire_native_records};
 pub use transcript::{
     InjectedText, MAX_TRANSCRIPT_SOURCE_BYTES, TranscriptBatch, TranscriptEntry,
     TranscriptOrderBudget, TranscriptPositions, TranscriptReadOptions, acquire_transcript,
@@ -87,6 +99,12 @@ pub struct AcquisitionBatch {
     /// [`AcquisitionOptions::with_transcript_positions`] asked for it.
     #[doc(hidden)]
     pub transcript_positions: TranscriptPositions,
+    /// When each row was written, by `source_sequence`, for a source that is not
+    /// read in that order; `None` for a row that does not tell.
+    pub row_times: Option<Vec<Option<i64>>>,
+    /// What the sessions past [`MAX_ATTESTED_SESSIONS`] say of themselves.
+    /// `accounting` does not hold them.
+    pub more_sessions: Vec<(CorrelationId, SessionMetadata)>,
 }
 
 /// Why a native unit was quarantined and where it is. Carries coordinates
@@ -95,7 +113,7 @@ pub struct AcquisitionBatch {
 pub struct QuarantinedUnit {
     /// The unit's session ID, when known.
     pub session_id: Option<String>,
-    /// The unit's native ID.
+    /// The unit's native ID, empty when it has none.
     pub native_id: String,
     /// The unit's position in the source.
     pub source_sequence: u64,
@@ -110,7 +128,10 @@ pub struct QuarantinedUnit {
     /// (a stored payload in a compression this build does not decode, never
     /// read) or
     /// `evaluation_capacity_exceeded` (rows whose smallest window still
-    /// exceeded evaluation work or projection capacity).
+    /// exceeded evaluation work or projection capacity, and units that not
+    /// every rule read because the source ran out of evaluation work) or
+    /// `ambiguous_session_identity` (the unit's session ID equals another one
+    /// of the source once normalized, and is not the one stored in that form).
     ///
     /// A unit with a value its harness never writes is evaluated without that
     /// value, and listed once under the first of `unusable_session_id` (its
@@ -122,6 +143,24 @@ pub struct QuarantinedUnit {
     pub code: &'static str,
     /// The canonical field category and dimension, when the bound reports one.
     pub bound: Option<CanonicalBoundContext>,
+}
+
+impl QuarantinedUnit {
+    /// Whether the source holds a value there that its harness does not write.
+    /// Such a source was not read as it is, so a scan counts it as a failure,
+    /// although the rest of it is evaluated.
+    pub fn is_damage(&self) -> bool {
+        matches!(
+            self.code,
+            MISSING_SESSION_ID
+                | INVALID_TOOL_REQUEST
+                | UNUSABLE_CALL_ID
+                | UNUSABLE_TOOL_NAME
+                | UNUSABLE_SESSION_METADATA
+                | UNUSABLE_RECORD_ID
+                | UNUSABLE_SESSION_ID
+        )
+    }
 }
 
 /// Where a native unit with replaced tool values is, which field and which
@@ -196,8 +235,13 @@ impl Default for CanonicalCollector {
 impl CanonicalCollector {
     /// A source-wide collector whose retention budget scales with the source.
     pub(crate) fn scaled(scale: telltale_schema::observation::SourceScale) -> Self {
+        Self::limited(scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES))
+    }
+
+    /// A collector that holds at most `limit` retained bytes.
+    pub(crate) fn limited(limit: usize) -> Self {
         Self {
-            limit: scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
+            limit,
             ..Self::default()
         }
     }
@@ -232,6 +276,9 @@ pub(crate) struct RecordProjection {
     pub(crate) quarantined: Vec<QuarantinedRecord>,
     /// Records mapped with over-bound tool values replaced; never quarantined.
     pub(crate) bounded: Vec<BoundedRecord>,
+    /// The first failure that was contained. It is the source's, if none of its
+    /// records can be read: then its format is unknown, not one record wrong.
+    pub(crate) contained: Option<CanonicalError>,
 }
 
 /// Coordinates of a record excluded from projection, never its content.
@@ -252,29 +299,24 @@ pub(crate) struct RecordProjector {
     quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
     /// Contains nothing, as a hook journal is read (see [`containment`]).
     strict: bool,
-    /// The records are a window of their source: that none of them can be read
-    /// says nothing about its format.
-    window: bool,
     /// One record names the session of all others: a record without one means
     /// that record is not understood, not this one.
     owned_by_file: bool,
-    /// The first failure that was contained: the source's, if nothing in it
-    /// can be read.
+    /// See [`RecordProjection::contained`].
     contained: Option<CanonicalError>,
 }
 
 impl RecordProjector {
     pub(crate) fn new(
-        scale: SourceScale,
+        retained_limit: usize,
         quarantine_code: fn(&CanonicalError) -> Option<&'static str>,
     ) -> Self {
         Self {
-            observations: CanonicalCollector::scaled(scale),
+            observations: CanonicalCollector::limited(retained_limit),
             quarantined: Vec::new(),
             bounded: Vec::new(),
             quarantine_code,
             strict: false,
-            window: false,
             owned_by_file: false,
             contained: None,
         }
@@ -290,10 +332,6 @@ impl RecordProjector {
             owned_by_file: true,
             ..self
         }
-    }
-
-    pub(crate) fn window(self, window: bool) -> Self {
-        Self { window, ..self }
     }
 
     /// Projects one record into its own collector and returns whether it was
@@ -340,18 +378,13 @@ impl RecordProjector {
         Some(code)
     }
 
-    /// The projection, or the first contained failure when no record of the
-    /// source could be read: then its format is unknown, not one record wrong.
     pub(crate) fn finish(self) -> Result<RecordProjection, CanonicalError> {
-        let observations = self.observations.finish();
-        match self.contained {
-            Some(error) if observations.is_empty() && !self.window => Err(error),
-            _ => Ok(RecordProjection {
-                observations,
-                quarantined: self.quarantined,
-                bounded: self.bounded,
-            }),
-        }
+        Ok(RecordProjection {
+            observations: self.observations.finish(),
+            quarantined: self.quarantined,
+            bounded: self.bounded,
+            contained: self.contained,
+        })
     }
 }
 
@@ -698,7 +731,8 @@ pub enum AcquisitionError {
     /// Native contributions exceed capacity. Returned for a hook journal alone:
     /// elsewhere a fact without room is skipped and counted in the same way.
     ContributionCapacity,
-    /// Session attestations exceed capacity.
+    /// Session attestations exceed capacity. No source fails with this any more:
+    /// sessions past the limit are counted outside session scope.
     AttestationCapacity,
     /// Native accounting overflowed.
     AccountingOverflow,
@@ -947,37 +981,20 @@ fn acquire_source_impl(
         return Err(AcquisitionError::SourceKindMismatch);
     }
 
-    let mut accounting = if hook_journal {
-        AccountingBuilder::for_hook_journal()
-    } else {
-        AccountingBuilder::default()
-    };
-    let mut quarantined = Vec::new();
-    let mut bounded = Vec::new();
-    let source_scale;
     // The stored `seq` of each row of an OpenClaw store, by `source_sequence`,
     // and the sessions its transcript read does not reach.
     let mut stored_seqs = None;
-    let label = |labels: &mut dyn Iterator<Item = (u64, Option<transcript::InjectedText>)>| {
-        if let Some(injected) = injected {
-            injected.extend(labels.filter_map(|(sequence, label)| Some((sequence, label?))));
-        }
+    let mut row_times = None;
+    let accounting = if hook_journal {
+        AccountingBuilder::for_hook_journal
+    } else {
+        AccountingBuilder::default
     };
-    let observations = match reader {
+    let (acquired, source_scale) = match reader {
         ClientId::Claude => {
-            let (records, bytes) =
-                extract_claude_native_records_with_limits(source, access, hook_journal)
-                    .map_err(|error| map_source_read(error, access))?;
-            source_scale = SourceScale::for_source_bytes(bytes);
-            label(
-                &mut records
-                    .iter()
-                    .map(|record| (record.source_sequence, record.injected)),
-            );
-            let canonical =
-                ClaudeCanonicalOptions::new(options.observed_at).with_scale(source_scale);
-            let canonical = if hook_journal {
-                canonical
+            let mut canonical = ClaudeCanonicalOptions::new(options.observed_at);
+            if hook_journal {
+                canonical = canonical
                     .with_adapter(
                         ClientId::HOOK_JOURNAL_ADAPTER_TYPE,
                         source.client.hook_journal_source_id(),
@@ -987,57 +1004,30 @@ fn acquire_source_impl(
                     // cannot evaluate whole, so a journal call over a bound is
                     // quarantined and never read as evaluated with a value
                     // replaced.
-                    .with_strict_values()
-            } else {
-                canonical
-            };
-            acquire_records(
-                &records,
-                |record| RecordFacts {
-                    session_id: record.session_id.as_deref(),
-                    attestation: &record.attestation,
-                    source_sequence: record.source_sequence,
-                    kind: record.accounting_kind(),
-                    tool_names: record.accounting_tool_names(),
-                    timestamp: record.timestamp.as_deref(),
-                    texts: record.contribution_strings(),
-                    contained: record.contained,
+                    .with_strict_values();
+            }
+            acquire_jsonl_records(
+                source,
+                access,
+                accounting,
+                ClaudeReader::new(source, access, hook_journal),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_claude_native_records(records, &canonical)
                 },
-                |record| record.native_id.clone().unwrap_or_default(),
-                || project_claude_native_records(&records, &canonical),
-                &mut accounting,
-                &mut quarantined,
-                &mut bounded,
             )?
         }
         ClientId::Codex => {
-            let (records, bytes) = extract_codex_native_records_with_limits(source, access)
-                .map_err(|error| map_source_read(error, access))?;
-            source_scale = SourceScale::for_source_bytes(bytes);
-            label(
-                &mut records
-                    .iter()
-                    .map(|record| (record.source_sequence, record.injected)),
-            );
-            let canonical =
-                CodexCanonicalOptions::new(options.observed_at).with_scale(source_scale);
-            acquire_records(
-                &records,
-                |record| RecordFacts {
-                    session_id: record.effective_session_id.as_deref(),
-                    attestation: &record.attestation,
-                    source_sequence: record.source_sequence,
-                    kind: record.accounting_kind(),
-                    tool_names: record.accounting_tool_names(),
-                    timestamp: record.timestamp.as_deref(),
-                    texts: record.contribution_strings(),
-                    contained: record.contained,
+            let mut canonical = CodexCanonicalOptions::new(options.observed_at);
+            acquire_jsonl_records(
+                source,
+                access,
+                accounting,
+                CodexReader::new(source),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_codex_native_records(records, &canonical)
                 },
-                |record| record.quarantine_native_id(),
-                || project_codex_native_records(&records, &canonical),
-                &mut accounting,
-                &mut quarantined,
-                &mut bounded,
             )?
         }
         ClientId::OpenClaw | ClientId::Qwen if source.kind != SourceKind::Sqlite => {
@@ -1046,75 +1036,60 @@ fn acquire_source_impl(
             } else {
                 &crate::sources::openclaw::native::ADAPTER
             };
-            let (records, bytes) = extract_envelope_records_with_limits(adapter, source, access)
-                .map_err(|error| map_source_read(error, access))?;
-            source_scale = SourceScale::for_source_bytes(bytes);
-            label(
-                &mut records
-                    .iter()
-                    .map(|record| (record.source_sequence, record.injected)),
-            );
-            let canonical = EnvelopeCanonicalOptions::new(adapter, options.observed_at)
-                .with_scale(source_scale);
-            acquire_records(
-                &records,
-                |record| RecordFacts {
-                    session_id: record.session_id.as_deref(),
-                    attestation: &record.attestation,
-                    source_sequence: record.source_sequence,
-                    kind: record.accounting_kind(),
-                    tool_names: record.accounting_tool_names(),
-                    timestamp: record.source_timestamp.as_deref(),
-                    texts: record.contribution_strings(),
-                    contained: record.contained,
+            let mut canonical = EnvelopeCanonicalOptions::new(adapter, options.observed_at);
+            acquire_jsonl_records(
+                source,
+                access,
+                accounting,
+                EnvelopeReader::new(adapter, source),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_envelope_records(records, &canonical)
                 },
-                |record| record.native_id.clone().unwrap_or_default(),
-                || project_envelope_records(&records, &canonical),
-                &mut accounting,
-                &mut quarantined,
-                &mut bounded,
+            )?
+        }
+        ClientId::Pi => {
+            let mut canonical = PiCanonicalOptions::new(options.observed_at);
+            acquire_jsonl_records(
+                source,
+                access,
+                accounting,
+                PiReader::new(source),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_pi_native_records(records, &canonical)
+                },
             )?
         }
         // The OpenClaw agent store holds Pi session entries (see `openclaw::sqlite`).
-        ClientId::Pi | ClientId::OpenClaw => {
-            let (records, bytes, canonical) = if reader == ClientId::Pi {
-                let (records, bytes) = extract_pi_native_records_with_limits(source, access)
-                    .map_err(|error| map_source_read(error, access))?;
-                (records, bytes, PiCanonicalOptions::new(options.observed_at))
-            } else {
-                openclaw_sqlite_records(source, &options, &mut quarantined, &mut stored_seqs)?
-            };
-            source_scale = SourceScale::for_source_bytes(bytes);
-            label(
-                &mut records
-                    .iter()
-                    .map(|record| (record.source_sequence, record.injected)),
-            );
-            let canonical = canonical.with_scale(source_scale);
-            acquire_records(
-                &records,
-                |record| RecordFacts {
-                    session_id: record.session_id.as_deref(),
-                    attestation: &record.attestation,
-                    source_sequence: record.source_sequence,
-                    kind: record.accounting_kind(),
-                    tool_names: record.accounting_tool_names(),
-                    timestamp: record.timestamp.as_deref(),
-                    texts: record.contribution_strings(),
-                    contained: record.contained,
-                },
-                |record| record.native_id.clone().unwrap_or_default(),
-                || project_pi_native_records(&records, &canonical),
-                &mut accounting,
+        ClientId::OpenClaw => {
+            let mut quarantined = Vec::new();
+            let (records, bytes, mut canonical) = openclaw_sqlite_records(
+                source,
+                &options,
                 &mut quarantined,
-                &mut bounded,
-            )?
+                &mut stored_seqs,
+                &mut row_times,
+            )?;
+            let source_scale = SourceScale::for_source_bytes(bytes);
+            let mut acquired = acquire_native_records(
+                records,
+                source_scale.apply(telltale_schema::observation::MAX_CANONICAL_RETAINED_BYTES),
+                |records, retained_limit| {
+                    canonical.retained_limit = retained_limit;
+                    project_pi_native_records(records, &canonical)
+                },
+            )?;
+            quarantined.append(&mut acquired.quarantined);
+            acquired.quarantined = quarantined;
+            (acquired, source_scale)
         }
         ClientId::Copilot => {
             let (events, bytes) = crate::source_read::read_jsonl_values_with_limits(source, access)
                 .map_err(|error| map_source_read(error, access))?;
-            source_scale = SourceScale::for_source_bytes(bytes);
-            label(&mut (0..).zip(events.iter().map(session_events::injected)));
+            let source_scale = SourceScale::for_source_bytes(bytes);
+            let mut accounting = accounting();
+            let mut quarantined = Vec::new();
             let observations = session_events::project(
                 &events,
                 &options.observed_at,
@@ -1122,11 +1097,30 @@ fn acquire_source_impl(
                 &mut accounting,
                 &mut quarantined,
             )?;
-            bounded = bounded_units(&observations);
-            observations
+            let acquired = AcquiredRecords {
+                injected: (0..)
+                    .zip(events.iter().map(session_events::injected))
+                    .filter_map(|(sequence, label)| Some((sequence, label?)))
+                    .collect(),
+                bounded: bounded_units(&observations),
+                observations,
+                accounting,
+                quarantined,
+            };
+            (acquired, source_scale)
         }
         _ => unreachable!("exact acquisition identity was validated"),
     };
+    let AcquiredRecords {
+        observations,
+        mut accounting,
+        quarantined,
+        bounded,
+        injected: labels,
+    } = acquired;
+    if let Some(injected) = injected {
+        injected.extend(labels);
+    }
     if limits.is_some_and(|limits| observations.len() > limits.records) {
         return Err(AcquisitionError::BoundedSourceRead(
             BoundedReadError::LimitExceeded,
@@ -1134,6 +1128,7 @@ fn acquire_source_impl(
     }
     // A unit evaluated without some of its values leaves evidence
     // unevaluated, as a quarantined unit does.
+    let more_sessions = accounting.take_more_sessions();
     let (mut accounting, skipped_contributions) =
         accounting.finish(if quarantined.is_empty() && bounded.is_empty() {
             AccountingCoverage::CompleteSource
@@ -1163,6 +1158,8 @@ fn acquire_source_impl(
         quarantined,
         bounded,
         message_overlap_from: None,
+        row_times,
+        more_sessions,
         source_scale,
     })
 }
@@ -1172,13 +1169,15 @@ type StoredSeqs = (Vec<Option<u64>>, std::collections::BTreeSet<String>);
 /// The OpenClaw agent store's Pi entries, with the rows it did not read
 /// added to `quarantined` and, when `options` ask for transcript positions,
 /// each row's stored `seq` and the sessions its transcript read does not
-/// reach in `stored_seqs`.
+/// reach in `stored_seqs`. The store is read by session, so `row_times` says when
+/// each row was created; a time after this scan is none.
 #[cfg(feature = "opencode-sqlite")]
 fn openclaw_sqlite_records(
     source: &Source,
     options: &AcquisitionOptions,
     quarantined: &mut Vec<QuarantinedUnit>,
     stored_seqs: &mut Option<StoredSeqs>,
+    row_times: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1194,6 +1193,12 @@ fn openclaw_sqlite_records(
     .map_err(map_store_read)?;
     quarantined.extend(read.quarantined);
     *stored_seqs = read.stored_seqs.map(|seqs| (seqs, read.unfound_sessions));
+    let now = OffsetDateTime::parse(options.observed_at.as_str(), &Rfc3339);
+    let now = now.map_or(i64::MAX, |now| {
+        now.unix_timestamp().saturating_add(1) * 1000
+    });
+    let times = read.created_at.into_iter();
+    *row_times = Some(times.map(|time| time.filter(|time| *time <= now)).collect());
     Ok((
         read.records,
         read.bytes,
@@ -1208,6 +1213,7 @@ fn openclaw_sqlite_records(
     _: &AcquisitionOptions,
     _: &mut Vec<QuarantinedUnit>,
     _: &mut Option<StoredSeqs>,
+    _: &mut Option<Vec<Option<i64>>>,
 ) -> Result<
     (
         Vec<crate::sources::pi::native::PiNativeRecord>,
@@ -1217,20 +1223,6 @@ fn openclaw_sqlite_records(
     AcquisitionError,
 > {
     Err(AcquisitionError::CapabilityNotCompiled)
-}
-
-/// Replaced (field, bound) pairs of a per-record projection, by record.
-fn replaced_by_sequence(
-    bounded: Vec<BoundedRecord>,
-) -> std::collections::BTreeMap<u64, Vec<BoundedRecord>> {
-    let mut replaced = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for record in bounded {
-        replaced
-            .entry(record.source_sequence)
-            .or_default()
-            .push(record);
-    }
-    replaced
 }
 
 /// A read limit keeps its class on every read; any other failure keeps its
@@ -1421,9 +1413,21 @@ pub fn acquire_opencode_sqlite(
                 (left.session_id.as_deref(), left.seq)
                     .cmp(&(right.session_id.as_deref(), right.seq))
             });
+            // Of the store's sessions whose ids are equal once normalized,
+            // only the one stored in that form keeps its session scope.
+            let ambiguous = ambiguous_sessions(
+                window
+                    .iter()
+                    .map(|(record, ..)| record.session_id.as_deref())
+                    .chain(extraction.equal_sessions.iter().map(|id| Some(&**id))),
+            );
             let mut collector = CanonicalCollector::default();
-            for (record, tools, outcome) in window {
-                let session = record.session_id.as_deref();
+            for (record, tools, mut outcome) in window {
+                let mut session = record.session_id.as_deref();
+                if session.is_some_and(|id| ambiguous.contains(id)) {
+                    session = None;
+                    outcome = outcome.and(Err((AMBIGUOUS_SESSION_IDENTITY, None)));
+                }
                 let kinds = record.accounting_kinds();
                 accounting.record(
                     session,
@@ -1500,6 +1504,7 @@ pub fn acquire_opencode_sqlite(
 
         // A coherent selected snapshot is still not whole-database
         // replacement coverage, even without a lower bound.
+        let more_sessions = accounting.take_more_sessions();
         let (mut accounting, skipped_contributions) =
             accounting.finish(AccountingCoverage::PartialSource);
         accounting.tool_table = crate::tool_operation::count(ClientId::OpenCode, &observations);
@@ -1510,6 +1515,9 @@ pub fn acquire_opencode_sqlite(
             bounded,
             skipped_contributions,
             message_overlap_from,
+            // Rows come in the order they were last written.
+            row_times: None,
+            more_sessions,
             // OpenCode reads bounded windows; its bounds stay at the floor.
             source_scale: SourceScale::FLOOR,
             transcript_positions: order.map_or(TranscriptPositions::Unknown, |_| {
@@ -1588,11 +1596,12 @@ struct NativeUnit<'a, F> {
     replaced: bool,
 }
 
-/// Accounts one native record after every record was counted and projection
-/// passed. A record already excluded is quarantined by itself and the source
-/// keeps reading. A record with replaced values contributes nothing. What
-/// accounting cannot read of a record never excludes it, except in a hook
-/// journal ([`AccountingBuilder::for_hook_journal`]). Returns whether the record was accounted.
+/// Accounts one native record after it was counted and projected. A record
+/// already excluded is quarantined by itself and the source keeps reading. A
+/// record with replaced values contributes nothing. What accounting cannot read
+/// of a record never excludes it, except in a hook journal
+/// ([`AccountingBuilder::for_hook_journal`]). Returns whether the record was
+/// accounted.
 fn account_unit<F: FnOnce() -> String>(
     accounting: &mut AccountingBuilder,
     excluded: &mut Excluded,
@@ -1633,98 +1642,6 @@ fn account_unit<F: FnOnce() -> String>(
         return Err(AcquisitionError::ContributionCapacity);
     }
     Ok(true)
-}
-
-/// What acquisition reads of one native record of a per-record source.
-struct RecordFacts<'a> {
-    session_id: Option<&'a str>,
-    attestation: &'a Result<SessionMetadata, AcquisitionError>,
-    source_sequence: u64,
-    kind: RecordKind,
-    tool_names: Vec<Option<&'a str>>,
-    timestamp: Option<&'a str>,
-    texts: &'a [String],
-    /// The code of what the record is evaluated without.
-    contained: Option<&'static str>,
-}
-
-/// Counts, projects and accounts the records of a per-record source, and
-/// returns the observations of the records not excluded. The adapter supplies
-/// each record's facts, its quarantine coordinate and the projection.
-fn acquire_records<R>(
-    records: &[R],
-    facts: impl for<'a> Fn(&'a R) -> RecordFacts<'a>,
-    native_id: impl Fn(&R) -> String,
-    project: impl FnOnce() -> Result<RecordProjection, CanonicalError>,
-    accounting: &mut AccountingBuilder,
-    quarantined: &mut Vec<QuarantinedUnit>,
-    bounded: &mut Vec<BoundedUnit>,
-) -> Result<Vec<CanonicalObservationV2>, AcquisitionError> {
-    // Ownership and attestation are whole-source integrity: every
-    // record is counted, and checked, before any is projected.
-    for record in records {
-        let facts = facts(record);
-        accounting.record(
-            facts.session_id,
-            facts.attestation,
-            &[facts.kind],
-            unit_tool_calls(facts.kind, &facts.tool_names),
-        )?;
-    }
-    let projection = project().map_err(map_canonical_error)?;
-    let replaced = replaced_by_sequence(projection.bounded);
-    let mut excluded = projection
-        .quarantined
-        .iter()
-        .map(|unit| (unit.source_sequence, (unit.code, unit.bound)))
-        .collect::<Excluded>();
-    for record in records {
-        let facts = facts(record);
-        let replaced_records = replaced.get(&facts.source_sequence);
-        let unit = NativeUnit {
-            session_id: facts.session_id,
-            native_id: || native_id(record),
-            source_sequence: facts.source_sequence,
-            kind: facts.kind,
-            tool_names: facts.tool_names,
-            timestamp: facts.timestamp,
-            texts: facts.texts,
-            replaced: replaced_records.is_some(),
-        };
-        if account_unit(accounting, &mut excluded, quarantined, unit)? {
-            bounded.extend(replaced_records.into_iter().flatten().map(|replaced| {
-                BoundedUnit::new(
-                    facts.session_id.map(str::to_owned),
-                    native_id(record),
-                    replaced.clone(),
-                )
-            }));
-            quarantined.extend(facts.contained.map(|code| QuarantinedUnit {
-                session_id: facts.session_id.map(str::to_owned),
-                native_id: native_id(record),
-                source_sequence: facts.source_sequence,
-                code,
-                bound: None,
-            }));
-        }
-    }
-    Ok(without_excluded(projection.observations, &excluded))
-}
-
-/// The observations of records not excluded from evaluation.
-fn without_excluded(
-    observations: Vec<CanonicalObservationV2>,
-    excluded: &Excluded,
-) -> Vec<CanonicalObservationV2> {
-    observations
-        .into_iter()
-        .filter(|observation| {
-            observation
-                .source()
-                .source_sequence()
-                .is_none_or(|sequence| !excluded.contains_key(&sequence))
-        })
-        .collect()
 }
 
 pub(crate) fn map_observation_error(
